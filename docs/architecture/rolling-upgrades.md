@@ -13621,27 +13621,27 @@ in ClickHouse as before.
      as `other_digest`, after which N binds the revision again once it is asked again.
 
 615. **An erasure's audit rows around its ledger rows** (migration
-     `333_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
-     from N-1's): N writes a session saga's `erasure.started` audit row before its
+     `333_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
+     N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
-     steps of each run again, failing that run, then that run's `in_progress` row, and its
-     `erasure.completed` row before the completed ledger row, recording the saga `failed`
-     when that write fails, which the recovery worker runs again; so does every other
-     saga's `erasure.completed` row. N's session receipt names the
-     time the saga's census found the session empty, which `loom restore-carry apply`
-     reads to run no step in a copy whose backup started more than 5 seconds after it, to
-     the second, and that holds the saga's checkpoint of every step while the ledger can
-     hold its rows. N-1's receipt names none, and the apply runs every step again of an
-     erasure one of whose receipts names none. An apply that runs no step writes a
-     checkpoint of every step with the census time it carries, then the receipt. When the
-     receipt or its completed row did not land, N's run of the saga from that checkpoint,
-     while it is the saga's latest row, writes them and runs no step, and after a
-     completed row of the apply writes nothing. N-1's recovery worker
-     reads no census time on an `in_progress` row and runs the steps, which delete the
-     turns the copy kept, so a copy the apply wrote to is started on N.
+     steps of each run again, failing that run, then that run's `in_progress` row, and
+     its `erasure.completed` row before the completed ledger row, recording the saga
+     `failed` when that write fails, which the recovery worker runs again; so does every
+     other saga's `erasure.completed` row. N's session receipt names the time the saga's
+     census found the session empty, which `loom restore-carry apply` reads to run no
+     step in a copy whose backup started more than 5 seconds after it, to the second, and
+     that holds the saga's checkpoint of every step while the ledger can hold its rows.
+     N-1's receipt names none, and the apply runs every step again of an erasure one of
+     whose receipts names none. An apply that runs no step writes a checkpoint of every
+     step with the census time it carries, then the receipt. When the receipt or its
+     completed row did not land, N's run of the saga from that checkpoint, while it is
+     the saga's latest row, writes them and runs no step, and after a completed row of
+     the apply writes nothing. N-1's recovery worker reads no census time on an
+     `in_progress` row and runs the steps, which delete the turns the copy kept, so a
+     copy the apply wrote to is started on N.
      N's start row, receipt and failed row name the run that wrote them, and the export
-     carries the latest start of a run a receipt names, which bounds when that run deleted;
-     an N-1 receipt names no run, and the apply takes the request's time for it.
+     carries the latest start of a run a receipt names, which bounds when that run
+     deleted; an N-1 receipt names no run, and the apply takes the request's time for it.
      `loom restore-carry export` refuses a session saga an `erasure.started` row of which
      nothing closes: an N start, by the receipt of its run, its failed row once a receipt
      names a census more than the erasure ledger's 60-second clock bound and its second
@@ -13651,25 +13651,25 @@ in ClickHouse as before.
      start; and either by another request's receipt of the session from 7 days after that
      start on. A receipt N-1's recovery worker writes for a saga N started names no run
      and does not close N's start, so the export refuses that session until such a
-     request. N-1 writes
-     both after those rows and passes a failed write, so a session erasure N-1 ran may have
-     neither once the ledger's 6 days have passed, and the export neither carries nor names
-     it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 332: a deployment upgraded from 1.4 by the full stop ran none
-     before N. Every build before N writes any other saga's receipt after its completed
-     row and passes a failed write, so an erasure it completed whose request is older
-     than the export's ledger may have no receipt once the ledger's TTL drops its row, and
-     the export does not name it. The export's file holds erasures from the last beat of
-     a process of any build before N in `loom.instances`, plus a live window and the
-     shutdown drain, or from when N's first process applied migration 333 when that is
-     later, or from when the last `loom` command of a build before N stopped when that is
-     later, which beats into no row and which the export refuses to go without
-     (`--older-commands-stopped`) once a process of such a build beat (`receipts_from`),
-     and the apply refuses a point before then: N's recovery worker
-     writes the start row of a session saga N-1 requested before running it again, and
-     the receipt of each saga it completes. With `--past-erasure-window` it carries the
-     rest, says which erasures may be missing, and exits 3: send `erasure.request` again
-     for each session N-1 erased since the point and each erasure it completed since
+     request. N-1 writes both after those rows and passes a failed write, so a session
+     erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
+     export neither carries nor names it. N-1 here is a build from migration
+     `205_session_erasure.sql`, which brought the session scope, to 332: a deployment
+     upgraded from 1.4 by the full stop ran none before N. Every build before N writes
+     any other saga's receipt after its completed row and passes a failed write, so an
+     erasure it completed whose request is older than the export's ledger may have no
+     receipt once the ledger's TTL drops its row, and the export does not name it. The
+     export's file holds erasures from the last beat of a process of any build before N
+     in `loom.instances`, plus a live window and the shutdown drain, or from when N's
+     first process applied migration 333 when that is later, or from when the last `loom`
+     command of a build before N stopped when that is later, which beats into no row and
+     which the export refuses to go without (`--older-commands-stopped`) once a process
+     of such a build beat (`receipts_from`), and the apply refuses a point before then:
+     N's recovery worker writes the start row of a session saga N-1 requested before
+     running it again, and the receipt of each saga it completes. With
+     `--past-erasure-window` it carries the rest, says which erasures may be missing, and
+     exits 3: send `erasure.request` again for each session N-1 erased since the point
+     and each erasure it completed since
      ([restore-carry](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
      A rollback changes no data, and N's export after it holds erasures from the
      rollback's last N-1 beat on, with the window and the drain, or from when its last
@@ -13677,19 +13677,19 @@ in ClickHouse as before.
      N's reconcile pass writes a `retention.audit_log_ttl` audit row before an ALTER that
      changes the audit log's delete retention, which waits when the row fails, and
      another once a pass sees the TTL carry it, or carry days no row explains, or when no
-     row is left, and again every 12 hours. N's export
-     takes the retention from the audit log's TTL and holds no session erasure before the
-     export while no such proof younger than a day is left, and then checks every start
-     the log holds. N's first pass writes one, and so does the next pass once none is, a
-     `seen` row or a `landed` row after an `issued` row, which proves nothing before its
-     rows, so for 7 days after N's first
-     pass every point needs `--past-erasure-window`, as `receipts_from` asks after N-1. A part keeps the expiry it recorded,
-     so after a longer retention lands the export holds session erasures from no
-     earlier than the landing, or the export less the shortest retention before it when
-     that is earlier, plus the 7 days. N-1 alters the TTL with no row: the ALTERs it sends land
-     while it runs, before `receipts_from`, and one N's pass then finds unexplained is
-     counted from that pass. A longer retention N-1 planned and did not install is one
-     N's pass installs, after its own row, reading the shorter one from the TTL.
+     row is left, and again every 12 hours. N's export takes the retention from the audit
+     log's TTL and holds no session erasure before the export while no such proof younger
+     than a day is left, and then checks every start the log holds. N's first pass writes
+     one, and so does the next pass once none is, a `seen` row or a `landed` row after an
+     `issued` row, which proves nothing before its rows, so for 7 days after N's first
+     pass every point needs `--past-erasure-window`, as `receipts_from` asks after N-1. A
+     part keeps the expiry it recorded, so after a longer retention lands the export
+     holds session erasures from no earlier than the landing, or the export less the
+     shortest retention before it when that is earlier, plus the 7 days. N-1 alters the
+     TTL with no row: the ALTERs it sends land while it runs, before `receipts_from`, and
+     one N's pass then finds unexplained is counted from that pass. A longer retention
+     N-1 planned and did not install is one N's pass installs, after its own row, reading
+     the shorter one from the TTL.
      `tests/unit/test_erasure_session_scope.py`, `tests/unit/test_restore_carry_cli.py`,
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
