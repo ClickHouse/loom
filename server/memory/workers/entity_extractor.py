@@ -28,7 +28,7 @@ from server.llm.fallback import request_rejected
 from server.memory.app.drops import record_drop
 from server.memory.app.model_attribution import attribution_for
 from server.memory.domain.entity_sentinels import NONE_SENTINEL, PARSE_FAILED_SENTINEL
-from server.memory.domain.graph_quality import canonical_entity_text
+from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entity_text
 from server.memory.domain.repair_walk import Key, key_of
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.store.rows import IDENTITY_COLUMNS, IdentityKey, identity_key
@@ -61,15 +61,15 @@ log = logging.getLogger(__name__)
 
 
 # What one value's entities are; the single and the batched prompt share it.
-_CRITERIA = """\
+_CRITERIA = f"""\
 Prioritize by salience:
   1. people (names), places (cities, regions), organizations / companies
   2. projects, products, tools, technologies
   3. file paths, identifiers (URLs, ticket IDs, commit shas)
 
 Exclude generic English nouns, adjectives, verbs, pronouns, stopwords.
-Deduplicate. At most 8 entities — keeps downstream embedding cost
-bounded; if more than 8 candidates exist, keep the highest-salience ones.
+Deduplicate. At most {MAX_ROW_ENTITIES} entities — keeps downstream embedding cost
+bounded; if more than {MAX_ROW_ENTITIES} candidates exist, keep the highest-salience ones.
 """
 
 _EXTRACT_PROMPT = f"""\
@@ -185,7 +185,8 @@ def _parse_entities(text: str) -> list[str] | None:
 
 
 def _entity_list(raw: Any) -> list[str] | None:
-    """A JSON array of names, canonical and deduped, at most 8; None for anything else."""
+    """A JSON array of names, canonical and deduped, at most MAX_ROW_ENTITIES; None for
+    anything else."""
     if not isinstance(raw, list) or not all(isinstance(v, str) for v in raw):
         return None
     out: list[str] = []
@@ -193,7 +194,7 @@ def _entity_list(raw: Any) -> list[str] | None:
         norm = canonical_entity_text(v)
         if norm and norm not in out:
             out.append(norm)
-        if len(out) >= 8:
+        if len(out) >= MAX_ROW_ENTITIES:
             break
     return out
 
