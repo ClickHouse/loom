@@ -2,13 +2,15 @@
 a document anchor what kind of change its code took: a body edit keeps the head, a
 parameter or a base changes it, a docstring edit leaves the docstring-blind print, and a
 member's edit leaves its container's own print while its member print moves. The own
-print a vocabulary ref compares also leaves a class docstring added, removed or edited.
+print a vocabulary ref compares also leaves a class's string statements (its docstring,
+an attribute docstring) added, removed or edited.
 
 A defect these fail on: a body edit read as a signature change (or the reverse), a
-comment, layout or rename that changes the head, a docstring edit that marks a section,
-a container whose own print moves with every member, a class docstring added, removed or
-edited that moves a vocabulary ref's own print, an edit of its text that leaves a memory
-link's, a string statement after it read as a docstring, a constructor read as a
+comment, layout or rename that changes the head, a docstring added or removed that moves
+a function's head, a docstring edit that marks a section, a container whose own print
+moves with every member, a class's string statement added, removed or edited that moves
+a vocabulary ref's own print, an edit of its text that leaves a memory link's, an
+f-string that interpolates read as a string statement, a constructor read as a
 container, an inline Rust module read as a leaf, and an unparsed declaration of a name
 whose edit leaves the name's head and docstring-blind prints."""
 
@@ -131,6 +133,14 @@ def test_a_docstring_only_edit_keeps_the_docstring_blind_print() -> None:
     assert was.doc_blind_hash != code.doc_blind_hash
 
 
+def test_a_docstring_added_or_removed_keeps_a_functions_head() -> None:
+    bare = _one("a.py", "def charge(card):\n    return card.pay()\n", "a::charge")
+    documented = _one(
+        "a.py", 'def charge(card):\n    """Charges."""\n    return card.pay()\n', "a::charge"
+    )
+    assert bare.sig_hash == documented.sig_hash != ""
+
+
 def test_an_unparsed_declaration_beside_a_parsed_one_moves_the_names_prints() -> None:
     """The index names `charge` on its `def` line and on a line the parser finds no
     declaration of it on: an edit of that one's code moves the head and the
@@ -193,10 +203,12 @@ def test_a_rust_modules_member_edit_keeps_its_own_print() -> None:
     assert was.member_prints[1] == now.member_prints[1]
 
 
-# a class with a docstring, a statement of its own and a member: the own print a
-# vocabulary ref compares (`docless_own_hash`) leaves the docstring out
+# a class with a docstring, a statement of its own, a field with an attribute docstring
+# and a method: the own print a vocabulary ref compares (`docless_own_hash`) leaves both
+# strings out
 _DOCUMENTED = (
-    'class Invoice(Base):\n    """Bills."""\n    register(1)\n\n'
+    'class Invoice(Base):\n    """Bills."""\n    register(1)\n'
+    '    rate = 2\n    """In percent."""\n\n'
     "    def total(self):\n        return 1\n"
 )
 # the same with its docstring right before its member
@@ -208,7 +220,7 @@ _MEMBER_FIRST = _DOCUMENTED.replace("    register(1)\n", "")
     [
         ("register(1)", "register(2)"),  # a statement of its own
         ("return 1\n", "return 1\n\n    def tax(self):\n        return 0\n"),  # a member added
-        ("register(1)", 'register(1)\n    """Registered."""'),  # a string after it: no docstring
+        ("register(1)", 'register(1)\n    f"{register(2)}"'),  # an f-string that runs code
     ],
 )
 def test_the_refs_own_print_moves_with_a_member_added_or_a_statement_of_its_own(
@@ -225,16 +237,26 @@ def test_the_refs_own_print_moves_with_a_member_added_or_a_statement_of_its_own(
         (_DOCUMENTED, "Bills.", "Bills monthly."),
         (_DOCUMENTED, '    """Bills."""\n', ""),
         (_MEMBER_FIRST, '    """Bills."""\n', ""),
+        (_DOCUMENTED, "In percent.", "In basis points."),
+        (_DOCUMENTED, '    """In percent."""\n', ""),
+        (_DOCUMENTED, "return 1\n", 'return 1\n\n    """Totals."""\n'),
     ],
-    ids=["text-edited", "removed-before-a-statement", "removed-before-a-member"],
+    ids=[
+        "text-edited",
+        "removed-before-a-statement",
+        "removed-before-a-member",
+        "attribute-docstring-edited",
+        "attribute-docstring-removed",
+        "string-added-after-a-method",
+    ],
 )
 def test_a_docstring_edit_leaves_the_refs_own_print_and_moves_the_stored_one(
     src: str, old: str, new: str
 ) -> None:
-    """Memory links and document anchors store `own_hash`, which keeps the class
-    docstring; a vocabulary ref compares `docless_own_hash`, which leaves it out, so an
-    edit of its text leaves it as it leaves `doc_blind_hash`, and so does removing it (or,
-    the other way round, adding it), whatever comes after it."""
+    """Memory links and document anchors store `own_hash`, which keeps a class's string
+    statements; a vocabulary ref compares `docless_own_hash`, which leaves them out, so
+    an edit of the docstring's text leaves it as it leaves `doc_blind_hash`, and so does
+    removing one (or, the other way round, adding it), whatever comes after it."""
     was = _one("a.py", src, "a::Invoice")
     now = _one("a.py", src.replace(old, new), "a::Invoice")
     assert was.docless_own_hash == now.docless_own_hash

@@ -318,8 +318,9 @@ class Member(NamedTuple):
     head and the line its name is on, stripped, in source order, `head` its head as a
     vocabulary ref compares it: `signature`, but for a Go type the tokens before the
     fields or methods it lists, which its `signature` covers (a Go type has no body), and
-    `docless_own` its own print as a vocabulary ref compares it: `own` with its
-    docstring statement left out, quotes and all."""
+    `docless_own` its own print as a vocabulary ref compares it: `own` with a Python
+    class's string statements (its docstring, an attribute docstring) left out, quotes
+    and all."""
 
     hashed: str
     shape: Shape
@@ -670,7 +671,8 @@ class Declarations:
         )
         own_print = docless_own = ""
         if spans:
-            as_written, docless = _own(tokens, [span for span, _, _ in spans])
+            strings = _string_statements(found[2]) if self.grammar == "python" else []
+            as_written, docless = _own(tokens, [span for span, _, _ in spans], strings)
             own_print, docless_own = _guarded(guard, as_written), _guarded(guard, docless)
         return Member(
             hashed,
@@ -1073,43 +1075,38 @@ def _doc_blind(tokens: _Tokens) -> list[str]:
     ]
 
 
-def _own(tokens: _Tokens, spans: Sequence[tuple[int, int]]) -> tuple[str, str]:
+def _own(
+    tokens: _Tokens, spans: Sequence[tuple[int, int]], strings: Sequence[tuple[int, int]]
+) -> tuple[str, str]:
     """The tokens outside `spans` (its nested members) with each span as one `<member>`
-    token, as written and with each docstring statement left out, both built in one pass
-    over the tokens; a token's closing marks are left out, so a member's own nesting never
-    reaches the tokens after it. A docstring's opening quote hands the nodes it opens
-    outside its statement (a class's `block`) to the token after the docstring, which
-    opens them when there is no docstring, so adding, removing or editing one leaves the
-    second print."""
+    token, as written and with `strings` (its string statements, `_string_statements`)
+    left out, both built in one pass over the tokens; a token's closing marks are left
+    out, so a member's own nesting never reaches the tokens after it. A left-out
+    statement's opening quote hands what it opens outside the statement (a class's
+    `block`, before its first statement) to the token after it, which opens that when
+    the statement is not there, so adding, removing or editing one leaves the second
+    print."""
     out: list[str] = []
     docless: list[str] = []
     seen: set[tuple[int, int]] = set()
-    handed = ""  # what a left-out docstring's opening quote opened outside its statement
-    before = ""  # what the token before opened
-    closing = False  # the next token closes a docstring left out
+    handed = ""  # what the string statements left out right before this token opened
     for x, mark, text in zip(tokens.leaves, tokens.marks, tokens.texts, strict=False):
         span = next((s for s in spans if s[0] <= x.start_byte < s[1]), None)
         if span is None:
             opened = mark.replace(")", "")
             out.append(f"{opened} {text}")
-            if isinstance(x, _DocGap):
-                # a docstring's text (`_docstring`): its opening quote, the token before, is
-                # left out with it and hands on what it opened outside the statement
-                docless.pop()
-                handed = before.removesuffix(_DOC_QUOTE)
-                closing = True
-            elif closing:
-                closing = False
-            else:
+            string = next((s for s in strings if s[0] <= x.start_byte < s[1]), None)
+            if string is None:
                 docless.append(f"{handed}{opened} {text}")
                 handed = ""
-            before = opened
+            elif x.start_byte == string[0]:
+                handed += opened.removesuffix(_DOC_QUOTE)
         elif span not in seen:
             seen.add(span)
             out.append("<member>")
             docless.append("<member>")
-            # with no docstring the member's first token opens what was handed on, and the
-            # placeholder stands for that token
+            # with no string statement before it the member's first token opens what was
+            # handed on, and the placeholder stands for that token
             handed = ""
     return "\n".join(out), "\n".join(docless)
 
@@ -1362,8 +1359,8 @@ class _DocGap(_Gap):
     docstring-blind print."""
 
 
-# how a docstring's opening quote is marked (`_leaves`): it opens the expression statement
-# and the string that make the docstring (`_docstring`), then reads as its own type
+# how a string statement's opening quote is marked (`_leaves`): it opens the expression
+# statement and the string, then reads as its own type
 _DOC_QUOTE = "(expression_statement(stringstring_start"
 
 
@@ -1434,6 +1431,20 @@ def _docstring(node: Any, source: bytes) -> list[Any] | None:
     text = inspect.cleandoc(_decoded(source[opener.end_byte : closer.start_byte]))
     cleaned = "\n".join(line.rstrip() for line in text.splitlines())
     return [opener, _DocGap(opener.end_byte, closer.start_byte, cleaned), closer]
+
+
+def _string_statements(body: Any) -> list[tuple[int, int]]:
+    """(start, end) bytes of each string statement directly in a Python class's `body`:
+    its docstring, an attribute docstring after a field, a string after a method. Such a
+    statement does nothing, so it documents the class; an f-string that interpolates
+    runs code."""
+    return [
+        (s.start_byte, s.end_byte)
+        for s in body.named_children
+        if s.type == "expression_statement"
+        and [c.type for c in s.named_children] == ["string"]
+        and not any(c.type == "interpolation" for c in s.named_children[0].children)
+    ]
 
 
 def _decoded(text: bytes) -> str:
