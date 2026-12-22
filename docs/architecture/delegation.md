@@ -31,14 +31,17 @@ client's included, or an org admin, never a token that reads as the person
 (`reads_as_creator`), so a bot never lists or revokes the consents of the person it reads
 as. Every row is cut to the caller's org-wide view, the person's own included, so a
 namespace the caller cannot read is never named; the cut is stated in the listing's
-statement, so a consent the view reaches none of is not read at all. A revoke by anyone
-but the consent's person, an org admin whose view reaches it or an admin of a namespace it
-names answers as for an unknown id. The listing's last use is the newest
-`auth.delegation_token` audit row of the consent within 30 days, read on the audit log's
-key; there is no last-use column, since keeping one would write a version of the consent
-at every exchange. That read parses every token row of the org in those 30 days, so its
-cost grows with the org's exchanges (about a second of one core for three million rows);
-it stops at 150 ms (`consent.LAST_USE_READ_S`), and the listing then answers
+statement, so a consent the view reaches none of is not read at all. A view that cannot
+be told, or that a failed read cut (a sharing read that fails leaves only the caller's own
+collection), lists nothing: the listing answers 503, never a shorter list. A revoke by
+anyone but the consent's person, an org admin whose view reaches it or an admin of a
+namespace it names answers as for an unknown id; when a check it needed could not be read
+and none passed, that answer counts as the server's failure. The listing's last use is the
+newest `auth.delegation_token` audit row of the consent within 30 days, read on the audit
+log's key; there is no last-use column, since keeping one would write a version of the
+consent at every exchange. That read parses every token row of the org in those 30 days,
+so its cost grows with the org's exchanges (about a second of one core for three million
+rows); it stops at 150 ms (`consent.LAST_USE_READ_S`), and the listing then answers
 `last_use_unread` within its budget. A row cut to the view answers no last use: a token
 issued under it can serve a read in a namespace the caller does not see.
 
@@ -57,7 +60,9 @@ From `auth_delegation_renew_notice_days` before the consent's end, at most half 
 exchange answer and `/v1/whoami` carry a renewal link. It is a consent link with the
 consent's id (`rid`) and no PKCE challenge, signed for an audience of its own
 (`#delegation-renew`), so the server signs it from what it holds: whoami from the token's
-`consent_exp` claim with no read. Its Approve, by the consent's own person while the consent
+`consent_exp` claim with no read. Its page names the consent's namespaces the person's
+view holds; while that view cannot be told, or a failed read cut it, the page answers 503
+and the link opens again. Its Approve, by the consent's own person while the consent
 is live, writes under the pair's claim a version with the same `consent_id` and namespace
 roles and a later `expires_at` (a widening record after the commit), and sends no code. The
 bot's refresh grant outlives the consent by `auth_delegation_max_days`, so the next exchange
