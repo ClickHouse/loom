@@ -13276,21 +13276,46 @@ in ClickHouse as before.
      and the mixed-version gate checks N-1's answers to `sources`, to an empty `query`, to
      a hybrid search by date and to both pages (`search_filters_across`).
 
-605. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions`
+605. **Entity kinds and their records** (`325_entity_records.sql`: the tables
+     `loom.entity_records` and `loom.entity_hash_key` and the column
+     `loom.namespace_ontology.entity_spec`; `entity_kinds.ENTITY_RECORDS_MIGRATION`): N
+     stores an entity type's spec in `entity_spec`, the records of each entity kind, and
+     the sealed entity hash key. N-1 knows neither table nor the column. Its ontology
+     writer inserts a whole row by its own column list, so a register it serves lands the
+     column's DEFAULT (`''`) over a stored spec, and its namespace erasure has no
+     `entity_records.delete` step and its census does not count the table. So N's
+     `namespace.register_ontology` that sends `entity` answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
+     every live replica runs migration 325, and the record writer waits for the same and
+     for rule 602's link writers, so no spec or record exists while N-1 serves. A register
+     that sends no `entity` keeps the stored spec. N draws the entity hash key at its boot
+     or first entity write, whatever the fleet: one sealed row N-1 never reads. N-1's
+     `loom secrets reseal` does not know the row, so after a root rotation N-1 ran the key
+     opens only with `LOOM_JWT_SECRET_PREVIOUS` set to the old root until N's reseal; N
+     answers 503 meanwhile and never draws a new key. A rollback below 325 after specs or
+     records were written leaves them unread: a register N-1 serves clears its entry's
+     spec, and a namespace erasure N-1 completes leaves the namespace's records and reports
+     no residue, so request it again once N serves alone. An org deletion N-1 runs reaches
+     `loom.entity_records` through its `org` column (`org_scope.org_tables`).
+     `tests/unit/test_namespace_ontology_entity.py` and
+     `tests/unit/test_entity_records_store.py` check the gates; the mixed-version gate does
+     not check this rule.
+
+606. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions`
      and the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `325_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `326_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `143_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against
      a `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 325,
+     replica, in every deployment sharing the database, has a schema version below 326,
      or no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 325 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 326 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. N's boot refuses stores a move recorded as
      moved (`server/core/moved_away.py`); a build before N does not read that record, so a
