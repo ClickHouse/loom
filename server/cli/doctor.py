@@ -997,9 +997,9 @@ def _doctor_overrides_read[T](
 
 
 def _not_checked(name: str, e: Exception, timeout_s: float) -> tuple[str, str, str]:
-    """The WARN line `name` answers when its read raised `e` or ran past `timeout_s`."""
-    reason = str(e) or f"no answer within {timeout_s:g} s"
-    return (name, WARN, f"not checked: {type(e).__name__}: {reason}")
+    """The WARN line `name` answers when its read raised `e` or ran past `timeout_s`, its
+    reason as `_read_failure` writes it, so no setting's value reaches the line."""
+    return (name, WARN, f"not checked: {_read_failure(e, timeout_s)}")
 
 
 def _doctor_sources_capped_check() -> tuple[str, str, str]:

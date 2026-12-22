@@ -1497,6 +1497,8 @@ def test_a_cap_below_the_least_bound_is_a_warning_naming_the_cap_to_set(
     [
         (ConnectionRefusedError("refused"), "not checked: ConnectionRefusedError: refused"),
         (TimeoutError(), "not checked: TimeoutError: no answer within 5 s"),
+        # a malformed LOOM_PG_DSN: the text quotes part of its password
+        (ValueError("invalid literal for int() with base 10: 'se'"), "not checked: ValueError"),
     ],
 )
 def test_an_unread_count_is_a_warning_naming_why(
