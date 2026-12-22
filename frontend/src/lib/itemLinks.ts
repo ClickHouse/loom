@@ -2,7 +2,7 @@
  *  answer's links grouped by hop, the words for a link, a node and each cut, and a page a
  *  cut's `next` served merged into the graph read before it. */
 import type { AppliedOption, LinkDirection, LinkEdge, LinkGraph, LinkNode, LinksRequest } from "../api/knowledge";
-import { docsCount, docsText } from "./docsText";
+import { docsText, linkedName } from "./docsText";
 import { fmtInt } from "./format";
 
 export interface LinksControls {
@@ -28,34 +28,36 @@ export function linksBody(c: LinksControls): LinksRequest {
   };
 }
 
-/** A link as its hop lists it, with the node at its far end. `first`: the row that lists
- *  the node in the hop that reached it, which shows the node's cut once. */
+/** A link as its hop lists it, with the node at its far end and the name the row shows
+ *  for it. `first`: the row that lists the node in the hop that reached it, which shows the
+ *  node's cut once. */
 export interface LinkRow {
   edge: LinkEdge;
   node: LinkNode;
+  name: string;
   first: boolean;
 }
 
-/** The name a node shows: its title, else its address. */
-export const nodeName = (n: LinkNode) => n.title || n.address;
+/** A row's key: one logical link, as read from the node nearer the document. */
+export const rowKey = ({ edge }: LinkRow) => `${edge.from}|${edge.relation}|${edge.direction}|${edge.to}`;
 
 const rank = (e: LinkEdge) => (e.authority === "strong" ? 0 : 1);
 const byRow = (a: LinkRow, b: LinkRow) =>
-  rank(a.edge) - rank(b.edge) ||
-  a.edge.relation.localeCompare(b.edge.relation) ||
-  nodeName(a.node).localeCompare(nodeName(b.node));
+  rank(a.edge) - rank(b.edge) || a.edge.relation.localeCompare(b.edge.relation) || a.name.localeCompare(b.name);
 
 /** The links by hop, nearest first, each hop strong before lead, then by relation, then by
- *  the far node's name. The far end is the one the edge's `direction` points away from the
- *  node it was read at; the answer lists every edge's ends. */
-export function hopGroups(g: LinkGraph): { hop: number; rows: LinkRow[] }[] {
+ *  the far node's name as the row shows it on a page of `pageNs`. The far end is the one
+ *  the edge's `direction` points away from the node it was read at; the answer lists every
+ *  edge's ends. */
+export function hopGroups(g: LinkGraph, pageNs: string): { hop: number; rows: LinkRow[] }[] {
   const nodes = new Map(g.nodes.map((n) => [n.address, n]));
   const byHop = new Map<number, LinkRow[]>();
   for (const edge of g.edges) {
     const node = nodes.get(edge.direction === "out" ? edge.to : edge.from);
     if (!node) continue;
+    const name = linkedName({ namespace: node.namespace, source_uri: node.address, title: node.title }, pageNs);
     const rows = byHop.get(edge.hop) ?? [];
-    rows.push({ edge, node, first: false });
+    rows.push({ edge, node, name, first: false });
     byHop.set(edge.hop, rows);
   }
   const groups = [...byHop].sort(([a], [b]) => a - b).map(([hop, rows]) => ({ hop, rows: rows.sort(byRow) }));
@@ -90,20 +92,15 @@ export function nodeStateWord(n: LinkNode): string {
   return n.state === "live" ? "" : docsText(`ui.item_links.state.${n.state}`);
 }
 
-/** Why a node's links were not all served: the links left (when counted) past a limit, or
- *  a hub's count, which the dashboard never expands; "" for a node served whole. */
+/** Why a node's links were not all served: more links past a limit, uncounted since the
+ *  section sends no `limit`, or a hub's count, which the dashboard never expands; "" for a
+ *  node served whole. */
 export function nodeCutLine(n: LinkNode): string {
   if (n.cut?.reason === "hub") {
     const degree = `${fmtInt(n.degree ?? 0)}${n.degree_bounded ? "+" : ""}`;
     return docsText("ui.item_links.hub", { n: degree });
   }
-  if (n.cut?.reason === "limit") {
-    const left = n.cut.remaining;
-    return left === undefined
-      ? docsText("ui.item_links.node_cut_uncounted")
-      : docsCount("ui.item_links.node_cut", left);
-  }
-  return "";
+  return n.cut?.reason === "limit" ? docsText("ui.item_links.node_cut") : "";
 }
 
 /** Where the server stopped the graph; "" for a whole one. */

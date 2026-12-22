@@ -423,16 +423,14 @@ def test_every_leg_gives_the_same_answer(
 
 
 @pytest.fixture
-def linked(control_plane_url: str, ch_client: Any) -> Parity:
+def linked(control_plane_url: str, ch_client: Any, mint_test_token: Any) -> Parity:
     """The links world in a fresh org, read by a viewer of `pub` alone. The documents are
     added over HTTP; each link is its own document's strong assertion, written through
     the store's row builder, since no op writes a link of these relations."""
-    from server.auth.jwt import mint_token
-
     org = unique_org("links-parity")
 
     def token(role: str, namespaces: list[str]) -> str:
-        return mint_token(
+        return mint_test_token(
             subject=f"links-{role}", org=org, namespaces=namespaces, roles=[role], ttl_seconds=900
         )
 
@@ -462,14 +460,12 @@ def linked(control_plane_url: str, ch_client: Any) -> Parity:
     return Parity(control_plane_url, org, writer, viewer, frozenset(t["name"] for t in listed))
 
 
-def test_links_depth2_parity(linked: Parity) -> None:
+def test_links_depth2_parity(linked: Parity, mint_test_token: Any) -> None:
     """The issue's links two steps out are the same nodes and edges over HTTP, through the
     Python SDK and, after the server's MCP shaping, over MCP; they are the nodes and edges
     the dashboard's Links section test mocks. The backport in `restricted` is in none of
-    them and in no count, and a caller of another org gets the answer a missing document
-    gets, naming nothing."""
-    from server.auth.jwt import mint_token
-
+    them and in no count, and a caller of another org gets the org gate's 403 for the
+    issue as for a document that does not exist, naming nothing."""
     body = {"org": linked.org, "namespace": PUB, "source_uri": ISSUE, "links": DEPTH_2}
     status, answered = _http(linked, "knowledge.get", body)
     assert status == 200, answered
@@ -504,13 +500,14 @@ def test_links_depth2_parity(linked: Parity) -> None:
     # The fix's links the reader reads: the issue and two backports, never the third.
     assert next(n for n in graph["nodes"] if n["address"] == FIX)["degree"] == 3
 
-    other = mint_token(
-        subject="links-other",
-        org=f"{linked.org}-other",
-        namespaces=["*"],
-        roles=["admin", "writer"],
-        ttl_seconds=900,
+    other = mint_test_token(
+        subject="links-other", org=f"{linked.org}-other", roles=["admin", "writer"], ttl_seconds=900
     )
-    r = _post(linked.base, other, "knowledge.get", body)
-    assert r.status_code in (403, 404), r.text[:300]
-    assert "changes/" not in r.text and ISSUE_TITLE not in r.text, r.text[:300]
+    refused = [
+        _post(linked.base, other, "knowledge.get", {**body, "source_uri": uri})
+        for uri in (ISSUE, "issues/missing.md")
+    ]
+    assert [r.status_code for r in refused] == [403, 403], refused[0].text[:300]
+    details = [{k: v for k, v in r.json()["detail"].items() if k != "request_id"} for r in refused]
+    assert details[0]["code"] == "AUTH_INSUFFICIENT" and details[0] == details[1], details
+    assert "changes/" not in refused[0].text and ISSUE_TITLE not in refused[0].text

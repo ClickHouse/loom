@@ -77,7 +77,7 @@ describe("hopGroups", () => {
         edge("d.md", "a.md", { direction: "in", hop: 2 }),
       ],
     );
-    const groups = hopGroups(g);
+    const groups = hopGroups(g, "team");
     expect(groups.map((x) => x.hop)).toEqual([1, 2]);
     // The far end is the node the edge points away from: `to` going out, `from` coming in.
     expect(groups[0].rows.map((r) => [r.node.address, r.edge.authority])).toEqual([
@@ -86,6 +86,14 @@ describe("hopGroups", () => {
       ["c.md", "lead"],
     ]);
     expect(groups[1].rows.map((r) => r.node.address)).toEqual(["d.md"]);
+  });
+
+  it("names and orders the rows by the name each shows: an untitled node of another namespace with its namespace", () => {
+    const g = graph(
+      [node("p.md", { title: "" }), node("x.md", { title: "", namespace: "ops" }), node("a.md", { title: "Zeta" })],
+      [edge(DOC, "p.md"), edge(DOC, "x.md"), edge(DOC, "a.md")],
+    );
+    expect(hopGroups(g, "team")[0].rows.map((r) => r.name)).toEqual(["ops/x.md", "p.md", "Zeta"]);
   });
 
   it("marks the one row that shows a node's cut: its first in the hop that reached it", () => {
@@ -99,7 +107,7 @@ describe("hopGroups", () => {
         edge("a.md", "b.md", { hop: 2 }),
       ],
     );
-    const rows = hopGroups(g).flatMap((x) =>
+    const rows = hopGroups(g, "team").flatMap((x) =>
       x.rows.map((r) => `${r.edge.hop}:${r.edge.relation}:${r.node.address}:${r.first}`),
     );
     expect(rows).toEqual([
@@ -112,7 +120,7 @@ describe("hopGroups", () => {
 
   it("lists every node and every edge of a two-hop answer once, under the hop it was served at", () => {
     const g = depth2.graph as LinkGraph;
-    const groups = hopGroups(g);
+    const groups = hopGroups(g, "pub");
     const listed = groups.flatMap((x) => x.rows.map((r) => [x.hop, r.node.address]));
     expect(listed).toEqual([
       [1, "changes/7.md"],
@@ -154,11 +162,8 @@ describe("words", () => {
 });
 
 describe("cuts", () => {
-  it("words a node's cut at a limit, counted or not, and a hub's, never a node served whole", () => {
-    const limit = (remaining?: number) => node("a.md", { cut: { reason: "limit", remaining, next: next("c") } });
-    expect(nodeCutLine(limit(3))).toBe("3 more links");
-    expect(nodeCutLine(limit(1))).toBe("1 more link");
-    expect(nodeCutLine(limit())).toBe("More links");
+  it("words a node's cut at a limit and a hub's, never a node served whole", () => {
+    expect(nodeCutLine(node("a.md", { cut: { reason: "limit", next: next("c") } }))).toBe("More links");
     const hub = (degree_bounded: boolean) =>
       node("a.md", { hub: true, degree: 1200, degree_bounded, cut: { reason: "hub", next: next("h") } });
     expect(nodeCutLine(hub(true))).toBe("Hub: 1,200+ links, not expanded");
@@ -201,7 +206,7 @@ describe("mergePage", () => {
 
   it("moves a node's page to count hops from the document, and keeps what it leaves over on that node", () => {
     const first = graph(
-      [node("a.md", { truncated: true, cut: { reason: "limit", remaining: 2, next: next("a1") } })],
+      [node("a.md", { truncated: true, cut: { reason: "limit", next: next("a1") } })],
       [edge(DOC, "a.md")],
       { truncated: true, cut: { reason: "nodes", next: next("n1") } },
     );

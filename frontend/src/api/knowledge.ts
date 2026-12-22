@@ -670,8 +670,9 @@ export interface LinkNode {
   degree?: number;
   degree_bounded?: boolean;
   truncated?: boolean;
-  /** Why its links were not all served; `remaining` is left out when not counted. */
-  cut?: { reason: "limit" | "hub"; remaining?: number; next: NextCall };
+  /** Why its links were not all served. The server counts the links a cut leaves only
+   *  for a read that sends `limit`, which the dashboard never sends. */
+  cut?: { reason: "limit" | "hub"; next: NextCall };
 }
 
 /** One logical link, read from the node nearer the document: `relation` and `direction`

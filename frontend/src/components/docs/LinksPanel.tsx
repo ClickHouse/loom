@@ -1,4 +1,4 @@
-import { type ReactNode, useId, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -15,9 +15,9 @@ import {
   type NextCall,
   type OpenDocument,
 } from "../../api/knowledge";
-import { docsText, linkedName } from "../../lib/docsText";
+import { docsText } from "../../lib/docsText";
 import { ApiError } from "../../lib/errors";
-import { errorLine } from "../../lib/errorWords";
+import { errorLine, refusalLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import {
   DEFAULT_CONTROLS,
@@ -33,9 +33,13 @@ import {
   nodeCutLine,
   nodeStateWord,
   relationsSeen,
+  rowKey,
 } from "../../lib/itemLinks";
 import { notSupportedLine } from "../../lib/notApplied";
+import { useLastPageFocus } from "../../lib/useLastPageFocus";
+import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
 import { ChoiceGroup, Loading } from "../ui";
+import { BusyButton } from "../ui/BusyButton";
 import { FoldedPanel } from "./FoldedPanel";
 
 export interface LinksPanelProps {
@@ -60,17 +64,38 @@ export function LinksPanel(props: LinksPanelProps) {
 /** A links answer as the section shows it: its graph and what the server applied otherwise
  *  than asked, a document missing or out of reach, or a server a release behind, which
  *  ignores `links`: a read it cannot serve, never an empty one. */
-type Shown = { graph: LinkGraph; applied: AppliedOption[] } | "missing" | "unsupported";
+type Served = { graph: LinkGraph; applied: AppliedOption[] };
+type Shown = Served | "missing" | "unsupported";
+type Read = Shown | { error: unknown } | undefined;
 
 function shown(a: DocumentLinks): Shown {
   if (!a.found) return "missing";
   return a.graph && !a.ignored.includes("links") ? { graph: a.graph, applied: a.applied } : "unsupported";
 }
 
-const SHOWN_LINE: Record<"missing" | "unsupported", () => string> = {
-  missing: () => docsText("ui.item_links.missing"),
-  unsupported: () => notSupportedLine("links"),
-};
+const isServed = (r: Read): r is Served => typeof r === "object" && "graph" in r;
+
+function shownLine(s: "missing" | "unsupported"): string {
+  return s === "missing" ? docsText("ui.item_links.missing") : notSupportedLine("links");
+}
+
+/** A relation filter the read namespace refuses: a link asserted in another namespace can
+ *  read under a relation this one does not register. */
+const relationRefused = (e: unknown) =>
+  e instanceof ApiError && e.status === 422 && e.detail.reason === "relation_unknown";
+
+/** A node's cut, or the graph's, to read on from: the node's address, absent for the graph's. */
+type OnMore = (next: NextCall, at?: string) => void;
+
+/** The link rows drawn in `root`, each with the control that takes the focus: its first
+ *  button, else the row. */
+const drawnRows = (root: HTMLElement | null): Array<[string, HTMLElement]> =>
+  [...(root?.querySelectorAll<HTMLElement>("li[data-link]") ?? [])].map((li) => [
+    li.dataset.link ?? "",
+    li.querySelector<HTMLElement>("button") ?? li,
+  ]);
+
+const HOP_ROWS: ShowMoreRows<LinkRow> = { key: rowKey, rows: drawnRows };
 
 const DEPTHS = [
   { value: "1", label: docsText("ui.item_links.step_one") },
@@ -83,54 +108,86 @@ const DIRECTIONS: { value: LinkDirection; label: string }[] = [
   { value: "in", label: docsText("ui.item_links.incoming") },
 ];
 
+const IDLE = { busy: false, line: "" };
+
 const muted = "m-0 text-xs text-text-muted";
 
 function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
+  const { org } = place;
   const [controls, setControls] = useState<LinksControls>(DEFAULT_CONTROLS);
   const [attempt, setAttempt] = useState(0);
-  const [read, setRead] = useState<Shown | { error: unknown }>();
+  const [read, setRead] = useState<Read>();
   // The relation filter's choices: those of the last read that filtered none, so a
   // filter costs no read of its own.
   const [seen, setSeen] = useState<string[]>([]);
-  const [paging, setPaging] = useState({ busy: false, line: "" });
+  // The relations of the last read served, and the server's words for a filter it refused.
+  const served = useRef<string[]>([]);
+  const [refused, setRefused] = useState("");
+  const [paging, setPaging] = useState(IDLE);
   // The signal of the read shown, which aborts a page of it when another read replaces it.
   const readSignal = useRef<AbortSignal | null>(null);
+  const listBox = useRef<HTMLDivElement | null>(null);
+  // A page that clears its cut removes the Show more that held the focus: the first row
+  // the page added takes it, else the last row shown. A Show more whose cut stays keeps
+  // the focus, so `more` is left false.
+  const markShown = useLastPageFocus({
+    loading: paging.busy,
+    more: false,
+    rows: () => drawnRows(listBox.current),
+    fallback: () => null,
+  });
   useAbortableEffect(
     async (signal, live) => {
       readSignal.current = signal;
       setRead(undefined);
-      setPaging({ busy: false, line: "" });
+      setPaging(IDLE);
       try {
         const answer = shown(await documentLinks(place, sourceUri, linksBody(controls), signal));
         if (!live()) return;
         setRead(answer);
+        served.current = controls.relations;
         if (controls.relations.length === 0 && typeof answer !== "string") setSeen(relationsSeen(answer.graph));
       } catch (error) {
-        // A 404 is a document missing or outside the reader's reach, alike.
-        if (live()) setRead(error instanceof ApiError && error.status === 404 ? "missing" : { error });
+        if (!live()) return;
+        if (relationRefused(error)) {
+          // The filter goes back to the relations last served, or to none when those are
+          // refused too, and the server's words show beside the relations.
+          const added = controls.relations.some((r) => !served.current.includes(r));
+          setRefused(refusalLine(error));
+          setControls({ ...controls, relations: added ? served.current : [] });
+        } else {
+          // A 404 is a document missing or outside the reader's reach, alike.
+          setRead(error instanceof ApiError && error.status === 404 ? "missing" : { error });
+        }
       }
     },
     [place.org, place.namespace, sourceUri, controls, attempt],
   );
-  if (typeof read === "string") return <p className={muted}>{SHOWN_LINE[read]()}</p>;
 
-  // One page at a time: Show more waits while one is read, so `from` is the read shown.
-  const showMore = async (from: Exclude<Shown, string>, next: NextCall, at?: string) => {
-    const signal = readSignal.current ?? undefined;
-    setPaging({ busy: true, line: "" });
-    try {
-      const page = shown(await moreLinks(place.org, next, signal));
-      if (signal?.aborted) return;
-      if (typeof page === "string") {
-        setPaging({ busy: false, line: SHOWN_LINE[page]() });
-        return;
+  // One page at a time: every Show more is busy while one is read. Stable, so the
+  // memoised rows keep their props.
+  const showMore = useCallback(
+    async (next: NextCall, at?: string) => {
+      const signal = readSignal.current ?? undefined;
+      markShown(drawnRows(listBox.current).map(([key]) => key));
+      setPaging({ busy: true, line: "" });
+      try {
+        const page = shown(await moreLinks(org, next, signal));
+        if (signal?.aborted) return;
+        if (typeof page === "string") {
+          setPaging({ busy: false, line: shownLine(page) });
+          return;
+        }
+        setRead((r) => (isServed(r) ? { ...r, graph: mergePage(r.graph, page.graph, at) } : r));
+        setPaging(IDLE);
+      } catch (error) {
+        if (!signal?.aborted) setPaging({ busy: false, line: errorLine(error, { read: true }) });
       }
-      setRead({ ...from, graph: mergePage(from.graph, page.graph, at) });
-      setPaging({ busy: false, line: "" });
-    } catch (error) {
-      if (!signal?.aborted) setPaging({ busy: false, line: errorLine(error, { read: true }) });
-    }
-  };
+    },
+    [org, markShown],
+  );
+
+  if (typeof read === "string") return <p className={muted}>{shownLine(read)}</p>;
 
   let body: ReactNode;
   if (read === undefined) body = <Loading label={docsText("ui.item_links.heading")} className="h-12" />;
@@ -152,13 +209,23 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
         pageNs={place.namespace}
         onOpen={onOpen}
         busy={paging.busy}
-        onMore={(next, at) => void showMore(read, next, at)}
+        onMore={showMore}
       />
     );
   return (
     <div className="space-y-3 text-xs">
-      <Controls controls={controls} seen={seen} onChange={setControls} />
-      {body}
+      <Controls
+        controls={controls}
+        seen={seen}
+        refused={refused}
+        onChange={(c) => {
+          setRefused("");
+          setControls(c);
+        }}
+      />
+      <div ref={listBox} className="space-y-3">
+        {body}
+      </div>
       {paging.line && <p className="m-0 text-xs text-danger">{paging.line}</p>}
     </div>
   );
@@ -167,10 +234,13 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
 function Controls({
   controls,
   seen,
+  refused,
   onChange,
 }: {
   controls: LinksControls;
   seen: readonly string[];
+  /** The server's words for the relation filter it refused last; "" for none. */
+  refused: string;
   onChange: (c: LinksControls) => void;
 }) {
   const relationsId = useId();
@@ -222,29 +292,46 @@ function Controls({
               </Link>
             )}
           </div>
+          {refused && (
+            <p role="alert" className="m-0 mt-1 text-xs text-danger">
+              {refused}
+            </p>
+          )}
         </fieldset>
       )}
     </div>
   );
 }
 
-function MoreButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
+/** Show more for one cut, described by the cut's line (and the node it cuts, for a row's),
+ *  so each of several says which list it reads on. */
+function MoreButton({ busy, describedBy, onClick }: { busy: boolean; describedBy: string; onClick: () => void }) {
   return (
-    <Button type="secondary" htmlType="button" disabled={busy} onClick={onClick}>
+    <BusyButton type="secondary" htmlType="button" busy={busy} aria-describedby={describedBy} onClick={onClick}>
       {docsText("ui.item_links.more")}
-    </Button>
+    </BusyButton>
   );
 }
 
-/** A node's cut, and Show more for one cut at a limit; a hub is never expanded. */
-function NodeCut({ node, busy, onMore }: { node: LinkNode; busy: boolean; onMore: (next: NextCall) => void }) {
+/** A node's cut, and Show more for one cut at a limit; a hub is never expanded. `of` is the
+ *  id of the row's name for the node, absent for the document read. */
+function NodeCut({ node, of, busy, onMore }: { node: LinkNode; of?: string; busy: boolean; onMore: OnMore }) {
+  const lineId = useId();
   const line = nodeCutLine(node);
   if (!line) return null;
   const cut = node.cut;
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <p className={muted}>{line}</p>
-      {cut?.reason === "limit" && <MoreButton busy={busy} onClick={() => onMore(cut.next)} />}
+      <p id={lineId} className={muted}>
+        {line}
+      </p>
+      {cut?.reason === "limit" && (
+        <MoreButton
+          busy={busy}
+          describedBy={of ? `${of} ${lineId}` : lineId}
+          onClick={() => onMore(cut.next, node.address)}
+        />
+      )}
     </div>
   );
 }
@@ -256,12 +343,13 @@ interface LinkListProps {
   pageNs: string;
   onOpen?: OpenDocument;
   busy: boolean;
-  onMore: (next: NextCall, at?: string) => void;
+  onMore: OnMore;
 }
 
 function LinkList({ graph, applied, leads, pageNs, onOpen, busy, onMore }: LinkListProps) {
-  const headingId = useId();
-  const groups = hopGroups(graph);
+  const cutId = useId();
+  // With the graph, so a row keeps its props while a page is read.
+  const groups = useMemo(() => hopGroups(graph, pageNs), [graph, pageNs]);
   const clamp = depthClampLine(applied);
   const graphCut = graph.cut;
   return (
@@ -270,66 +358,103 @@ function LinkList({ graph, applied, leads, pageNs, onOpen, busy, onMore }: LinkL
       {graph.nodes
         .filter((n) => n.hop === 0)
         .map((n) => (
-          <NodeCut key={n.address} node={n} busy={busy} onMore={(next) => onMore(next, n.address)} />
+          <NodeCut key={n.address} node={n} busy={busy} onMore={onMore} />
         ))}
       {groups.length === 0 && (
         <p className={muted}>{docsText(leads ? "ui.item_links.empty_all" : "ui.item_links.empty_strong")}</p>
       )}
       {groups.map(({ hop, rows }) => (
-        <section key={hop} aria-labelledby={`${headingId}-${hop}`}>
-          <h4 id={`${headingId}-${hop}`} className="m-0 text-xs font-medium text-text">
-            {hopHeading(hop)}
-          </h4>
-          <ul className="m-0 list-none p-0">
-            {rows.map((row) => (
-              <LinkItem
-                key={`${row.edge.from}|${row.edge.relation}|${row.edge.direction}|${row.edge.to}`}
-                row={row}
-                pageNs={pageNs}
-                onOpen={onOpen}
-                busy={busy}
-                onMore={(next) => onMore(next, row.node.address)}
-              />
-            ))}
-          </ul>
-        </section>
+        <HopList key={hop} hop={hop} rows={rows} onOpen={onOpen} busy={busy} onMore={onMore} />
       ))}
       {graphCut && (
         <div className="flex flex-wrap items-center gap-2">
-          <p className={muted}>{graphCutLine(graph)}</p>
-          <MoreButton busy={busy} onClick={() => onMore(graphCut.next)} />
+          <p id={cutId} className={muted}>
+            {graphCutLine(graph)}
+          </p>
+          <MoreButton busy={busy} describedBy={cutId} onClick={() => onMore(graphCut.next)} />
         </div>
       )}
     </>
   );
 }
 
-function LinkItem({
-  row: { edge, node, first },
-  pageNs,
+/** One hop's links, drawn MORE_SHOWN at a time: a walk can serve thousands. */
+function HopList({
+  hop,
+  rows,
+  onOpen,
+  busy,
+  onMore,
+}: {
+  hop: number;
+  rows: LinkRow[];
+  onOpen?: OpenDocument;
+  busy: boolean;
+  onMore: OnMore;
+}) {
+  const headingId = useId();
+  const { shown, list, moreLabel, showMore } = useShowMore(rows, MORE_SHOWN, HOP_ROWS);
+  return (
+    <section aria-labelledby={headingId}>
+      <h4 id={headingId} className="m-0 text-xs font-medium text-text">
+        {hopHeading(hop)}
+      </h4>
+      <ul ref={list} className="m-0 list-none p-0">
+        {shown.map((row) => (
+          <LinkItem
+            key={rowKey(row)}
+            row={row}
+            onOpen={onOpen}
+            // Only a row that shows its node's cut has a Show more to mark busy.
+            busy={busy && row.first && row.node.cut !== undefined}
+            onMore={onMore}
+          />
+        ))}
+      </ul>
+      {moreLabel && (
+        <Link component="button" type="button" size="sm" onClick={showMore}>
+          {moreLabel}
+        </Link>
+      )}
+    </section>
+  );
+}
+
+// Memoised: each Click UI Badge measures its text on every render, so with stable props a
+// row renders again only when a page changes the graph or its own cut's page is read.
+const LinkItem = memo(function LinkItem({
+  row,
   onOpen,
   busy,
   onMore,
 }: {
   row: LinkRow;
-  pageNs: string;
   onOpen?: OpenDocument;
   busy: boolean;
-  onMore: (next: NextCall) => void;
+  onMore: OnMore;
 }) {
-  const name = linkedName({ namespace: node.namespace, source_uri: node.address, title: node.title }, pageNs);
+  const { edge, node, name, first } = row;
+  const nameId = useId();
   // An entity has no namespace to open it in, and a deleted item is not in the Library.
   const openable = !!node.namespace && (node.state === "live" || node.state === "revised");
   const state = nodeStateWord(node);
   return (
-    <li className="space-y-1 py-1">
+    <li data-link={rowKey(row)} tabIndex={-1} className="space-y-1 py-1">
       <div className="flex flex-wrap items-center gap-2">
         {onOpen && openable ? (
-          <Link component="button" type="button" size="sm" onClick={() => onOpen(node.address, node.namespace)}>
+          <Link
+            id={nameId}
+            component="button"
+            type="button"
+            size="sm"
+            onClick={() => onOpen(node.address, node.namespace)}
+          >
             {name}
           </Link>
         ) : (
-          <span className="text-text">{name}</span>
+          <span id={nameId} className="text-text">
+            {name}
+          </span>
         )}
         {edge.authority === "lead" && <Badge text={docsText("ui.item_links.lead_badge")} state="neutral" size="sm" />}
         {state && <Badge text={state} state={node.state === "unresolved" ? "neutral" : "warning"} size="sm" />}
@@ -338,7 +463,7 @@ function LinkItem({
         {edgeWords(edge)}
         {node.moved_from && ` · ${docsText("ui.item_links.moved_from", { address: node.moved_from })}`}
       </p>
-      {first && <NodeCut node={node} busy={busy} onMore={onMore} />}
+      {first && <NodeCut node={node} of={nameId} busy={busy} onMore={onMore} />}
     </li>
   );
-}
+});
