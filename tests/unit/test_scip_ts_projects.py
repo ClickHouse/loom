@@ -4581,6 +4581,42 @@ def test_a_package_linked_back_to_itself_imports_its_own_name_by_every_entry(
     assert moved is hoisted
 
 
+@pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("hoisted", [False, True], ids=["unlinked", "hoisted-link"])
+@pytest.mark.parametrize(
+    "scope", [{"type": "module"}, {"name": "@x/fixtures"}], ids=["no-name", "named"]
+)
+@pytest.mark.parametrize("resolution", ["NodeNext", "Node10"])
+def test_a_source_under_a_nested_package_json_imports_its_package_through_a_link_back(
+    tmp_path: Path, rewrite: bool, hoisted: bool, scope: dict[str, str], resolution: str
+) -> None:
+    """`@x/lib`'s `test/t.ts` imports `@x/lib`, and `test/package.json`, which names no
+    package or another one, is the nearest scope above it, so the compiler reads no own
+    name there and resolves the import through a hoisted `node_modules/@x/lib` that leads
+    back to `lib` (tsc 5.9.3): by its `exports` under NodeNext, by its `main` under Node10.
+    `lib`'s config sets `[".native", ""]`, so adding `src/index.native.ts` moves `lib`'s
+    import, with the rewrite or without it; with no link the compiler resolves none."""
+    manifest = {"name": "@x/lib", "exports": {".": "./src/index.js"}, "main": "./src/index.js"}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+    _write(tmp_path, "packages/lib/test/package.json", json.dumps(scope))
+    module = "NodeNext" if resolution == "NodeNext" else "CommonJS"
+    options = {"module": module, "moduleResolution": resolution}
+    config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/lib/test/t.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    if hoisted:
+        _write(tmp_path, ".gitignore", "node_modules/\n")
+        (tmp_path / "node_modules/@x").mkdir(parents=True)
+        (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    added = ["packages/lib/src/index.native.ts"]
+    moved = _MOD.sources_moved_for(tmp_path, base, added, [], ["packages/lib"], paths=rewrite)
+    assert moved == (False, frozenset({"packages/lib"} if hoisted else ()))
+
+
 @pytest.mark.parametrize("extends", ["@repo/tsconfig/base.json", "./base.json"])
 def test_an_import_by_a_package_s_own_name_under_unknown_suffixes_takes_names_of_its_entries(
     tmp_path: Path, extends: str

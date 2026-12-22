@@ -1098,18 +1098,19 @@ memory the workers process has. The full index of such a tree takes about an hou
   `nodenext` and `bundler` resolution (which `moduleResolution` names or `module`
   implies; the config the harness generates for a member with none is `nodenext`; one
   whose `extends` chain cannot be read counts as any), or through a link that leads from
-  a config the package holds back to it, by every entry. Where one of the package's own
-  sources holds a literal whose value begins with the package's name, or with `#`, its
-  escapes read as the compiler reads them (`"\u0040x/lib"` is `@x/lib`), each config the
-  package holds innermost, whose directory holds it, or whose `include` or `files` reach
-  into it, its own or those its `extends` chain gives it, read from the directory of the
-  config that sets them (any package, where a config of the chain cannot be read),
-  reaches it so, under its own suffixes (under unknown ones, any module whose
-  name begins with an entry's name), by each target as written, and where the config
-  lies in the package and sets `outDir` or `declarationDir`, which the compiler reads an
-  output path below as its source below the root of the sources, by any module of the
-  package with the target's file name, and any module of it for a pattern target. A
-  window that moves such an import rebuilds
+  a config the package holds back to it, from any of its files, one whose nearest
+  `package.json` is another among them, by every entry where its name does not reach it.
+  Where one of the package's own sources holds a literal whose value begins with the
+  package's name, or with `#`, its escapes read as the compiler reads them
+  (`"\u0040x/lib"` is `@x/lib`), each config the package holds innermost, whose
+  directory holds it, or whose `include` or `files` reach into it, its own or those its
+  `extends` chain gives it, read from the directory of the config that sets them (any
+  package, where a config of the chain cannot be read), reaches it so, under its own
+  suffixes (under unknown ones, any module whose name begins with an entry's name), by
+  each target as written, and where the config lies in the package and sets `outDir` or
+  `declarationDir`, which the compiler reads an output path below as its source below
+  the root of the sources, by any module of the package with the target's file name,
+  and any module of it for a pattern target. A window that moves such an import rebuilds
   those configs' projects, not every member, and the config check then counts it: every
   member the window rebuilds converts whole, and with no member list, where the configs
   read are the checkout's `tsconfig.json`, with a `package.json` beside it or not, and

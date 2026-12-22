@@ -54,7 +54,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, NoReturn
 
@@ -2214,7 +2214,8 @@ def sources_moved_for(
     also import it by its own name, by its `exports`, and a `#` import by its `imports`,
     with no link and no alias, under the resolutions that read them
     (`InEffect.package_scoped`, or where a config's options are unknown), and through a
-    link that leads from a config the package holds back to it: the configs the package
+    link that leads from a config the package holds back to it, from any of its files, one
+    whose nearest `package.json` is another among them: the configs the package
     holds innermost, whose directory holds it, or whose `include` or `files`, its own or
     those its `extends` chain gives it, reach into it (`_self_named`,
     `_included_elsewhere`), reach it so, each with its own
@@ -2252,6 +2253,8 @@ def sources_moved_for(
     # those configs by the suffixes each tries (None where unknown) and whether it reads an
     # output path as its source (`_emitted`)
     named: dict[Path, tuple[tuple[str, Path, dict[str, Any]], dict[_Tries, set[str]]]] = {}
+    # of those, the ones a link from a config they hold innermost leads back to (`_linked`)
+    linked_back: set[Path] = set()
     # one number for each set of alias keys and suffixes the patched configs have
     shapes: dict[tuple[frozenset[str], tuple[str, ...]], int] = {}
     # the module suffixes of the configs that take each package, the packages a config
@@ -2292,17 +2295,18 @@ def sources_moved_for(
             shape = (frozenset(options.paths or ()), options.tried)
             shape_id = shapes.setdefault(shape, len(shapes))
         holder = rewrite.owner(config, seen)
-        # each package the config reaches by its own name: by its fields, or through a link
-        # (True), which the compiler reads by every entry
+        # each package the config reaches by its own name: by its `exports` and `imports`,
+        # or through a link alone (True), which the compiler reads by every entry
         reached: dict[Path, tuple[tuple[str, Path, dict[str, Any]], bool]] = {}
         if options is None or options.package_scoped:
             for top in (config, *_included_elsewhere(config, config_file, root)):
                 for pkg in _self_named(top, rewrite.owner(top, scoped), fielded):
                     reached[pkg[1]] = (pkg, False)
-        if holder in by_dir and holder not in reached:
-            pkg = by_dir[holder]
-            if _linked(root, config, pkg[0], holder, held):
-                reached[holder] = (pkg, True)
+        # a link back to the holder leads a file of it whose nearest `package.json` is
+        # another to it, by the entries its own name reads where that reaches it too
+        if holder in by_dir and _linked(root, config, by_dir[holder][0], holder, held):
+            linked_back.add(holder)
+            reached.setdefault(holder, (by_dir[holder], True))
         for pkg_dir, (pkg, by_link) in reached.items():
             tried = None if own is None else frozenset(own)
             tries = (tried, _emitted(config, pkg_dir, options), by_link)
@@ -2326,7 +2330,8 @@ def sources_moved_for(
     at_base = _FilesAtBase(root, added, deleted)
     # each moved own-name resolution, then those of packages a source of which names them
     moving = _named_moving(root, rewrite, named, (at_base, added | deleted, relinked))
-    naming = _naming_themselves(root, rewrite, [pkg for pkg, _reaching in moving], scoped)
+    moved_packages = [pkg for pkg, _reaching in moving]
+    naming = _naming_themselves(root, rewrite, moved_packages, scoped, linked_back)
     by_name = frozenset(
         project for pkg, reaching in moving if pkg[1] in naming for project in reaching
     )
@@ -2404,25 +2409,26 @@ def _aliased_moved(
 
 
 def _named_entries(
-    rewrite: Any, package: tuple[str, Path, dict[str, Any]], by_link: bool
+    rewrite: Any, package: tuple[str, Path, dict[str, Any]], every_field: bool
 ) -> list[tuple[tuple[str, Path, dict[str, Any]], frozenset[str] | None]]:
     """The entries the files of `package` import it by with no alias (`_self_named`), as
     `_resolution_moved` reads them: its own, where it has a name, by its `exports` alone
-    where it has them, and by its fields too through a link (`by_link`, also where the
-    config's options are unknown), and its `#` imports, by its `imports`, read as the
-    targets of an `exports` of that name. Each by the target's own form alone (each key
-    of `scip_ts_paths.export_entries`, of the module `rewrite`), and through a link by
-    each entry and form, as for a package another config links (None)."""
+    where it has them, and by its fields too where the resolution may read no `exports`
+    (`every_field`: through a link alone, or where the config's options are unknown),
+    and its `#` imports, by its `imports`, read as the targets of an `exports` of that
+    name. Each by the target's own form alone (each key of
+    `scip_ts_paths.export_entries`, of the module `rewrite`), and where every field is
+    read, by each entry and form, as for a package another config links (None)."""
     name, pkg_dir, data = package
     # with `exports`, the compiler resolves the name by them alone, its fields aside
-    own = data if by_link or data.get("exports") is None else {"exports": data["exports"]}
+    own = data if every_field or data.get("exports") is None else {"exports": data["exports"]}
     fields = [own] if name else []
     if isinstance(imports := data.get("imports"), dict):
         fields.append({"exports": imports})
     return [
         (
             (name, pkg_dir, entry),
-            None if by_link else frozenset(key for key, _ in rewrite.export_entries(entry)),
+            None if every_field else frozenset(key for key, _ in rewrite.export_entries(entry)),
         )
         for entry in fields
     ]
@@ -2470,6 +2476,7 @@ def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
 
 # the module suffixes a config tries, None where unknown, whether it reads an export's
 # output path as its source (`_emitted`), and whether it reaches the package through a link
+# alone, not by its own name
 _Tries = tuple[frozenset[str] | None, bool, bool]
 
 
@@ -2584,12 +2591,15 @@ def _naming_themselves(
     rewrite: Any,
     packages: list[tuple[str, Path, dict[str, Any]]],
     scopes: list[tuple[str, Path, dict[str, Any]]],
+    linked: Collection[Path] = (),
 ) -> set[Path]:
     """The directories of `packages` one of whose own tracked sources (`is_typescript_path`)
     holds a literal whose value begins with the package's name, or with `#` where it has
-    `imports`, and the package is the nearest scope above it of `scopes`
-    (`scip_ts_paths.owner`, of the module `rewrite`): the files that can import it by its
-    own name (`_self_named`). A literal's escapes spell its characters as the
+    `imports`: the files that can import it by its own name (`_self_named`). A source
+    counts where the package is the nearest scope above it of `scopes`
+    (`scip_ts_paths.owner`, of the module `rewrite`), and anywhere in a package of
+    `linked`, one a link leads back to, through which a source whose nearest
+    `package.json` is another imports it. A literal's escapes spell its characters as the
     compiler reads them (`_literal_value`), anywhere in it. One `git grep` of the checkout
     `root` reads each name after a quote and each literal holding a backslash
     (`_ESCAPED_LITERAL`), binary files as text and each directory as a literal path. A
@@ -2639,7 +2649,11 @@ def _naming_themselves(
             if source.parent not in owners:
                 owners[source.parent] = rewrite.owner(source.parent, scopes)
             scope = owners[source.parent]
-            found |= {scope} & dirs
+            found |= {
+                d
+                for d in dirs
+                if d == scope or (d in linked and str(source).startswith(f"{d}{os.sep}"))
+            }
     return found
 
 
