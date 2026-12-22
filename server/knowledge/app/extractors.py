@@ -74,13 +74,16 @@ class ExtractorUnavailable(Exception):
     """No extractor can take this source now: none is configured for its format,
     none declares it, or the service is unreachable, slow past the timeout,
     refuses the server's token, answers out of contract or fails. Retrying
-    later may succeed. `url`: the service that did not take it, '' when none was asked."""
+    later may succeed. `url`: the service that did not take it, '' when none was asked.
+    `sent`: the call's body began to go out to it (`_Body`), so the service may have read
+    the source: a hold keeps the attempt of a call that reached its service."""
 
     failure_dependency: str | None = "extractor"  # a background pass holds on it
 
-    def __init__(self, message: str = "", *, url: str = "") -> None:
+    def __init__(self, message: str = "", *, url: str = "", sent: bool = False) -> None:
         super().__init__(message)
         self.url = url
+        self.sent = sent
 
 
 class ExtractorBusy(ExtractorUnavailable):
@@ -88,7 +91,7 @@ class ExtractorBusy(ExtractorUnavailable):
     job a slot). `retry_after_s` is the wait it asked for."""
 
     def __init__(self, message: str, retry_after_s: float, *, url: str = "") -> None:
-        super().__init__(message, url=url)
+        super().__init__(message, url=url, sent=True)
         self.retry_after_s = retry_after_s
 
 
@@ -102,9 +105,10 @@ class ExtractorRefused(ExtractorUnavailable):
     failure_dependency = None  # the deployment's configuration: no outage to wait out
 
 
-def _not_ok(status: int, message: str, url: str) -> ExtractorUnavailable:
+def _not_ok(status: int, message: str, url: str, *, sent: bool = False) -> ExtractorUnavailable:
     """What a service's answer of `status`, neither 200 nor a refusal of the source, raises."""
-    return (ExtractorRefused if status in _REFUSED_4XX else ExtractorUnavailable)(message, url=url)
+    refused = status in _REFUSED_4XX
+    return (ExtractorRefused if refused else ExtractorUnavailable)(message, url=url, sent=sent)
 
 
 class SourceSizeMismatch(Exception):
@@ -403,13 +407,13 @@ async def configured_services(*, timeout_s: float) -> list[Service]:
     return list(await asyncio.gather(*(read(u, s) for u, s in _setting_names().items())))
 
 
-async def answers(services: Collection[str] = ()) -> dict[str, bool]:
-    """Whether each of `services` (every configured service when none is named) answers
-    its capabilities now, by its URL, each read past the minute's cache: the check that
-    confirms an extractor outage before a background pass holds on it, asked of the
-    services the failures came from, so one route down never makes another's failures an
-    outage. A service that refuses the server's credential answers (`ExtractorRefused`)."""
-    urls = sorted({u for u in services if u}) or list(_setting_names())
+async def answers(services: Collection[str]) -> dict[str, bool]:
+    """Whether each of `services` answers its capabilities now, by its URL, each read past
+    the minute's cache: the check that confirms an extractor outage before a background
+    pass holds on it, asked of the services the failures came from alone, so one route
+    down never makes another's failures an outage. A service that refuses the server's
+    credential answers (`ExtractorRefused`)."""
+    urls = sorted({u for u in services if u})
 
     async def answered(url: str) -> bool:
         _declared.pop(url, None)
@@ -512,6 +516,24 @@ def _retry_after(header: str | None) -> float:
     return float(min(max(seconds, _BUSY_MIN_S), _BUSY_MAX_S))
 
 
+@dataclass(slots=True)
+class _Body:
+    """A call's body as the client sends it: `sent` once the client read its first chunk,
+    which it does only once it is connected to the service, so a call that could not
+    reach the service is never `sent`."""
+
+    data: bytes | AsyncIterable[bytes]
+    sent: bool = False
+
+    async def chunks(self) -> AsyncIterator[bytes]:
+        self.sent = True
+        if isinstance(self.data, bytes):
+            yield self.data
+            return
+        async for chunk in self.data:
+            yield chunk
+
+
 async def _sized(chunks: AsyncIterable[bytes], size: int) -> AsyncIterator[bytes]:
     """`chunks` as they are sent; SourceSizeMismatch once they pass `size` bytes, or end
     short of it, so the service never reads a body its Content-Length misstated.
@@ -550,6 +572,24 @@ def _refusal(status: int, data: bytes) -> ExtractionFailed | ExtractorUnavailabl
     return ExtractionFailed(code, message)
 
 
+async def _refuse_unless_ok(r: httpx.Response, url: str) -> None:
+    """What an extraction answered with `r`, other than 200, raises, each `sent`: the
+    service answered the call. ExtractorBusy for a 429, the service's refusal of the
+    source for a 4xx other than a refused token or a timeout, else ExtractorUnavailable
+    (`_not_ok`): a redirect, another 2xx, a refused token, a 5xx."""
+    if r.status_code == 429:  # before the unavailable 4xx: the wait is the answer
+        wait = _retry_after(r.headers.get("retry-after"))
+        raise ExtractorBusy(f"the extractor is busy; it asks for {wait:g} s", wait, url=url)
+    if 400 <= r.status_code < 500 and r.status_code not in _UNAVAILABLE_4XX:
+        try:
+            refusal = await _read(r, _ERROR_MAX_BYTES)
+        except _TooLarge:
+            refusal = b""
+        raise _refusal(r.status_code, refusal)
+    if r.status_code != 200:
+        raise _not_ok(r.status_code, f"the extractor answered {r.status_code}", url, sent=True)
+
+
 async def extract(
     data: bytes | AsyncIterable[bytes],
     *,
@@ -568,8 +608,8 @@ async def extract(
     `timeout_s` bounds the call in place of LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S.
     ExtractionFailed: the source cannot be extracted (refused by name here or by
     the service, or answered with an artifact out of contract).
-    ExtractorUnavailable: no service could take it now; ExtractorBusy when it
-    answered 429."""
+    ExtractorUnavailable: no service could take it now, `sent` once the body began to
+    go out (`_Body`); ExtractorBusy when it answered 429."""
     if isinstance(data, bytes):
         if size is not None and size != len(data):
             raise ValueError(f"size {size} is not the {len(data)} bytes given")
@@ -594,6 +634,7 @@ async def extract(
     params = {**(options or {}), "format": fmt, "name": name}
     cap = settings.document_extractor_max_artifact_bytes
     timeout = timeout_s or settings.document_extractor_timeout_s
+    body = _Body(data if isinstance(data, bytes) else _sized(data, size))
     try:
         async with (
             asyncio.timeout(timeout),
@@ -602,7 +643,7 @@ async def extract(
                 "POST",
                 f"{url}/v1/extract",
                 params=params,
-                content=data if isinstance(data, bytes) else _sized(data, size),
+                content=body.chunks(),
                 headers={
                     "Content-Type": "application/octet-stream",
                     "Content-Length": str(size),
@@ -610,34 +651,26 @@ async def extract(
             ) as r,
         ):
             _uncompressed(r, url)
-            if r.status_code == 429:  # before the unavailable 4xx: the wait is the answer
-                wait = _retry_after(r.headers.get("retry-after"))
-                raise ExtractorBusy(f"the extractor is busy; it asks for {wait:g} s", wait, url=url)
             # The status first: only an artifact is read up to the artifact bound, and a
             # proxy's long error page is not mistaken for one.
-            if 400 <= r.status_code < 500 and r.status_code not in _UNAVAILABLE_4XX:
-                try:
-                    refusal = await _read(r, _ERROR_MAX_BYTES)
-                except _TooLarge:
-                    refusal = b""
-                raise _refusal(r.status_code, refusal)
-            if r.status_code != 200:  # a redirect, another 2xx, a refused token, a 5xx
-                raise _not_ok(r.status_code, f"the extractor answered {r.status_code}", url)
-            body = await _read(r, cap)
+            await _refuse_unless_ok(r, url)
+            answer = await _read(r, cap)
     except TimeoutError as e:
-        raise ExtractorUnavailable("the extraction took past the timeout", url=url) from e
+        raise ExtractorUnavailable(
+            "the extraction took past the timeout", url=url, sent=body.sent
+        ) from e
     except httpx.HTTPError as e:
         raise ExtractorUnavailable(
-            f"the extractor is unreachable: {type(e).__name__}", url=url
+            f"the extractor is unreachable: {type(e).__name__}", url=url, sent=body.sent
         ) from e
     except _TooLarge as e:  # the artifact, not the original: the service's own code for it
         raise ExtractionFailed("resource_limit", str(e), answered=True) from e
     # The service served a call, whoever asked (an ingest, a transcription, a source
-    # sync): off the services a hold of the extractors waits on, its own hold ended.
-    dependency_holds.extractors_asked({url: True})
+    # sync): its hold ends.
+    dependency_holds.service_answered(url)
     try:
         # Off the event loop: decoding and checking up to the artifact bound takes a while.
-        return await asyncio.to_thread(_checked, body, fmt, cap, size)
+        return await asyncio.to_thread(_checked, answer, fmt, cap, size)
     except InvalidArtifact as e:
         raise ExtractionFailed("invalid_artifact", str(e), answered=True) from e
 

@@ -76,7 +76,7 @@ def test_a_named_class_of_these_modules_names_the_same_dependency_itself() -> No
 
 def test_every_named_dependency_is_one_of_the_four() -> None:
     assert set(failures.DEPENDENCY_BY_NAME.values()) <= failures.DEPENDENCIES
-    assert failures.SHARED == failures.DEPENDENCIES - {"upstream"}
+    assert failures.SHARED == failures.DEPENDENCIES - {"upstream", "extractor"}
 
 
 @pytest.mark.parametrize(

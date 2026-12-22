@@ -157,7 +157,7 @@ async def _fetch_and_write(
         if e.refused:
             return sync.give_up(f, result, e.reason)
         # A 5xx, a timeout, an answer without the document: it may fetch next time.
-        return sync.wait(f, result, e.reason, sync.client_error(e))
+        return sync.wait(f, result, _wait_reason(e), sync.client_error(e))
     await sync.require_current(src)
     content = str(doc.get("content") or "")
     try:
@@ -179,6 +179,17 @@ async def _fetch_and_write(
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return sync.wait(f, result, failures.failed_reason("write_failed", e), type(e).__name__)
     return sync.counted(result, written)
+
+
+def _wait_reason(e: linear.LinearError) -> str:
+    """The wait reason of a fetch failure that may pass: `http_<status>`, or `unreachable`
+    with none, when the tracker did not answer (`failure_dependency`), which
+    `failures.dependency_of_reason` reads as the upstream's, as `sync.vendor_reason`
+    records a store's; else the failure's own reason (`graphql_<type>` of an answer that
+    is not a refusal, `no_document`), the item's."""
+    if failures.dependency_of(e) == "upstream":
+        return f"http_{e.status}" if e.status else "unreachable"
+    return e.reason
 
 
 async def _stored_copies(

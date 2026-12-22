@@ -1,7 +1,7 @@
 """A dependency outage holds a background pass without charging its items
-(`server.knowledge.app.dependency_holds`): the shared holds and their backoff, how each
-dependency is confirmed down (`server.knowledge.app.dependency_checks`), and what a source
-sync turn does with a failure that names a dependency."""
+(`server.knowledge.app.dependency_holds`): the shared and per-service holds and their
+backoff, how each dependency is confirmed down (`server.knowledge.app.dependency_checks`),
+and what a source sync turn does with a failure that names a dependency."""
 
 from __future__ import annotations
 
@@ -50,6 +50,7 @@ from tests.unit.test_knowledge_source_sync import (
     _detail,
     _file,
     _source,
+    _uri,
     _World,
 )
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
@@ -111,9 +112,9 @@ def test_a_hold_after_an_answer_shows_its_own_end(clock: _Clock) -> None:
 def test_a_hold_that_ended_long_ago_was_another_outage(clock: _Clock) -> None:
     """A process that never sees the dependency answer (no item it handles exercises it)
     starts the next outage's backoff over, with its own start."""
-    first = dependency_holds.hold_shared("extractor")
+    first = dependency_holds.hold_shared("store")
     clock.t += first.backoff_s + failures.HOLD_MAX_S + 1
-    later = dependency_holds.hold_shared("extractor")
+    later = dependency_holds.hold_shared("store")
     assert later.backoff_s == failures.HOLD_FIRST_S and later.since > first.since
 
 
@@ -132,7 +133,7 @@ def test_an_upstream_hold_that_ended_long_ago_was_another_outage(clock: _Clock) 
 def test_the_held_shared_dependency_is_the_one_held_longest(clock: _Clock) -> None:
     clock.t += dependency_holds.hold_shared("store").backoff_s
     dependency_holds.hold_shared("store")  # 60 s
-    dependency_holds.hold_shared("extractor")  # 30 s
+    dependency_holds.hold_shared("embedder")  # 30 s
     held = dependency_holds.held_shared()
     assert held is not None and held.dependency == "store"
 
@@ -151,16 +152,39 @@ def test_a_shared_hold_is_logged_once_where_it_starts(
 
 def test_an_answer_ends_a_hold_and_starts_its_backoff_over(clock: _Clock) -> None:
     before = clock()
-    clock.t += dependency_holds.hold_shared("extractor").backoff_s
-    dependency_holds.hold_shared("extractor")
+    clock.t += dependency_holds.hold_shared("embedder").backoff_s
+    dependency_holds.hold_shared("embedder")
     assert not dependency_holds.recovered_since(None)
     clock.t += 1
-    dependency_holds.answered("extractor", "store")
+    dependency_holds.answered("embedder", "store")
     assert dependency_holds.held_shared() is None
-    assert dependency_holds.recovered_since(None) == {"extractor"}
-    assert dependency_holds.recovered_since(before) == {"extractor"}
+    assert dependency_holds.recovered_since(None) == {"embedder"}
+    assert dependency_holds.recovered_since(before) == {"embedder"}
     assert not dependency_holds.recovered_since(clock() + timedelta(seconds=1))
-    assert dependency_holds.hold_shared("extractor").backoff_s == failures.HOLD_FIRST_S
+    assert dependency_holds.hold_shared("embedder").backoff_s == failures.HOLD_FIRST_S
+
+
+def test_an_extractor_service_s_hold_is_its_own_and_renews_as_a_shared_one(
+    clock: _Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A service's hold doubles, keeps its start and is logged once per hold, as a shared
+    one is; it holds no pass and no other service, and its answer ends it alone and
+    counts as the extractors' recovery."""
+    with caplog.at_level(logging.INFO, logger=dependency_holds.__name__):
+        first = dependency_holds.hold_service("http://pdf")
+        assert dependency_holds.hold_service("http://pdf") == first
+        clock.t += first.backoff_s
+        second = dependency_holds.hold_service("http://pdf")
+    assert [r.levelno for r in caplog.records] == [logging.WARNING, logging.INFO]
+    assert (second.dependency, second.backoff_s, second.since) == ("extractor", 60.0, first.since)
+    assert dependency_holds.service_held("http://pdf") == second
+    assert dependency_holds.service_held("http://docx") is None
+    assert dependency_holds.held_shared() is None, "no pass is held"
+    dependency_holds.service_answered("http://docx")
+    assert not dependency_holds.recovered_since(None), "a service never held recovers nothing"
+    dependency_holds.service_answered("http://pdf")
+    assert dependency_holds.service_held("http://pdf") is None
+    assert dependency_holds.recovered_since(None) == {"extractor"}
 
 
 def test_an_answer_of_a_dependency_never_held_records_no_recovery() -> None:
@@ -352,72 +376,85 @@ def test_an_embedder_probe_refused_for_one_org_holds_nothing(
 
 
 @pytest.mark.parametrize(
-    ("answer", "down"), [(True, False), (False, True), (RuntimeError("unread"), True)]
+    ("answer", "down"),
+    [(True, set()), (False, {"http://pdf"}), (RuntimeError("unread"), {"http://pdf"})],
 )
-def test_an_extractor_is_down_when_a_configured_service_does_not_answer(
-    monkeypatch: pytest.MonkeyPatch, answer: Any, down: bool
+def test_an_extractor_service_is_down_when_it_does_not_answer(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, answer: Any, down: set[str]
 ) -> None:
+    """Only the services the failures came from are asked; a check that raises counts
+    them down, and its type is logged."""
     asked: list[Any] = []
 
-    async def answers(services: Any = ()) -> dict[str, bool]:
+    async def answers(services: Any) -> dict[str, bool]:
         asked.append(set(services))
         if isinstance(answer, Exception):
             raise answer
         return dict.fromkeys(services, bool(answer))
 
     monkeypatch.setattr(extractors, "answers", answers)
-    assert asyncio.run(dependency_checks.down("extractor", services={"http://pdf"})) is down
+    with caplog.at_level(logging.WARNING, logger=dependency_checks.__name__):
+        assert asyncio.run(dependency_checks.services_down({"http://pdf", ""})) == down
     assert asked == [{"http://pdf"}], "the service the failure came from"
+    raised = isinstance(answer, Exception)
+    assert [r.getMessage() for r in caplog.records] == (
+        ["knowledge passes: the extractor check raised RuntimeError; counted down"]
+        if raised
+        else []
+    )
 
 
-def _services(monkeypatch: pytest.MonkeyPatch, up: dict[str, bool]) -> None:
-    """The configured extractor services, each answering as `up` says."""
-
-    async def answers(services: Any = ()) -> dict[str, bool]:
-        return {u: up[u] for u in (services or up)}
+def test_no_extractor_service_is_asked_when_no_failure_names_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def answers(services: Any) -> dict[str, bool]:
+        raise AssertionError("nothing to ask")
 
     monkeypatch.setattr(extractors, "answers", answers)
+    assert asyncio.run(dependency_checks.services_down({""})) == frozenset()
+    assert asyncio.run(dependency_checks.services_down(())) == frozenset()
 
 
-def test_one_extractor_service_answering_ends_no_hold_another_s_outage_set(
+def test_one_extractor_service_answering_ends_no_other_service_s_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The extractors' hold is the process's, and a check asks only the services that
-    failed: it waits on each service confirmed down, and ends once each answered, at a
-    check or by serving an extraction (`extractors_asked`)."""
-    up = {"http://pdf": False, "http://docx": True}
-    _services(monkeypatch, up)
-    assert asyncio.run(dependency_checks.down("extractor", services={"http://pdf"}))
-    held = dependency_holds.hold_shared("extractor")
-    assert not asyncio.run(dependency_checks.down("extractor", services={"http://docx"}))
-    dependency_holds.extractors_asked({"http://docx": True})
-    assert dependency_holds.held_shared() == held and not dependency_holds.recovered_since(None)
-    dependency_holds.extractors_asked({"http://pdf": True})
-    assert dependency_holds.held_shared() is None
-    assert dependency_holds.recovered_since(None) == {"extractor"}
-
-
-def test_an_extractor_hold_ends_when_its_services_answer_a_check(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+    """Each service's hold is its own: a check asks only the services that failed, and a
+    service's answer, at a check or by serving an extraction, ends its own hold alone."""
     up = {"http://pdf": False, "http://docx": False}
-    _services(monkeypatch, up)
-    assert asyncio.run(dependency_checks.down("extractor"))
-    dependency_holds.hold_shared("extractor")
-    up["http://pdf"] = True
-    assert asyncio.run(dependency_checks.down("extractor"))
-    assert dependency_holds.held_shared() is not None
+
+    async def answers(services: Any) -> dict[str, bool]:
+        return {u: up[u] for u in services}
+
+    monkeypatch.setattr(extractors, "answers", answers)
+    assert asyncio.run(dependency_checks.services_down(set(up))) == set(up)
+    pdf, docx = (dependency_holds.hold_service(u) for u in up)
     up["http://docx"] = True
-    assert not asyncio.run(dependency_checks.down("extractor", services={"http://docx"}))
-    assert dependency_holds.held_shared() is None
+    assert asyncio.run(dependency_checks.services_down({"http://docx"})) == frozenset()
+    assert dependency_holds.service_held("http://docx") is None
+    assert dependency_holds.service_held("http://pdf") == pdf and docx.dependency == "extractor"
+    dependency_holds.service_answered("http://pdf")  # it served an extraction
+    assert dependency_holds.service_held("http://pdf") is None
+
+
+def test_a_shared_check_that_raises_is_down_and_logs_its_type(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def raises() -> bool:
+        raise RuntimeError("unread")
+
+    monkeypatch.setattr(dependency_checks, "_stores_answer", raises)
+    with caplog.at_level(logging.WARNING, logger=dependency_checks.__name__):
+        assert asyncio.run(dependency_checks.down("store"))
+    assert [r.getMessage() for r in caplog.records] == [
+        "knowledge passes: the store check raised RuntimeError; counted down"
+    ]
 
 
 def test_an_extractor_check_reads_the_services_named_past_their_cache(
     monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
     """A route down or misconfigured does not make a healthy service's failure an outage:
-    the check reads the services named, each past the minute's cache; with none named,
-    every configured one."""
+    the check reads the services named, each past the minute's cache, and no other."""
     settings_override(
         document_extractor_url="http://default",
         document_extractors_json='{"pdf": "http://pdf"}',
@@ -435,8 +472,8 @@ def test_an_extractor_check_reads_the_services_named_past_their_cache(
     extractors._declared["http://default"] = (float("inf"), None)  # type: ignore[assignment]
     assert asyncio.run(extractors.answers({"http://default", ""})) == {"http://default": True}
     assert asyncio.run(extractors.answers({"http://pdf"})) == {"http://pdf": False}
-    assert asyncio.run(extractors.answers()) == {"http://default": True, "http://pdf": False}
-    assert read == ["http://default", "http://pdf", "http://default", "http://pdf"]
+    assert asyncio.run(extractors.answers(set())) == {}, "none named: none asked"
+    assert read == ["http://default", "http://pdf"]
 
 
 @pytest.mark.parametrize(
@@ -602,15 +639,20 @@ def test_a_folder_store_probe_s_5xx_confirms_the_upstream_down(
 
 
 def _down(monkeypatch: pytest.MonkeyPatch, *deps: str) -> list[str]:
-    """`deps` do not answer their check; every other dependency does. Answers the checks
-    asked, in order."""
+    """`deps` do not answer their check, `extractor` naming every extractor service; every
+    other dependency does. Answers the checks asked, in order."""
     asked: list[str] = []
 
     async def down(dep: str, **_: Any) -> bool:
         asked.append(dep)
         return dep in deps
 
+    async def services_down(urls: Any) -> frozenset[str]:
+        asked.append("extractor")
+        return frozenset(urls) if "extractor" in deps else frozenset()
+
     monkeypatch.setattr(dependency_checks, "down", down)
+    monkeypatch.setattr(dependency_checks, "services_down", services_down)
     return asked
 
 
@@ -941,6 +983,52 @@ def test_a_held_turn_sends_no_more_fetches_in_any_leg() -> None:
     assert (shared.status, shared.dependency_hold) == ("dependency_hold", held.record())
 
 
+def test_an_extractor_service_s_hold_stops_no_fetch_until_a_stopping_hold_replaces_it() -> None:
+    """The files routed to a held service wait alone: the turn and a chat turn's later legs
+    go on, until a hold that stops the turn replaces the record and stops them."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import source_sync_slack
+
+    run: Any = SimpleNamespace(cut_by=lambda: None)
+    turn = source_sync.TurnResult()
+    service = dependency_holds.hold_service("http://pdf").record()
+    turn.set_dependency_hold(service, stops=False)
+    assert (turn.status, turn.dependency_hold, turn.complete) == ("dependency_hold", service, False)
+    assert not source_sync._fetches_stopped(run, turn)
+    assert not source_sync_slack._stop_now(SimpleNamespace(stopped=False, result=turn))
+    upstream = dependency_holds.renew_upstream(None).record()
+    turn.set_dependency_hold(upstream)
+    assert (turn.dependency_hold, turn.error) == (upstream, "upstream unavailable")
+    assert source_sync._fetches_stopped(run, turn)
+    turn.set_dependency_hold(service, stops=False)
+    assert turn.dependency_hold == upstream, "a stopping hold stays"
+
+
+def test_a_hold_set_after_a_turn_wide_status_is_stored_but_never_read(
+    world: _World,
+) -> None:
+    """A rate limit ended the turn before its end found the upstream down: the state keeps
+    the rate limit and the hold beside it, a reader is shown no hold, and the next pass
+    turns the source as after a rate limit, with no wait for the hold."""
+    src = _source()
+    turn = source_sync.TurnResult()
+    turn.fail("rate_limited", "rate_limited")
+    hold = dependency_holds.renew_upstream(None)
+    turn.set_dependency_hold(hold.record())
+    assert (turn.status, turn.error) == ("rate_limited", "rate_limited")
+    detail: dict[str, Any] = {}
+    source_sync._record_turn(detail, turn, datetime.now(UTC).isoformat())
+    if (kept := source_sync._upstream_kept(turn, "")) is not None:
+        detail["dependency_hold"] = kept
+    assert detail["status"] == "rate_limited"
+    assert detail["dependency_hold"]["dependency"] == "upstream", "stored beside the status"
+    assert "dependency_hold" not in sync_of_state(detail), "shown to no reader"
+    assert source_sync._stored_hold(detail) is None, "the next hold starts over"
+    states = {source_sync._cursor_of(src): {"detail": json.dumps(detail)}}
+    assert not source_sync._upstream_held(states, src, datetime.now(UTC))
+
+
 def test_a_written_item_charges_no_embedder_failure_and_ends_no_embedder_hold() -> None:
     """A write whose vectors were all reused asked the embedder nothing; its commit says
     the store answered."""
@@ -998,52 +1086,95 @@ def test_an_item_failure_is_charged_at_once_and_holds_nothing(
     assert asked == [] and "dependency_hold" not in _detail(world)
 
 
-def test_an_extractor_outage_holds_every_later_pass_until_it_answers(
+_PDF_ROUTE = "http://extractor-pdf"  # the route the harness gives a PDF
+
+
+def _downloads(world: _World, file_id: str) -> int:
+    """The file's downloads: what an upload's extraction is sent after."""
+    return sum(
+        r.url.params.get("alt") == "media" and r.url.path.endswith(file_id) for r in world.requests
+    )
+
+
+def test_an_extractor_service_s_outage_holds_the_files_routed_to_it_alone(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _down(monkeypatch, "extractor")
-    world.files = [_file("pdf1", PDF, "2026-01-01T00:00:00.000Z")]
-    world.extract_errors["pdf1"] = extractors.ExtractorUnavailable("no answer")
+    """The PDF route's service found down holds the PDFs alone: the turn writes the other
+    files, the next pass downloads no PDF while the hold runs and is marked behind, never
+    held, and the service's answer ends the hold, so the next pass writes the PDF."""
+    asked = _down(monkeypatch, "extractor")
+    world.files = [
+        _file("pdf1", PDF, "2026-01-01T00:00:00.000Z", size="14"),
+        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
+    ]
+    world.extract_errors["pdf1"] = extractors.ExtractorUnavailable("no answer", url=_PDF_ROUTE)
     asyncio.run(source_sync.run_sync())
     detail = _detail(world)
+    assert asked == ["extractor"] and _uri("doc1") in world.docs
     assert detail["status"] == "dependency_hold" and detail["file_waits"] == {}
     assert detail["dependency_hold"]["dependency"] == "extractor"
-    held = dependency_holds.held_shared()
-    assert held is not None and held.dependency == "extractor"
+    assert world.states["decks"]["state_value"] == "", "the stamp holds"
+    held = dependency_holds.service_held(_PDF_ROUTE)
+    assert held is not None and dependency_holds.held_shared() is None
 
-    sent = len(world.requests)
+    world.files.append(_file("doc2", DOCS, "2026-01-03T00:00:00.000Z"))
     ctx = pass_context.begin(source_sync.WORKER)
     try:
         result = asyncio.run(source_sync.run_sync())
     finally:
         pass_context.clear()
-    assert result.held == {"dependency": "extractor", "until": held.until.isoformat()}
-    assert len(world.requests) == sent and ctx.behind
+    assert result.held is None and result.files_held and ctx.behind
+    assert _downloads(world, "pdf1") == 1 and _uri("doc2") in world.docs
+    assert asked == ["extractor"], "a held service is not asked again"
     spec = registry.worker_spec(source_sync.WORKER)
-    wait = supervisor.next_interval_seconds(spec, ctx)
-    assert wait == settings.knowledge_source_sync_held_interval_seconds
-    assert wait < spec.interval_seconds
+    wait = supervisor.next_interval_seconds(spec, ctx, partial=bool(ctx.count))
+    assert wait <= settings.knowledge_source_sync_held_interval_seconds < spec.interval_seconds
 
-    dependency_holds.answered("extractor")
+    dependency_holds.service_answered(_PDF_ROUTE)
     world.extract_errors.clear()
     asyncio.run(source_sync.run_sync())
-    assert _detail(world)["status"] == "ok" and _fetched(world, "pdf1") == 2
+    assert _detail(world)["status"] == "ok" and _downloads(world, "pdf1") == 2
+    assert _uri("pdf1", "file") in world.docs
+
+
+def test_a_sync_file_whose_call_reached_its_service_is_given_up_while_it_stays_down(
+    world: _World, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+) -> None:
+    """A file whose extraction reached the service before it went down (an upload that
+    makes it exit) may be what knocked it out: each hold it meets counts one of its passes,
+    so it is given up after `failures.GIVE_UP_PASSES` however long the service stays down,
+    and holds the turn no more. A pass while the hold runs downloads it not and counts
+    nothing."""
+    _down(monkeypatch, "extractor")
+    world.files = [_file("pdf1", PDF, "2026-01-01T00:00:00.000Z", size="14")]
+    world.extract_errors["pdf1"] = extractors.ExtractorUnavailable(
+        "the extractor is unreachable: RemoteProtocolError", url=_PDF_ROUTE, sent=True
+    )
+    for n in range(1, failures.GIVE_UP_PASSES + 1):
+        asyncio.run(source_sync.run_sync())
+        assert _detail(world)["file_waits"]["pdf1"][1:] == [n, "extractor_unavailable"]
+        asyncio.run(source_sync.run_sync())  # the hold runs: no download, nothing counted
+        assert _downloads(world, "pdf1") == n
+        clock.t += failures.HOLD_MAX_S + 1  # the hold ended; the service is still down
+    detail = _detail(world)
+    assert detail["status"] == "ok", "given up, it holds the turn no more"
+    assert _counts(detail) == {"item": 0, "dependency": 1, "queued": 0}
 
 
 def test_an_extractor_failure_is_checked_at_the_service_it_came_from(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked: list[tuple[str, set[str]]] = []
+    asked: list[set[str]] = []
 
-    async def down(dep: str, *, services: Any = (), **_: Any) -> bool:
-        asked.append((dep, set(services)))
-        return False
+    async def services_down(urls: Any) -> frozenset[str]:
+        asked.append(set(urls))
+        return frozenset()
 
-    monkeypatch.setattr(dependency_checks, "down", down)
+    monkeypatch.setattr(dependency_checks, "services_down", services_down)
     world.files = [_file("pdf1", PDF, "2026-01-01T00:00:00.000Z")]
-    world.extract_errors["pdf1"] = extractors.ExtractorUnavailable("no answer", url="http://pdf")
+    world.extract_errors["pdf1"] = extractors.ExtractorUnavailable("no answer", url=_PDF_ROUTE)
     asyncio.run(source_sync.run_sync())
-    assert asked == [("extractor", {"http://pdf"})]
+    assert asked == [{_PDF_ROUTE}]
     assert _detail(world)["file_waits"]["pdf1"][1:] == [1, "extractor_unavailable"]
 
 
@@ -1159,15 +1290,15 @@ def test_sync_pass_cadence_after_hold(
     world: _World, monkeypatch: pytest.MonkeyPatch, clock: _Clock
 ) -> None:
     """Passes run as the supervisor runs them, each `supervisor.next_interval_seconds`
-    after the last, while the extractor answers nothing for 10 minutes. No pass of the
-    outage waits the interval or the idle interval, and no item spends a pass; once it
-    answers, the first pass that turns starts within the longest hold plus the held
-    interval, and every item is written within 15 minutes."""
+    after the last, while the PDF route's extractor answers nothing for 10 minutes. No
+    pass of the outage waits the interval or the idle interval, and no item spends a
+    pass; once it answers, the first pass that sends a PDF again starts within the
+    longest hold plus the held interval, and every item is written within 15 minutes."""
 
-    async def down(dep: str, **_: Any) -> bool:
-        return dep == "extractor" and clock.t < _OUTAGE_S
+    async def services_down(urls: Any) -> frozenset[str]:
+        return frozenset(urls) if clock.t < _OUTAGE_S else frozenset()
 
-    monkeypatch.setattr(dependency_checks, "down", down)
+    monkeypatch.setattr(dependency_checks, "services_down", services_down)
     ids = [f"pdf{i:02d}" for i in range(20)]
     world.files = [_file(i, PDF, "2026-01-01T00:00:00.000Z") for i in ids]
     spec = registry.worker_spec(source_sync.WORKER)
@@ -1177,15 +1308,15 @@ def test_sync_pass_cadence_after_hold(
         assert clock.t <= _OUTAGE_S + _RECOVERY_S, f"{len(world.docs)} written"
         down_now = clock.t < _OUTAGE_S
         world.extract_errors = {
-            i: extractors.ExtractorUnavailable("no answer") for i in ids if down_now
+            i: extractors.ExtractorUnavailable("no answer", url=_PDF_ROUTE) for i in ids if down_now
         }
-        sent = len(world.requests)
+        sent = sum(_downloads(world, i) for i in ids)
         ctx = pass_context.begin(spec.name)
         try:
             asyncio.run(source_sync.run_sync())
         finally:
             pass_context.clear()
-        if len(world.requests) > sent:
+        if sum(_downloads(world, i) for i in ids) > sent:
             turned.append(clock.t)
         if down_now:
             assert _detail(world)["file_waits"] == {}, "no item spent a pass"
@@ -1311,12 +1442,13 @@ def test_a_clean_turn_after_a_hold_retries_the_items_given_up_on_a_dependency(
     [("extractor", False, True), ("extractor", True, False), ("embedder", False, False)],
     ids=["clean", "failing", "another-dependency"],
 )
-def test_a_shared_recovery_retries_the_failures_it_caused_after_a_clean_turn_only(
+def test_a_process_recovery_retries_the_failures_it_caused_after_a_clean_turn_only(
     world: _World, monkeypatch: pytest.MonkeyPatch, recovered: str, fails: bool, asks: bool
 ) -> None:
-    """A shared hold that ended since the source's last turn counts as a recovery of the
-    items given up because that dependency failed: a failing turn's stamp must not read as a
-    request, and another dependency's recovery buys them no further fetch."""
+    """A process's hold, a shared one or an extractor service's, that ended since the
+    source's last turn counts as a recovery of the items given up because that dependency
+    failed: a failing turn's stamp must not read as a request, and another dependency's
+    recovery buys them no further fetch."""
     _down(monkeypatch)
     world.files = [_file("pdf1", PDF, "2026-01-01T00:00:00.000Z")]
     world.extract_errors["pdf1"] = extractors.ExtractorUnavailable("no answer")
@@ -1324,8 +1456,12 @@ def test_a_shared_recovery_retries_the_failures_it_caused_after_a_clean_turn_onl
         asyncio.run(source_sync.run_sync())
     detail = _detail(world)
     assert _counts(detail)["dependency"] == 1 and "requested_at" not in detail
-    dependency_holds.hold_shared(recovered)  # type: ignore[arg-type]
-    dependency_holds.answered(recovered)  # type: ignore[arg-type]
+    if recovered == "extractor":
+        dependency_holds.hold_service(_PDF_ROUTE)
+        dependency_holds.service_answered(_PDF_ROUTE)
+    else:
+        dependency_holds.hold_shared(recovered)  # type: ignore[arg-type]
+        dependency_holds.answered(recovered)  # type: ignore[arg-type]
     if fails:
         world.files.append(_file("bad2", DOCS, "2026-01-02T00:00:00.000Z"))
         world.file_answers["bad2"] = httpx.Response(401)
@@ -1404,19 +1540,18 @@ def test_an_ingest_pass_takes_no_job_while_a_shared_dependency_is_held(
     assert result.state is None and ctx.idle
 
 
-def test_a_transcriber_outage_holds_the_transcribe_lane_alone(
+def test_an_extractor_service_s_outage_holds_the_jobs_routed_to_it_alone(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A transcription whose transcriber does not answer its check holds that job, by the
-    transcriber's hold, and never the process: the ingest worker reads its queue, and a
-    sync turn that calls no transcriber fetches and writes. The transcriber's answer ends
-    its hold, and the extractors' shared hold never waited on it."""
+    service's hold, and never the process: the ingest worker reads its queue, and a sync
+    turn that calls no extractor fetches and writes. The service's answer ends its hold."""
     from server.core import org_registry
     from server.knowledge.app import ingest_run
 
     url = "http://stt"
 
-    async def answers(services: Any = ()) -> dict[str, bool]:
+    async def answers(services: Any) -> dict[str, bool]:
         return {u: False for u in services}
 
     saved: list[dict[str, Any]] = []
@@ -1435,7 +1570,7 @@ def test_a_transcriber_outage_holds_the_transcribe_lane_alone(
     failed = extractors.ExtractorUnavailable("the extractor is unreachable", url=url)
     assert asyncio.run(ingest_run._after_failure(job, failed)) == "pending"
     assert (saved[-1]["error_code"], saved[-1]["attempts"]) == ("dependency_hold", 0)
-    held = dependency_holds.transcriber_held(url)
+    held = dependency_holds.service_held(url)
     assert held is not None and dependency_holds.held_shared() is None
 
     read: list[int] = []
@@ -1460,5 +1595,5 @@ def test_a_transcriber_outage_holds_the_transcribe_lane_alone(
     asyncio.run(source_sync.run_sync())
     assert _detail(world)["status"] == "ok" and _fetched(world, "doc1") == 1
 
-    dependency_holds.extractors_asked({url: True})  # the transcriber served a call
-    assert dependency_holds.transcriber_held(url) is None
+    dependency_holds.service_answered(url)  # the transcriber served a call
+    assert dependency_holds.service_held(url) is None

@@ -162,21 +162,52 @@ async def test_a_service_that_refuses_the_token_is_unavailable(
     with pytest.raises(extractors.ExtractorRefused, match="401") as e:
         await extractors.extract(b"# a", name="a.md")
     assert failures.dependency_of(e.value) is None
-    assert await extractors.answers() == {"http://ref": True}
+    assert await extractors.answers({"http://ref"}) == {"http://ref": True}
 
 
-async def test_a_served_extraction_ends_the_extractors_hold_whoever_asked(
+async def test_a_served_extraction_ends_its_service_s_hold_whoever_asked(
     hosts: _Hosts,
 ) -> None:
     """A sync's extraction, an ingest's or a transcription: the service answered."""
     reference = hosts.apps.pop("ref")
-    assert await dependency_checks.down("extractor", services={"http://ref"})
-    held = dependency_holds.hold_shared("extractor")
-    assert dependency_holds.held_shared() == held
+    assert await dependency_checks.services_down({"http://ref"}) == {"http://ref"}
+    held = dependency_holds.hold_service("http://ref")
+    assert dependency_holds.service_held("http://ref") == held
     hosts.apps["ref"] = reference
     await extractors.extract(b"# a", name="a.md")
-    assert dependency_holds.held_shared() is None
+    assert dependency_holds.service_held("http://ref") is None
     assert dependency_holds.recovered_since(None) == {"extractor"}
+
+
+async def test_an_extraction_says_whether_its_call_reached_the_service(
+    hosts: _Hosts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hold keeps the attempt of a call that reached its service, which may be what
+    knocked it out: a call that could not connect never did, one whose body the service
+    read before the connection dropped did, and so did one it answered."""
+    await extractors.capabilities("http://ref")  # read while it answered
+    hosts.apps.pop("ref")
+    with pytest.raises(extractors.ExtractorUnavailable) as unsent:
+        await extractors.extract(b"# a", name="a.md")
+    assert (unsent.value.url, unsent.value.sent) == ("http://ref", False)
+
+    class Drops(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await request.aread()
+            raise httpx.RemoteProtocolError("the server disconnected", request=request)
+
+    monkeypatch.setattr(extractors, "transport", Drops())
+    with pytest.raises(extractors.ExtractorUnavailable) as dropped:
+        await extractors.extract(b"# a", name="a.md")
+    assert dropped.value.sent
+
+    def failing(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    monkeypatch.setattr(extractors, "transport", httpx.MockTransport(failing))
+    with pytest.raises(extractors.ExtractorUnavailable) as answered:
+        await extractors.extract(b"# a", name="a.md")
+    assert answered.value.sent and "503" in str(answered.value)
 
 
 async def test_a_refused_source_keeps_the_extractors_code(hosts: _Hosts) -> None:

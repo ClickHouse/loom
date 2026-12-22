@@ -806,9 +806,9 @@ def _round_state(stored: Any) -> dict[str, Any]:
 
 def _stop_now(t: _Turn) -> bool:
     """Whether the turn's legs stop: a failure stopped it, its exclusion list cannot be
-    read, or a dependency it found down holds it (`TurnResult.set_dependency_hold`)."""
+    read, or a dependency it found down stops it (`TurnResult.hold_stops`)."""
     r = t.result
-    return t.stopped or r.error == EXCLUSIONS_UNREADABLE or r.dependency_hold is not None
+    return t.stopped or r.error == EXCLUSIONS_UNREADABLE or r.hold_stops
 
 
 def _request_served(t: _Turn) -> bool:
@@ -3435,9 +3435,7 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     )
     # Dependency failures in a row stop the writes for the check `sync_item` runs on its
     # own writes: the round goes on once each dependency answered.
-    if outcome == "stop" and t.result.streak >= failures.STREAK:
-        outcome = await sync.after_streak(t.src, t.result)
-    return outcome
+    return await sync.streak_checked(t.src, t.result, outcome)
 
 
 def _kept_on_reread(

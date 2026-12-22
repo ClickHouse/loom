@@ -7102,12 +7102,15 @@ extractor service that failed for its capabilities, ClickHouse, Postgres and the
 bucket for a trivial answer), and while it does not answer, the job goes back to `pending`
 with its attempt refunded, `error_code` `dependency_hold`, and its next try at the hold's
 end. The hold starts at 30 seconds and doubles to at most 5 minutes while the dependency
-stays down; the ingest worker takes no job until it ends, and the transcribe worker goes
-on. A transcriber that does not answer holds only the transcribe worker's jobs routed to
-it, which wait for it with no call (`extractor_unavailable`): document ingest and syncs
-go on. A transcription held after its call reached the transcriber keeps its attempt,
-since that call may be paid for whatever became of it; one whose transcriber could not be
-reached sent nothing and gets its attempt back. A dependency that answers the check
+stays down. An embedder or store hold stops the ingest worker until it ends, and the
+transcribe worker goes on. An extractor service that does not answer, a document
+extractor or a transcriber, holds only the jobs and sync files routed to it, which wait
+for it with no call (`dependency_hold`, or `extractor_unavailable` for a transcription):
+every other job and sync goes on. A job held after its call reached the service keeps its
+attempt, since that call may be what knocked the service out, and a transcription's may
+be paid for whatever became of it, so `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` bounds such
+jobs; one whose service could not be reached sent nothing and gets its attempt back. A
+dependency that answers the check
 charges the attempt as any failure does, so a job that only fails on a working dependency
 still reaches `retries_exhausted`. An extractor that refuses the server's credential is
 the deployment's configuration, not an outage: the job is charged, as for a format no

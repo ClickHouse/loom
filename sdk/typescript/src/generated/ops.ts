@@ -11764,7 +11764,7 @@ export interface KnowledgeSourceSyncNowInput {
   full?: boolean;
   /** Ask for a full sync pass that may retire every copy the source's listing no longer names, whatever share of the source they are: the one sync pass that starts w */
   accept_absent?: boolean;
-  /** Give the source's items given up with these failure classes one more try in the next full listing, keeping every other failure. `dependency`: items that failed  */
+  /** Give the source's items given up with these failure classes (`dependency`, `item`) one more try in the next full listing. Default null: no re-queue. */
   retry?: Array<"item" | "dependency"> | null;
 }
 

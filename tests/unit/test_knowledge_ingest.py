@@ -713,34 +713,121 @@ def test_an_ingest_reads_stored_vectors_at_its_own_address_once_it_holds_a_docum
     assert seen == [("o", "ns", [], [uri], "ingest"), ("o", "ns", [uri], [uri], "ingest")]
 
 
+_EXTRACTOR = "http://extractor:8790"  # the route every format of these jobs takes
+
+
+def _unreachable_transport() -> Any:
+    """A service that takes no connection: each call fails before its body is read. Its
+    `extractions` counts the extraction calls sent."""
+    import httpx
+
+    class Unreachable(httpx.AsyncBaseTransport):
+        extractions = 0
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            self.extractions += request.url.path.endswith("/v1/extract")
+            raise httpx.ConnectError("unreachable", request=request)
+
+    return Unreachable()
+
+
+def _exits_on_upload(reference: Any) -> Any:
+    """The reference service, which an extraction's body knocks out: it reads the body and
+    exits before it answers, and takes no connection until it is `up` again (restarted).
+    Its `extractions` counts the extraction calls sent."""
+    import httpx
+
+    class ExitsOnUpload(httpx.AsyncBaseTransport):
+        extractions = 0
+        up = True
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if not self.up:
+                raise httpx.ConnectError("unreachable", request=request)
+            if not request.url.path.endswith("/v1/extract"):
+                return await reference.handle_async_request(request)
+            self.extractions += 1
+            self.up = False
+            await request.aread()
+            raise httpx.RemoteProtocolError("the server disconnected", request=request)
+
+    return ExitsOnUpload()
+
+
+def _held_until_past(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The holds' clock moved past the end of the jobs' extractor's hold."""
+    held = dependency_holds.service_held(_EXTRACTOR)
+    assert held is not None
+    later = held.until + timedelta(seconds=1)
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: later)
+
+
 def test_an_extractor_that_cannot_be_reached_holds_the_job(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An outage, not the source: confirmed by a capabilities read that goes unanswered
-    too, the job goes back held until the hold ends, its attempt refunded, and nothing
-    is published. Once the extractor answers, the job's next run extracts and publishes,
-    and that extraction ends the hold."""
-    import httpx
-
+    too, the job goes back held until the hold ends, its attempt refunded, since its call
+    never reached the service, and nothing is published. The hold is the service's, never
+    the process's: another job of the route waits for it with no call and no attempt.
+    Once the hold ended and the extractor answers, the job's next run extracts and
+    publishes, and that extraction ends the hold."""
     from server.knowledge.app import extractors
 
-    def unreachable(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("unreachable", request=request)
-
     reference = extractors.transport
-    monkeypatch.setattr(extractors, "transport", httpx.MockTransport(unreachable))
+    unreachable = _unreachable_transport()
+    monkeypatch.setattr(extractors, "transport", unreachable)
     job_id = _ingest(world, _upload(world))
     assert _run(world, job_id) == "pending"
     job = world.job(job_id)
     assert job is not None and job["attempts"] == 0 and job["error_code"] == "dependency_hold"
     assert job["failure_class"] == "dependency" and job["next_attempt_at"] > _now()
     assert world.documents == [] and world.chunks == []
-    assert dependency_holds.held_shared() is not None
+    assert dependency_holds.service_held(_EXTRACTOR) is not None
+    assert dependency_holds.held_shared() is None, "no pass is held"
+
+    other = _ingest(world, _upload(world), source_uri="repo://other.sql")
+    assert _run(world, other) == "pending" and unreachable.extractions == 0
+    waiting = world.job(other)
+    assert waiting is not None and (waiting["attempts"], waiting["error_code"]) == (
+        0,
+        "dependency_hold",
+    )
+    assert waiting["error_message"].startswith("the extractor"), "inspect's extractor class"
 
     monkeypatch.setattr(extractors, "transport", reference)
+    _held_until_past(monkeypatch)
     assert _run(world, job_id) == "ready"
-    assert dependency_holds.held_shared() is None
+    assert dependency_holds.service_held(_EXTRACTOR) is None
     assert dependency_holds.recovered_since(None) == {"extractor"}
+
+
+def test_a_job_whose_upload_knocks_its_extractor_out_spends_its_attempts(
+    world: World, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """A call whose body reached the service before it went down may be what knocked it
+    out: each hold after one keeps the run's attempt, so knowledge_ingest_max_attempts
+    ends the job `retries_exhausted`, class `dependency`, however long the service stays
+    down."""
+    from server.knowledge.app import extractors
+
+    settings_override(knowledge_ingest_max_attempts=2)
+    exits = _exits_on_upload(extractors.transport)
+    monkeypatch.setattr(extractors, "transport", exits)
+    job_id = _ingest(world, _upload(world))
+    for attempts in (1, 2):
+        exits.up = True  # restarted since: its capabilities answer until the upload
+        assert _run(world, job_id) == "pending"
+        job = world.job(job_id)
+        assert job is not None and (job["attempts"], job["error_code"]) == (
+            attempts,
+            "dependency_hold",
+        )
+        _held_until_past(monkeypatch)
+    exits.up = True
+    assert _run(world, job_id) == "failed" and exits.extractions == 2
+    job = world.job(job_id)
+    assert job is not None
+    assert (job["error_code"], job["failure_class"]) == ("retries_exhausted", "dependency")
 
 
 @pytest.mark.parametrize(

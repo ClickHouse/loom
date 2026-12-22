@@ -42,7 +42,9 @@ on that file, its extractor call, the write) waits: the turn stays incomplete fo
 given-up file is tried again when it changes, once after each completed full listing,
 and on a full sync request. What fails for every file stays the turn's: the token
 exchange, the listing, a 401, a rate limit, an extractor whose capabilities cannot be
-read.
+read. A file whose extractor service a job or turn of this process found down waits out
+that service's hold with no fetch, and the turn goes on with the other files
+(`_fetchable`).
 
 The source and the address are read again before each write. A source removed or
 replaced during its turn stops the turn, which records nothing. A document another
@@ -413,6 +415,7 @@ class _Uncharged:
     error: str
     dependency: failures.Dependency
     service: str = ""  # the extractor service an extractor failure came from
+    sent: bool = False  # its extraction call reached that service (`ExtractorUnavailable.sent`)
 
 
 # What an item fetched and written proves answered. Not the extractor or the embedder: a
@@ -531,6 +534,9 @@ class TurnResult:
     upstream_hold: dependency_holds.Hold | None = None
     # The hold the turn set, as the sync state records it; None when it set none.
     dependency_hold: dict[str, Any] | None = None
+    # Whether a hold stopped the turn's fetches: any but an extractor service's, which
+    # only the files routed to that service wait out (`_fetchable`).
+    hold_stops: bool = False
     # The links the turn's writes stored, tombstoned, refused and cut at the per-item cap.
     links: LinkTally = field(default_factory=LinkTally)
     # The unchanged copies whose links are behind their text: derived again from the
@@ -558,16 +564,23 @@ class TurnResult:
                 keep.append(u)
         self.uncharged = keep
 
-    def set_dependency_hold(self, record: dict[str, Any]) -> None:
-        """A dependency confirmed down ended the turn, with nothing charged to its items:
-        the status names the hold, unless a turn-wide status (a refused credential, a
-        rate limit) already ended it. The first hold set stays, and the turn fetches
-        nothing more (`_fetches_stopped`), so the streak that led to it is over."""
+    def set_dependency_hold(self, record: dict[str, Any], *, stops: bool = True) -> None:
+        """A dependency confirmed down holds the turn, with nothing charged to the items
+        it held: the status names the hold, unless a turn-wide status (a refused
+        credential, a rate limit) already ended the turn. Then the hold is recorded but
+        not read: the state shows that status, a reader is shown no hold
+        (`dependency_hold_of` reads one only under its own status), and the next pass
+        turns the source as for that status, with no wait for the hold. The first hold
+        set stays, except that one which `stops` the turn replaces one that does not. A
+        hold that `stops` (any but an extractor service's) ends the turn's fetches
+        (`_fetches_stopped`), so the streak that led to it is over; an extractor
+        service's holds only the files routed to it (`_fetchable`)."""
         self.complete = False
         self.streak = 0
-        if self.dependency_hold is None:
+        if self.dependency_hold is None or (stops and not self.hold_stops):
             self.dependency_hold = record
-        if self.status in ("ok", "failed"):
+        self.hold_stops = self.hold_stops or stops
+        if self.status in ("ok", "failed", "dependency_hold"):
             self.fail("dependency_hold", f"{self.dependency_hold['dependency']} unavailable")
 
     def block(self, b: source_gate.Blocked) -> None:
@@ -675,6 +688,9 @@ class PassResult:
     # The shared dependency whose hold stopped the pass, and when the hold ends (ISO UTC);
     # None when none did (`_held`).
     held: dict[str, str] | None = None
+    # A turn left files for an extractor service's hold (`_fetchable`): the next pass
+    # comes as soon as a held pass's would, to fetch them once the hold ends.
+    files_held: bool = False
 
     def cut_on(self, bound: str) -> None:
         """The pass stopped short at `bound`; the first bound given stays."""
@@ -731,11 +747,13 @@ async def run_sync(
     """One pass over every active source, or over one namespace's (`org`,
     `namespace`, and `only` one source by name). `full` records a full sync request
     for each (`source_ops.request_full_sync`), as `sync_now(full=true)` does. While an
-    embedder, extractor or store outage holds this process (`dependency_holds`), the pass
-    stops after its retirements (`_held`): it reads no source, registry or state, and no
-    turn, mirrored leg or mining starts. A source whose upstream its last turn held
-    waits out the hold unless a sync request other than the one that turn read was
-    recorded (`_upstream_held`)."""
+    embedder or store outage holds this process (`dependency_holds`), the pass stops after
+    its retirements (`_held`): it reads no source, registry or state, and no turn,
+    mirrored leg or mining starts. A source whose upstream its last turn held waits out
+    the hold unless a sync request other than the one that turn read was recorded
+    (`_upstream_held`). A file whose extractor service is held waits for it while the
+    turns go on, and the pass is marked behind, as a held one is, so the next pass
+    fetches it soon after the hold ends (`PassResult.files_held`)."""
     result = PassResult()
     run = Pass(budget=_budget(), left=int(settings.knowledge_source_sync_documents_per_pass))
     # An admin's delete request goes first, before the backlog of changed files and
@@ -793,6 +811,8 @@ async def run_sync(
     # A source an upstream hold kept out turns again at the next pass, not the idle one.
     if not order and not mirrored and not result.retired and not held_back:
         pass_context.mark_idle()
+    if result.files_held:
+        pass_context.mark_behind(despite_failures=True)
     return result
 
 
@@ -1170,10 +1190,14 @@ async def _sync_one(
     start (`_prompt_start`). `lease_wait_s`: how long its start and its state write wait
     for the namespace's sources lease."""
     if not _mirrored(src):
-        return await _sync_turn(src, run, result, prompt=prompt, lease_wait_s=lease_wait_s)
-    result.private_work = True
-    with private_sync.scope():
-        return await _sync_turn(src, run, result)
+        turn = await _sync_turn(src, run, result, prompt=prompt, lease_wait_s=lease_wait_s)
+    else:
+        result.private_work = True
+        with private_sync.scope():
+            turn = await _sync_turn(src, run, result)
+    if turn is not None and turn.dependency_hold is not None and not turn.hold_stops:
+        result.files_held = True
+    return turn
 
 
 async def _turn_start(
@@ -1393,8 +1417,9 @@ async def resolve_uncharged(src: KnowledgeSource, turn: TurnResult) -> None:
     """Under the turn's lease and draw scope, each dependency its uncharged failures name
     is asked once (`dependency_checks.down`), the shared ones first. One that does not
     answer holds: a shared one in this process, and since that stops the whole pass, the
-    dependencies after it are not asked and their failures stay uncharged too; the
-    upstream in the source's state, its backoff doubling from the stored hold
+    dependencies after it are not asked and their failures stay uncharged too; an
+    extractor service in this process, by its URL (`_resolve_services`); the upstream in
+    the source's state, its backoff doubling from the stored hold
     (`TurnResult.upstream_hold`). None of a held dependency's items is charged, and they
     are listed again. One that answers charges its items, class `dependency` by their
     reasons. Once the budget store stopped answering, nothing is asked or charged: the
@@ -1407,11 +1432,13 @@ async def resolve_uncharged(src: KnowledgeSource, turn: TurnResult) -> None:
         return
     deps = sorted({u.dependency for u in uncharged}, key=lambda d: (d not in failures.SHARED, d))
     for dep in deps:
-        services = {u.service for u in uncharged if u.dependency == dep}
-        if not await dependency_checks.down(dep, src=src, services=services):
-            for u in uncharged:
-                if u.dependency == dep:
-                    _charge(u.f, turn, u.reason, u.error)
+        mine = [u for u in uncharged if u.dependency == dep]
+        if dep == "extractor":
+            await _resolve_services(turn, mine)
+            continue
+        if not await dependency_checks.down(dep, src=src):
+            for u in mine:
+                _charge(u.f, turn, u.reason, u.error)
             continue
         if dep in failures.SHARED:  # logged once where it starts (`hold_shared`)
             turn.set_dependency_hold(dependency_holds.hold_shared(dep).record())
@@ -1426,11 +1453,28 @@ async def resolve_uncharged(src: KnowledgeSource, turn: TurnResult) -> None:
         )
 
 
+async def _resolve_services(turn: TurnResult, uncharged: list[_Uncharged]) -> None:
+    """The extractor services the turn's uncharged extractor failures came from, each
+    asked once (`dependency_checks.services_down`). One that does not answer is held in
+    this process, and the turn goes on with the files routed elsewhere; of its items, one
+    whose call reached it (`_Uncharged.sent`) is charged a pass, since that call may be
+    what knocked it out, so `failures.GIVE_UP_PASSES` bounds it, and the rest are listed
+    again uncharged. One that answers charges its items."""
+    down = await dependency_checks.services_down({u.service for u in uncharged})
+    for u in uncharged:
+        if u.service in down:
+            hold = dependency_holds.hold_service(u.service)  # logged once where it starts
+            turn.set_dependency_hold(hold.record(), stops=False)
+            if not u.sent:
+                continue
+        _charge(u.f, turn, u.reason, u.error)
+
+
 def _upstream_kept(turn: TurnResult, asked: object) -> dict[str, Any] | None:
     """The upstream hold the turn set, as the source's namespace row keeps it: with the
     sync request the turn read at its start (`request_read`, '' for none), which a pass
-    compares with the request waiting (`_upstream_held`). None for a shared hold, the
-    process's, or none."""
+    compares with the request waiting (`_upstream_held`). None for a shared or an
+    extractor service's hold, the process's, or none."""
     held = turn.dependency_hold
     if held is None or held.get("dependency") != "upstream":
         return None
@@ -2350,9 +2394,7 @@ async def sync_item(
     if (kept := await _rechecked(src, f, uri, prior, turn, meta)) is not None:
         return kept
     run.left -= 1
-    outcome = await fetch_and_write()
-    if outcome == "stop" and turn.streak >= failures.STREAK:
-        outcome = await after_streak(src, turn)
+    outcome = await streak_checked(src, turn, await fetch_and_write())
     if outcome == "stop":
         return False
     if outcome not in ("waiting", "given_up"):
@@ -2370,24 +2412,29 @@ def _fetches_stopped(run: Pass, turn: TurnResult) -> bool:
     """Whether the turn sends no more fetches: the pass bound is spent, or a dependency
     holds the turn, its own hold or a shared one another turn or job of the process
     confirmed (`dependency_holds.held_shared`), which every fetch would fail on, in this
-    leg or a later one. The next turn lists the items left."""
+    leg or a later one. An extractor service's hold stops no fetch: only the files routed
+    to it wait (`_fetchable`). The next turn lists the items left."""
     if bound := run.cut_by():
         turn.mark(TurnMark.PASS_BOUND, bound=bound)
         return True
-    if turn.dependency_hold is None and (hold := dependency_holds.held_shared()) is not None:
+    if not turn.hold_stops and (hold := dependency_holds.held_shared()) is not None:
         turn.set_dependency_hold(hold.record())
-    return turn.dependency_hold is not None
+    return turn.hold_stops
 
 
-async def after_streak(src: KnowledgeSource, turn: TurnResult) -> str:
-    """Dependency failures in a row stopped the turn's fetches: each dependency they name
-    is asked now (`resolve_uncharged`). `stop` once one is held, or the budget store
-    stopped answering; else each answered and charged its items, the streak is over and
-    the turn goes on (`waiting`), so a few items that fail on their own (writes past
-    their deadline) never stop it. `sync_item` asks it, and so does a kind that writes an
-    item outside it (a Slack thread's re-read)."""
+async def streak_checked(src: KnowledgeSource, turn: TurnResult, outcome: str) -> str:
+    """`outcome`, an item's fetch and write's, once a `stop` that dependency failures in a
+    row made (`failures.STREAK`) was asked of their dependencies (`resolve_uncharged`):
+    still `stop` once a hold that stops the turn is set (any but an extractor service's),
+    or the budget store stopped answering; else the streak is over and the turn goes on
+    (`waiting`), with the files of a held extractor service left for its hold, so a few
+    items that fail on their own (writes past their deadline) never stop it. Any other
+    outcome as it is. `sync_item` asks it, and so does a kind that writes an item outside
+    it (a Slack thread's re-read)."""
+    if outcome != "stop" or turn.streak < failures.STREAK:
+        return outcome
     await resolve_uncharged(src, turn)
-    if turn.dependency_hold is not None or turn.status == BUDGET_UNAVAILABLE:
+    if turn.hold_stops or turn.status == BUDGET_UNAVAILABLE:
         return "stop"
     turn.streak = 0
     return "waiting"
@@ -2521,7 +2568,12 @@ def _given_up(turn: TurnResult, f: dict[str, Any]) -> bool:
 
 async def _fetchable(f: dict[str, Any], run: Pass, turn: TurnResult) -> bool:
     """Whether a file goes on to its fetch; one that does not is counted here, at no
-    fetch and none of the bound."""
+    fetch and none of the bound. A file whose extractor service a job or turn of this
+    process found down waits out that hold, with no fetch and no pass charged: the turn
+    stays incomplete and keeps its record, so the next turn lists it again."""
+    if (held := _service_held(f)) is not None:
+        turn.set_dependency_hold(held.record(), stops=False)
+        return False
     try:
         if not await _servable(f, run):
             turn.waits.pop(str(f["id"]), None)
@@ -2586,7 +2638,8 @@ async def _fetch_and_write(
         )
     except extractors.ExtractorUnavailable as e:
         # This one file's extraction: the format's other files may still go through.
-        return wait(f, turn, "extractor_unavailable", f"extractor_unavailable: {e}", service=e.url)
+        error = f"extractor_unavailable: {e}"
+        return wait(f, turn, "extractor_unavailable", error, service=e.url, sent=e.sent)
     except Exception as e:  # noqa: BLE001 — one file's conversion must not stop the others
         if not mirror_synced(src):
             log.warning("knowledge_source_sync: reading %s failed: %s", f["id"], e)
@@ -2741,7 +2794,15 @@ def _over_size(f: dict[str, Any]) -> bool:
     return size > int(settings.knowledge_source_sync_max_file_bytes)
 
 
-def wait(f: dict[str, Any], turn: TurnResult, reason: str, error: str, *, service: str = "") -> str:
+def wait(
+    f: dict[str, Any],
+    turn: TurnResult,
+    reason: str,
+    error: str,
+    *,
+    service: str = "",
+    sent: bool = False,
+) -> str:
     """A failure of this file that may pass. `stop` once the turn's upstream budget store
     stopped answering, whatever failed: every later request of the turn would fail on the
     store, so the turn ends `upstream_budget_unavailable` and no file is charged a pass.
@@ -2749,15 +2810,15 @@ def wait(f: dict[str, Any], turn: TurnResult, reason: str, error: str, *, servic
     not answering) is not charged yet: an item written later charges it
     (`TurnResult.answered`), else the turn's end asks the dependency
     (`resolve_uncharged`), and `failures.STREAK` of them in a row stop the fetches for
-    that check at once (`stop`, which `after_streak` answers); `service` names the extractor
-    service an extractor failure came from, the one that check asks. Any other is charged
-    now (`_charge`)."""
+    that check at once (`stop`, which `streak_checked` answers); `service` names the extractor
+    service an extractor failure came from, the one that check asks, and `sent` whether
+    its call reached it. Any other is charged now (`_charge`)."""
     if (draws := upstream_draw.current()) is not None and draws.unavailable:
         turn.fail(BUDGET_UNAVAILABLE, BUDGET_UNAVAILABLE)
         return "stop"
     if (dep := failures.dependency_of_reason(reason)) is None:
         return _charge(f, turn, reason, error)
-    turn.uncharged.append(_Uncharged(f, reason, error, dep, service))
+    turn.uncharged.append(_Uncharged(f, reason, error, dep, service, sent))
     # The stamp waits as a charge would make it wait: a file the charge would give up
     # leaves the turn whole, unless the turn's end holds the dependency.
     entry = _waiting(turn, f)
@@ -2799,6 +2860,22 @@ class _Fetched:
     comments_unread: bool = False
 
 
+def _extracted_as(f: dict[str, Any]) -> tuple[str | None, str]:
+    """The format an upload or export is sent to its extractor as, None for a type no
+    extractor reads (a native document or deck among them), with the media type that
+    picks its route (`extractors.endpoint_for`), as `_converted` sends it."""
+    mime = str(f.get("mimeType") or "")
+    return _EXPORTED.get(mime) or (_FORMAT_OF_MIME.get(mime), mime)
+
+
+def _service_held(f: dict[str, Any]) -> dependency_holds.Hold | None:
+    """The hold of the extractor service the file's format is routed to, while one runs;
+    None for a file no extractor reads."""
+    fmt, media_type = _extracted_as(f)
+    url = extractors.endpoint_for(fmt, media_type) if fmt else ""
+    return dependency_holds.service_held(url) if url else None
+
+
 async def _servable(f: dict[str, Any], run: Pass) -> bool:
     """Whether the file can be turned into text here: a native document or deck, or
     an upload or export whose format an extractor service declares. ExtractorUnavailable
@@ -2807,7 +2884,7 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
     mime = str(f.get("mimeType") or "")
     if mime in (GDRIVE_MIME_TYPES["docs"], GDRIVE_MIME_TYPES["slides"]):
         return True
-    fmt, media_type = _EXPORTED.get(mime) or (_FORMAT_OF_MIME.get(mime), mime)
+    fmt, media_type = _extracted_as(f)
     if fmt is None:
         return False
     if fmt not in run.formats:
@@ -3299,16 +3376,16 @@ def _recovery_request(
     read: dict[str, Any], detail: dict[str, Any], turn: TurnResult
 ) -> dict[str, Any] | None:
     """The change a turn makes to `detail` once a dependency recovered (the one the
-    source's last turn was held on, a shared one whose hold ended since that turn ran, or
-    one a turn since kept as `_RECOVERED`). A clean turn on a source holding items given up
-    because that dependency failed records the request `sync_now(retry=["dependency"])`
-    records, a full listing that gives the items given up with class `dependency` one more
-    try, kept until a turn completes it: an incremental listing names no item that did not
-    change, so a bare grant would try nothing. A held or failing turn records no request,
-    since its stamp must not read as a person's: it keeps the dependencies as
-    `_RECOVERED`, all but the one it is held on again. None when there is nothing to
-    record: no dependency recovered, no item given up names one, or a request waiting
-    already asks for as much (`request_over`)."""
+    source's last turn was held on, a shared one or an extractor service whose hold
+    ended since that turn ran, or one a turn since kept as `_RECOVERED`). A clean turn
+    on a source holding items given up because that dependency failed records the
+    request `sync_now(retry=["dependency"])` records, a full listing that gives the
+    items given up with class `dependency` one more try, kept until a turn completes it:
+    an incremental listing names no item that did not change, so a bare grant would try
+    nothing. A held or failing turn records no request, since its stamp must not read as
+    a person's: it keeps the dependencies as `_RECOVERED`, all but the one it is held on
+    again. None when there is nothing to record: no dependency recovered, no item given
+    up names one, or a request waiting already asks for as much (`request_over`)."""
     recovered = set(dependency_holds.recovered_since(parse_iso_aware(read.get("last_synced_at"))))
     if (held := dependency_hold_of(read)) is not None:
         recovered.add(str(held.get("dependency")))

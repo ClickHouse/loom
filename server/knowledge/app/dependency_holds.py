@@ -1,16 +1,18 @@
-"""Holds of the dependencies a background pass shares: the embedder, the extractors and
-the stores (`failures.SHARED`).
+"""Holds of the dependencies a background pass waits for: the embedder and the stores,
+which every pass shares (`failures.SHARED`), and each extractor service by its URL.
 
 A failure that names a dependency holds the pass only once the dependency is confirmed
-down (`dependency_checks.down`). A confirmed outage holds the dependency in this process
-(`hold_shared`) for `failures.HOLD_FIRST_S`, doubling on each renewal up to
-`failures.HOLD_MAX_S`: the ingest worker takes no job and the sync worker starts no turn
-until the hold ends, and nothing is charged to an item meanwhile. Each process learns of
-an outage itself and sends at most one try per hold, so nothing replica-wide lives here.
-An upstream hold is one source's, stored in its sync state (`source_sync`) and renewed
-from there (`renew_upstream`), never in this registry. A transcriber's hold is the
-transcribe lane's alone (`hold_transcriber`): document ingest and syncs never call a
-transcriber, so its outage never holds them.
+down (`dependency_checks`). A confirmed outage holds the dependency in this process for
+`failures.HOLD_FIRST_S`, doubling on each renewal up to `failures.HOLD_MAX_S`, and
+nothing is charged to an item meanwhile. A shared hold (`hold_shared`) stops every pass:
+the ingest worker takes no job and the sync worker starts no turn until it ends. A
+service's hold (`hold_service`) stops only the work routed to it: an ingest job, a
+transcription or a sync file whose format goes to that URL waits for it with no call
+(`service_held`), and every other job and file goes on, so one route down never stalls
+another's work. Each process learns of an outage itself and sends at most one try per
+hold, so nothing replica-wide lives here. An upstream hold is one source's, stored in its
+sync state (`source_sync`) and renewed from there (`renew_upstream`), never in this
+registry.
 
 The registry alone, with no I/O, so a call that shows a dependency answering (an
 embedding, an extraction) ends its hold from any layer; the checks that confirm an
@@ -20,7 +22,6 @@ outage are `dependency_checks`.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -51,62 +52,50 @@ class Hold:
 # Each shared dependency held now or lately: its last hold, which the next renewal
 # doubles and keeps the start of.
 _LAST: dict[str, Hold] = {}
-# When each shared dependency last answered after a hold.
+# When each dependency last answered after a hold: a shared one, or `extractor` once any
+# held extractor service answered.
 _RECOVERED_AT: dict[str, datetime] = {}
-# The extractor services a hold of the extractors waits on: each confirmed down by a check
-# and not answered since. The hold ends once none is left, so one service's answer never
-# ends a hold another one's outage set.
-_EXTRACTORS_DOWN: set[str] = set()
-# Each transcriber held now or lately, by URL: its last hold, which the next renewal
-# doubles and keeps the start of. Only the transcribe lane reads it.
-_TRANSCRIBERS: dict[str, Hold] = {}
+# Each extractor service held now or lately, by URL, as `_LAST` keeps a shared one's.
+_SERVICES: dict[str, Hold] = {}
 
 
 def hold_shared(dep: Dependency) -> Hold:
-    """Hold the shared dependency `dep` in this process from now, for the next backoff
-    after its last hold, keeping the outage's start. Confirmed again while its hold runs
-    (by another job or turn of this process), the hold stands as it is; one that ended
-    more than `failures.HOLD_MAX_S` ago was another outage, so the backoff starts over."""
+    """Hold the shared dependency `dep` in this process from now (`_renewed`)."""
+    return _renewed(_LAST, dep, dep, f"knowledge passes: {dep} unavailable; held until %s")
+
+
+def hold_service(url: str) -> Hold:
+    """Hold the extractor service at `url` in this process from now (`_renewed`): the
+    jobs and files routed to it wait for it (`service_held`); nothing else does."""
+    return _renewed(
+        _SERVICES,
+        url,
+        "extractor",
+        "knowledge passes: an extractor service is unavailable; its work held until %s",
+    )
+
+
+def _renewed(held: dict[str, Hold], key: str, dep: Dependency, line: str) -> Hold:
+    """The hold `held` keeps under `key`, from now for the next backoff after its last
+    hold, keeping the outage's start. Confirmed again while its hold runs (by another job
+    or turn of this process), the hold stands as it is; one that ended more than
+    `failures.HOLD_MAX_S` ago was another outage, so the backoff starts over. `line` is
+    logged once per hold this process starts, with its end."""
     now = utc_now()
-    last = _LAST.get(dep)
+    last = held.get(key)
     if last is not None and last.until > now:
         return last
     last = _same_outage(last, now)
-    held = _after(dep, last, now)
-    _LAST[dep] = held
+    hold = _after(dep, last, now)
+    held[key] = hold
     # Once per hold this process starts, not per job or turn that confirms it.
-    log.log(
-        logging.WARNING if last is None else logging.INFO,
-        "knowledge passes: %s unavailable; held until %s",
-        dep,
-        held.until.isoformat(),
-    )
-    return held
+    log.log(logging.WARNING if last is None else logging.INFO, line, hold.until.isoformat())
+    return hold
 
 
-def hold_transcriber(url: str) -> Hold:
-    """Hold the transcriber at `url` in this process from now, as `hold_shared` holds a
-    shared dependency: confirmed again while its hold runs, the hold stands; one that ended
-    more than `failures.HOLD_MAX_S` ago was another outage. The transcribe lane's jobs of
-    that route wait for it (`transcriber_held`); nothing else reads it."""
-    now = utc_now()
-    last = _TRANSCRIBERS.get(url)
-    if last is not None and last.until > now:
-        return last
-    last = _same_outage(last, now)
-    held = _after("extractor", last, now)
-    _TRANSCRIBERS[url] = held
-    log.log(
-        logging.WARNING if last is None else logging.INFO,
-        "knowledge transcriptions: a transcriber is unavailable; its jobs held until %s",
-        held.until.isoformat(),
-    )
-    return held
-
-
-def transcriber_held(url: str) -> Hold | None:
-    """The hold of the transcriber at `url`, while it runs."""
-    held = _TRANSCRIBERS.get(url)
+def service_held(url: str) -> Hold | None:
+    """The hold of the extractor service at `url`, while it runs."""
+    held = _SERVICES.get(url)
     return held if held is not None and held.until > utc_now() else None
 
 
@@ -148,28 +137,20 @@ def held_shared() -> Hold | None:
 
 
 def recovered_since(at: datetime | None) -> frozenset[str]:
-    """The shared dependencies that answered again after a hold later than `at` (every
-    one that did, when `at` is None)."""
+    """The dependencies that answered again after a hold later than `at` (every one that
+    did, when `at` is None): a shared one, or `extractor` once any held service did."""
     return frozenset(d for d, ended in _RECOVERED_AT.items() if at is None or ended > at)
 
 
-def extractors_asked(answers: Mapping[str, bool]) -> None:
-    """Whether each extractor service, by URL, answered: at a check, or by serving an
-    extraction or a transcript to any caller. One that did not joins the services a hold
-    of the extractors waits on, one that did leaves them and ends its own transcriber hold,
-    and the extractors' hold ends once none is left."""
-    for url, ok in answers.items():
-        if ok:
-            _EXTRACTORS_DOWN.discard(url)
-            _TRANSCRIBERS.pop(url, None)
-        else:
-            _EXTRACTORS_DOWN.add(url)
-    if not _EXTRACTORS_DOWN:
-        answered("extractor")
+def service_answered(url: str) -> None:
+    """The extractor service at `url` answered, at a check or by serving an extraction or
+    a transcript to any caller: its hold ends, and the extractors count as recovered
+    (`recovered_since`)."""
+    if _SERVICES.pop(url, None) is not None:
+        _RECOVERED_AT["extractor"] = utc_now()
 
 
 def _reset_for_tests() -> None:
     _LAST.clear()
     _RECOVERED_AT.clear()
-    _EXTRACTORS_DOWN.clear()
-    _TRANSCRIBERS.clear()
+    _SERVICES.clear()

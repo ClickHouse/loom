@@ -300,62 +300,75 @@ format no extractor takes is.
 - **The hold.** It lasts 30 seconds, doubles each time the dependency is found down after
   the last hold ended, and stops at 5 minutes; a failure confirmed while a hold runs
   keeps that hold, and a hold that ended more than 5 minutes before starts the backoff
-  over. The embedder, extractor and store holds belong to the process
+  over. The embedder, store and extractor holds belong to the process
   (`server/knowledge/app/dependency_holds.py`), like the embedding worker's provider
-  hold: each process learns of an outage itself, so nothing replica-wide is kept. A hold
-  ends when its dependency answers again: at a check, when an embedding call returns,
-  when an extractor service returns an extraction or a transcript to any caller, or, for
-  the stores, when an ingest job or a sync item commits its write. A write whose vectors
-  were all reused asked the embedder nothing, so it ends no embedder hold. The
-  extractors' hold covers every document extractor service: it waits on each service a
-  check found down and ends once each has answered, since one service's answer says
-  nothing of another's outage. A transcriber's outage is held apart, by its URL
-  (`dependency_holds.hold_transcriber`): document ingest and syncs never call a
-  transcriber, so only the transcribe lane's jobs of its route wait for it. An upstream
-  hold belongs to the source and is stored in its sync state (`sync.dependency_hold`).
-- **What a shared hold stops.** An embedder, extractor or store hold stops every ingest
-  and sync pass of the process, work that needs no extractor included (a chat or page
-  source, a Markdown upload). The passes read one hold before they take work, not each
-  item's route, so a held pass sends nothing to a service found down. An outage costs one
-  dependency check per failed run: each ingest run that fails on a dependency asks one
-  (`ingest_run._after_failure`), so jobs that fail together each ask, and a sync turn
-  asks after three such failures in a row and at its end. A hold charges nothing and
-  ends at most 5 minutes after its dependency answers again, so the work it stops is
-  delayed by the outage, never failed by it.
+  hold: each process learns of an outage itself, so nothing replica-wide is kept. The
+  embedder and the stores are held whole; an extractor is held by its service's URL
+  (`dependency_holds.hold_service`), a document extractor and a transcriber alike,
+  since one service's outage says nothing of another's. A hold ends when its dependency
+  answers again: at a check, when an embedding call returns, when the extractor service
+  returns an extraction or a transcript to any caller, or, for the stores, when an
+  ingest job or a sync item commits its write. A write whose vectors were all reused
+  asked the embedder nothing, so it ends no embedder hold. An upstream hold belongs to
+  the source and is stored in its sync state (`sync.dependency_hold`).
+- **What a hold stops.** An embedder or store hold stops every ingest and sync pass of
+  the process: the passes read the hold before they take work. An extractor service's
+  hold stops only the work routed to it: a job or a sync file reads its route before it
+  reads its original or fetches anything (`ingest_run._route_held`,
+  `source_sync._service_held`), so one whose service is held waits for it with no call,
+  and every other job and file goes on, so one optional route that stays down never
+  stalls the rest. An outage costs one dependency check per failed run: each ingest run
+  that fails on a dependency asks one (`ingest_run._after_failure`), so jobs that fail
+  together each ask, and a sync turn asks after three such failures in a row and at its
+  end. A hold ends at most 5 minutes after its dependency answers again, so the work it
+  stops is delayed by the outage. It charges nothing, except a call that reached the
+  extractor service it failed on, which may be what knocked the service out (an upload
+  that makes it exit): such a call keeps its job's attempt or counts one of its sync
+  item's passes, so a job or an item that knocks its own service out ends failed instead
+  of holding its route for good. Nothing else bounds a hold: work routed to a service
+  that stays down waits for as long as it is down.
 - **An ingest job** that a hold stops goes back to `pending` with `error_code`
-  `dependency_hold`, its next try at the hold's end, and its attempt refunded. A
-  transcription whose call reached its transcriber keeps its attempt, since that call
-  may be paid for whatever became of it: `knowledge_ingest_max_attempts` bounds a job's
-  paid calls, and holds after sent calls can end it `retries_exhausted`. One whose
-  transcriber could not be reached sent nothing and is refunded. Each run books its call
-  under its own name, so a run after `knowledge.ingest_retry` is never taken for a
-  repeat of an earlier one. The ingest worker takes no job while an embedder, extractor
-  or store hold lasts; the transcribe worker goes on taking its jobs, and one whose
-  route's transcriber is held waits for that hold (`extractor_unavailable`, its attempt
-  refunded) with no call. A transcription the transcriber serves, or its answer at a
-  check, ends its hold.
+  `dependency_hold`, its next try at the hold's end, and its attempt refunded unless its
+  call reached the service: a document job's extraction whose body went out
+  (`ExtractorUnavailable.sent`), or a transcription whose call reached its transcriber,
+  which may also be paid for whatever became of it. `knowledge_ingest_max_attempts`
+  bounds such calls, and holds after them can end a job `retries_exhausted`, class
+  `dependency`. A job whose service could not be reached sent nothing and is refunded.
+  Each transcription run books its call under its own name, so a run after
+  `knowledge.ingest_retry` is never taken for a repeat of an earlier one. The ingest
+  worker takes no job while an embedder or store hold lasts. Both workers go on taking
+  jobs while an extractor service is held, and a job routed to it waits for that hold
+  with no call and no attempt counted (`dependency_hold` for a document job,
+  `extractor_unavailable` for a transcription).
 - **A sync turn** sets a dependency failure aside uncharged. A later item that writes
   shows that the store and the upstream answered, so the failures set aside for those are
   charged; the embedder's and the extractor's wait, since that item may have reused its
   vectors or needed no extraction. After three dependency failures in a row the turn asks
-  their dependencies at once: down, the turn stops; up, the failures are charged and the
-  turn goes on, so a few items that fail on their own never stop it. At the turn's end
-  each dependency still unanswered is asked once, the embedder, extractor and stores
-  first: down, the turn ends `dependency_hold` and its items keep their tries; up, the
-  items are charged. One of those three down stops the pass, so the dependencies after
-  it are not asked, and their items keep their tries as well. A turn a hold stops, its
-  own or one another turn or job of the process confirmed, fetches no more items in any
-  of its legs. Only item failures, and dependency failures while the dependency served
-  other items, count toward the three passes after which an item is given up.
+  their dependencies at once: down, the turn stops, unless only extractor services are
+  down, whose files wait while the turn goes on with the rest; up, the failures are
+  charged and the turn goes on, so a few items that fail on their own never stop it. At
+  the turn's end each dependency still unanswered is asked once, the embedder and the
+  stores first: down, the turn ends `dependency_hold` and its items keep their tries;
+  up, the items are charged. The embedder or the stores down stops the pass, so the
+  dependencies after them are not asked, and their items keep their tries as well. A
+  turn an embedder, store or upstream hold stops, its own or one another turn or job of
+  the process confirmed, fetches no more items in any of its legs. A turn that left
+  files for an extractor service's hold ends `dependency_hold` too, with the files it
+  wrote. Only item failures, dependency failures while the dependency served other
+  items, and calls that reached a held extractor service count toward the three passes
+  after which an item is given up.
 - **The sync pass** a shared hold stops starts no other source and marks itself behind,
   so the next pass runs after `knowledge_source_sync_held_interval_seconds` (60 s), not
-  the sync interval or its idle interval; a source with an upstream hold is skipped until
+  the sync interval or its idle interval; so does a pass that left files for an
+  extractor service's hold, so they are fetched soon after it ends. A source with an
+  upstream hold is skipped until
   the hold ends or a sync request other than the one the held turn read is recorded, so
   a request the held turn already tried does not end it (a call that finds a full
   request waiting that already covers it records none; `sync_now` with `full`, and a
   configuration change that asks for a sync, always record one).
 - **Recovery.** A clean turn after a dependency recovered (the one the source's last turn
-  was held on, or a shared one whose hold ended since that turn), on a source holding
+  was held on, or one whose hold of the process, a shared one or an extractor service's,
+  ended since that turn), on a source holding
   items given up because that dependency failed, records the request
   `knowledge.source.sync_now` with `retry: ["dependency"]` records, so the next turns list
   the source in full and give the items given up for a dependency one more try. A turn

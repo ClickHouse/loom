@@ -1293,7 +1293,9 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
 
 def dependency_hold_of(state: Mapping[str, Any]) -> dict[str, Any] | None:
     """The dependency hold a sync state records, while its status names it: a build that
-    knows no hold rewrites the status and leaves the key, which then holds nothing."""
+    knows no hold rewrites the status and leaves the key, which then holds nothing, and so
+    does a hold a turn set after a turn-wide status ended it (a rate limit, a refused
+    credential: `TurnResult.set_dependency_hold`)."""
     held = state.get("dependency_hold")
     if not isinstance(held, dict) or state.get("status") != "dependency_hold":
         return None

@@ -886,9 +886,9 @@ def test_a_transcriber_that_cannot_be_reached_holds_the_job_and_gives_its_attemp
     """The route read, the transcriber stops answering: the call and the check after it go
     unanswered, so the job is held with nothing sent and its attempt given back, and an
     outage as long as the holds never spends the job's attempts. The hold is the
-    transcriber's, never the extractors' shared one: a run of the route meanwhile waits
-    for it with no call. Once the hold ended and the transcriber answers, the next call is
-    sent under that same attempt, and its answer ends the transcriber's hold."""
+    transcriber's service's, never the process's: a run of the route meanwhile waits for
+    it with no call. Once the hold ended and the transcriber answers, the next call is
+    sent under that same attempt, and its answer ends the service's hold."""
     assert isinstance(extractors.transport, _Hosts)
     hosts = extractors.transport.apps
     job_id = _queued(world)
@@ -902,7 +902,7 @@ def test_a_transcriber_that_cannot_be_reached_holds_the_job_and_gives_its_attemp
         0,
     )
     assert stt.calls == [] and stt.tokens == []
-    held = dependency_holds.transcriber_held("http://stt")
+    held = dependency_holds.service_held("http://stt")
     assert held is not None and dependency_holds.held_shared() is None
     assert _transcribe(world, job_id) == "pending"
     job = _job(world, job_id)
@@ -927,9 +927,9 @@ def test_a_transcriber_that_cannot_be_reached_holds_the_job_and_gives_its_attemp
     assert started == [1] and _job(world, job_id)["transcript_sha256"] != ""
     assert len(stt.book) == 1
     # ended by the answer, not by its time, which has not come yet
-    assert dependency_holds.transcriber_held("http://stt") is None
+    assert dependency_holds.service_held("http://stt") is None
     assert dependency_holds.held_shared() is None
-    assert dependency_holds.recovered_since(None) == frozenset()
+    assert dependency_holds.recovered_since(None) == {"extractor"}
 
 
 def test_a_cancel_cuts_a_running_call(

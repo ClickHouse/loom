@@ -14,8 +14,9 @@ did not end ok, starts no turn, so a failing source gets no more provider reques
 polling gives it. A marker waits while the gap since the source's last turn has not
 passed, and for a sync interval after a turn that served a request and found nothing to
 write; a waiting marker is read again after one gap at most, since a person's request
-ends that hold. While an embedder, extractor or store outage holds this process's
-passes (`dependency_holds`), a pass starts no turn.
+ends that hold. While an embedder or store outage holds this process's passes
+(`dependency_holds`), a pass starts no turn; a held extractor service holds only the
+files routed to it (`source_sync._fetchable`).
 
 All prompt turns together handle `knowledge_source_sync_documents_per_pass` documents
 per sync interval, counted in this process, so the turns of a deployment handle at most

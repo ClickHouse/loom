@@ -21,8 +21,9 @@ FailureClass = Literal["item", "dependency"]
 Dependency = Literal["embedder", "extractor", "store", "upstream"]
 FAILURE_CLASSES: frozenset[str] = frozenset(get_args(FailureClass))
 DEPENDENCIES: frozenset[str] = frozenset(get_args(Dependency))
-# The dependencies every source and job share: a hold of one stops the whole pass.
-SHARED: frozenset[str] = frozenset({"embedder", "extractor", "store"})
+# The dependencies every source and job share: a hold of one stops the whole pass. An
+# extractor service holds only the work routed to it, and the upstream one source.
+SHARED: frozenset[str] = frozenset({"embedder", "store"})
 # The first hold, doubling on each renewal up to the longest. Bound by the recovery
 # objective: an item held through an outage is written within 15 minutes of its end.
 HOLD_FIRST_S = 30.0  # not a setting: the recovery objective bounds it

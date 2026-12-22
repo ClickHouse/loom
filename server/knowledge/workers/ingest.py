@@ -9,9 +9,10 @@ another process holds is skipped for the next due one. A job a crashed or
 cancelled pass left `processing` is due again once no worker has updated it for
 its lease's TTL, and runs from its first stage (the artifact is
 content-addressed, vectors are reused, and a publish its own earlier run made is
-found and not repeated); each such run counts toward its attempts. While an embedder,
-extractor or store outage holds this process's passes (`dependency_holds`), a pass takes
-no job.
+found and not repeated); each such run counts toward its attempts. While an embedder or
+store outage holds this process's passes (`dependency_holds`), a pass takes no job; a job
+whose extractor service is held goes back to wait for it (`ingest_run.run`), and every
+other job runs.
 """
 
 from __future__ import annotations

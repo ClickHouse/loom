@@ -2693,14 +2693,9 @@ class KnowledgeSourceSyncNowInput(BaseModel):
         default=None,
         min_length=1,
         max_length=2,
-        description="Give the source's items given up with these failure classes one more "
-        "try in the next full listing, keeping every other failure. `dependency`: items "
-        "that failed because a dependency (the embedder, an extractor, the store, the "
-        "upstream) did not answer; `item`: the items' own failures. A class sent before the "
-        "listing starts joins a class already asked for. A full listing reads every item "
-        "of the source, so on a large source it can take several turns before every item "
-        "is tried. A namespace administrator's option; refused for a source a worker syncs, "
-        "and with `full` or `accept_absent`.",
+        description="Give the source's items given up with these failure classes "
+        "(`dependency`, `item`) one more try in the next full listing. Default null: no "
+        "re-queue.",
     )
 
     @field_validator("retry")
