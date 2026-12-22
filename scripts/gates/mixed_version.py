@@ -80,6 +80,11 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves, N refuses `audit_reads_required=bots` with a 409 `fleet_not_ready`
   and stores nothing, and stores it once N-1 stops (skipped where N-1 carries the receipt
   commit's gate migration);
+- a stored value each build seals opens on the other, both holding the servers' sealing
+  root; N seals under it while N-1 serves, and a replica of N holding it as
+  `LOOM_SEALING_SECRET_PREVIOUS` alone opens a value sealed under it. Each replica is a
+  process of its build's tree with its server's environment, which reads the fleet from
+  ClickHouse as a server of a build that seals by the fleet does;
 - N reports `bot_flags: pending`; N-1 registers a bot on N's schema (a refusal fails the
   gate), N lists it with every flag at its default and an empty label, the token each
   build issues it is served by the other, and N replaces it, as N refuses a replace only
@@ -361,6 +366,7 @@ from server.knowledge.domain.sources import NAMESPACE_ACCESS  # noqa: E402
 CH_IMAGE = os.environ.get("LOOM_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:26.10.4.207")
 CH_PASSWORD = "loomdev"
 JWT_SECRET = "mixed-version-gate-secret-" + "0" * 32
+SEALING_SECRET = "mixed-version-gate-sealing-root-" + "1" * 32
 # How long the carrying processes may take to acknowledge a change of loom.memory's
 # columns (server/core/rmt_carry.py `ACK_WAIT_S`).
 CARRY_ACK_WAIT_S = 120.0
@@ -402,6 +408,38 @@ UID_ROLLBACK_CHECK = (
 # again after it: the default of `code_repos_refresh_seconds`, which no build of the gate
 # changes, and one read's own time.
 REGISTRY_WAIT_S = 35.0
+# One sealing step as a process of a build: `seal` refreshes the sealing root as a server
+# of the build does (a build that seals by the fleet reads it then) and prints the value
+# sealed; `open` prints what it opens to; `root` prints the root that opens it.
+_SEALING = """
+import asyncio, sys
+from server.core import secrets_at_rest
+
+
+async def refresh_root():
+    try:
+        from server.auth import sealing
+    except ImportError:
+        return
+    from server.core.ch import get_client
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        await sealing.refresh()
+    finally:
+        await ch.disconnect()
+
+
+step, purpose, value = sys.argv[1:]
+if step == "seal":
+    asyncio.run(refresh_root())
+    print(secrets_at_rest.seal(purpose, value))
+elif step == "open":
+    print(secrets_at_rest.unseal(purpose, value, warn=False))
+else:
+    print(secrets_at_rest.sealed_root(purpose, value))
+"""
 
 
 _PORTS: list[int] = []
@@ -566,6 +604,7 @@ class Server:
             LOOM_AUTH_REQUIRED="true",
             LOOM_OAUTH_ENABLED="true",  # a sign-in on every build, so they answer each other's
             LOOM_JWT_SECRET=JWT_SECRET,
+            LOOM_SEALING_SECRET=SEALING_SECRET,
             LOOM_EMBEDDING_MODEL="fake-ngram-1024",
             LOOM_LLM_PROVIDER="fake",
             LOOM_BACKGROUND_WORKERS=self.workers,
@@ -845,6 +884,7 @@ class Scenario:
         self.document_bound_waits_for_the_fleet()
         self.provenance_waits_for_the_fleet()
         self.required_receipts_wait_for_the_fleet()
+        self.sealed_values_across()
         self.access_lists_wait_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
@@ -2109,6 +2149,44 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "N-1 reads what N wrote past the gate")
+
+    def sealing(self, build: str, roots: dict[str, str], step: str, value: str) -> str:
+        """What one `_SEALING` step prints, run as a process of `build`'s tree with its
+        server's environment and the sealing `roots`: a replica of that build so configured,
+        reading the fleet from the gate's ClickHouse as a server does."""
+        srv = self.builds[build]
+        done = subprocess.run(
+            [sys.executable, "-c", _SEALING, step, "qa_sources.password", value],
+            cwd=srv.tree,
+            env={**srv.env(), **roots},
+            capture_output=True,
+            text=True,
+            timeout=CALL_TIMEOUT_S,
+        )
+        if done.returncode:
+            raise AssertionError(f"{build} {step}: exit {done.returncode}\n{done.stderr[-4000:]}")
+        return done.stdout.strip()
+
+    def sealed_values_across(self) -> None:
+        """A stored value each build seals opens on the other, both holding the servers'
+        sealing root: N seals under it while N-1 serves. A replica of N that holds the root
+        only as `LOOM_SEALING_SECRET_PREVIOUS`, as the first roll of a new root leaves it,
+        opens a value sealed under it."""
+        plain = f"gate-{uuid.uuid4().hex}"
+        previous = {"LOOM_SEALING_SECRET": "", "LOOM_SEALING_SECRET_PREVIOUS": SEALING_SECRET}
+        by_base = self.sealing("N-1", {}, "seal", plain)
+        self.check(self.sealing("N", {}, "open", by_base) == plain, "N opens a value N-1 sealed")
+        by_new = self.sealing("N", {}, "seal", plain)
+        self.check(
+            self.sealing("N", {}, "root", by_new) == "sealing",
+            "N seals under the sealing root while N-1 serves",
+        )
+        self.check(self.sealing("N-1", {}, "open", by_new) == plain, "N-1 opens a value N sealed")
+        self.check(
+            self.sealing("N", previous, "open", by_new) == plain,
+            "a replica holding the root as LOOM_SEALING_SECRET_PREVIOUS alone opens a "
+            "value sealed under it",
+        )
 
     def bot_rows_across(self) -> None:
         """A bot N-1 registers reads on N as an unflagged bot, the token each build issues
@@ -5085,12 +5163,12 @@ class Scenario:
 
         # The scope key from Loom's sealed row: from ClickHouse 26.12
         # system.row_policies prints a policy's key as [HIDDEN]. This process's
-        # settings hold its own environment's JWT secret, not the servers'.
+        # settings hold its own environment's sealing root, not the servers'.
         sealed = sql(self.ch_port, "SELECT sealed FROM loom.analysis_secrets FINAL WHERE id = 0")
-        with mock.patch.object(settings, "jwt_secret", JWT_SECRET):
+        with mock.patch.object(settings, "sealing_secret", SEALING_SECRET):
             opened = opened_secrets(sealed)
         if opened is None:
-            self.check(False, "loom.analysis_secrets opens under the servers' JWT secret")
+            self.check(False, "loom.analysis_secrets opens under the servers' sealing root")
             return
         secrets = boundary.key_spellings(opened[0])
         # An older build's probe errors can hold the pads in clear in the

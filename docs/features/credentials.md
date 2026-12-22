@@ -32,9 +32,9 @@ other settings also moves.
 
 A sealed value the reseal walks but that is no credential (a crawl's checked claim, an
 account's address, a rebuild's progress, a sign-in session's refresh token, a held span or
-its key) is never listed. Nor is a value kept for no use: a retired signing key, a model
-configuration a later save replaced, or a retired assistant's provisioning. The reseal
-still seals each of them again.
+its key) is never listed. Nor is a value kept for no use: a retired signing key, a retired
+audit key in the day it keeps its private half, a model configuration a later save
+replaced, or a retired assistant's provisioning. The reseal still seals each of them again.
 
 ## Who sees which credential
 
@@ -81,7 +81,7 @@ takes the old value off the list and out of the count.
 
 With `credential_max_age_days` above 0, a credential older than that is marked overdue,
 and the hourly count raises [`LoomCredentialRotationDue`](../operations/alerts.md#loomcredentialrotationdue).
-"Sealed under" names the root secret a sealed value opens under: the signing secret, or
+"Sealed under" names the root secret a sealed value opens under: the sealing root, or
 the previous one during a rotation, which a reseal moves it off. A value that opens under
 neither has to be entered again.
 

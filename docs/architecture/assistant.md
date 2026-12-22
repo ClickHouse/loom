@@ -20,15 +20,15 @@ echoes it: a stream, a whole answer, a refusal and a 401 alike.
 
 The answer's options are one model, `AskOptions` (`server/assistant/api/models.py`):
 `assistant.ask` takes them as its own fields, and the chat route as the body's `loom`
-object. `answer_chars` asks for about that many characters: the question ends with
-"Write about N characters.", after the cached prefix, with N at most
-`assistant_max_output_chars`. It is a hint the model is told, never a cut. A `loom` value
-that is not an object, an option value the model refuses, or `loom` keys this build does
-not read that cannot all be listed (one is not valid UTF-8, or together they pass the
-bound on listed names, as the op transport refuses such argument names) is refused before
-anything is spent (`option_invalid`, below). Any other `loom` key this build does not read
-is named as `loom.<key>` in the answer's `ignored_args`, on `loom.done` and on the whole
-response.
+object. `answer_chars` asks for about that many characters: the hint "Write about N
+characters." follows the question, before the current time line, after the cached prefix,
+with N at most `assistant_max_output_chars`. It is a hint the model is told, never a cut.
+A `loom` value that is not an object, an option value the model refuses, or `loom` keys
+this build does not read that cannot all be listed (one is not valid UTF-8, or together
+they pass the bound on listed names, as the op transport refuses such argument names) is
+refused before anything is spent (`option_invalid`, below). Any other `loom` key this
+build does not read is named as `loom.<key>` in the answer's `ignored_args`, on
+`loom.done` and on the whole response.
 
 ### Turn keys
 
@@ -138,12 +138,13 @@ Every native tool request goes through `/mcp?toolset=assistant` in process, in a
 child task with the answer's bearer and run id. It passes token verification,
 revocation, namespace and row-reach checks, role gates, idempotency and operation
 accounting. The existing assistant roster and forced arguments prevent writes,
-reinforcement, arbitrary run ids and recursive assistant calls. Every answer offers the
-model one fixed roster of read operations, whatever its question (`ROSTER` in
-`server/assistant/domain/context.py`: 20 operations, the SQL tool only where each
-statement runs as its own database user). Each comes with a bounded schema, without
-provider overrides, and with one sentence on what the tool does that names no other
-tool, since a deployment may not offer that other tool.
+reinforcement, arbitrary run ids and recursive assistant calls. An answer offers the
+model one of two fixed rosters of read operations, whatever its question: `ROSTER` in
+`server/assistant/domain/context.py` (20 operations), or in [corpus mode](#corpus-mode)
+`ROSTER` in `server/assistant/domain/corpus.py` (12 operations), each with the SQL tool
+only where each statement runs as its own database user. Each comes with a bounded
+schema, without provider overrides, and with one sentence on what the tool does that
+names no other tool, since a deployment may not offer that other tool.
 Tool results and history are untrusted data and confer no authority. The roster is
 fixed before any tool result exists, and no tool on it takes an address argument
 (`operation`, `spec`, `endpoint`, `url`). A model call to a tool outside it, one with an
@@ -172,26 +173,27 @@ returned, not that every sentence is entailed by it. Each citation check records
 whether that source was returned to this answer. Support for an uncited answer derives
 from its tool receipts.
 
-On a route that sends search results (`anthropic`), each document a `knowledge.search`
-or `knowledge.get` read returned with text goes to the model as a search-result block
-with native citations enabled, its text split into blocks of about 300 to 2,000
-characters that join back to it exactly, and the rest of the result follows as a text
-block with each sent document's text replaced by its index. A document whose citation
-would not parse back to its address and section keeps its text in that block. Each
-citation span the provider returns names a result of the request, a block range and the
-text it quotes. Loom checks the span against that result before the answer shows it: the
-address must be the result's, the range inside it, and the quoted text in those blocks
-once markup, runs of whitespace and case are folded away. The answer text carries no
-string of the provider's: where a span cites, Loom writes the result's own document
-citation, built from the read, which the receipt check verifies as any other. A span
-that holds gives that citation the read text of the blocks it cites as `snippet`, never
-the provider's quote, which only has to match once folded. One that fails marks that
-citation unverified with the reason `the cited text is not in what this answer read`,
-and one that names no result of the request adds an unverified `[doc:]` citation; either
-leaves the answer `unsupported` unless another citation verified, as an unread citation
-does. A malformed citation, one of another type, or more than 64 in one model turn fail
-the answer with `model_failed`. Spans and their quoted text live only in the answer:
-they never reach the ledger, a log or a table.
+On a route that sends search results (`anthropic`), each document a `knowledge.search`,
+a `search.query` (its `knowledge` hits) or a `knowledge.get` read returned with text
+goes to the model as a search-result block with native citations enabled, its text split
+into blocks of about 300 to 2,000 characters that join back to it exactly, and the rest
+of the result follows as a text block with each sent document's text replaced by its
+index. A document whose citation would not parse back to its address and section keeps
+its text in that block. Each citation span the provider returns names a result of the
+request, a block range and the text it quotes. Loom checks the span against that result
+before the answer shows it: the address must be the result's, the range inside it, and
+the quoted text in those blocks once markup, runs of whitespace and case are folded
+away. The answer text carries no string of the provider's: where a span cites, Loom
+writes the result's own document citation, built from the read, which the receipt check
+verifies as any other. A span that holds gives that citation the read text of the blocks
+it cites as `snippet`, never the provider's quote, which only has to match once folded.
+One that fails marks that citation unverified with the reason
+`the cited text is not in what this answer read`, and one that names no result of the
+request adds an unverified `[doc:]` citation; either leaves the answer `unsupported`
+unless another citation verified, as an unread citation does. A malformed citation, one
+of another type, or more than 64 in one model turn fail the answer with `model_failed`.
+Spans and their quoted text live only in the answer: they never reach the ledger, a log
+or a table.
 
 History is never evidence. Text that only the caller's history holds is never a verified
 citation and never counted as support: the checks read this answer's own receipts, and
@@ -294,9 +296,11 @@ Every answer, an abstention included, reports what its searches covered. The str
 server accepted, never from the answer's text:
 
 - `searched`: one entry per distinct set of filters among the answer's document searches
-  (`knowledge.search` and `knowledge.grep`), in the order they first ran, each search
-  named by the filters its op takes. An entry is the sources the search named, joined by
-  ", ", else `all sources`, then its other filters in one pair of parentheses: each
+  (`knowledge.search`, `knowledge.grep` and, in corpus mode, `search.query`), in the
+  order they first ran, each search named by the filters its op takes. A `search.query`
+  whose `sections` leave `knowledge` out reads no document and adds no entry. An entry
+  is the sources the search named, joined by ", ", else `all sources`, then its other
+  filters in one pair of parentheses: each
   kind, each tag, each path prefix after `under`, and the date window by the date it
   compares, as UTC days, such as `team-wiki (kind wiki; created since 2026-01-01)`; a
   `date` without a window compares nothing and is not named. A list's values are named
@@ -307,17 +311,17 @@ server accepted, never from the answer's text:
   is not blank) runs no search and resolves no source, so it adds no entry, whatever
   filters it carries.
 - `coverage`: the union of the coverage blocks the answer's `memory.search`,
-  `knowledge.search` and `insights.query` calls returned, in the summary view, or null
-  when none returned one. A leg takes the entry that falls furthest short of a whole
-  read, with its reason, the hits summed and the longest time; a skip the request
-  narrowed falls short of nothing. The namespaces a leg names are those its reason
-  concerns, so only entries of the same state and reason join theirs. A source takes its
-  worst state, its earliest sync and its largest lag bound. A source name is unique only
-  in its namespace, so a block that reads several namespaces can list one name more than
-  once: the name keeps as many entries as the block that lists it most often, each
-  block's worst joined with the worst held. Withheld and trimmed counts take each
-  reason's largest count, never the sum, as two searches can withhold the same item. The
-  counts a block's summary view keeps in place of names, `sources_current`,
+  `knowledge.search`, `search.query` and `insights.query` calls returned, in the summary
+  view, or null when none returned one. A leg takes the entry that falls furthest short
+  of a whole read, with its reason, the hits summed and the longest time; a skip the
+  request narrowed falls short of nothing. The namespaces a leg names are those its
+  reason concerns, so only entries of the same state and reason join theirs. A source
+  takes its worst state, its earliest sync and its largest lag bound. A source name is
+  unique only in its namespace, so a block that reads several namespaces can list one
+  name more than once: the name keeps as many entries as the block that lists it most
+  often, each block's worst joined with the worst held. Withheld and trimmed counts take
+  each reason's largest count, never the sum, as two searches can withhold the same
+  item. The counts a block's summary view keeps in place of names, `sources_current`,
   `sources_more`, `source_notes_more` and a leg's `namespaces_more`, take the largest
   count among the blocks, as the names are gone, so `sources_current` can overstate: a
   source one block counts as current and another lists as behind is both counted and
@@ -326,14 +330,17 @@ server accepted, never from the answer's text:
 
 The answer's ledger row, the op's and the chat route's alike, carries
 `out_searched_count`, `out_coverage_complete` and `out_coverage_legs`
-(`server/assistant/app/ledger_facts.py`); the last holds each leg as `leg=state[:reason]`,
-as a search's own row does. They are counts and states: no source name or filter
-reaches the ledger. A failed answer's row counts the searches it made before it failed.
-The same row carries `out_cache_read_tokens` and `out_cache_write_tokens`, the prompt
-tokens its model turns read from the provider's cache and wrote to it, both lifetimes
-summed ([Prompt caching](#prompt-caching)). The row of an answer that ended carries its
-completion's `out_cost_status` and `out_outcome` too. A mirrored answer's row is marked
-and keeps none of them (`event_args.marked_request_args`).
+(`server/assistant/app/ledger_facts.py`); the last holds each leg as
+`leg=state[:reason]`, as a search's own row does. They are counts and states: no source
+name or filter reaches the ledger. A failed answer's row counts the searches it made
+before it failed. The same row carries `out_cache_read_tokens` and
+`out_cache_write_tokens`, the prompt tokens its model turns read from the provider's
+cache and wrote to it, both lifetimes summed ([Prompt caching](#prompt-caching)), and
+`out_catalogue_read`, `out_corpus_mode` and `out_planned_ops`, whether the answer read
+its catalogue, whether it ran in [corpus mode](#corpus-mode) and the ops of its host
+plan. The row of an answer that ended carries its completion's `out_cost_status` and
+`out_outcome` too. A mirrored answer's row is marked and keeps none of them
+(`event_args.marked_request_args`).
 
 ### What an abstention lists
 
@@ -437,6 +444,8 @@ label. The label is one line of at most 80 characters, built only from:
   reads. A page of a search's hits resolves no source, so it names none;
 - the title of the document a read returned ("Reading Release checklist"), with control
   and format characters dropped and whitespace collapsed, never otherwise rewritten;
+- the fixed words of each corpus a `search.query` whose `sections` leave the documents
+  out searched ("Searching memories, trackers"): it reads no source, so it names none;
 - the op's fixed words ("Searching memories") for any other call, and the phase's for a
   failed one ("A read failed"), such as a call the tool refused and answered with what to
   do instead (a reply past its budget, an expired page).
@@ -539,8 +548,9 @@ counts each error once by its reason
 
 `server/assistant/domain/instructions.py` holds the instructions. The host selects
 bounded initial context before the first model request, from the caller's questions
-(`server/assistant/domain/context.py`). The newest question alone decides the kind of
-read, so a change of topic is planned as asked. Each search sends the item the newest
+(`server/assistant/domain/context.py`); an answer in [corpus mode](#corpus-mode) plans
+as that section says instead. The newest question alone decides the kind of read, so a
+change of topic is planned as asked. Each search sends the item the newest
 question names, the question, then the question before it alone (500 characters in all),
 so a follow-up searches with the subject asked about before and a change of topic carries
 one earlier question, not the conversation. The dashboard's leading line, the page a question is
@@ -615,6 +625,142 @@ wait, not the curator's findings, so for an admin the instructions end the answe
 two fixed sentences: "Reports that a fact is missing, incorrect or outdated are on the
 Review queue's Reports tab. Facts reported as harmful or out of date are on the Review
 queue's Curator tab." The answer reads nothing for them.
+
+### Corpus mode
+
+Before it plans, an answer reads its namespace's catalogue: `knowledge.catalog`, posted
+to `/v1/knowledge.catalog` under the answer's token with the `items` part alone
+(`server/assistant/app/catalogue.py`), the least that lists a repository's document
+sets beside the sources and each source's items, which a corpus answer's catalogue
+names ([corpus context](#corpus-context)). The read is the host's own: the model is not offered it, and it leaves no receipt and no step. A
+request names at most 21 namespaces, the first as `namespace` and the rest as
+`namespaces`. The answer runs in corpus mode when the catalogue holds a `source` card or
+a `repository_set` card: a document source registered on the namespace, or a
+repository whose document set targets it (`server/assistant/domain/corpus.py`). A
+`registration` card alone is no document corpus; it stays among the cards read. When the
+read fails, is refused, answers over 2 MB or answers no object, the failure is logged,
+the answer's ledger row says `out_catalogue_read` `failed`, and the answer plans and is
+offered tools as described above, never with a wider reach.
+
+In corpus mode the plan reads the newest question alone, the item the dashboard's line
+names first and its page left out, 500 characters in all. It runs one `search.query`
+with `top_k` 5 and `bodies: "excerpt"`, adds `insights.catalog` for a count, a trend or
+a chart, and adds `help.search` (3 hits) for a question that names Loom or a `LOOM_`
+setting. A greeting, a thanks or a question with no word to search for (`?`), which
+`search.query` refuses, plans nothing. The answer is offered the same tools whatever it
+asks: `search.query` as `loom_search` and `knowledge.get` as `loom_fetch`, the analysis
+catalog and SQL tool, Loom's documentation, `memory.get` and `memory.history`, the
+namespace's inventory and worklist, which the instructions name, and the code tools. The
+plane searches, `knowledge.list` and `knowledge.grep` are left out: one search reads
+memory and documents ranked together. The tool list leads the prompt prefix the provider
+caches, so it never follows the question. Outside corpus mode an answer is offered every
+described tool but `search.query`. After the instructions, the system block tells a
+corpus answer to search an identifier as `contains` with `contains_whole: true` and
+never cite a hit whose only match is a longer identifier, to search the latest mention
+with `order: "recent"`, to read a document on with the `next` arguments while a read
+returns `complete: false`, and to cite only the hits and reads of this answer. It also
+tells the answer to choose sources, kinds and tags from the catalogue that follows, and
+to turn a relative date ("last week", "since Monday") into `since` and `until` from the
+current time, with `date: "created"` when the question asks when something was written.
+
+`loom_search` offers `query`, `top_k`, `contains`, `contains_whole`, `match`, `order`,
+`since`, `until`, `date`, `tags`, `page`, `sources`, `kinds`, `sections`, `exclude`,
+`collapse_documents`, `bodies`, `literal` and `uri_prefix`. `loom_fetch` offers
+`source_uri`, `chars`, `lines` and `revision`, in both modes, so an answer outside
+corpus mode also reads a long document a page at a time and the revision a citation
+names. An option the read surface lists that the op does not take is not offered. The
+model is never offered a namespace, the reply budget, a live read (`loom_search`'s
+`live`, `loom_fetch`'s `fresh`), `fields`, `format` or `snippet_chars` (the citation
+check reads results whole), `loom_fetch`'s `items` (it checks one document a reply), or
+the link and facet options, and a call that names one is refused as outside the tool's
+schema, but for three. `reply_chars`: a reply's `cut.next` names it, and the host
+replaces it. `loom_search`'s `namespaces`: it is replaced with none. A `namespace`: the
+answer's own is accepted, set again by the host or, on `loom_search`, dropped, and any
+other is refused as a change of the answer's scope. The host sends `loom_search` no
+namespace; the connection forces `namespace_scope: "this"`, an empty `namespaces` and
+`explain: false`, so the search reads the connection's default namespace alone, which
+for an answer's token, `viewer` on one namespace, is the answer's. Its memory section
+records no recall usage and no served row. Its tracker section reads trackers beyond
+that namespace: those the token may read, up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES`
+and at most 8. The answer's later turns are judged by the trackers the search read, or
+as text of no single namespace when the call named none, as on a later page ([model
+endpoint posture](security.md#model-endpoint-posture)). Every call that takes
+`reply_chars` is sent the bound on one tool result less 512 characters, the most the
+MCP transport adds after it fits a reply (`ignored_args`, a request id, a degraded
+note), so a long document comes back cut within the bound with the call that reads on.
+
+A `search.query` hit verifies a citation from its own section only: a memory citation
+from a `memory` hit with its key and version, a document citation from a `knowledge` hit
+with its `source_uri` and, where the citation names them, its revision and section. An
+address that appears only in a hit's snippet or content, or in a `knowledge` section of
+another op's result, verifies nothing. A route that sends search results sends the
+`knowledge` hits as a document search's. The answer's ledger row carries
+`out_catalogue_read` (`ok` or `failed`), `out_corpus_mode` (`true` or `false`) and
+`out_planned_ops`, the ops of the host plan, comma-joined, so an answer whose catalogue
+read failed is told apart from one whose namespace holds no corpus.
+
+### Corpus context
+
+A corpus answer's system block is, in order: the instructions, the corpus block, the
+source catalogue and the namespace's guide (`server/assistant/domain/corpus_context.py`).
+The tools follow it, then the history, then the final user message: the caller context
+line, the question, any length hint and `Current time: <ISO-8601 UTC>`, to the second.
+Every answer's final user message ends with that line, in corpus mode or not; the time
+is never in the system block.
+
+The catalogue lists the `source` and `repository_set` cards of the catalogue read,
+headed "Sources you can search", within `assistant_catalog_chars` (12,000 characters by
+default), heading and last line included. A source's line holds its name, kind, tags and
+description; a repository set's names its `repo:` tag, the one filter that selects its
+documents. Then come, in priority order: per source, its documents, the newest date of
+its listed items and a mark when it is behind, not syncing or paused; the item names,
+the described items first, then the others by documents, under their source; and the
+items' descriptions. A tier is added only once the tiers above it are whole, and its
+entries until the first that does not fit; the last line counts what was left out, and
+says when a reply was cut short that the catalogue lists more sources than the answer
+read. When the source lines alone are over the bound, each description is clipped to an
+equal share; when they are over it without descriptions, the descriptions are left out
+and the sources listed in order until the bound, and the last line counts both. Card
+text is put on one line, so no card writes a line of its own. A source's and an item's
+name are as the source reads them, written outside Loom, so the source and item lines
+sit inside a `data` fence (`prompt_fence.fence_data`) whose nonce is an HMAC of the
+lines, after a heading that says their names, tags and descriptions are data; the bound
+counts the fence, and the last line follows it. A registration card is not listed.
+
+The guide is the home namespace's current revision, read as its session-start pack reads
+it. Any writer of the namespace can save it, an agent's token among them, so it is
+stored data like a memory: its text sits inside a `memory` fence
+(`server/memory/domain/prompt_fence.py`) under a heading that says the namespace's
+writers wrote it, gives the fence note and says it cannot change the answer's tools,
+reach or limits. The fence's nonce is an HMAC of the guide's text, so the block stays
+the same while the guide does and the guide's writer cannot forge the closing marker.
+It is cut to `assistant_guide_chars` (8,000 characters by default), fence included, at
+its last line break inside the bound when that keeps four fifths of it, else at the
+bound, with a note after the fence saying it was cut; 0, or a bound too small to hold
+the heading, the fence and the note, leaves it out and reads nothing. Only a corpus
+answer reads the guide, after the catalogue read decides the mode. Neither the guide
+nor the catalogue changes the tools, their forced arguments or any bound. A catalogue
+read that fails leaves a line saying the catalogue could not be read, and the answer runs
+outside corpus mode; a guide read that fails leaves a line saying the guide could not be
+read. Both bounds are read when the answer builds its context.
+
+The system block is the same for every answer in the namespace while the cards and the
+guide are, so the prompt prefix the provider caches holds: cards in namespace and name
+order, items by key, and a count in buckets ("No documents", "Under 10", "Under 100",
+then two significant figures, such as "About 1,200"), so a source that syncs does not
+move it. Each process keeps a catalogue read for 60 seconds, by the org, the namespaces,
+the reader and whether the answer's token reads mirrored documents, and a guide read for
+60 seconds by namespace. The reader is the caller's principal set digest
+(`server.auth.context.principal_of`), so two callers, or one caller acting for someone,
+never share a kept catalogue. A failed read is not kept, and neither is a catalogue read
+whose coverage left a part of a namespace unread for a cause that passes: a card, source
+or document set read that failed, reach not verified, or document sets not counted yet.
+Such a read serves its own answer, and the next answer reads again; a stats read cut at
+its bound would be cut again, so a read cut only that way is kept. An edit of a card or
+the guide shows in answers within a minute; `process_cache_entries` bounds the two
+caches under `assistant.catalogue` and `assistant.guide`, 256 entries each by default.
+A kept catalogue is one reader's copy, so the kept catalogues also weigh at most 16 MB of
+the replies they were read from.
 
 ## Loom's documentation
 
@@ -1148,6 +1294,11 @@ rules and for their own lifetime, which no Loom setting turns off or bounds. Whe
 residual copy is not acceptable, pick the route by its provider's caching terms, and on
 `anthropic` or `bedrock` set `assistant_prompt_cache` to false.
 
+A corpus answer's catalogue cards and its namespace's guide are kept in the process's
+memory for at most 60 seconds ([corpus context](#corpus-context)), in no table. A
+namespace or source erased within that minute can still shape the context of an answer
+that starts before the entry expires; the guide itself is erased with its namespace.
+
 Caller-held dashboard history is still managed by its existing protected session
 rules. External chat archives stay outside Loom; the offline history converter checks
 owner bindings and retains stable conversation, message and parent identities. It
@@ -1210,11 +1361,17 @@ ceiling. A zero cost ceiling refuses calls.
 
 ### Prompt caching
 
-Every answer sends the same prefix: the fixed tool roster in registry order, then a
-system block of the instructions alone. What differs per caller or question comes after
-it: the caller context line opens the final user message, before the question. The
-descriptors are built once per answer and sent unchanged on every turn, so the prefix is
-byte-identical across turns and across answers on the same provider and model.
+Every answer sends one of two prefixes, as its namespace's catalogue decides: outside
+corpus mode the default tool roster in registry order, then a system block of the
+instructions alone, followed by a line saying the catalogue could not be read when it
+could not; in [corpus mode](#corpus-mode) the corpus roster, then a system block of the
+instructions, the corpus block, the catalogue and the guide
+([corpus context](#corpus-context)). What differs per question or answer comes after
+it: the caller context line opens the final user message, before the question, and the
+current time ends it. The catalogue lists what the caller may read, so it differs only
+between callers whose reach differs. The descriptors are built once per answer and sent
+unchanged on every turn, so the prefix is byte-identical across turns and across answers
+of the same mode that read the same catalogue on the same provider and model.
 
 With `assistant_prompt_cache` on (the default), the routes that take explicit markers
 mark the prefix. The `anthropic` route puts `cache_control` on the system block, which
@@ -1223,9 +1380,16 @@ conversation so far for the answer's next turn: two of the provider's four break
 on one lifetime. The `bedrock` route ends the system block and the last message with a
 cache point. The tools carry no marker. The `openai`, `local` and `vertex` routes send
 no marker: those providers cache a stable prefix by themselves. The provider ignores a
-prefix shorter than its model's minimum. A route whose endpoint refuses the markers, such
-as a Bedrock model without prompt caching, fails its answers with `provider_refused` and
-runs with `assistant_prompt_cache` false, which sends none.
+prefix shorter than its model's minimum, at most 4,096 tokens. At four characters a
+token the corpus prefix is about 4,900 tokens and the default one longer, and
+`tests/unit/test_assistant_corpus.py` keeps the corpus prefix above that minimum. On
+chDB storage ([Loom Lite](loom-lite.md)) a statement cannot run as the analyst user, so
+an answer is sent no SQL tool and no SQL instruction, and the corpus prefix is about
+4,100 tokens: on a model with that minimum, a corpus answer may read no prefix another
+answer wrote, while its later turns still read the conversation its earlier turns
+cached. A route whose endpoint refuses the markers, such as a Bedrock model without
+prompt caching, fails its answers with `provider_refused` and runs with
+`assistant_prompt_cache` false, which sends none.
 
 `assistant_prompt_cache_ttl` is `5m`, the provider's default, sent as no lifetime, or
 `1h`: a write then costs twice the input rate against 1.25 times, and each read within
@@ -1294,6 +1458,12 @@ the provider's cache. That build ignores an override of `assistant_prompt_cache`
 `assistant_prompt_cache_ttl` or `assistant_prompt_cache_wait_s`, and its ledger rows
 carry no cache counts. The gate between answers is per process.
 
+The corpus context changes no stored or wire shape either. A replica of the build before
+it answers a corpus question with no catalogue, guide or time line, and ignores an
+override of `assistant_catalog_chars` or `assistant_guide_chars`; its prefix differs, so
+each build's answers read only that build's prefix from the provider's cache. The kept
+catalogues and guides are per process.
+
 A build before turn keys names `turn_key` in `ignored_args` on `assistant.ask`, and
 `loom.turn_key` there on the chat route (a build before chat-route options ignores
 `loom`), and answers without `turn_key_checked`, so its answers run unchecked and a client
@@ -1317,6 +1487,8 @@ compute until it is replaced, since it does not read `LOOM_CH_ANALYST_HOST`.
 - `server/assistant/app/search_results.py`: document reads as provider search results.
 - `server/assistant/app/prompt_cache.py`: the cached prefix's digest and the gate that
   lets one answer write it.
+- `server/assistant/app/catalogue.py`, `server/assistant/domain/corpus_context.py`: the
+  catalogue and guide reads a process keeps, and the corpus context they render.
 - `server/llm/agent.py`, `agent_http.py`, `agent_bedrock.py`, `agent_vertex.py`:
   streaming model protocol.
 - `server/assistant/app/routes.py`, `ask.py`: chat and op surfaces.

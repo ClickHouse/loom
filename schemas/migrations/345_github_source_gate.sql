@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- knows the `github` source kind (`GITHUB_SOURCE_MIGRATION` in
+-- server/knowledge/domain/sources.py): its `repository` items, its GitHub App credential
+-- and its `kind_options.private_repositories_attested`. knowledge.source.add and
+-- knowledge.source.update write a `github` source only once every live process runs this
+-- version (`machines.fleet_at`): an older build would list the row with a kind it does
+-- not know and drop its items on an update.

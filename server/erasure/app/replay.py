@@ -139,6 +139,7 @@ from server.erasure.app.saga_steps import (
     CH_AUTHORITY_STEPS,
     DOCUMENT_PEOPLE_STEP,
     DOCUMENT_STEPS,
+    DOCUMENTS_TOMBSTONE_STEP,
     HOLD_WAITS_STEP,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
@@ -390,6 +391,20 @@ def _beside_holds(scope_type: str, name: str, step: Any, erasure_id: str) -> Any
     return run
 
 
+def _on_restored_clickhouse(name: str, step: Any, names_before: datetime) -> Any:
+    """`step` with the keyword its replay after a ClickHouse restore binds. The name
+    rewrite takes its bound, `names_before`. The documents step takes `rows_only`:
+    neither the bucket nor Postgres was restored, and both hold what was uploaded after
+    the erasure completed, so the step erases the scope's originals in the restored
+    ClickHouse rows alone and deletes no object, no Postgres catalog row and no Postgres
+    upload record. Every other step runs as in the saga."""
+    if name == DOCUMENT_PEOPLE_STEP:
+        return partial(step, before=names_before)
+    if name == DOCUMENTS_TOMBSTONE_STEP:
+        return partial(step, rows_only=True)
+    return step
+
+
 async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) -> str:
     """Run a completed erasure `entry` again on the restored store, restored to `point`,
     under its own id; "completed" once every step ran, else the `ErasureStepError` of the
@@ -453,7 +468,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
             _beside_holds(
                 input.scope_type,
                 n,
-                partial(step, before=names_before) if n == DOCUMENT_PEOPLE_STEP else step,
+                _on_restored_clickhouse(n, step, names_before),
                 erasure_id,
             ),
         )

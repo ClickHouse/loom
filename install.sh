@@ -24,6 +24,9 @@ main() {
   # The release build writes its own version here; this file in the repository
   # installs the latest release.
   RELEASE_VERSION=latest
+  # The release whose installer sets LOOM_SEALING_SECRET and reseals stored credentials
+  # under it; the releases after it open them under that root alone.
+  SEALING_RELEASE=1.5.0
   REPOSITORY=${LOOM_REPOSITORY:-ClickHouse/loom}
   # Where the release files are served; a rehearsal serves its own.
   RELEASES_URL=${LOOM_RELEASES_URL:-"https://github.com/$REPOSITORY/releases"}
@@ -351,6 +354,49 @@ main() {
     [ "$below" = 0 ] || fail "Loom $installed is installed and this installer installs the older $version: to downgrade, pin LOOM_CLICKHOUSE_IMAGE in .env first (the upgrades guide, Downgrading an installer install), then set LOOM_VERSION=$version"
   fi
 
+  # The installed release's files until the bundle is copied below, this one's after.
+  compose() {
+    docker compose --project-directory "$INSTALL_DIR" --env-file "$INSTALL_DIR/.env" \
+      -f "$INSTALL_DIR/compose.yaml" "$@"
+  }
+
+  # The releases after SEALING_RELEASE open stored credentials only under the sealing root,
+  # and only SEALING_RELEASE's own installer gives a kept .env that root and reseals under
+  # it: this one does neither. Refused here, before any file changes: SEALING_RELEASE or a
+  # later release over an older install, and an upgrade past SEALING_RELEASE while .env
+  # names no sealing root or while the installed release's check finds a value no sealing
+  # root opens. Going back to SEALING_RELEASE from there is a downgrade, so those refusals
+  # name another way.
+  if [ -f "$INSTALL_DIR/.env" ] && [ -f "$INSTALL_DIR/VERSION" ]; then
+    installed=$(sed -n '1p' "$INSTALL_DIR/VERSION")
+    older=$(version_below "$installed" "$SEALING_RELEASE") || fail "could not compare the installed Loom $installed with $SEALING_RELEASE"
+    early=$(version_below "$version" "$SEALING_RELEASE") || fail "could not compare Loom $version with $SEALING_RELEASE"
+    past=$(version_below "$SEALING_RELEASE" "$version") || fail "could not compare Loom $version with $SEALING_RELEASE"
+    # The version and directory are named: the environment of this run may name another.
+    [ "$older" = 0 ] || [ "$early" = 1 ] || fail "Install Loom $SEALING_RELEASE with its own installer first: curl -fsSL $RELEASES_URL/download/v$SEALING_RELEASE/install.sh -o loom-install-$SEALING_RELEASE.sh && LOOM_VERSION=$SEALING_RELEASE LOOM_INSTALL_DIR=$INSTALL_DIR sh loom-install-$SEALING_RELEASE.sh. It sets LOOM_SEALING_SECRET and reseals stored credentials under it, which this installer does not, and the releases after $SEALING_RELEASE open them only under that root. Then run this installer again. Nothing was changed."
+    if [ "$past" = 1 ]; then
+      [ -n "$(get_env LOOM_SEALING_SECRET)$(get_env LOOM_SEALING_KMS_KEY)" ] \
+        || fail "$INSTALL_DIR/.env names no sealing root, and Loom $installed seals stored credentials under one: put the deployment's LOOM_SEALING_SECRET (or LOOM_SEALING_KMS_KEY) back in .env, then run this installer again. Nothing was changed."
+      if [ "$SKIP_START" = 1 ]; then
+        # The files below replace the installed release's, so the check named is this
+        # release's own, which reads the stores as the installed one left them.
+        printf 'Not checked with LOOM_SKIP_START=1. Before this release starts, run\n  docker compose --project-directory %s run --rm loom loom secrets reseal --check-open\nIf it does not exit 0, go back to Loom %s before anything starts: run the install command again with LOOM_VERSION=%s LOOM_SKIP_START=1 in front of `sh loom-install.sh`.\n' "$INSTALL_DIR" "$installed" "$installed"
+      else
+        checked="$tmp_dir/check-open.out"
+        check_status=0
+        compose run --rm loom loom secrets reseal --check-open >"$checked" 2>&1 || check_status=$?
+        if [ "$check_status" != 0 ]; then
+          # Its output carries what it says of each value, the sessions' refresh grants
+          # included. Only its own line says a value does not open: any other failure, its
+          # refusal to run (exit 2) or Compose's own (exit 1), is the check not having run.
+          cat "$checked" >&2
+          grep -q 'stored values remain that do not open' "$checked" || fail "The installed Loom's \`loom secrets reseal --check-open\` could not run: see its output above. Fix what it names, then run this installer again. Nothing was changed."
+          fail "This release opens stored credentials only under the sealing root, and the values above do not open under it. Run \`docker compose --project-directory $INSTALL_DIR run --rm loom loom secrets reseal\`, which moves those the installed Loom opens, or enter again each value named above. Then run this installer again. Nothing was changed."
+        fi
+      fi
+    fi
+  fi
+
   mkdir -p "$INSTALL_DIR"
   cp "$bundle/compose.yaml" "$INSTALL_DIR/compose.yaml"
   cp "$bundle/VERSION" "$INSTALL_DIR/VERSION"
@@ -378,12 +424,14 @@ main() {
   umask 077
   if [ ! -f "$INSTALL_DIR/.env" ]; then
     secret=$(LC_ALL=C od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    sealing=$(LC_ALL=C od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
     extractor_token=$(LC_ALL=C od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
     project="loom-local-$(LC_ALL=C od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
     sed \
       -e "s/__COMPOSE_PROJECT_NAME__/$project/" \
       -e "s/__LOOM_VERSION__/$version/" \
       -e "s/__LOOM_JWT_SECRET__/$secret/" \
+      -e "s/__LOOM_SEALING_SECRET__/$sealing/" \
       -e "s/__LOOM_DOCUMENT_EXTRACTOR_TOKEN__/$extractor_token/" \
       "$bundle/env.example" >"$INSTALL_DIR/.env"
     printf 'Created %s/.env\n' "$INSTALL_DIR"
@@ -547,11 +595,6 @@ main() {
     esac
     exit 0
   fi
-
-  compose() {
-    docker compose --project-directory "$INSTALL_DIR" --env-file "$INSTALL_DIR/.env" \
-      -f "$INSTALL_DIR/compose.yaml" "$@"
-  }
 
   port=$(get_env LOOM_PORT)
   port=${port:-7777}

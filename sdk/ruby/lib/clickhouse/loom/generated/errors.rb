@@ -865,7 +865,7 @@ module ClickHouse
       CODE = "NO_OPERATOR_CREDENTIAL"
     end
 
-    # `NO_ROOT_SECRET`: Server code
+    # `NO_ROOT_SECRET`: HTTP 422. 422 — this deployment has no sealing root (`LOOM_SEALING_SECRET` or `LOOM_SEALING_KMS_KEY`), so a write that seals a value, such as a credential, stored nothing.
     class NoRootSecret < Error
       CODE = "NO_ROOT_SECRET"
     end

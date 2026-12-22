@@ -323,6 +323,7 @@ def test_host_plan_refuses_paid_context_before_first_model_turn(
                     "viewer",
                     [{"role": "user", "content": "our deployment policy"}],
                     state,
+                    reader_digest="reader",
                 )
             ]
         assert state.turns == 0 and state.receipts == [] and state.spent == 0

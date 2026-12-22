@@ -212,7 +212,8 @@ _TOOLSETS = [
 @pytest.mark.parametrize(("toolset", "code"), _TOOLSETS)
 def test_no_listed_text_names_a_hidden_op(toolset: str, code: bool):
     """A hidden op is refused by tools/call — naming it as a fallback sends
-    the model down a dead path. `assistant` lists one hidden search, memory.search."""
+    the model down a dead path. `assistant` lists one hidden search, memory.search, beside
+    `loom_search`, which it lists from the registry."""
     tools = _listing(toolset, code, "full")  # full: output schemas too
     listed = {TOOL_TO_OP.get(t["name"], t["name"]) for t in tools}
     for t in tools:
