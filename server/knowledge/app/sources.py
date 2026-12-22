@@ -39,6 +39,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Collection,
     Container,
     Iterable,
     Iterator,
@@ -517,6 +518,9 @@ async def _probe_new(
         # A recording probe reads the config as sent, so a user it refuses is named by the
         # index the request gave it; every add of the kind sends one.
         probed = input.config if kind == "recording" and input.config is not None else config
+        # An attestation, if any, is the call's own: it covers every private repository.
+        attested = bool(input.kind_options and input.kind_options.private_repositories_attested)
+        probed = _probe_options(kind, probed, attested)
         probe, items = await _probe_items(kind, items, probed, input.credential)
         return probe, items, config, {}
     from server.knowledge.app import slack_sources
@@ -573,6 +577,15 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
         users=found.users,
         repositories=[KnowledgeSourceRepository(**r) for r in found.repositories],
     )
+
+
+def _probe_options(
+    kind: str, config: dict[str, Any], attested: bool | Collection[int]
+) -> dict[str, Any]:
+    """`config` as a probe of the kind's items reads it: a github source's with the private
+    repositories a person `attested` (GitHub's ids, or True for every one the call attests),
+    the only private ones its sample may read (`source_probes.GITHUB_ATTESTED`)."""
+    return {**config, source_probes.GITHUB_ATTESTED: attested} if kind == "github" else config
 
 
 def _private(probe: KnowledgeSourceProbe) -> list[KnowledgeSourceRepository]:
@@ -647,7 +660,8 @@ async def _attested_update(
         if plan is not None
         else src.items
     )
-    probe, _ = await _probe_items(src.kind, items, src.config, _stored_credential(src))
+    probed = _probe_options(src.kind, src.config, True)
+    probe, _ = await _probe_items(src.kind, items, probed, _stored_credential(src))
     return {key: _attestation(options, _private(probe))[key]}, probe
 
 
@@ -2776,10 +2790,11 @@ async def probe_config(
 ) -> dict[str, Any]:
     """The config a probe of a stored source checks against: a slack source's from its
     row or its sync state's copy (`slack_sources.config_of`), so a token of another
-    workspace is refused even after an older build rewrote the row. `detail`, the members
-    of that state a caller already read, spares the read."""
+    workspace is refused even after an older build rewrote the row; a github source's with
+    the private repositories its stored attestation covers (`_probe_options`). `detail`, the
+    members of that state a caller already read, spares the read."""
     if src.kind != "slack":
-        return src.config
+        return _probe_options(src.kind, src.config, github.attested_ids(src.kind_options))
     from server.knowledge.app.slack_sources import config_of
 
     if detail is None:
@@ -3635,7 +3650,11 @@ async def _update_plan(
         source_gates.gate_of(pending.kind, pending.items, {}, pending.config)
     )
     probe = KnowledgeSourceProbe()
-    options = {"include": include} if include is not None else src.config
+    options = (
+        {"include": include}
+        if include is not None
+        else _probe_options(src.kind, src.config, github.attested_ids(src.kind_options))
+    )
     probed = new
     if new and probe_added:
         # The items as the probe names them (a recursive folder at a drive's root: the drive).

@@ -6527,7 +6527,7 @@ export interface SpeakerIdentifiersInput {
   slack_user_ids?: string[];
   /** Names exactly as transcripts show them; a name can match other people of the same name. */
   speaker_names?: string[];
-  /** The person's accounts in sources that name authors by an account, each KIND:ID as the source writes it: github:octo for a GitHub login, github:id:501 for GitHub */
+  /** The person's accounts in sources that name authors by an account, each KIND:ID as the source writes it (github:octo), at most 20. Default []. */
   upstream_ids?: string[];
   /** Slack member ids the preview found from an email that are not this person's, such as another member's account under a reused email: they match no document, thou */
   left_out_slack_user_ids?: string[];

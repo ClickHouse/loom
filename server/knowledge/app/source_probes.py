@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -53,6 +53,11 @@ PROBE_DOCUMENTS = 1000  # not a setting: the probe's listing bound
 # one before at the documented rate; the repositories they do not name are looked up
 # together instead.
 _PROBE_REPOSITORY_PAGES = 3  # not a setting: a bound on one probe's requests in a row
+# A github probe's config key: the private repositories a person attested, GitHub's ids a
+# stored attestation covers, or True where the call attests every one it holds. Its
+# sample is read from the first repository that is public or attested, as a turn reads
+# them, so it shows no title of a private repository no attestation covers.
+GITHUB_ATTESTED = "attested"
 # The optional scopes a slack token needs to name members and match them by email.
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")
 
@@ -467,10 +472,11 @@ async def _probe_github(
     items: list[dict[str, Any]], config: dict[str, Any], credential: Credential
 ) -> Probe:
     """Mint the installation's token, refusing one that holds more than reads of issues and
-    metadata, check each item is one the installation reads, and sample the first item's
-    issues changed last. The installation's list is read as far as it names the items, a few
-    pages at most; each repository it does not name is looked up: one GitHub answers the
-    token is read, and a private one is the installation's, since the token reads no other."""
+    metadata, check each item is one the installation reads, and sample the issues changed
+    last of the first item a turn reads (`GITHUB_ATTESTED`). The installation's list is read
+    as far as it names the items, a few pages at most; each repository it does not name is
+    looked up: one GitHub answers the token is read, and a private one is the
+    installation's, since the token reads no other."""
     from server.clients import github_issues
     from server.knowledge.app import source_sync_github
 
@@ -479,6 +485,7 @@ async def _probe_github(
     except ValueError as e:
         raise CredentialRefused(str(e), detail={"reason": "credential_form"}) from None
     keys = item_ids(items, "repository")
+    attested: bool | Collection[int] = config.get(GITHUB_ATTESTED) or ()
     gate = asyncio.Semaphore(_PROBE_AT_ONCE)
 
     async def look_up(key: str) -> InstalledRepo | None:
@@ -499,22 +506,27 @@ async def _probe_github(
             async with asyncio.TaskGroup() as group:
                 lookups = {k: group.create_task(look_up(k)) for k in missed}
             found = {k: by_name.get(k) or lookups[k].result() for k in keys}
-            if unreadable := [k for k in keys if found[k] is None]:
+            repos = {k: r for k, r in found.items() if r is not None}
+            if unreadable := [k for k in keys if k not in repos]:
                 raise SourceUnreachable(
                     "repositories not readable with this installation: " + ", ".join(unreadable),
                     detail={"reason": "repository_unreadable", "repositories": unreadable},
                 )
-            if not keys:
-                return Probe(documents=0)
-            page = await github_issues.issue_page(inst, keys[0], since="", newest_first=True)
+            read = next((k for k, r in repos.items() if _attested(r, attested)), None)
+            page = (
+                await github_issues.issue_page(inst, read, since="", newest_first=True)
+                if read is not None
+                else None
+            )
     except ExceptionGroup as failed:
         raise _github_refusal(failed.exceptions[0]) from None
     except github_issues.VendorError as e:
         raise _github_refusal(e) from None
+    issues = page.issues if page is not None else []
     return Probe(
-        documents=len(page.issues),
-        sample=[f"#{i['number']} {i.get('title') or ''}" for i in page.issues[:SAMPLE_TITLES]],
-        more=bool(page.next_url),
+        documents=len(issues),
+        sample=[f"#{i['number']} {i.get('title') or ''}" for i in issues[:SAMPLE_TITLES]],
+        more=bool(page and page.next_url),
         repositories=[
             {
                 "repository": k,
@@ -522,10 +534,17 @@ async def _probe_github(
                 "private": r.private,
                 "installed": k in by_name or r.private,
             }
-            for k, r in found.items()
-            if r is not None
+            for k, r in repos.items()
         ],
     )
+
+
+def _attested(repo: InstalledRepo, attested: bool | Collection[int]) -> bool:
+    """Whether a turn reads the repository: a public one, or a private one `attested`
+    covers (`GITHUB_ATTESTED`)."""
+    if not repo.private:
+        return True
+    return attested if isinstance(attested, bool) else repo.repo_id in attested
 
 
 async def _github_repository(inst: Installation, key: str) -> InstalledRepo | None:

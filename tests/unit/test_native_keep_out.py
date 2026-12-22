@@ -1,6 +1,6 @@
 """A native kind's writes apply the namespace's keep-out: every participant of a composed
-item is keyed by its upstream author id, so a person erasure's entry finds their turns,
-the turn's writes go through `native_write`, which drops a kept-out person's turns, and a
+item is named by login and keyed by its upstream author id, the turn's writes go through
+`native_write`, which drops the turns of a person an entry matches by either, and a
 version the entry erased whole is held while it writes one of the person's forms. Over
 the sync world of test_knowledge_source_sync and the GitHub fake."""
 
@@ -30,7 +30,13 @@ REPO = "acme/api"
 URI = "github://acme/api/issues/1"
 
 
-def _entry(*, uids: tuple[str, ...] = (), added: tuple[str, ...] = (), forms: Any = None) -> Any:
+def _entry(
+    *,
+    names: tuple[str, ...] = (),
+    uids: tuple[str, ...] = (),
+    added: tuple[str, ...] = (),
+    forms: Any = None,
+) -> Any:
     return sm.SuppressionEntry(
         entry_id="sx_1",
         erasure_id="er_1",
@@ -39,7 +45,7 @@ def _entry(*, uids: tuple[str, ...] = (), added: tuple[str, ...] = (), forms: An
             ORG,
             frozenset(),
             frozenset(),
-            frozenset(),
+            frozenset(person_hash(ORG, "name", n) for n in names),
             uids=frozenset(person_hash(ORG, "uid", u) for u in uids),
         ),
         retitle_later=False,
@@ -103,10 +109,15 @@ def test_every_participant_is_keyed_by_its_upstream_user_id() -> None:
     assert {"uid:github:id:501", "uid:github:id:502"} <= set(keys.speaker_keys())
 
 
+# An entry names the person by the login given as a name, as a person erasure writes it,
+# or holds their user id.
+@pytest.mark.parametrize(
+    "person", [{"names": ("ben",)}, {"uids": ("github:id:502",)}], ids=["login", "user_id"]
+)
 def test_a_kept_out_commenter_s_turns_are_left_out_of_every_write(
-    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch, person: dict[str, Any]
 ) -> None:
-    _keep_out(monkeypatch, _entry(uids=("github:id:502",)))
+    _keep_out(monkeypatch, _entry(**person))
     hub.issue(REPO, 1, updated=10)
     hub.comment(REPO, 1, body="Ben says the planner is fine.", login="ben", user_id=502)
     hub.comment(REPO, 1, body="Cy says it is not.", login="cy", user_id=503)

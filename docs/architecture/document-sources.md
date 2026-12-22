@@ -4013,14 +4013,16 @@ installation of a GitHub App that the deployment's operator creates and installs
   reason `too_large`. An issue's revision is its
   `updated_at`, so an edit that does not move it, as a comment's own edit may not,
   reaches the copy at the issue's next change.
-- **People.** Each author and commenter is a participant keyed by GitHub's numeric user
-  id as `id:<n>` (`store_kind: github`; the turn map's `uid:github:id:<n>` speaker key),
-  a form no login takes, so a person erasure that gives `github:id:<n>` never matches a
+- **People.** Each author and commenter is a participant named by login and keyed by
+  GitHub's numeric user id as `id:<n>` (`store_kind: github`; the turn map's
+  `uid:github:id:<n>` speaker key), a form no login takes, so the key never matches a
   login of digits, which the code plane's change history keys as `github:<login>`. A bot
-  or App account is marked non-human. Every write goes through
-  `native_write.write_native`, which runs the speaker suppression, so a person's erasure
-  finds their comments and its keep-out leaves them out of every later write
-  ([speaker erasure](speaker-erasure.md)).
+  or App account is marked non-human. The person preview does not match these keys yet
+  (`KindSpec.authors_unkeyed`): it answers a `github` source `no_author_ids`, and a
+  person's login given as a name finds their issues and comments by their turns' labels.
+  Every write goes through `native_write.write_native`, which runs the speaker
+  suppression, so a person erasure's keep-out leaves the turns of a person it names out
+  of every later write ([speaker erasure](speaker-erasure.md)).
 - **The listing.** Each repository is listed by `updated_at`, oldest first, from its
   stamp (`since`, which GitHub reads inclusively). Each later page is a new listing from
   one second before the newest `updated_at` the page before reached, the issues it names
@@ -4050,19 +4052,24 @@ installation of a GitHub App that the deployment's operator creates and installs
   alone. After
   its listing of changes, a repository is listed whole when its last full listing is
   older than `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`, a full sync was asked
-  for since it, its ignore lists changed, or a held issue of it was released. That
-  listing keeps its own cursor (`full_since`, moved as the stamp is) and `phase: list`
-  while it runs, so one the pass cuts resumes there at the next turn; an unchanged issue
-  still costs no fetch. Each full listing that starts after one completed gives the
-  repository's given-up issues one more try (`retry_granted_for`), so a failure that
-  passed is not left in place until the issue changes. A listing from no stamp, as a
+  for after it began, its ignore lists changed, or a held issue of it was released. Once
+  due it holds `phase: list` until it reaches its end, so a listing of changes that waits
+  on an issue, or a pass that cuts it, leaves it for a later turn; it keeps its own cursor
+  (`full_since`, moved as the stamp is) and its start (`full_started_at`), which is what
+  it records once it ends, and an unchanged issue still costs no fetch. A full sync asked
+  for after that start lists the repository again from its first issue, since the pages
+  before were read before the request. Each full listing that starts after one completed
+  gives the repository's given-up issues one more try (`retry_granted_for`), so a failure
+  that passed is not left in place until the issue changes. A listing from no stamp, as a
   repository's first, is a full one once it reaches its end, from its start
-  (`first_listing_at`), however many turns it takes.
+  (`first_listing_at`), however many turns it takes; a full sync asked for after that
+  start lists the repository whole after it.
 - **Per-repository state.** The sync state's `github_repositories` holds, by
   repository, its id, status (`ok`, `no_access` or `rate_limited` here), reason, the
   end of a rate limit's pause, the start of its last listing that reached its end
   (`listed_at`, which `synced_at` reads for each copy), its stamp, its full listing's
-  cursor, phase and last start (`full_listed_at`), the digest of its ignore lists, and
+  cursor, phase and start (`full_started_at`) and the start of its last one that reached
+  its end (`full_listed_at`), the digest of its ignore lists, and
   its stored copies; keys this build does not write are kept, and so is the entry of a
   repository that is no longer an item. List and inspect serve it as the sync block's
   `repositories`. A turn logs one line per repository with its counts and status, never
@@ -4095,7 +4102,10 @@ installation of a GitHub App that the deployment's operator creates and installs
   update that adds or changes one the stored attestation does not cover, without the
   option sent in that call, is refused `BAD_CONFIG` with reason `private_not_attested`,
   naming each in `repositories`: an attestation covers the repositories it was given
-  for, never a later one. A dry run answers each repository's `private` instead. One
+  for, never a later one. A dry run answers each repository's `private` instead. A
+  probe's sample is read from the first repository a turn would read, public or covered
+  by the attestation stored or given in the call, so neither a dry run nor a check shows
+  a title of a private repository no attestation covers. One
   given on update covers every repository the source then holds, all of which are
   probed for it, and that probe is the answer's. The source stores when it was given,
   GitHub's ids of the private repositories it covered, and their SHA-256

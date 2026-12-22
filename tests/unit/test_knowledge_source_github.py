@@ -413,6 +413,32 @@ def test_check_answers_each_repository(
     assert out.reachable and [r.repository for r in out.repositories] == [API, WEB]
 
 
+def test_a_probe_samples_no_private_repository_an_attestation_does_not_cover(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    hub.issue(SECRET, 2, updated=20, title="Rotate the signing key")
+    hub.issue(WEB, 3, updated=15, title="Dark mode")
+    # Without the attestation the sample is the first public repository's, as a turn reads.
+    dry = asyncio.run(app.handle_knowledge_source_add(_add(key, SECRET, WEB, dry_run=True)))
+    assert (dry.probe.sample, dry.probe.documents) == (["#3 Dark mode"], 1)
+    alone = asyncio.run(app.handle_knowledge_source_add(_add(key, SECRET, dry_run=True)))
+    assert (alone.probe.sample, alone.probe.documents, alone.probe.more) == ([], 0, False)
+    # Attested in the call, a private repository is read.
+    out = asyncio.run(
+        app.handle_knowledge_source_add(_add(key, SECRET, WEB, kind_options=ATTESTED))
+    )
+    assert out.probe.sample == ["#2 Rotate the signing key"]
+    # A repository made private after the attestation is not one it covers: check shows
+    # none of its titles.
+    hub.repos[SECRET].repo_id = 2000  # made again, private
+    checked = asyncio.run(
+        app.handle_knowledge_source_check(
+            KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="issues")
+        )
+    )
+    assert checked.reachable and checked.sample == ["#3 Dark mode"]
+
+
 def test_mcp_refuses_the_attestation_and_names_the_cli(
     key: tuple[str, Any],
 ) -> None:

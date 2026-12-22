@@ -104,7 +104,7 @@ def test_a_turn_writes_every_issue_of_each_repository_and_no_pull_request(
     assert meta["source_created_at"] == "2026-01-01T00:05:00+00:00"
     assert (meta["source_author"], meta["source_item_type"]) == ("ana", "issue_thread")
     assert meta["source_status"] == "current"
-    # The comment's author is keyed by user id, so the person erasure finds them.
+    # Each author is keyed by user id, the key a keep-out entry may hold.
     turn_map = world.turn_maps["github://acme/api/issues/1"]
     assert {"uid:github:id:501", "uid:github:id:502"} <= set(turn_map.speaker_keys())
     states = _repositories(world)
@@ -503,6 +503,81 @@ def test_a_full_listing_the_pass_cuts_resumes_from_its_own_cursor(
     hub.requests.clear()
     _sync()
     assert _listings(hub, API) == ["2026-01-01T04:09:00.000Z"]
+
+
+def test_a_full_listing_due_outlasts_a_listing_of_changes_that_waits(
+    world: _World, hub: FakeGitHub
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=10)
+    _sync()
+    hub.issue(API, 2, updated=20)
+    hub.comment(API, 2, body="Seen again.")
+    _ask_full(world)
+    # Issue 2's comments cannot be read on any pass it waits: each listing of changes ends
+    # on it, and the turn of its last pass, which gives it up, settles the request.
+    for _ in range(source_sync._WAIT_PASSES):
+        hub.queue("/graphql", httpx.Response(502))
+        _sync()
+    assert "full" not in _detail(world) and _repositories(world)[API]["phase"] == "list"
+    # The full listing it asked for runs at the next turn all the same.
+    hub.requests.clear()
+    _sync()
+    assert _listings(hub, API) == ["2026-01-01T00:19:00.000Z", ""]
+    assert _repositories(world)[API]["phase"] == ""
+
+
+def test_a_full_sync_asked_for_during_a_full_listing_lists_the_repository_again(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index.pass_budget import PassBudget
+
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    for n in range(1, 251):
+        hub.issue(API, n, updated=n)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    _sync()
+    _ask_full(world)
+    # The full listing is cut after its first page.
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: len(_listings(hub, API)) >= 2)
+    hub.requests.clear()
+    _sync()
+    state = _repositories(world)[API]
+    assert (state["phase"], state["full_since"]) == ("list", "2026-01-01T01:39:00.000Z")
+    begun = parse_iso_aware(state["full_started_at"])
+    # Asked for again: the page the listing read is older than the request.
+    _ask_full(world)
+    asked = parse_iso_aware(_detail(world)["requested_at"])
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: False)
+    hub.requests.clear()
+    _sync()
+    assert _listings(hub, API)[:2] == ["2026-01-01T04:09:00.000Z", ""]
+    state = _repositories(world)[API]
+    listed = parse_iso_aware(state["full_listed_at"])
+    assert begun is not None and asked is not None and listed is not None
+    assert begun < asked <= listed
+    assert state["phase"] == "" and "full_started_at" not in state
+
+
+def test_a_full_listing_resumed_over_turns_records_its_own_start(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    for n in range(1, 251):
+        hub.issue(API, n, updated=n)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    _sync()
+    # An ignore-list change starts a full listing the pass cuts.
+    item = _item(API, ignore_labels=["wontfix"])
+    world.sources = [dataclasses.replace(world.sources[0], items=[item])]
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 150)
+    _sync()
+    begun = _repositories(world)[API]["full_started_at"]
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    _sync()
+    state = _repositories(world)[API]
+    assert (state["phase"], state["full_listed_at"]) == ("", begun)
+    assert "full_started_at" not in state
 
 
 def test_a_held_issue_its_suite_releases_is_written_by_a_full_listing(

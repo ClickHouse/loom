@@ -354,6 +354,9 @@ SPEC = KindSpec(
     kind_tag_prefixes=(REPOSITORY_TAG, STATE_TAG, LABEL_TAG),
     document_id=document_id,
     synced_at=synced_at,
+    # Each turn is keyed `uid:github:id:<n>`, a key the person preview does not match yet:
+    # a person's issues and comments are found by their login given as a name.
+    authors_unkeyed=True,
 )
 
 __all__ = [

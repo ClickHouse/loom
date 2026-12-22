@@ -22,10 +22,13 @@ after the last one this turn began.
 
 A repository whose last full listing is older than the full interval, whose ignore lists
 changed, or that a full sync request or a released held issue names, is then listed
-whole, from its own cursor (`full_since`), so an issue that did not change is named too;
-a full listing the pass cuts resumes from that cursor at the next turn, and each one that
-starts after another completed gives the repository's given-up issues one more try. A
-listing from no stamp, which may take several turns, counts as a full one once it ends.
+whole, from its own cursor (`full_since`), so an issue that did not change is named too.
+A full listing stays due until it reaches its end, so one the turn's listing of changes or
+the pass cut short runs at a later turn, from that cursor, and counts from its own start
+(`full_started_at`); a full sync asked for after that start lists the repository again
+from its first issue. Each full listing that starts after another completed gives the
+repository's given-up issues one more try. A listing from no stamp, which may take several
+turns, counts as a full one once it ends, unless a full sync was asked for after it began.
 
 A repository the installation lists, or one GitHub answers the token for (a list that
 stopped early can miss one), is read, unless it is private and no person attested that
@@ -131,9 +134,10 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
             break
         _follow_lists(repo)
-        full = _full_due(repo.state, detail, released=key in released)
         unchanged = result.unchanged
-        go_on = await _repository(src, inst, by_name, repo, stored, run, result, full=full)
+        go_on = await _repository(
+            src, inst, by_name, repo, stored, run, result, detail=detail, released=key in released
+        )
         if result.unchanged > unchanged:
             repo.counts["unchanged"] = result.unchanged - unchanged
         _counted(repo, copies, stored)
@@ -194,24 +198,45 @@ def _follow_lists(repo: _Repository) -> None:
         return
     state["ignore_digest"] = repo.digest
     if sync.valid_stamp(str(state.get("stamp") or "")):
-        state.update(phase=LISTING, full_since="")
+        _list_again(state)
         # A first listing still under way named its earlier issues under the old lists.
         state.pop("first_listing_at", None)
 
 
+def _follow_request(state: dict[str, Any], detail: Mapping[str, Any]) -> None:
+    """Start the repository's full listing under way again from its first issue when a full
+    sync was asked for after it began: the pages it listed were read before the request."""
+    if state.get("phase") != LISTING or not detail.get("full"):
+        return
+    asked = parse_iso_aware(detail.get("requested_at"))
+    begun = parse_iso_aware(state.get("full_started_at"))
+    if asked is not None and begun is not None and begun < asked:
+        _list_again(state)
+
+
+def _list_again(state: dict[str, Any]) -> None:
+    """A full listing of the repository is due, from its first issue."""
+    state.update(phase=LISTING, full_since="")
+    state.pop("full_started_at", None)
+
+
+def _asked_after(detail: Mapping[str, Any], at: Any) -> bool:
+    """Whether a full sync waits that was asked for after `at`, or at a time not known."""
+    if not detail.get("full"):
+        return False
+    asked, done = parse_iso_aware(detail.get("requested_at")), parse_iso_aware(at)
+    return asked is None or done is None or done < asked
+
+
 def _full_due(state: Mapping[str, Any], detail: Mapping[str, Any], *, released: bool) -> bool:
     """Whether the repository is listed whole this turn, after its changes: a full listing
-    of it is under way (its ignore lists changed, or one was cut), a held issue of it was
-    `released`, a full sync was asked for since its last full listing, or that one is older
-    than the full interval (`sync.full_due`)."""
+    of it is due or under way (its ignore lists changed, or one did not reach its end), a
+    held issue of it was `released`, a full sync was asked for after its last full listing
+    began, or that one is older than the full interval (`sync.full_due`)."""
     if state.get("phase") == LISTING or released:
         return True
     last = str(state.get("full_listed_at") or "")
-    if detail.get("full"):
-        asked, done = parse_iso_aware(detail.get("requested_at")), parse_iso_aware(last)
-        if asked is None or done is None or done < asked:
-            return True
-    return sync.full_due({"full_listed_at": last})
+    return _asked_after(detail, last) or sync.full_due({"full_listed_at": last})
 
 
 async def _repository(
@@ -223,17 +248,23 @@ async def _repository(
     run: sync.Pass,
     result: sync.TurnResult,
     *,
-    full: bool,
+    detail: Mapping[str, Any],
+    released: bool,
 ) -> bool:
-    """List and write one repository's changed issues, then with `full` every one of them;
-    False when the turn must stop."""
+    """List and write one repository's changed issues, then every one of them when a full
+    listing is due (`_full_due`: `detail` is the source's sync state, `released` whether a
+    held issue of the repository was); False when the turn must stop."""
     readable = await _access(src, inst, installed, repo, result)
     if not readable:
         return readable is not None
-    if full:
+    state = repo.state
+    _follow_request(state, detail)
+    if full := _full_due(state, detail, released=released):
         # Before the listing of changes, which may name a given-up issue first.
         _retry_given_up(repo, result)
-    state = repo.state
+        # Due until it reaches its end: a listing of changes that waits or stops before it
+        # leaves it for a later turn, though this one may settle the request that asked.
+        state["phase"] = LISTING
     started = utc_now()
     if not sync.valid_stamp(str(state.get("stamp") or "")):
         # A listing from no stamp names every issue that was there at its start once it
@@ -245,14 +276,17 @@ async def _repository(
     state["listed_at"] = started.isoformat()
     if first := state.pop("first_listing_at", ""):
         _listed_whole(state, first)
+        # It was the full listing, unless a full sync was asked for after it began.
+        if not _asked_after(detail, first):
+            return True
+    elif not full:
         return True
-    if not full:
-        return True
-    state["phase"] = LISTING
-    started = utc_now()
-    ended = await _listing(src, inst, repo, stored, run, result, "full_since", started)
+    # Its start, kept over the turns it takes: what it names is as of then.
+    begun = str(state.get("full_started_at") or "") or utc_now().isoformat()
+    state.update(phase=LISTING, full_started_at=begun)
+    ended = await _listing(src, inst, repo, stored, run, result, "full_since", utc_now())
     if ended:
-        _listed_whole(state, started.isoformat())
+        _listed_whole(state, begun)
     return ended is not None
 
 
@@ -327,6 +361,7 @@ async def _listing(
 def _listed_whole(state: dict[str, Any], started: str) -> None:
     """A listing that started at `started` named every issue of the repository."""
     state.update(phase="", full_since="", full_listed_at=started)
+    state.pop("full_started_at", None)
 
 
 def _retry_given_up(repo: _Repository, result: sync.TurnResult) -> None:
@@ -521,7 +556,9 @@ async def _write(
             return sync.wait(f, result, "comments_unread", sync.client_error(e))
     record = github.record_of(entry, nodes, repo.key)
     composed = compose_issue(record, github.ignore_lists(record, repo.item), store_kind="github")
-    assert composed is not None  # `ignore_lists` names commenters alone, which drop no issue
+    if composed is None:
+        # Only an ignored author or label drops an issue, and `_issue` passed those over.
+        return sync.counted(result, False)
     unread = max(0, total - len(nodes))
     for reason, count in composed.dropped.items():
         repo.counts[f"dropped_{reason}"] += count
