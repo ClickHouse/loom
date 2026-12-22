@@ -101,18 +101,23 @@ describe("the Catalogue tab", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  // Fails when the empty state does not name the op in code, or tells a viewer to use a
-  // tab their role cannot add from.
+  // Keep the operation available to copy without telling a viewer to use an admin control.
   it.each([
-    [true, "Add one from the Sources tab, or call knowledge.source.add."],
-    [false, "A namespace admin adds sources with knowledge.source.add."],
+    [true, "Add a source from the Sources tab."],
+    [false, "Ask a namespace admin to add a source."],
   ])("says how a source is added when there is none (admin %s)", async (admin, line) => {
     answers = [page(EMPTY)];
-    show(admin);
+    const user = userEvent.setup();
+    const { baseElement } = show(admin);
     expect(await screen.findByText(CATALOGUE_EMPTY_TITLE, {}, WAIT)).toBeInTheDocument();
+    expect(screen.getByText(line)).toBeVisible();
     const op = screen.getByText("knowledge.source.add");
     expect(op.tagName).toBe("CODE");
-    expect(op.parentElement).toHaveTextContent(line);
+    expect(op).toBeVisible();
+    expect(op.parentElement).toHaveTextContent("Operation to add a source");
+    await user.click(screen.getByRole("button", { name: "Copy operation name" }));
+    expect(await navigator.clipboard.readText()).toBe("knowledge.source.add");
+    expect(await axeViolations(baseElement)).toEqual([]);
   });
 
   // Fails when Refresh, or a closed Edit card dialog, does not read the catalogue again.

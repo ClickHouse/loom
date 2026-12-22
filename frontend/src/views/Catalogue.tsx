@@ -1,8 +1,10 @@
 import { lazy, Suspense, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { readCatalog, type CatalogCard } from "../api/catalog";
+import { CopyButton } from "../components/CopyButton";
 import { ListTime, Loading, SectionHeading } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
+import type { GatedOp } from "../lib/canCall";
 import { mergeCatalog } from "../lib/catalogCard";
 import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
@@ -13,8 +15,9 @@ import { CatalogueComposites } from "./CatalogueComposites";
 const SourceCardDialog = lazy(() => import("../flows/SourceCardDialog").then((m) => ({ default: m.SourceCardDialog })));
 
 export const CATALOGUE_EMPTY_TITLE = "No source in this namespace yet";
-export const CATALOGUE_EMPTY_ADMIN = "Add one from the Sources tab, or call";
-export const CATALOGUE_EMPTY_READER = "A namespace admin adds sources with";
+const ADD_SOURCE = "knowledge.source.add" satisfies GatedOp;
+export const CATALOGUE_EMPTY_ADMIN = "Add a source from the Sources tab.";
+export const CATALOGUE_EMPTY_READER = "Ask a namespace admin to add a source.";
 export const CATALOGUE_CUT = "More cards than this view reads. List them all with";
 export const LINT_ABSENT = "Lint findings are not available from this server.";
 
@@ -110,11 +113,19 @@ export function Catalogue({
         </Button>
       </div>
       {empty ? (
-        <ListState kind="empty" icon="cards" title={CATALOGUE_EMPTY_TITLE}>
-          <p className="mt-2 max-w-md text-sm text-text-muted">
-            {admin ? CATALOGUE_EMPTY_ADMIN : CATALOGUE_EMPTY_READER} <code>knowledge.source.add</code>.
-          </p>
-        </ListState>
+        <>
+          <ListState
+            kind="empty"
+            icon="cards"
+            title={CATALOGUE_EMPTY_TITLE}
+            description={admin ? CATALOGUE_EMPTY_ADMIN : CATALOGUE_EMPTY_READER}
+          />
+          <div className="flex flex-wrap items-center justify-center gap-2 text-sm">
+            <span className="text-text-muted">Operation to add a source</span>
+            <code className="font-mono break-all">{ADD_SOURCE}</code>
+            <CopyButton text={ADD_SOURCE} label="Copy operation name" className="shrink-0" />
+          </div>
+        </>
       ) : (
         <>
           {sources.length > 0 && cards(sources, 3)}
