@@ -512,7 +512,8 @@ async def test_the_settle_reads_again_only_the_paths_the_abandoned_commit_left_w
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch, partial: bool
 ) -> None:
     """After the rewind, the index holds b's x.py and b's new.py live. The settle reads x.py
-    again at a, tombstones new.py, which a lacks, and clears the row. A heal the budget cut
+    again at a whatever its file row says, tombstones new.py, which a lacks, and clears the
+    row. A heal the budget cut
     leaves the row for the next pass. The row is read as this pass wrote it (the pass may
     have just moved a cursor there), never from a replica behind that write. The dependents
     of the paths it writes are owed first, as every reconcile writer does."""
@@ -553,7 +554,9 @@ async def test_the_settle_reads_again_only_the_paths_the_abandoned_commit_left_w
         return reconcile.HealResult(files=1, attempted=1, partial=partial)
 
     heal = AsyncMock(side_effect=healed)
-    gone = AsyncMock(side_effect=lambda repo, cfg, head, paths: [object() for _ in paths])
+    gone = AsyncMock(
+        side_effect=lambda repo, cfg, head, paths, **_: [SimpleNamespace(path=p) for p in paths]
+    )
     repo.all_state.return_value = {}  # nothing owed yet
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
     monkeypatch.setattr(reconcile, "symbol_keys", symbol_keys)
@@ -596,7 +599,9 @@ async def test_the_settle_reads_the_paths_of_every_abandoned_commit(
     repo.file_manifest.side_effect = _manifest(live)
     repo.all_state.return_value = {}  # nothing owed yet
     heal = AsyncMock(return_value=reconcile.HealResult(files=1, attempted=1))
-    gone = AsyncMock(side_effect=lambda repo, cfg, head, paths: [object() for _ in paths])
+    gone = AsyncMock(
+        side_effect=lambda repo, cfg, head, paths, **_: [SimpleNamespace(path=p) for p in paths]
+    )
     monkeypatch.setattr(reconcile, "symbol_keys", AsyncMock(return_value={}))
     monkeypatch.setattr(dependents, "owe", AsyncMock())
     monkeypatch.setattr(reconcile, "heal", heal)
@@ -750,7 +755,9 @@ async def test_the_settle_keeps_the_row_until_it_reads_the_head_s_ignore_files(
     )
     repo.all_state.return_value = {}  # nothing owed yet
     heal = AsyncMock(return_value=reconcile.HealResult(files=1, attempted=1))
-    gone = AsyncMock(side_effect=lambda repo, cfg, head, paths: [object() for _ in paths])
+    gone = AsyncMock(
+        side_effect=lambda repo, cfg, head, paths, **_: [SimpleNamespace(path=p) for p in paths]
+    )
     monkeypatch.setattr(reconcile, "symbol_keys", AsyncMock(return_value={}))
     monkeypatch.setattr(dependents, "owe", AsyncMock())
     monkeypatch.setattr(reconcile, "heal", heal)
@@ -782,7 +789,7 @@ async def test_the_settle_keeps_the_row_until_it_reads_the_head_s_ignore_files(
     if kept:
         obj.write_bytes(kept)
     await ingest_pass._settle_abandoned(repo, cfg, a, CodeIngestResult())
-    assert heal.await_args.args[3] == ["x.py"]
+    assert heal.await_args.args[3] == [".loomignore", "x.py"]
     assert gone.await_args.args[3] == ["gen.py"]
     assert state[ABANDONED] == ""
 
@@ -867,7 +874,7 @@ async def test_the_settle_sees_the_abandoned_commit_s_rows_past_a_lagging_replic
 
     async def retire(_repo: Any, _cfg: Any, _head: str, paths: list[str]) -> list[Any]:
         fresh.append(sequential_reads_active())
-        return [object() for _ in paths]
+        return [SimpleNamespace(path=p) for p in paths]
 
     healed, gone = AsyncMock(side_effect=heal), AsyncMock(side_effect=retire)
     repo.file_manifest.side_effect = file_manifest

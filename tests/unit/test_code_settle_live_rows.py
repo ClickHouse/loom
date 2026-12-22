@@ -1,0 +1,365 @@
+"""A settle leaves the live rows of the index as a fresh index of the head leaves them,
+whatever an abandoned commit got to write. Real git, the real `ingest_file`, heal and
+settle, over the repository in memory (`code_paths_kit.MemoryStore`)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.code.app.index import gitrepo, ingest_pass, pass_commit, pass_stream
+from server.code.app.index.ingest import ingest_file, tombstone_file
+from server.code.app.index.pass_budget import CodeIngestResult
+from server.settings import settings
+from tests.unit import code_paths_kit as kit
+from tests.unit.claims_fake import memory_claims
+from tests.unit.code_fixtures import repo_config
+from tests.unit.git_repo import git
+
+ORG, NS = kit.ORG, kit.NS
+TABLES = tuple(kit._KEYS)
+SQL_TEST = "tests/queries/0_stateless/01_sum.sql"
+
+
+def _module(name: str, route: str) -> str:
+    return (
+        "import requests\n\n\n"
+        f"def {name}_helper(a):\n"
+        "    return a\n\n\n"
+        f"def {name}(a):\n"
+        "    if a > 0:\n"
+        f"        {name}_helper(a)\n"
+        "    dup()\n"
+        f'    return requests.get("http://svc.internal/{route}")\n'
+    )
+
+
+# `dup` has two definitions, so a call of it is a declined site in `code_call_sites_unresolved`
+A = {
+    "a_lib.py": "def dup():\n    return 1\n",
+    "b_lib.py": "def dup():\n    return 2\n",
+    "x.py": _module("run", "v1/sum"),
+    "y.py": _module("walk", "v1/walk"),
+    SQL_TEST: "-- Tags: no-fasttest\nSELECT 1;\n",
+}
+# The commit that leaves the branch: x.py and the SQL test change, new.py comes, y.py goes
+B = {
+    "x.py": _module("other", "v2/other"),
+    "new.py": _module("fresh", "v2/fresh"),
+    "y.py": None,
+    SQL_TEST: "-- Tags: no-parallel\nSELECT 2;\n",
+}
+
+
+class _Store(kit.MemoryStore):
+    """The reads a real ingest, heal and settle take beside the shipped index's."""
+
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {k: await self.get_state(org, ns, k) for k in keys if (org, ns, k) in self.state}
+
+    async def rewrite_state(
+        self, org: str, ns: str, key: str, value: str, detail: str = ""
+    ) -> None:
+        await self.set_state(org, ns, key, value, detail=detail)
+
+    async def file_manifest(
+        self,
+        org: str,
+        ns: str,
+        *,
+        paths: list[str] | None = None,
+        deleted: bool = False,
+        **_: Any,
+    ) -> dict[str, tuple[str, str]]:
+        return {
+            str(r["path"]): (str(r["blob_sha"]), str(r["content_hash"]))
+            for r in self.tables["code_files"].values()
+            if (r["tombstoned_at"] is not None) is deleted and (paths is None or r["path"] in paths)
+        }
+
+    async def name_candidates(self, org: str, ns: str, names: list[str]) -> Any:
+        return (await self.name_candidate_views(org, ns, names))[0]
+
+    async def name_candidate_views(self, org: str, ns: str, names: list[str]) -> Any:
+        found: dict[str, list[tuple[str, str, str]]] = {}
+        for r in self.live("code_symbols", org, ns):
+            if r["name"] in names:
+                cand = (str(r["symbol_id"]), str(r["qualified_name"]), str(r["kind"]))
+                found.setdefault(str(r["name"]), []).append(cand)
+        found = {name: sorted(c) for name, c in found.items()}
+        return found, found
+
+    async def set_repair_done(self, org: str, ns: str, head: str, evidence: Any) -> None:
+        return None
+
+
+class _Embedder:
+    model_name = kit.MODEL
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return [[float(len(t)), 0.5] for t in texts]
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch) -> None:
+    memory_claims(monkeypatch)
+    monkeypatch.setattr(settings, "code_sql_statement_records", True)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _Embedder())
+
+
+def _commit(work: Path, files: dict[str, str | None]) -> str:
+    if not (work / ".git").exists():
+        work.mkdir(parents=True, exist_ok=True)
+        git(work, "init", "-q")
+    for path, text in files.items():
+        if text is None:
+            (work / path).unlink()
+        else:
+            (work / path).parent.mkdir(parents=True, exist_ok=True)
+            (work / path).write_text(text)
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "c")
+    return git(work, "rev-parse", "HEAD").strip()
+
+
+def _entry(work: Path) -> Any:
+    return repo_config(
+        org=ORG,
+        namespace=NS,
+        git_dir=str(work / ".git"),
+        path_prefixes=("",),
+        scip_producer="",
+    )
+
+
+async def _index(store: _Store, work: Path, sha: str, *paths: str) -> None:
+    for path in paths:
+        source = await gitrepo.show_file(str(work / ".git"), sha, path)
+        assert source is not None
+        await ingest_file(
+            store,
+            ORG,
+            NS,
+            path=path,
+            source=source,
+            commit_sha=sha,
+            embedding_model=kit.MODEL,
+            embedder=_Embedder(),
+        )
+
+
+def _live(store: _Store) -> dict[str, list[str]]:
+    """The live rows of the eight tables, without what differs between two writes of one."""
+    return {
+        table: sorted(
+            json.dumps(
+                {
+                    k: v
+                    for k, v in row.items()
+                    if k not in ("version", "created_at", "indexed_commit")
+                },
+                sort_keys=True,
+                default=str,
+            )
+            for row in store.live(table, ORG, NS)
+        )
+        for table in TABLES
+    }
+
+
+async def _fresh(work: Path, sha: str, files: dict[str, str]) -> dict[str, list[str]]:
+    store = _Store()
+    await _index(store, work, sha, *sorted(files))
+    return _live(store)
+
+
+async def _round_of(store: _Store, work: Path, base: str, sha: str) -> None:
+    """The files of `base..sha` through the commit walk's rounds. A failed insert ends it."""
+    git_dir = str(work / ".git")
+    try:
+        await pass_commit._ingest_commit_files(
+            store,
+            ORG,
+            NS,
+            git_dir,
+            sha,
+            await gitrepo.diff_files(git_dir, base, sha),
+            embedder=_Embedder(),
+            llm=None,
+            describe=False,
+            embed_reuse_from="",
+            denylist=None,
+            result=CodeIngestResult(),
+            gitrepo=gitrepo,
+            ingest_file=ingest_file,
+            tombstone_file=tombstone_file,
+        )
+    except ConnectionError:
+        pass
+
+
+async def _abandon(store: _Store, head: str, cursor: str) -> None:
+    """The commit of `cursor` leaves the branch, which is at `head`."""
+    await store.set_state(ORG, NS, "git_head", head)
+    await store.set_state(ORG, NS, pass_stream.SLICE_KEY, cursor)
+    await pass_stream.settle_slice(store, ORG, NS, head)
+
+
+async def _settle(store: _Store, work: Path, head: str, budget: Any = None) -> CodeIngestResult:
+    result = CodeIngestResult()
+    await ingest_pass._settle_abandoned(store, _entry(work), head, result, budget=budget)
+    return result
+
+
+async def _row(store: _Store) -> str:
+    return await store.get_state(ORG, NS, pass_stream.ABANDONED_KEY)
+
+
+async def _a_then_b(tmp_path: Path) -> tuple[_Store, Path, str, str]:
+    """An index of a, and the commit b on top of it, which the index has not read yet."""
+    work = tmp_path / "work"
+    a = _commit(work, dict(A))
+    b = _commit(work, B)
+    git(work, "reset", "-q", "--hard", a)
+    store = _Store()
+    await _index(store, work, a, *sorted(A))
+    assert all(store.live(table, ORG, NS) for table in TABLES)
+    return store, work, a, b
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", TABLES)
+async def test_a_round_that_failed_half_way_leaves_no_row_of_the_commit(
+    tmp_path: Path, table: str
+) -> None:
+    """A round writes one table after another. The insert into `table` fails, so the
+    tables before it hold b's rows and the branch rewinds to a."""
+    store, work, a, b = await _a_then_b(tmp_path)
+    store.fail_inserts_into = table
+    await _round_of(store, work, a, b)
+    assert store.fail_inserts_into == "", "the round wrote nothing into the table"
+    await _abandon(store, a, f"{a}..{b}:0")
+    result = await _settle(store, work, a)
+    assert result.errors == []
+    assert _live(store) == await _fresh(work, a, A)
+    assert await _row(store) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_settle_whose_own_write_fails_reads_the_round_again(tmp_path: Path) -> None:
+    store, work, a, b = await _a_then_b(tmp_path)
+    store.fail_inserts_into = "code_files"
+    await _round_of(store, work, a, b)
+    await _abandon(store, a, f"{a}..{b}:0")
+    store.fail_inserts_into = "code_chunks"
+    await _settle(store, work, a)
+    assert store.fail_inserts_into == "", "the settle wrote no chunk"
+    assert await _row(store) != ""
+    await _settle(store, work, a)
+    assert _live(store) == await _fresh(work, a, A)
+    assert await _row(store) == ""
+
+
+class _Budget:
+    """A pass budget with time for one round of the heal and, once `spent`, none."""
+
+    stop_after = 1.0
+    spent = False
+
+    def exhausted(self) -> bool:
+        return self.spent
+
+
+def _one_round(monkeypatch: pytest.MonkeyPatch) -> _Budget:
+    from server.code.app.index import reconcile
+
+    budget = _Budget()
+    ticks = iter([0.0])
+
+    def monotonic() -> float:
+        now = next(ticks, None)
+        budget.spent = now is None
+        return 2.0 if now is None else now
+
+    clock = SimpleNamespace(monotonic=monotonic, time=reconcile.time.time)
+    monkeypatch.setattr(reconcile, "time", clock)
+    return budget
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("added", [False, True], ids=["same-row", "cursor-added"])
+async def test_a_cut_settle_goes_on_where_it_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, added: bool
+) -> None:
+    from server.code.app.index import reconcile
+
+    names = [f"f{i:02}.py" for i in range(60)]
+    work = tmp_path / "work"
+    a = _commit(work, {n: f"def {n[:3]}():\n    return 1\n" for n in names})
+    b = _commit(work, {n: f"def {n[:3]}():\n    return 2\n" for n in names})
+    git(work, "reset", "-q", "--hard", a)
+    c = _commit(work, {names[0]: "def f00():\n    return 3\n"})
+    git(work, "reset", "-q", "--hard", a)
+    store = _Store()
+    await _index(store, work, a, *names)
+    await _round_of(store, work, a, b)
+    await _abandon(store, a, f"{a}..{b}:1")
+    monkeypatch.setattr(settings, "code_ingest_round_files", 25)
+    asked: list[list[str]] = []
+    heal = reconcile.heal
+
+    async def spy(repo: Any, cfg: Any, head: str, paths: list[str], **kw: Any) -> Any:
+        asked.append(list(paths))
+        return await heal(repo, cfg, head, paths, **kw)
+
+    monkeypatch.setattr(reconcile, "heal", spy)
+    with monkeypatch.context() as cut:
+        await _settle(store, work, a, _one_round(cut))
+    assert asked == [names] and await _row(store) != ""
+    if added:
+        await _abandon(store, a, f"{a}..{c}:1")
+    with monkeypatch.context() as cut:
+        await _settle(store, work, a, _one_round(cut))
+    assert asked[1] == (names if added else names[25:])
+    await _settle(store, work, a)
+    assert _live(store) == await _fresh(work, a, {n: "" for n in names})
+    assert await _row(store) == ""
+
+
+def _odd_name_commit(work: Path, content: str) -> str:
+    """A commit of a name that is not UTF-8, made in git's index: not every disk holds it."""
+    blob = subprocess.run(
+        ["git", "-C", str(work), "hash-object", "-w", "--stdin"],
+        input=content.encode(),
+        capture_output=True,
+        check=True,
+    ).stdout.strip()
+    subprocess.run(
+        ["git", "-C", str(work), "update-index", "--index-info"],
+        input=b"100644 " + blob + b"\t\xff.py\n",
+        check=True,
+    )
+    git(work, "commit", "-qm", "odd name")
+    return git(work, "rev-parse", "HEAD").strip()
+
+
+@pytest.mark.asyncio
+async def test_a_path_no_build_reads_does_not_hold_the_row(tmp_path: Path) -> None:
+    """The commit that left the branch changed a file whose name is not UTF-8. Ingest
+    reads no file under such a name, so it has no row to repair."""
+    work = tmp_path / "work"
+    _commit(work, {"x.py": "def x():\n    return 1\n"})
+    a = _odd_name_commit(work, "a = 1\n")
+    b = _odd_name_commit(work, "a = 2\n")
+    git(work, "reset", "-q", "--soft", a)
+    store = _Store()
+    await _index(store, work, a, "x.py")
+    await _abandon(store, a, f"{a}..{b}:1")
+    result = await _settle(store, work, a)
+    assert result.errors == []
+    assert await _row(store) == ""
