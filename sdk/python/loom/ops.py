@@ -25074,6 +25074,7 @@ class KnowledgeSourceListOrgOutput(TypedDict, total=False):
     sources: NotRequired[list["OrgSourceRow"]]
     live: NotRequired[list["OrgLiveRow"]]
     next: NotRequired[Optional["NextCall"]]
+    sync_concurrency: NotRequired[Optional[int]]
 
 
 class OrgSourceRow(TypedDict, total=False):
