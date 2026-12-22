@@ -979,14 +979,16 @@ keyless install boot. Do not serve from them. Every fake is visible:
 - An LLM that falls back for a missing key logs a WARNING; the embedder never falls back.
 - `/v1/health` and the dashboard show a `problems` entry: `fake_embedder`, `fake_llm`,
   `llm_key_missing`, `embedder_key_missing` (an error: nothing embeds; a warn while the
-  gateway check refuses the saved configuration, and in `loom doctor`, which grades the
+  gateway check refuses the saved configuration or a server holds it sealed, as the key
+  manager has not unwrapped its sealing root, and in `loom doctor`, which grades the
   environment's settings, while a saved configuration serves whose embedder has its key,
   or one it cannot open, or when it cannot read which serves), or `provider_failing:<name>`
   when a real provider's last call failed (`server/observability/problems.py`).
 - With `LOOM_REQUIRE_REAL_PROVIDERS=true` the fake entries are errors and health reads
   `degraded`. The HTTP status stays 200; only a ClickHouse outage is 503. `loom doctor`
   grades the environment's `fake_embedder` a warn while a saved configuration serves
-  instead, or when it cannot read which.
+  instead, or when it cannot read which, and `/v1/health` while a server holds the saved
+  configuration sealed, which may serve instead once its root opens.
 
 LLM features on the fake answer from a deterministic echo; some skip themselves (the
 conversation titler). `LOOM_LLM_PROVIDER=none` is not a fake: it reports none of these

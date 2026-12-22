@@ -1310,6 +1310,25 @@ def test_a_configuration_held_sealed_grades_the_environments_embedder_as_unread(
     assert (unread in missing["message"]) == held
 
 
+@pytest.mark.parametrize("held", [False, True], ids=["applied", "held-sealed"])
+def test_a_configuration_held_sealed_grades_the_environments_fake_as_a_warn(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """With LOOM_REQUIRE_REAL_PROVIDERS=true the environment's fake embedder is an error
+    where it serves. While the committed configuration is held sealed, that configuration
+    may serve instead once its root opens, so the fake is a warn that says so, as a missing
+    key is. Fails with the hold left out of the graded state."""
+    from server.insights.app import provider_runtime
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "require_real_providers", True)
+    monkeypatch.setattr(provider_runtime, "_sealed_held", "c2" if held else "")
+    body = health_client.get("/v1/health").json()
+    [fake] = [p for p in body["problems"] if p["code"] == "fake_embedder"]
+    assert fake["severity"] == ("warn" if held else "error")
+    assert ("could not be read" in fake["message"]) == held
+
+
 def test_health_lists_out_of_date_gaps_as_counts_at_info(
     health_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

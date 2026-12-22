@@ -212,22 +212,28 @@ def test_ops_health_reports_an_embedder_that_cannot_embed_with_its_problems_fix(
     assert "sets LOOM_EMBEDDING_MODEL" not in check.detail + check.repair
 
 
+@pytest.mark.parametrize(
+    "key", [False, True], ids=["environment-lacks-the-key", "environment-embeds"]
+)
 @pytest.mark.parametrize("held", [False, True], ids=["applied", "held-sealed"])
-def test_ops_health_reads_a_configuration_held_sealed_as_unread(
-    monkeypatch: pytest.MonkeyPatch, held: bool
+def test_ops_health_names_the_hold_of_a_configuration_held_sealed(
+    monkeypatch: pytest.MonkeyPatch, held: bool, key: bool
 ) -> None:
-    """While the committed configuration is held sealed, the line says search by meaning
-    is not checked, naming why which configuration serves is not known, with the fix of
-    the environment's embedder problem `/v1/health` lists, as the doctor's line does for
-    that answer. Fails with the line graded on the environment's embedder alone."""
+    """While the committed configuration is held sealed, model work is held, so search by
+    meaning is unavailable whatever the environment's embedder, and the line names the hold
+    with the `sealing_root` fix: the refresh loop applies the configuration once the key
+    manager answers. Fails with the line graded on the environment's embedder, or read as
+    an unread answer whose fix is to run the doctor again."""
     import server.core.ch as ch_module
-    from server.core.secrets_at_rest import SealingUnavailable
     from server.insights.app import provider_runtime
 
     monkeypatch.setattr(settings, "extraction_queue_enabled", True)
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     monkeypatch.setattr(settings, "embedding_provider", "")
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    if key:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    else:
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr("server.llm.gateway.keyless", lambda: False)
     monkeypatch.setattr(provider_runtime, "_sealed_held", "c2" if held else "")
     monkeypatch.setattr(ch_module, "get_client", lambda: _OpsCH())
@@ -236,12 +242,9 @@ def test_ops_health_reads_a_configuration_held_sealed_as_unread(
 
     [check] = [c for c in out.checks if c.name == "session_search"]
     if held:
-        assert (check.status, check.detail, check.repair) == (
-            "warn",
-            "not checked: session search by meaning — which model configuration serves "
-            f"could not be read: {SealingUnavailable()}",
-            "see the problem:embedder_key_missing line",
-        )
+        assert (check.status, check.detail, check.repair) == ("warn", *ops_mod.SEALED_HOLD_GAP)
+    elif key:
+        assert check.status == "ok"
     else:
         assert check.detail.startswith("unavailable: session search by meaning — ")
 
