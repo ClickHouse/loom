@@ -598,15 +598,17 @@ def _attestation(
     options: dict[str, Any], private: Sequence[KnowledgeSourceRepository]
 ) -> dict[str, Any]:
     """A github source's kind `options` once its probe found `private`: the attestation
-    given in this call completed with the SHA-256 of the private repositories it covers.
-    BAD_CONFIG (reason private_not_attested) when none was given and `private` names one."""
+    given in this call completed with what it covers (`github.attestation`). BAD_CONFIG
+    (reason private_not_attested) when none was given and `private` names one."""
     given = github.attested(options)
     _require_attested(given, private)
     if not given:
         return options
     key = github.PRIVATE_REPOSITORIES_ATTESTED.key
-    covered = github.attested_sha256((r.id, r.repository) for r in private)
-    return {**options, key: {**options[key], "sha256": covered}}
+    return {
+        **options,
+        key: github.attestation(options[key], ((r.id, r.repository) for r in private)),
+    }
 
 
 def _options_probed(
@@ -628,14 +630,17 @@ async def _attested_update(
     plan: _UpdatePlan | None,
 ) -> tuple[dict[str, Any], KnowledgeSourceProbe | None]:
     """The attestation a github source's update stores, as `{key: value}` ({} when it
-    stores none), and the probe of the repositories it covers (None without one). An added
-    repository the probe finds private needs an attestation given in this call, whatever
-    the source holds: a stored one covers the repositories it was given for. One given
-    covers the private repositories the source holds after the update, all of which are
-    probed for it."""
+    stores none), and the probe of the repositories it covers (None without one). A
+    repository the update adds or changes that the probe finds private needs an
+    attestation given in this call unless the stored one covers it: a stored one covers
+    the repositories it was given for, by GitHub's id. One given covers the private
+    repositories the source holds after the update, all of which are probed for it (the
+    plan probed none: `_update`)."""
     key = github.PRIVATE_REPOSITORIES_ATTESTED.key
     if key not in sent:
-        _require_attested(False, _private(plan.probe) if plan is not None else [])
+        covered = github.attested_ids(src.kind_options)
+        found = _private(plan.probe) if plan is not None else []
+        _require_attested(False, [r for r in found if r.id not in covered])
         return {}, None
     items = (
         _updated(src, plan.added, plan.removed, plan.include).source.items
@@ -2941,10 +2946,12 @@ async def _update(
         or input.kind_options is not None
         or input.config is not None
     )
+    # An attestation given probes every repository the source then holds.
+    attesting = src.kind == "github" and github.PRIVATE_REPOSITORIES_ATTESTED.key in sent
     if not switches or _names_items(input):
         if src.kind not in domain.ITEM_FIELDS:
             raise ValidationError(f"a {src.kind} source has no items", code="BAD_KIND")
-        plan = await _update_plan(src, input)
+        plan = await _update_plan(src, input, probe_added=not attesting)
     completed, covered = (
         await _attested_update(src, sent, options, plan) if src.kind == "github" else ({}, None)
     )
@@ -2971,12 +2978,13 @@ async def _update(
     )
     if window := mode_advice.applied_window(src, updated):
         await mode_advice.clear(updated, window)  # a rolling source's window is its mode
-    probe = covered or (plan.probe if plan is not None else KnowledgeSourceProbe())
+    if covered is None:
+        covered = plan.probe if plan is not None else KnowledgeSourceProbe()
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         added=change.added,
         removed=change.removed,
-        probe=config.probe if config is not None else probe,
+        probe=config.probe if config is not None else covered,
         notice=config.notice if config is not None else "",
         **_registration_answer(updated, links.value),
     )
@@ -3394,10 +3402,17 @@ async def _commit_update(
             # Sealed again: the change may move the credential to the other column.
             await store.insert_source(_with_credential(updated, _stored_credential(fresh)))
             # A fresh full request, so the next turn lists the added items' older files. A
-            # recording source moved to meeting ids keeps no progress of its walk by scope.
+            # recording source moved to meeting ids keeps no progress of its walk by scope. A
+            # github turn lists an added repository from its first issue, and one whose
+            # ignore lists changed whole, by itself: its request is a plain one, unless a
+            # full one waits (`request_for_change`).
             state = await _read_state(updated)
+            detail = domain.json_object(state.get("detail", ""))
             await _update_state(
-                updated, state, _asked(full=True), dropped=domain.stale_walk_keys(updated)
+                updated,
+                state,
+                request_for_change(detail, full=updated.kind != "github"),
+                dropped=domain.stale_walk_keys(updated),
             )
             await start_soon(updated, state)
         elif _switches(updated) != _switches(fresh):
@@ -3568,10 +3583,12 @@ async def _update_plan(
     input: KnowledgeSourceUpdateInput,
     *,
     credential: Credential | None = None,
+    probe_added: bool = True,
 ) -> _UpdatePlan | None:
     """The change `input` asks of `src`, refused before any probe when it cannot be
-    made, its added items (and, for a new `include`, the kept file items) probed; None
-    when it changes nothing (an `include` restated, items added as they are held)."""
+    made, its added items (unless not `probe_added`: the caller probes every item after
+    it) and, for a new `include`, the kept file items probed; None when it changes
+    nothing (an `include` restated, items added as they are held)."""
     # A link sent again names what the source holds, so it changes nothing.
     added = _items_of(src.kind, input.add_items, input.add_links, "add_", held=src)
     # A folder entry and a drive entry of one id both name the held drive: once.
@@ -3620,7 +3637,7 @@ async def _update_plan(
     probe = KnowledgeSourceProbe()
     options = {"include": include} if include is not None else src.config
     probed = new
-    if new:
+    if new and probe_added:
         # The items as the probe names them (a recursive folder at a drive's root: the drive).
         probe, probed = await _probe_items(src.kind, new, options, credential)
     # A new `include` that names no kind of a file the source keeps would leave it

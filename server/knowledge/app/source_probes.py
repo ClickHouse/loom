@@ -90,8 +90,8 @@ class Probe:
     # whom the store does not know; None when it knows each (`unknown_user_refusal`).
     unknown_user: int | None = None
     # GitHub: each repository item checked, in item order: `repository` (owner/name),
-    # GitHub's `id`, whether it is `private` and whether the installation lists it
-    # (`installed`; a public one outside it is read too).
+    # GitHub's `id`, whether it is `private` and whether it is the installation's
+    # (`installed`: listed, or private; a public one outside it is read too).
     repositories: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -460,9 +460,10 @@ async def _probe_github(
     items: list[dict[str, Any]], config: dict[str, Any], credential: Credential
 ) -> Probe:
     """Mint the installation's token, refusing one that holds more than reads of issues and
-    metadata, list its repositories, check each item is one the installation reads (one
-    outside it only when GitHub answers it public), and sample the first item's issues
-    changed last."""
+    metadata, list its repositories, check each item is one the installation reads, and
+    sample the first item's issues changed last. A repository the list does not name, which
+    a list that stopped early can miss, is looked up: one GitHub answers the token is read,
+    and a private one is the installation's, since the token reads no other."""
     from server.clients import github_issues
     from server.knowledge.app import source_sync_github
 
@@ -472,9 +473,7 @@ async def _probe_github(
         raise CredentialRefused(str(e), detail={"reason": "credential_form"}) from None
     try:
         inst = await github_issues.installation(app)
-        installed, complete = await github_issues.installed_repositories(inst)
-        if not complete:
-            raise SourceUnreachable("the installation's repositories could not all be listed")
+        installed, _complete = await github_issues.installed_repositories(inst)
         by_name = {r.full_name: r for r in installed}
         repositories: list[dict[str, Any]] = []
         unreadable: list[str] = []
@@ -483,7 +482,7 @@ async def _probe_github(
             if found is None:
                 with contextlib.suppress(github_issues.NotFound):
                     found = await github_issues.repository(inst, key)
-                if found is None or found.private:
+                if found is None:
                     unreadable.append(key)
                     continue
             repositories.append(
@@ -491,7 +490,7 @@ async def _probe_github(
                     "repository": key,
                     "id": found.repo_id,
                     "private": found.private,
-                    "installed": key in by_name,
+                    "installed": key in by_name or found.private,
                 }
             )
         if unreadable:

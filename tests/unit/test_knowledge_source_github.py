@@ -6,8 +6,10 @@ over the in-memory registry of the source ops' tests and the GitHub API of
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
+import httpx
 import pydantic
 import pytest
 
@@ -165,7 +167,8 @@ def test_an_attestation_stores_when_and_what_it_covers(
     out = asyncio.run(app.handle_knowledge_source_add(sent))
     stored = _stored(world).kind_options["private_repositories_attested"]
     covered = github.attested_sha256([(1002, SECRET)])
-    assert set(stored) == {"at", "sha256"} and stored["sha256"] == covered
+    assert set(stored) == {"at", "sha256", "repository_ids"} and stored["sha256"] == covered
+    assert stored["repository_ids"] == [1002]
     subject = app.source_add_audit_subject(sent, out.model_dump())
     assert subject["private_repositories_attestation"] == {"sha256": covered}
     assert "acme" not in str(subject["private_repositories_attestation"])
@@ -207,15 +210,63 @@ def test_an_update_that_adds_a_private_repository_needs_the_attestation(
     assert (refused["reason"], refused["repositories"]) == ("private_not_attested", ["acme/vault"])
     assert [i["id"] for i in _stored(world).items] == [API, WEB, SECRET]
     sent = _update(add_items=[_repo("acme/vault")], kind_options=ATTESTED)
+    hub.requests.clear()
     out = asyncio.run(app.handle_knowledge_source_update(sent))
+    # One probe, of every repository: the added one is not probed on its own first.
+    assert hub.paths().count("/installation/repositories") == 1
     covered = github.attested_sha256([(1002, SECRET), (1003, "acme/vault")])
-    assert _stored(world).kind_options["private_repositories_attested"]["sha256"] == covered
+    stored = _stored(world).kind_options["private_repositories_attested"]
+    assert (stored["sha256"], stored["repository_ids"]) == (covered, [1002, 1003])
     # The answer's probe is of every repository the attestation was given over, and the
     # audit row names it by the hash the source stores.
     assert [r.repository for r in out.probe.repositories] == [API, WEB, SECRET, "acme/vault"]
     subject = app.source_update_audit_subject(sent, out.model_dump())
     assert subject["private_repositories_attestation"] == {"sha256": covered}
     assert "acme" not in str(subject["private_repositories_attestation"])
+
+
+def test_an_update_of_a_covered_private_repository_needs_no_new_attestation(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add(key, API, SECRET, kind_options=ATTESTED)))
+    stored = _stored(world).kind_options
+    changed = _repo(SECRET, ignore_labels=["wontfix"])
+    asyncio.run(app.handle_knowledge_source_update(_update(add_items=[changed])))
+    src = _stored(world)
+    assert src.items[1]["ignore_labels"] == ["wontfix"] and src.kind_options == stored
+    # A repository made private after the attestation is not one it covers.
+    hub.repos[API].private = True
+    refused = _refusal(
+        app.handle_knowledge_source_update(
+            _update(add_items=[_repo(API, ignore_labels=["wontfix"])])
+        )
+    )
+    assert (refused["reason"], refused["repositories"]) == ("private_not_attested", [API])
+
+
+def test_an_update_that_changes_items_asks_for_a_plain_sync(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add(key)))
+    asyncio.run(app.handle_knowledge_source_update(_update(add_items=[_repo(WEB)])))
+    # The turn lists the added repository from its first issue: no full listing of all.
+    detail = json.loads(world.store.states["issues"]["detail"])
+    assert detail["requested_at"] and detail["full"] is False
+
+
+def test_a_repository_a_cut_installation_list_misses_is_looked_up(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    hub.queue("/installation/repositories", httpx.Response(502))
+    out = asyncio.run(
+        app.handle_knowledge_source_add(_add(key, API, SECRET, kind_options=ATTESTED))
+    )
+    # A private repository the token reads is the installation's.
+    assert [(r.repository, r.private, r.installed) for r in out.probe.repositories] == [
+        (API, False, False),
+        (SECRET, True, True),
+    ]
+    assert [i["id"] for i in _stored(world).items] == [API, SECRET]
 
 
 @pytest.mark.parametrize(

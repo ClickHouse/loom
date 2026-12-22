@@ -28,7 +28,11 @@ STORED_SAMPLES: dict[str, Any] = {
     "rolling_rederive": False,
     "private_channels": {"access": "members"},
     "audience_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
-    "private_repositories_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
+    "private_repositories_attested": {
+        "at": "2026-12-01T00:00:00+00:00",
+        "sha256": "0" * 64,
+        "repository_ids": [1000],
+    },
 }
 
 MINUTE, HOUR = 60, 3600

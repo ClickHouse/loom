@@ -394,8 +394,9 @@ operation.
   `loom knowledge source update --item repository:<owner>/<name>` and
   `--remove-item repository:<owner>/<name>`; `loom call knowledge.source.add`. A private
   repository needs `--private-repositories-attested`, a person's statement that the
-  namespace's readers are its intended audience, which MCP refuses. Not in the
-  dashboard's Add a source form yet. The Library lists the source; each repository's
+  namespace's readers are its intended audience, which MCP refuses. It covers the
+  private repositories the source holds when it is given, so one added or made private
+  later needs it again. Not in the dashboard's Add a source form yet. The Library lists the source; each repository's
   state is in the `repositories` sync block of `knowledge.source.list` and
   `knowledge.source.inspect`
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).

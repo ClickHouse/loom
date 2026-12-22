@@ -185,6 +185,22 @@ def test_only_true_attests_and_a_stored_attestation_answers_true() -> None:
     assert not github.attested({})
 
 
+def test_an_attestation_covers_the_private_repositories_it_was_given_for_by_id() -> None:
+    stored = github.attestation({"at": "t"}, [(7, "acme/b"), (3, "acme/a")])
+    assert stored == {
+        "at": "t",
+        "sha256": github.attested_sha256([(3, "acme/a"), (7, "acme/b")]),
+        "repository_ids": [3, 7],
+    }
+    options = {"private_repositories_attested": stored}
+    assert github.attested_ids(options) == {3, 7}
+    assert github.attested_ids({}) == frozenset()
+    # Without its time it is no attestation; ids of another form cover nothing.
+    assert github.attested_ids({"private_repositories_attested": {"repository_ids": [3]}}) == set()
+    odd = {"private_repositories_attested": {"at": "t", "repository_ids": ["3", True, 4]}}
+    assert github.attested_ids(odd) == {4}
+
+
 def test_synced_at_is_the_repository_s_last_listing_start() -> None:
     detail = {"github_repositories": {REPO: {"listed_at": "2026-03-01T00:00:00+00:00"}}}
     uri = github.address(REPO, 12)

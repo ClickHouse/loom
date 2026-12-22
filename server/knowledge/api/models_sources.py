@@ -712,8 +712,8 @@ class KnowledgeSourceRepository(BaseModel):
     # A private repository's issues are read only once a person attests that the
     # namespace's readers are its intended audience.
     private: bool = False
-    # Whether the source's installation lists it; a public repository outside it is read
-    # too.
+    # Whether it is the source's installation's: listed by it, or private, since the token
+    # reads no other private one. A public repository outside it is read too.
     installed: bool = False
 
 
@@ -1591,11 +1591,8 @@ class KnowledgeSourceKindOptions(ClosedModel):
     private_repositories_attested: bool | None = Field(
         default=None,
         description="github: a person states that the namespace's readers are the intended "
-        "audience of the source's private repositories, which are read only with it; "
-        "required on add, and on an update that adds one, when the probe finds a private "
-        "repository. Stored with when it was given and the hash of the private "
-        "repositories it covers; answered true once given. Refused over MCP (a person "
-        "gives it).",
+        "audience of the source's private repositories, required when the probe finds one "
+        "it does not cover; refused over MCP (a person gives it).",
     )
 
 

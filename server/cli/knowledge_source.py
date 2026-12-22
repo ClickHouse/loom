@@ -444,8 +444,8 @@ def _credential(p: argparse.ArgumentParser, help: str) -> None:
     given.add_argument("--credential-file", help=help)
     given.add_argument(
         "--app-key-file",
-        help="github: the file that holds the GitHub App's private key, read at each run; "
-        "with --app-id and --installation-id it makes the credential; - reads it from stdin",
+        help="github: the file that holds the GitHub App's private key; with --app-id and "
+        "--installation-id it makes the credential; - reads it from stdin",
     )
     p.add_argument("--app-id", help="github, with --app-key-file: the GitHub App's id or client id")
     p.add_argument(

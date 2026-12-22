@@ -157,17 +157,20 @@ def test_the_stamp_follows_each_whole_page_and_a_cut_turn_resumes_from_it(
     state = _repositories(world)[API]
     assert state["stamp"] == "2026-01-01T06:39:00.000Z"  # at(400) less a minute
     assert "listed_at" not in state
+    started = state["first_listing_at"]
     hub.requests.clear()
     monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2000)
     _sync()
     assert len(world.upserts) == 1050
-    first = next(r for r in hub.requests if r.url.path == f"/repos/{API}/issues")
-    assert first.url.params["since"] == "2026-01-01T06:39:00.000Z"
+    # The first listing resumed and ended: a full one from its first turn's start, so
+    # no listing from the first page follows it.
+    assert _listings(hub, API) == ["2026-01-01T06:39:00.000Z"]
     state = _repositories(world)[API]
     newest = parse_iso_aware(at(1050))
     assert newest is not None
     assert state["stamp"] == source_sync.stamp_of(newest - timedelta(seconds=60))
     assert state["status"] == "ok" and state["documents"] == 1050
+    assert state["full_listed_at"] == started and "first_listing_at" not in state
 
 
 def test_author_tags_follow_the_option_and_the_author_is_stamped_either_way(
@@ -195,7 +198,7 @@ def test_a_repository_s_listing_time_moves_on_a_turn_that_changes_nothing(
     first = _repositories(world)[API]["listed_at"]
     _sync()
     second = _repositories(world)[API]["listed_at"]
-    assert second >= first
+    assert second > first
     found = github.synced_at(_detail(world), github.address(API, 1))
     assert found is not None and found.isoformat() == second
 
@@ -212,13 +215,24 @@ def test_a_private_repository_is_read_only_once_attested(world: _World, hub: Fak
     assert "stamp" not in state
     assert (state["status"], state["status_reason"]) == ("no_access", "private_unattested")
     assert _detail(world)["error"] == "no_access: acme/secret"
-    attested = {
-        "private_repositories_attested": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}
-    }
-    world.sources = [dataclasses.replace(world.sources[0], kind_options=attested)]
+    # An attestation covers the private repositories it was given for, by GitHub's id.
+    other = _attested(hub, API)
+    world.sources = [dataclasses.replace(world.sources[0], kind_options=other)]
+    _sync()
+    assert "github://acme/secret/issues/1" not in _upserted(world)
+    assert _repositories(world)["acme/secret"]["status_reason"] == "private_unattested"
+    world.sources = [
+        dataclasses.replace(world.sources[0], kind_options=_attested(hub, "acme/secret"))
+    ]
     _sync()
     assert "github://acme/secret/issues/1" in _upserted(world)
     assert _repositories(world)["acme/secret"]["status"] == "ok"
+
+
+def _attested(hub: FakeGitHub, *names: str) -> dict[str, Any]:
+    """The kind options of a source whose attestation covers the repositories `names`."""
+    covered = [(hub.repos[n].repo_id, n) for n in names]
+    return {"private_repositories_attested": github.attestation({"at": at(0)}, covered)}
 
 
 def test_an_attested_private_repository_a_cut_installation_list_misses_is_read(
@@ -226,7 +240,7 @@ def test_an_attested_private_repository_a_cut_installation_list_misses_is_read(
 ) -> None:
     hub.repo("acme/secret", private=True)
     hub.issue("acme/secret", 1, updated=10)
-    attested = {"private_repositories_attested": {"at": at(0), "sha256": "0" * 64}}
+    attested = _attested(hub, "acme/secret")
     items = [_item(API), _item("acme/secret")]
     world.sources = [dataclasses.replace(world.sources[0], items=items, kind_options=attested)]
     # The installation's list stops at its first page: GitHub is asked of each repository.
@@ -256,6 +270,21 @@ def test_a_public_repository_outside_the_installation_is_read(
         "http_404",
     )
     assert result.failed == 1 and _detail(world)["error"] == "no_access: acme/hidden"
+
+
+def test_a_repository_removed_from_the_items_keeps_its_entry(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(API, 1, updated=10)
+    hub.issue(WEB, 2, updated=10)
+    _sync()
+    entry = _repositories(world)[WEB]
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.requests.clear()
+    _sync()
+    # Its copies stay, under the name its entry keeps.
+    assert _repositories(world)[WEB] == entry
+    assert f"/repos/{WEB}/issues" not in hub.paths()
 
 
 def test_a_repository_s_state_keeps_keys_this_build_does_not_write(
@@ -410,8 +439,8 @@ def test_a_full_listing_the_pass_cuts_resumes_from_its_own_cursor(
     assert len(world.upserts) == 250
     # An ignore list changes every issue's revision; a full listing recomposes each one.
     item = _item(API, ignore_labels=["wontfix"])
+    # No request: the turn lists the repository whole once its lists changed.
     world.sources = [dataclasses.replace(world.sources[0], items=[item])]
-    _ask_full(world)
     monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 150)
     world.upserts.clear()
     _sync()
@@ -427,6 +456,10 @@ def test_a_full_listing_the_pass_cuts_resumes_from_its_own_cursor(
     assert len(world.upserts) == 100  # issues 149 to 248
     state = _repositories(world)[API]
     assert (state["phase"], state["full_since"], state["status"]) == ("", "", "ok")
+    # Once every issue carries the lists, the next turn lists changes alone.
+    hub.requests.clear()
+    _sync()
+    assert _listings(hub, API) == ["2026-01-01T04:09:00.000Z"]
 
 
 def test_a_held_issue_its_suite_releases_is_written_by_a_full_listing(
@@ -449,3 +482,67 @@ def test_a_held_issue_its_suite_releases_is_written_by_a_full_listing(
     assert _listings(hub, API) == ["2026-01-01T00:19:00.000Z", ""]
     assert list(_upserted(world)) == ["github://acme/api/issues/1"]
     assert "checks_held" not in _detail(world)
+
+
+def _held_then_released(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch, item: dict[str, Any]
+) -> dict[str, Any]:
+    """A turn whose required suite holds issue 1 of `item`'s repository and writes issue 2;
+    the suite then passes issue 1's text. Returns the suite."""
+    from tests.unit.test_knowledge_source_sync import _suite_holds
+
+    world.sources = [dataclasses.replace(world.sources[0], items=[item])]
+    suite = _suite_holds(world, monkeypatch, github.address(API, 1))
+    hub.issue(API, 1, updated=10)
+    hub.issue(API, 2, updated=20)
+    _sync()
+    assert list(_detail(world)["checks_held"]) == ["acme/api#1"]
+    suite["state"][github.address(API, 1)] = "satisfied"
+    world.upserts.clear()
+    hub.requests.clear()
+    return suite
+
+
+def test_a_released_held_issue_that_is_gone_is_forgotten_by_the_full_listing(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _held_then_released(world, hub, monkeypatch, _item(API))
+    hub.issues[API] = [i for i in hub.issues[API] if i["number"] != 1]
+    _sync()
+    assert _listings(hub, API) == ["2026-01-01T00:19:00.000Z", ""]
+    assert "checks_held" not in _detail(world) and world.upserts == []
+    # Nothing is held any more: the next turn lists changes alone.
+    hub.requests.clear()
+    _sync()
+    assert _listings(hub, API) == ["2026-01-01T00:19:00.000Z"]
+
+
+def test_a_released_held_issue_now_ignored_is_forgotten(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _held_then_released(world, hub, monkeypatch, _item(API, ignore_labels=["wontfix"]))
+    hub.issue(API, 1, updated=30, labels=("wontfix",))
+    _sync()
+    assert "checks_held" not in _detail(world) and world.upserts == []
+    hub.requests.clear()
+    _sync()
+    assert _listings(hub, API) == ["2026-01-01T00:29:00.000Z"]
+
+
+def test_a_given_up_issue_is_tried_again_by_the_next_full_listing(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=10)
+    hub.comment(API, 1, body="Seen again.")
+    hub.queue("/graphql", httpx.Response(200, json={"errors": [{"type": "NOT_FOUND"}]}))
+    _sync()
+    assert world.upserts == []
+    assert _detail(world)["file_waits"]["acme/api#1"][2] == "not_found"
+    # Unchanged, it costs no fetch until a full listing grants it one more try.
+    _sync()
+    assert hub.graphql_numbers() == [1]
+    monkeypatch.setattr(settings, "knowledge_source_sync_full_interval_seconds", 0)
+    _sync()
+    assert list(_upserted(world)) == ["github://acme/api/issues/1"]
+    assert hub.graphql_numbers() == [1, 1]

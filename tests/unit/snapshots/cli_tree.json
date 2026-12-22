@@ -50171,7 +50171,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "github: the file that holds the GitHub App's private key, read at each run; with --app-id and --installation-id it makes the credential; - reads it from stdin",
+               "help": "github: the file that holds the GitHub App's private key; with --app-id and --installation-id it makes the credential; - reads it from stdin",
                "metavar": null
               },
               {
@@ -51385,7 +51385,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "github: the file that holds the GitHub App's private key, read at each run; with --app-id and --installation-id it makes the credential; - reads it from stdin",
+               "help": "github: the file that holds the GitHub App's private key; with --app-id and --installation-id it makes the credential; - reads it from stdin",
                "metavar": null
               },
               {

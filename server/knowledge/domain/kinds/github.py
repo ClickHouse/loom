@@ -278,16 +278,34 @@ def attested_sha256(private: Iterable[tuple[int, str]]) -> str:
 
 
 def parse_attested(value: Any) -> dict[str, str]:
-    """The attestation as stored once given: when; the handler adds the SHA-256 of the
-    private repositories the probe listed. ValueError for any value but true."""
+    """The attestation as stored once given: when; the handler adds what it covers
+    (`attestation`). ValueError for any value but true."""
     if value is not True:
         raise ValueError
     return {"at": utc_now().isoformat()}
 
 
+def attestation(given: Mapping[str, Any], private: Iterable[tuple[int, str]]) -> dict[str, Any]:
+    """The attestation `given` (when) as the source stores it once its probe listed the
+    `private` repositories (GitHub's id, `owner/name`): with their SHA-256, which the
+    audit row holds too, and their ids, which a turn reads."""
+    covered = list(private)
+    ids = sorted({repo_id for repo_id, _ in covered})
+    return {**given, "sha256": attested_sha256(covered), "repository_ids": ids}
+
+
 def attested(kind_options: Mapping[str, Any]) -> bool:
     """Whether a person's attestation of the source's private repositories is stored."""
     return answer_attested(kind_options.get("private_repositories_attested")) is True
+
+
+def attested_ids(kind_options: Mapping[str, Any]) -> frozenset[int]:
+    """GitHub's ids of the private repositories the stored attestation covers: the ones it
+    was given for, never one that turned private, or was made again, since."""
+    if not attested(kind_options):
+        return frozenset()
+    ids = kind_options["private_repositories_attested"].get("repository_ids")
+    return frozenset(i for i in ids if type(i) is int) if isinstance(ids, list) else frozenset()
 
 
 # A person's statement that the namespace's readers are the intended audience of the
@@ -339,7 +357,9 @@ __all__ = [
     "SPEC",
     "AppCredential",
     "address",
+    "attestation",
     "attested",
+    "attested_ids",
     "attested_sha256",
     "document",
     "document_id",

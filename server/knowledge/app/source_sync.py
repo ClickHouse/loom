@@ -3340,6 +3340,14 @@ def _stopped_disabled(turn: TurnResult) -> bool:
     return True
 
 
+def forget_files(turn: TurnResult, file_ids: Iterable[str]) -> None:
+    """Drop the waits and the records of held writes of files a kind's turn settles
+    without `sync_item`: ones its own rule leaves out, or its listing no longer names."""
+    for file_id in file_ids:
+        turn.waits.pop(file_id, None)
+        _forget_held(turn, file_id)
+
+
 def give_up(f: dict[str, Any], turn: TurnResult, reason: str) -> str:
     """A file refused for good: unconverted now, and recorded as given up on its
     revision, so later passes skip it without a fetch or any of the bound until it
@@ -4837,6 +4845,7 @@ __all__ = [
     "client_error",
     "counted",
     "file_gone",
+    "forget_files",
     "full_due",
     "give_up",
     "hold_for_checks",

@@ -11327,7 +11327,7 @@ export interface KnowledgeSourceKindOptions {
   private_channels?: KnowledgeSourcePrivateAccess | null;
   /** slack, add only: a person states that the namespace's readers are the private channels' intended audience; required for private_channels access namespace; refus */
   audience_attested?: boolean | null;
-  /** github: a person states that the namespace's readers are the intended audience of the source's private repositories, which are read only with it; required on ad */
+  /** github: a person states that the namespace's readers are the intended audience of the source's private repositories, required when the probe finds one it does n */
   private_repositories_attested?: boolean | null;
 }
 

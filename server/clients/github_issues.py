@@ -36,7 +36,7 @@ from server.clients._vendor import (
     Unreachable,
     VendorError,
 )
-from server.clients.github import _headers
+from server.clients.github import _headers, rate_limit_answer
 from server.core import gcra, github_values
 from server.core.capped_body import read_capped
 from server.core.upstream_budget import Declared
@@ -185,14 +185,7 @@ async def _send(
                 status, headers = resp.status_code, resp.headers
     except (httpx.RequestError, TimeoutError) as e:
         raise Unreachable(f"{what}: {type(e).__name__}") from None
-    limited = (
-        status == 429
-        or (
-            status == 403
-            and (headers.get("x-ratelimit-remaining") == "0" or "retry-after" in headers)
-        )
-        or _graphql_limited(status, data)
-    )
+    limited = rate_limit_answer(status, headers, data or b"") or _graphql_limited(status, data)
     if limited:
         # The budget learns a pause only from a 429 that names its wait.
         wait = _retry_after(headers)

@@ -386,6 +386,23 @@ async def test_a_retry_after_names_the_wait(fake: FakeGitHub) -> None:
     assert limited.value.retry_after_s == 30
 
 
+async def test_a_secondary_limit_named_in_its_message_alone_is_a_rate_limit(
+    fake: FakeGitHub,
+) -> None:
+    said = {"message": "You have exceeded a secondary rate limit. Please wait a few minutes."}
+    fake.queue(f"/repos/{REPO}/issues", httpx.Response(403, json=said))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert limited.value.retry_after_s == github_issues.DEFAULT_RETRY_AFTER_S
+    # A 403 that names no limit is a refusal.
+    refusal = {"message": "Resource not accessible by integration"}
+    fake.queue(f"/repos/{REPO}/issues", httpx.Response(403, json=refusal))
+    with pytest.raises(github_issues.VendorError) as refused:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert not isinstance(refused.value, github_issues.RateLimited)
+    assert refused.value.status == 403
+
+
 async def test_a_budget_refusal_is_a_rate_limit_and_sends_nothing(
     fake: FakeGitHub, draw_scope: upstream_draw.DrawScope, upstream_budgets: FakeBudgets
 ) -> None:
