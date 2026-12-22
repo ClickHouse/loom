@@ -215,31 +215,47 @@ PIN), or a chunk that holds part of one cut at a chunk boundary, is written with
 vector and is not searchable
 ([sensitivity](../../architecture/security.md#sensitivity)).
 
-| Flag              | Effect                                                                                                                                                                                                                                                                                                                                                  |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--verify`        | re-attest concepts whose frontmatter carries a `human:` verification, through `memory.verify`, **as the importing caller**                                                                                                                                                                                                                              |
-| `--keep-sessions` | write each concept under the session in its `loom.session_id`, so a key that lived under several sessions stays several rows; `--session-id` is the fallback                                                                                                                                                                                            |
-| `--dry-run`       | plan the writes against the target's live rows (it reads them) without sending any write; with `--prune`, list the rows it would delete and the links it would retract                                                                                                                                                                                  |
-| `--prune`         | delete the rows an earlier import with this `--agent` wrote (an `okf:` `source_trace`), with the token this run sends or with none when it sends none, whose key is no longer in the bundle, through `memory.delete_version`; needs `--agent`; also retracts the links it wrote that are no longer in the bundle ([below](#links-that-left-the-bundle)) |
+| Flag              | Effect                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--verify`        | re-attest concepts whose frontmatter carries a `human:` verification, through `memory.verify`, **as the importing caller**                                                                                                                                                                                                                                       |
+| `--keep-sessions` | write each concept under the session in its `loom.session_id`, so a key that lived under several sessions stays several rows; `--session-id` is the fallback                                                                                                                                                                                                     |
+| `--dry-run`       | plan the writes against the target's live rows (it reads them) without sending any write; with `--prune`, list the rows it would prune and the links it would retract                                                                                                                                                                                            |
+| `--prune`         | retire the rows an earlier import with this `--agent` wrote (an `okf:` `source_trace`), with the token this run sends or with none when it sends none, whose key is no longer in the bundle, each as an expiry through `memory.apply`; needs `--agent`; also retracts the links it wrote that are no longer in the bundle ([below](#links-that-left-the-bundle)) |
 
 Each bundle imported into a namespace with `--prune` needs an `--agent` of its own: prune
-deletes the rows of that agent with an `okf:` trace that the bundle lacks, written with the
+retires the rows of that agent with an `okf:` trace that the bundle lacks, written with the
 token this run sends (or without one, when it sends none). `--prune` refuses a bundle with
 no concepts (unless it is a namespace's folder imported through the folder that holds it)
 and one whose concept files do not hash to the root index's `loom.corpus_digest`, so a
-hand-edited bundle never drives
-deletes. A bundle whose root index does not carry `loom.complete: true` is written but not
-pruned.
+hand-edited bundle never drives a prune. A bundle whose root index does not carry
+`loom.complete: true` is written but not pruned.
 Export writes the marker only when it read every row: every row `memory.keys` reads in
 one statement after the listing was listed, and every listed row came back from
 `memory.bulk_get`. Never when it stopped at `--limit`, with `--include-tombstoned` (which
-keeps deleted rows in the bundle), or from an older release. Each delete goes through
-`memory.delete_version` with the version the import's listing saw with an `okf:` trace,
-under that exact identity: a row rewritten since, or locked with `memory.lock`, is kept,
-and a target too old to know the op deletes nothing. A bundle written over an older one
-without removing its files no longer matches its digest; a complete export removes
-them. [Copying a namespace to another Loom](../../operations/okf-sync.md) runs export and
-import on a schedule.
+keeps deleted rows in the bundle), or from an older release. A bundle written over an
+older one without removing its files no longer matches its digest; a complete export
+removes them. [Copying a namespace to another Loom](../../operations/okf-sync.md) runs
+export and import on a schedule.
+
+### What a prune does to a row
+
+A prune is an expiry, not a deletion. Each pruned row goes through `memory.apply` with
+`action: "expire"`, a one-second `ttl_seconds` and `target.rows` naming the version the
+import's listing saw with an `okf:` trace, under that exact identity. A row rewritten
+since, or locked with `memory.lock`, is kept. A target whose `memory.apply` does not know
+`target.rows` retires nothing: the import counts each such row as failed and exits 1.
+
+- Reads stop serving a pruned copy when its expiry passes, a second after the prune.
+  `memory.list`, `memory.keys` and `memory.bulk_get` name it, with its `expires_at`, until
+  the expiry sweep tombstones it; a later import does not take it for a live row.
+- Where the sweep tombstones the copy, `memory.restore` brings it back inside the 14-day
+  restore window; a namespace whose table TTL deletes expired rows has no such window
+  ([writer-set expiry](../memory/retention-and-erasure.md#writer-set-expiry)). A
+  restored row no longer carries the `okf:` trace, so no later prune takes it.
+- The target records no refusal of the copy's text. A concept that returns to the bundle
+  with the same text is written again, and a row of the target's own that holds that
+  text stays editable. To refuse a text at the target, delete it there with
+  `memory.delete` ([delete is not erase](../memory/retention-and-erasure.md#delete-is-not-erase)).
 
 ### Links that left the bundle
 
@@ -352,8 +368,9 @@ The import without `--dry-run` prints the same lint report, then:
 The row written is then the bundle's copy: a later import puts its file back over an
 edit made to it in the dashboard ([Import](#import)).
 
-`--prune` deletes rows an earlier import with the same `--agent` wrote whose key has
-left the bundle, and retracts the links that import wrote that have left it
+`--prune` retires rows an earlier import with the same `--agent` wrote whose key has
+left the bundle ([as an expiry](#what-a-prune-does-to-a-row)), and retracts the links
+that import wrote that have left it
 ([which ones](#links-that-left-the-bundle)). It needs `--agent`, and a bundle whose
 root index is not marked complete is written and not pruned. The flag table is in
 [Import](#import). Run the bundle's lint in CI so a pull request fails when a concept
@@ -431,8 +448,12 @@ back over an edit made to it on this machine that keeps the trace ([Import](#imp
 Deletes reach the other machine only through `--prune`, which needs `--agent`: a machine
 that follows another imports every run, its first included, with the same agent, such as
 `loom import ~/loom-memory --agent from-laptop --prune`, and its copies are that agent's
-rows. A link removed on the machine it follows leaves it the same way, on the next
-pruning import. A first import without `--agent` and later ones with it leave two copies
+rows. A row that is deleted, expires or is superseded on the machine it follows leaves
+the follower as an expiry of its copy: reads stop serving the copy, the expiry sweep
+tombstones it, and its text is not refused, so a fact stated again on the first machine
+comes back with the next import ([what a prune does to a row](#what-a-prune-does-to-a-row)).
+A link removed on the machine it follows is retracted by the next pruning import
+([links that left the bundle](#links-that-left-the-bundle)). A first import without `--agent` and later ones with it leave two copies
 of each row. Each export pushes only the memory one Loom holds, so several machines that
 write to one memory connect to one Loom server. Git keeps every exported version, and an erasure in
 Loom does not reach the repository's history. A row with `sensitivity` `high` stays home,
@@ -484,6 +505,21 @@ uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --js
 - **Deletions travel only with `--prune`,** and only for rows and links the import wrote.
   A row the prune keeps (locked, another writer's, or changed during the run) keeps the
   links at it until a run prunes it.
+- **A prune does not refuse the text at the target.** It expires the copy, whatever
+  removed the row at the source, a deletion there included: the same text can be written
+  at the target again, by a later import or by anyone else. To refuse it there, delete
+  it there.
+- **A pruned copy is listed until the expiry sweep.** `memory.get` and `memory.search`
+  stop serving it a second after the prune, and `memory.list`, `memory.keys` and
+  `memory.bulk_get` serve it until the `memory_expiry_sweep` worker tombstones it (every
+  `LOOM_MEMORY_EXPIRY_SWEEP_INTERVAL_SECONDS`, 300 by default). A target that runs no
+  background workers keeps it listed until an administrator runs `memory.sweep_expired`.
+- **A renamed key lands after the expiry sweep.** When a row's text moves to another key
+  at the source, the import prunes the copy under the old key, and `memory.set` merges
+  the write of the new key into that copy, which it takes as a peer until the sweep
+  tombstones it. The last line counts the concept as merged into another key on each
+  run until then, neither key serves the text, and the first run after the sweep writes
+  the new key.
 - **A link can outlive a pruned row.** When a run prunes a row and does not retract a
   link at it, the link stays: on each later run its key is neither in the bundle nor
   pruned by that run, and the last line counts the link as kept. That happens when the

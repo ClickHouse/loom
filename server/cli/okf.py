@@ -30,8 +30,9 @@ Import is `memory.set` per concept (under the writer each file records, or `--ag
 to conflict detection. A concept whose live row already holds everything the
 set would write is skipped, as is an edge that is already live: re-sending
 them would count as reinforcement and write version and audit rows, so a
-scheduled sync stays a no-op until the source changes. `--prune` deletes the
-rows an earlier import wrote whose key has left the bundle, and retracts the caller's own
+scheduled sync stays a no-op until the source changes. `--prune` retires the
+rows an earlier import wrote whose key has left the bundle, each as an expiry, which
+leaves its text free to be written again, and retracts the caller's own
 row of each link an earlier import wrote that has left it, when the export marked its
 typed links complete. With
 `--verify`, concepts whose frontmatter carries a `human:` verification are
@@ -90,7 +91,7 @@ _BULK = 500
 _DIGESTS = 2000  # not a setting: the most digests memory.export_evidence serves in one call
 # Listings of a namespace that keeps changing before the export gives up calling it complete.
 _LIST_ATTEMPTS = 3  # not a setting: a CLI's consistency retry while a namespace changes
-# Every concept row the import writes carries this source_trace prefix; --prune deletes
+# Every concept row the import writes carries this source_trace prefix; --prune retires
 # nothing else.
 _TRACE_PREFIX = "okf:"
 # The agent of a concept that names none, imported without --agent.
@@ -112,7 +113,7 @@ _LIVE_FIELDS = [
     "tags",
     "verification",
     "expires_at",
-    # prune deletes only the version this listing saw with the import's trace
+    # prune retires only the version this listing saw with the import's trace
     "version",
     # a row no import wrote that changed after the export is not written over
     "updated_at",
@@ -1194,7 +1195,10 @@ async def _live_rows(
     """The live rows the import may write in the target namespace, by (agent, user_id,
     session_id, memory_key): under `--agent`, that agent's; without it, every writer's.
     A `planned` row also carries every field memory.set writes that a read returns; the
-    rest only what the listing returns, which is all prune reads."""
+    rest only what the listing returns, which is all prune reads. A row whose `expires_at`
+    has passed is not live, though the listing names it until the expiry sweep tombstones
+    it: a copy an earlier run pruned is such a row, neither pruned again nor compared with
+    a concept that returns."""
     agent = args.agent or "*"
     user_id = (args.user_id or SENTINEL) if args.agent else "*"
     sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
@@ -1557,8 +1561,14 @@ _PRUNE_SKIPPED = (
 )
 
 
-# What prune reads of a candidate before it deletes it.
+# What prune reads of a candidate before it retires it.
 _PRUNE_FIELDS = ["agent", "actor", "version", "lock_mode"]
+# How prune retires a copy: an expiry, which records no refusal of the copy's text (an
+# explicit deletion would refuse it in the namespace for good, though nobody at the target
+# asked to forget it). One second is the shortest expiry memory.apply takes.
+_PRUNE_EXPIRY = {"ttl_seconds": 1, "on_expire": "tombstone"}
+# Stored as the copy's `expire_reason`.
+_PRUNE_REASON = "loom import --prune: the bundle no longer carries this concept"
 
 
 def _own_actor(token: str) -> str:
@@ -1578,21 +1588,22 @@ async def _prune(
     keep: set[Row],
     actor: str,
 ) -> tuple[Counter[str], set[str]]:
-    """Delete each row an earlier import wrote whose key has left the bundle. Only rows
+    """Retire each row an earlier import wrote whose key has left the bundle. Only rows
     under the import's identity that this token (or a run without one) wrote and nobody
     locked, still at the version the listing saw with the import's source_trace,
-    qualify. memory.delete_version removes exactly that version: a row rewritten since is
-    kept, and an older server, which does not know the op, deletes nothing. It also
-    returns the keys it deleted a row of (would delete, in a dry run) and left no row of
-    outside the bundle: a key with a copy that stays in another session, whoever wrote
-    it, is not among them."""
+    qualify. memory.apply expires exactly that version (`_PRUNE_EXPIRY`): reads stop
+    serving the copy, the expiry sweep tombstones it, and its text stays free to be
+    written again. A row rewritten since is kept, and a server that does not know
+    `target.rows` retires nothing. It also returns the keys it retired a row of (would
+    retire, in a dry run) and left no row of outside the bundle: a key with a copy that
+    stays in another session, whoever wrote it, is not among them."""
     gone = sorted(
         k
         for k, r in live.items()
         if k not in keep and str(r.get("source_trace") or "").startswith(_TRACE_PREFIX)
     )
     n: Counter[str] = Counter()
-    deleted: set[Row] = set()
+    retired: set[Row] = set()
     for row in gone:
         agent, user_id, session_id, key = row
         who = {
@@ -1625,25 +1636,45 @@ async def _prune(
                 continue
             if args.dry_run:
                 where = f" (session {session_id})" if session_id != "-" else ""
-                print(f"  would delete {key}{where}")
+                print(f"  would prune {key}{where}")
                 n["pruned"] += 1
-                deleted.add(row)
+                retired.add(row)
                 continue
-            res = await client.post(
-                "memory.delete_version", {**who, "memory_key": key, "version": str(listed)}
+            answer = await client.post(
+                "memory.apply",
+                {
+                    **who,
+                    "target": {"rows": [{"memory_key": key, "version": str(listed)}]},
+                    "action": "expire",
+                    "expire": _PRUNE_EXPIRY,
+                    "reason": _PRUNE_REASON,
+                    "dry_run": False,
+                },
             )
         except RuntimeError as e:
             n["prune_failed"] += 1
             print(f"  ✗ prune {key}: {e}", file=sys.stderr)
             continue
-        if res.get("tombstoned"):
+        named = (answer.get("rows") or [{}])[0]
+        if named.get("status") == "applied":
             n["pruned"] += 1
-            deleted.add(row)
-        else:
-            # Rewritten, or gone, since prune's read: nothing of ours was deleted.
+            retired.add(row)
+        elif named.get("status") == "refused":
+            # Rewritten, gone or locked since prune's read: nothing of ours was retired.
             n["prune_kept"] += 1
-    left = {row[3] for row in live if row not in keep and row not in deleted}
-    return n, {row[3] for row in deleted} - left
+        else:
+            n["prune_failed"] += 1
+            print(f"  ✗ prune {key}: memory.apply → {_row_failure(named)}", file=sys.stderr)
+    left = {row[3] for row in live if row not in keep and row not in retired}
+    return n, {row[3] for row in retired} - left
+
+
+def _row_failure(named: dict[str, Any]) -> str:
+    """How memory.apply answered a row it did not write: its status and the error's code
+    and message or kind, which never carry a stored value."""
+    status = str(named.get("status") or "no row in the answer")
+    detail = str(named.get("detail") or "")[:200]
+    return f"{status}: {detail}" if detail else status
 
 
 def _links_marked_complete(files: dict[str, str]) -> bool:
@@ -1836,7 +1867,7 @@ def _bundle_root(d: Path) -> bool:
 @run_notes()
 def _cmd_import_okf(args: argparse.Namespace) -> int:
     if args.prune and not args.agent:
-        # Prune deletes every import row of its agent that this bundle lacks, so each
+        # Prune retires every import row of its agent that this bundle lacks, so each
         # bundle imported into a namespace needs an agent of its own.
         print("refusing to prune: --prune needs an explicit --agent", file=sys.stderr)
         return 2
@@ -1920,8 +1951,9 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
                 print(f"cannot read {_import_destination(args)}: {e}", file=sys.stderr)
                 return 1
             if prunes:
-                # Before the writes: a key renamed in the source would otherwise merge into
-                # its stale row, which prune then deletes.
+                # A key renamed in the source: the write of its new key merges into the copy
+                # under the old one, which memory.set takes as a peer until the expiry sweep
+                # tombstones it. The first run after that sweep writes the new key.
                 actor = _own_actor(token)
                 pruned, pruned_keys = await _prune(client, org, args, live, keep, actor)
                 n.update(pruned)
@@ -2138,15 +2170,16 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_imp.add_argument(
         "--prune",
         action="store_true",
-        help="Delete the rows an earlier import wrote (this --agent, an okf: source_trace, "
+        help="Retire the rows an earlier import wrote (this --agent, an okf: source_trace, "
         "and the token this run sends, or none when it sends none) whose key is no longer "
-        "in the bundle. Refuses an empty bundle (but not a namespace's folder imported "
+        "in the bundle: each is expired, so reads stop serving it and its text can be "
+        "written again. Refuses an empty bundle (but not a namespace's folder imported "
         "through the folder that holds it) or one that does not match its "
         "loom.corpus_digest; a bundle its export did not mark "
         "complete is written but not pruned. Also retracts this caller's own row of each "
         "link an earlier import wrote that is no longer in the bundle, when both its keys "
         "are in the bundle or pruned by this run and the export marked its typed links "
-        "complete. With --dry-run, lists the rows it would delete and the links it would "
+        "complete. With --dry-run, lists the rows it would prune and the links it would "
         "retract.",
     )
     p_imp.set_defaults(func=_cmd_import_okf)

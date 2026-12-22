@@ -1,9 +1,10 @@
 """`loom export` → `loom import` against a server: from one tenant to another, as the
 scheduled private → public copy runs it, with a viewer token on the source and a writer
 token on the target (a second import of the same bundle writes no version and no audit row,
-a `high` row stays home, and `--prune` removes a copy whose source was deleted while rows
-other writers put in the target, under another agent or under the import's own agent name,
-stay; a link removed at the source leaves the target with the import's own row of it,
+a `high` row stays home, and `--prune` retires a copy whose source was deleted, as an
+expiry that leaves its text free to return, while rows other writers put in the target,
+under another agent or under the import's own agent name, stay; a link removed at the
+source leaves the target with the import's own row of it,
 while another author's row of that link, a link made by hand and a link between rows of
 another agent stay); every namespace into one folder and back under each row's writer; a bundle
 coming home to the namespace it was exported from; and the commands with no token on a
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +66,14 @@ def _loom(url: str, token: str, *argv: str, rc: int = 0, home: Path | None = Non
     )
     assert p.returncode == rc, p.stdout + p.stderr
     return p.stdout + p.stderr
+
+
+def _until(holds: Callable[[], bool], what: str) -> None:
+    """Wait for `holds`: a pruned copy leaves the reads when its one-second expiry passes."""
+    deadline = time.monotonic() + 20
+    while not holds():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.2)
 
 
 def _versions(url: str, token: str, ns: str, key: str) -> int:
@@ -222,19 +232,87 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
     assert "0 written, 2 unchanged, 0 failed" in third
     assert "1 pruned (1 kept: written by another writer under this --agent" in third
 
-    assert not get("okf-sync", keys[2])["found"]
+    _until(lambda: not get("okf-sync", keys[2])["found"], "the pruned copy is still served")
     assert get("okf-sync", keys[0])["found"]
     assert get("bot", "bot-note")["found"]
     assert get("okf-sync", "bot-as-sync")["found"]
-    # Pruning explicitly refuses the removed copy, including restoration.
-    restored = httpx.post(
-        f"{url}/v1/memory.restore",
-        headers={"Authorization": f"Bearer {writer}"},
-        json={"org": DST_ORG, "namespace": ns, "agent": "okf-sync", "memory_key": keys[2]},
-    )
-    assert restored.status_code == 422, restored.text
-    assert restored.json()["detail"]["reason"] == "forgotten"
-    assert not get("okf-sync", keys[2])["found"]
+    # The prune is an expiry, which records no refusal: once the sweep has tombstoned
+    # the copy, a restore brings it back.
+    admin = mint_test_token(org=DST_ORG, namespaces=[ns], roles=["admin"], subject="okf-admin")
+    _op(url, admin, DST_ORG, "memory.sweep_expired", {"namespace": ns})
+    pruned = {"namespace": ns, "agent": "okf-sync", "memory_key": keys[2]}
+    assert _op(url, writer, DST_ORG, "memory.restore", pruned)["restored"] is True
+    back = get("okf-sync", keys[2])
+    assert back["found"] and back["value"].startswith(f"{keys[2]}: the test fails")
+
+
+def test_a_concept_that_returns_after_its_copy_was_pruned_is_copied_again(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A row expires at the source and the import prunes its copy; the source's writer
+    then states the fact again, with the same key and text, and the next import writes it
+    and exits 0. A row of the target's own that holds the key and text of another pruned
+    copy takes a tags-only edit. Fails when the prune leaves the text of a copy refused
+    at the target, or when a run before the expiry sweep prunes a pruned copy again."""
+    ns = f"okf-{uuid.uuid4().hex[:6]}"
+    url = control_plane_url
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    sweeper = mint_test_token(org=SRC_ORG, namespaces=[ns], roles=["admin"], subject="sweeper")
+    reader = mint_test_token(org=SRC_ORG, namespaces=[ns], roles=["viewer"], subject="reader")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    local = mint_test_token(org=DST_ORG, namespaces=[ns], subject="local-writer")
+    texts = {
+        "returns": "The deploy window for the billing service opens on Tuesday at nine.",
+        "own": "The staging cluster for the ledger service runs three replicas.",
+        "stays": "The audit export for the ledger service is written every night.",
+    }
+
+    def state(key: str, **more: Any) -> None:
+        row = {"agent": "writer-a", "memory_key": key, "memory_type": "semantic"}
+        _op(url, seed, SRC_ORG, "memory.set", {"namespace": ns, **row, "value": texts[key], **more})
+
+    def sync(run: str) -> str:
+        bundle = tmp_path / run
+        source = ["--org", SRC_ORG, "--namespace", ns, "--no-evidence", "--out", str(bundle)]
+        _loom(url, reader, "export", *source)
+        to = ["--org", DST_ORG, "--namespace", ns, "--agent", "okf-sync", "--prune"]
+        return _loom(url, writer, "import", str(bundle), *to)
+
+    def at_target(agent: str, key: str) -> dict[str, Any]:
+        row = {"namespace": ns, "agent": agent, "memory_key": key}
+        return _op(url, writer, DST_ORG, "memory.get", row)
+
+    state("returns", ttl_seconds=2)
+    state("own")
+    state("stays")
+    # The target's own row: the key and text of the source's `own`, under another agent.
+    own_row = {"namespace": ns, "agent": "local", "memory_key": "own"}
+    _op(url, local, DST_ORG, "memory.set", {**own_row, "value": texts["own"]})
+    assert "3 written, 0 unchanged, 0 failed" in sync("1")
+
+    # The first fact expires at the source, and the source's writer deletes the second.
+    gone = {"namespace": ns, "agent": "writer-a", "memory_key": "returns"}
+    _until(lambda: not _op(url, seed, SRC_ORG, "memory.get", gone)["found"], "no expiry")
+    _op(url, sweeper, SRC_ORG, "memory.sweep_expired", {"namespace": ns})
+    _op(url, seed, SRC_ORG, "memory.delete", {**gone, "memory_key": "own"})
+    second = sync("2")
+    assert "0 written, 1 unchanged, 0 failed" in second and " 2 pruned," in second
+    _until(lambda: not at_target("okf-sync", "returns")["found"], "the pruned copy is served")
+    # No sweep ran at the target: the listing still names both pruned copies, and a run
+    # repeated now takes neither for a live row.
+    again = sync("2-again")
+    assert "0 written, 1 unchanged, 0 failed" in again and " 0 pruned," in again
+
+    _op(url, local, DST_ORG, "memory.update", {**own_row, "tags": ["reviewed"]})
+    assert "reviewed" in at_target("local", "own")["tags"]
+
+    state("returns")
+    third = sync("3")
+    assert "1 written, 1 unchanged, 0 failed" in third and " 0 pruned," in third
+    back = at_target("okf-sync", "returns")
+    assert (back["found"], back["value"], back["expires_at"]) == (True, texts["returns"], None)
+    fourth = sync("4")
+    assert "0 written, 2 unchanged, 0 failed" in fourth and " 0 pruned," in fourth
 
 
 def _links(url: str, token: str, ns: str, **asked: Any) -> list[tuple[str, str, str]]:
@@ -459,8 +537,9 @@ def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_
 ) -> None:
     """With no token, as on Loom Lite: a first write registers its namespace, which the
     caller's listing then names; `loom export` and `loom import` run in the org the server
-    acts in, and `--prune` removes the copy whose source was deleted, which the server
-    stamped with no actor."""
+    acts in, and `--prune` retires the copy whose source was deleted, which the server
+    stamped with no actor: reads stop serving it, and the expiry sweep takes it out of
+    the listing."""
     url = control_plane_url
     probe = httpx.post(f"{url}/v1/namespace.list_mine", json={"org": ""})
     if probe.status_code == 401:
@@ -483,6 +562,9 @@ def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_
     assert "2 written" in export_and_import(tmp_path / "b1")
     _op(url, "", "", "memory.delete", {"namespace": src, "agent": "claude", "memory_key": "gone"})
     assert "1 pruned" in export_and_import(tmp_path / "b2", "--prune")
+    pruned = {"namespace": dst, "agent": "okf-sync", "memory_key": "gone"}
+    _until(lambda: not _op(url, "", "", "memory.get", pruned)["found"], "the copy is served")
+    _op(url, "", "", "memory.sweep_expired", {"namespace": dst})
     kept = _op(url, "", "", "memory.list", {"namespace": dst})["entries"]
     assert sorted(e["memory_key"] for e in kept) == ["keep"]
 

@@ -3133,13 +3133,16 @@ in ClickHouse as before.
      against one build, or sends the call again until a replica of its own build
      answers. A preview N-1 serves carries no `version_text`; the Python SDK's
      `MemoryClient.rows_of`, `loom memory apply --out` and the dashboard's **Expire by
-     filter** build no rows from it and write nothing. N stores the answer of an
+     filter** build no rows from it and write nothing. N's `loom import --prune` sends
+     one enforcing `expire` for each row it prunes, naming the version its own read
+     answered: a call that reaches N-1 is refused, the import counts the row as a failed
+     prune and exits 1, and a later run that reaches N prunes it. N stores the answer of an
      enforcing call under its idempotency key and N-1 does not read it: a repeat that
      reaches N-1 is refused there for its `rows`, so no row is written twice. No gate
      holds the rollout, nothing is stored for it, and a rollback leaves nothing behind.
-     `tests/unit/test_memory_apply.py`, `tests/unit/test_sdk_memory_apply.py` and
-     `tests/unit/test_cli_memory.py` check N's side, and the mixed-version gate does not
-     check this rule.
+     `tests/unit/test_memory_apply.py`, `tests/unit/test_sdk_memory_apply.py`,
+     `tests/unit/test_cli_memory.py` and `tests/unit/test_okf_cli_sync.py` check N's side,
+     and the mixed-version gate does not check this rule.
 
 156. **The ids a consolidation run records** (`source_memory_ids`, `output_memory_id` and
      a server-written `ran_at` on `loom.consolidation_runs`; no migration, the columns

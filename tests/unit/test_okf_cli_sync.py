@@ -1,7 +1,8 @@
 """`loom import` on a schedule: an unchanged concept or edge is skipped (re-sending
 it would count as a reinforcement), a changed or new one is written, and `--prune`
-deletes only the rows an earlier import wrote, and retracts only its own row of a link an
-earlier import wrote between them, from a bundle that is a complete export."""
+retires only the rows an earlier import wrote, each as an expiry that leaves its text free
+to return, and retracts only its own row of a link an earlier import wrote between them,
+from a bundle that is a complete export."""
 
 from __future__ import annotations
 
@@ -10,24 +11,41 @@ import asyncio
 import base64
 import json
 import shlex
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from server.cli import okf as cli_okf
 from server.core.hashing import sha256_value
+from server.memory.api.models_apply import MemoryApplyInput
 from server.memory.api.models_crud import MemoryGetOutput, _MemoryListEntry
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_lint
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.graph_quality import canonical_entities
+from server.memory.domain.resolved_head import (
+    NO_LIVE_HEAD_DETAIL,
+    ROW_CHANGED_SINCE_PREVIEW_DETAIL,
+)
 from tests.unit.cli_notes import NOTED, in_calls, okf_client_over, run_notes_of
 from tests.unit.login_session import empty_home
 
 _NOW = datetime(2026, 9, 1, tzinfo=UTC)
-_CLOCK = datetime(2026, 9, 1, 12)  # what the expiry tests pin `_now` to
+_CLOCK = datetime(2026, 9, 1, 12)  # where each test's clock starts
+
+
+class _Clock:
+    """The time the import and the fake servers read: it moves only when a test says so."""
+
+    def __init__(self) -> None:
+        self.now = _CLOCK
+
+    def tick(self, seconds: int = 2) -> None:
+        """Long enough, by default, for the expiry a prune sets to pass."""
+        self.now += timedelta(seconds=seconds)
 
 
 def _token(**claims: Any) -> str:
@@ -97,8 +115,8 @@ class _FakeLoom:
         self.edge_page: dict[str, Any] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.version = 0
-        # A delete reaches a replica still on the older build, which has no
-        # memory.delete_version (a rolling upgrade).
+        # A prune reaches a replica still on a build whose memory.apply does not know
+        # `target.rows` (a rolling upgrade).
         self.older_server = False
         # Keys bulk_get answers with another row (`resolved_from`), as for a chunk id whose
         # row is gone.
@@ -239,19 +257,47 @@ class _FakeLoom:
                 return {"linked": False, "other_authors": others}
             self.link_rows[row] = body.get("explanation", "")
             return {"linked": True}
-        if op == "memory.delete_version":
+        if op == "memory.apply":
             if self.older_server:
-                # An older build has no route for the op, so it runs nothing.
-                raise RuntimeError("memory.delete_version → HTTP 404 Not Found")
-            ident = (body["agent"], body["session_id"], body["memory_key"])
-            row = self.rows.get(ident)
-            if row is None:
-                return {"tombstoned": False, "found": False}
-            if str(row["version"]) != body["version"]:
-                return {"tombstoned": False, "reason": "version_changed"}
-            del self.rows[ident]
-            return {"tombstoned": True}
+                # The older build reads no target in the body, so it runs nothing.
+                raise RuntimeError("memory.apply → HTTP 422 VALIDATION_FAILED: target")
+            try:
+                asked = MemoryApplyInput.model_validate(body)
+            except ValidationError as e:  # the server refuses a body its input model does
+                raise RuntimeError(f"{op} → HTTP 422 VALIDATION_FAILED: {e}") from e
+            assert asked.action == "expire" and asked.expire and not asked.dry_run, body
+            named = asked.target.rows or []
+            return {"rows": [self._expire(asked, ref.memory_key, ref.version) for ref in named]}
+        # Any other op, memory.delete_version among them, is one the import does not send.
         raise AssertionError(op)
+
+    def _expire(self, asked: MemoryApplyInput, key: str, version: int | str) -> dict[str, Any]:
+        """memory.apply `expire` of one row of `target.rows`: written only over the head
+        the caller named. The row stays, and every listing names it, until `sweep`."""
+        assert asked.expire is not None
+        row = self.rows.get((asked.agent, asked.session_id, key))
+        if row is None:
+            return {"memory_key": key, "status": "refused", "detail": NO_LIVE_HEAD_DETAIL}
+        if str(row.get("version")) != str(version):
+            detail = ROW_CHANGED_SINCE_PREVIEW_DETAIL
+            return {"memory_key": key, "status": "refused", "detail": detail}
+        if row.get("lock_mode") == "read_only":
+            return {"memory_key": key, "status": "refused", "detail": "locked read_only: -"}
+        self.version += 1
+        row["version"] = self.version
+        row["expires_at"] = (
+            cli_okf._now() + timedelta(seconds=asked.expire.ttl_seconds or 0)
+        ).isoformat()
+        row["on_expire"], row["expire_reason"] = asked.expire.on_expire, asked.reason
+        return {"memory_key": key, "status": "applied", "version": self.version}
+
+    def sweep(self) -> None:
+        """The expiry sweep: a row whose `expires_at` has passed is tombstoned, which no
+        read or listing serves."""
+        for ident, row in list(self.rows.items()):
+            expires = row.get("expires_at")
+            if expires and datetime.fromisoformat(expires) <= cli_okf._now():
+                del self.rows[ident]
 
     async def __aenter__(self) -> _FakeLoom:
         return self
@@ -260,11 +306,7 @@ class _FakeLoom:
         pass
 
     def writes(self) -> list[str]:
-        return [
-            op
-            for op, _ in self.calls
-            if op in ("memory.set", "memory.link", "memory.delete_version")
-        ]
+        return [op for op, _ in self.calls if op in ("memory.set", "memory.link", "memory.apply")]
 
 
 class _Deployment:
@@ -329,6 +371,16 @@ def _prune_read(op: str, body: dict[str, Any]) -> bool:
     return op == "memory.bulk_get" and body.get("fields") == cli_okf._PRUNE_FIELDS
 
 
+def _pruned(loom: _FakeLoom) -> list[tuple[str, str]]:
+    """The rows the import sent an expiry for, in the order sent: (session_id, memory_key)."""
+    return [
+        (body["session_id"], ref["memory_key"])
+        for op, body in loom.calls
+        if op == "memory.apply"
+        for ref in body["target"]["rows"]
+    ]
+
+
 def _listed(row: dict[str, Any]) -> dict[str, Any]:
     """The row as memory.list serves it: a high row without its hash and entities."""
     if row.get("sensitivity") != "high":
@@ -348,6 +400,14 @@ def _own_home(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPath
     """A `--token` with no `--server-url` goes to the server a `loom login` session
     names: a home of the test's own holds none."""
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    """One clock for the import and the fake servers, which stamp and sweep by it."""
+    held = _Clock()
+    monkeypatch.setattr(cli_okf, "_now", lambda: held.now)
+    return held
 
 
 @pytest.fixture
@@ -563,21 +623,122 @@ def test_an_import_without_an_agent_reads_in_full_only_the_rows_it_may_write(
     assert [b["memory_keys"] for b in full if b["fields"] == cli_okf._BULK_FIELDS] == [["a"]]
 
 
-def test_prune_deletes_only_rows_the_import_wrote(tmp_path: Path, loom: _FakeLoom) -> None:
+def test_prune_retires_only_rows_the_import_wrote(
+    tmp_path: Path, loom: _FakeLoom, clock: _Clock
+) -> None:
+    """Fails when the prune expires a row no import wrote or another writer's, sends
+    anything but one memory.apply `expire` of the copy at the version the listing saw (a
+    memory.delete_version would refuse the copy's text for good), or leaves the copy
+    without the one-second expiry the sweep tombstones it by."""
     # Each run exports to a fresh directory of the same name, as the CronJob does.
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
     # Same agent, not stamped by an import: someone else's row under that agent.
     loom.put("okf-sync", "hand-written", source_trace="cli:manual", tags=[])
     # Another writer's row with an import-looking trace.
     loom.put("bot", "bot-note", source_trace="okf:b/x.md", tags=[])
+    listed = loom.rows[("okf-sync", "-", "gone")]["version"]
     loom.calls.clear()
 
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
 
-    deleted = [b["memory_key"] for op, b in loom.calls if op == "memory.delete_version"]
-    assert deleted == ["gone"]
+    assert loom.writes() == ["memory.apply"]
+    (sent,) = [body for op, body in loom.calls if op == "memory.apply"]
+    assert sent == {
+        "org": "acme",
+        "namespace": "dst",
+        "agent": "okf-sync",
+        "user_id": "-",
+        "session_id": "-",
+        "target": {"rows": [{"memory_key": "gone", "version": str(listed)}]},
+        "action": "expire",
+        "expire": {"ttl_seconds": 1, "on_expire": "tombstone"},
+        "reason": "loom import --prune: the bundle no longer carries this concept",
+        "dry_run": False,
+    }
+    expiring = {ident: r["expires_at"] for ident, r in loom.rows.items() if r.get("expires_at")}
+    assert expiring == {("okf-sync", "-", "gone"): (clock.now + timedelta(seconds=1)).isoformat()}
     assert ("okf-sync", "-", "hand-written") in loom.rows
     assert ("bot", "-", "bot-note") in loom.rows
+
+
+def test_a_concept_that_returns_after_its_copy_was_pruned_is_written_again(
+    tmp_path: Path, loom: _FakeLoom, clock: _Clock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a pruned copy, which every listing names until the expiry sweep
+    tombstones it, counts as a live row once its expiry has passed: the next run would
+    prune it again, and a concept that returns to the bundle with the same text would be
+    compared with it, counted unchanged and never written."""
+    whole = [_entry("a"), _entry("gone")]
+    assert _run(_bundle(tmp_path / "1" / "b", whole)) == 0
+    without = _bundle(tmp_path / "2" / "b", [_entry("a")])
+    assert _run(without, "--prune") == 0
+    assert "1 pruned" in capsys.readouterr().out
+
+    clock.tick()  # the expiry passes, and no sweep runs
+    assert ("okf-sync", "-", "gone") in loom.rows
+    loom.calls.clear()
+    assert _run(without, "--prune") == 0
+    assert loom.writes() == []
+    assert "0 written, 1 unchanged, 0 failed" in (out := capsys.readouterr().out)
+    assert "0 pruned" in out
+
+    loom.calls.clear()
+    assert _run(_bundle(tmp_path / "3" / "b", whole), "--prune") == 0
+    assert [body["memory_key"] for op, body in loom.calls if op == "memory.set"] == ["gone"]
+    assert loom.writes() == ["memory.set"]
+    assert "1 written, 1 unchanged, 0 failed" in (out := capsys.readouterr().out)
+    assert "0 pruned" in out
+    # The write lands over the expired head as an active row with no expiry.
+    assert "expires_at" not in loom.rows[("okf-sync", "-", "gone")]
+
+
+@pytest.mark.parametrize(
+    ("answer", "last_line", "said", "rc"),
+    [
+        ({"status": "applied"}, "1 pruned, 1 typed edges retracted", "", 0),
+        ({"status": "refused", "detail": "locked read_only: kept"}, "0 pruned (1 kept: ", "", 0),
+        (
+            {"status": "failed", "detail": "INTERNAL: see the server log, request_id=r1"},
+            "0 pruned (1 failed)",
+            "  ✗ prune gone: memory.apply → failed: INTERNAL: see the server log, request_id=r1\n",
+            1,
+        ),
+        (None, "0 pruned (1 failed)", "  ✗ prune gone: memory.apply → no row in the answer\n", 1),
+    ],
+    ids=["applied", "refused", "failed", "no-row"],
+)
+def test_the_row_memory_apply_answers_decides_the_prune_count(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: dict[str, str] | None,
+    last_line: str,
+    said: str,
+    rc: int,
+) -> None:
+    """Fails when the prune counts a row by anything but the status memory.apply answers
+    for it: `applied` is pruned and its link retracted, `refused` is kept with its link
+    (the row moved on, is gone or was locked since the prune read it) and prints nothing,
+    and `failed`, or an answer that names no row, is a failure with its line and exit 1."""
+    assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")], edges=[_A_GONE])) == 0
+    serve = loom.post
+
+    async def answered(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op != "memory.apply":
+            return await serve(op, body)
+        loom.calls.append((op, body))
+        return {"rows": [] if answer is None else [{"memory_key": "gone", **answer}]}
+
+    monkeypatch.setattr(loom, "post", answered)
+    capsys.readouterr()
+    assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == rc
+    printed = capsys.readouterr()
+    assert last_line in printed.out.splitlines()[-1]
+    assert printed.err == said
+    assert _retracted(loom) == (
+        [("a", "gone", "supports")] if answer == {"status": "applied"} else []
+    )
 
 
 def test_prune_dry_run_lists_and_writes_nothing(
@@ -588,8 +749,9 @@ def test_prune_dry_run_lists_and_writes_nothing(
     root = _bundle(tmp_path / "2" / "b", [_entry("a", tags=["changed"])])
     assert _run(root, "--prune", "--dry-run") == 0
     assert loom.writes() == []
+    assert not any(r.get("expires_at") for r in loom.rows.values())
     out = capsys.readouterr().out
-    assert "would delete gone" in out
+    assert "would prune gone" in out
     assert "dry run: 1 of 1 rows" in out
     assert "1 would be pruned" in out
 
@@ -681,7 +843,7 @@ def test_prune_never_reaches_another_writers_row_through_the_delete_fallback(
     loom.calls.clear()
     capsys.readouterr()
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
-    assert "memory.delete_version" not in loom.writes()
+    assert "memory.apply" not in loom.writes()
     assert ("bot", "-", "gone") in loom.rows
     # not ours any more, so not "kept"
     assert "0 pruned, 0 typed edges retracted\n" in capsys.readouterr().out
@@ -755,7 +917,7 @@ def test_an_edge_on_every_writer_of_a_key_is_linked_once(tmp_path: Path, loom: _
     assert [op for op in loom.writes() if op == "memory.link"] == ["memory.link"]
 
 
-def test_prune_with_keep_sessions_deletes_only_the_session_that_lost_the_key(
+def test_prune_with_keep_sessions_retires_only_the_session_that_lost_the_key(
     tmp_path: Path, loom: _FakeLoom
 ) -> None:
     both = [_entry("k", session_id="s1"), _entry("k", session_id="s2", agent="writer-b")]
@@ -764,11 +926,8 @@ def test_prune_with_keep_sessions_deletes_only_the_session_that_lost_the_key(
     loom.calls.clear()
     root = _bundle(tmp_path / "2" / "b", [_entry("k", session_id="s1")])
     assert _run(root, "--keep-sessions", "--prune") == 0
-    deleted = [
-        (b["session_id"], b["memory_key"]) for op, b in loom.calls if op == "memory.delete_version"
-    ]
-    assert deleted == [("s2", "k")]
-    assert ("okf-sync", "s1", "k") in loom.rows
+    assert _pruned(loom) == [("s2", "k")]
+    assert "expires_at" not in loom.rows[("okf-sync", "s1", "k")]
 
 
 def test_a_tag_the_target_adds_is_not_a_change(tmp_path: Path, loom: _FakeLoom) -> None:
@@ -788,7 +947,7 @@ def test_prune_keeps_a_row_another_token_wrote_under_the_same_agent(
     loom.put("okf-sync", "theirs", source_trace="okf:other/x.md", tags=[], actor="human:bob")
     loom.calls.clear()
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
-    assert "memory.delete_version" not in loom.writes()
+    assert "memory.apply" not in loom.writes()
     assert ("okf-sync", "-", "theirs") in loom.rows
 
 
@@ -809,7 +968,7 @@ def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_
     assert loom.calls and {body["org"] for _, body in loom.calls} == {""}
     loom.calls.clear()
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune", org=None, token="") == 0
-    assert [b["memory_key"] for op, b in loom.calls if op == "memory.delete_version"] == ["gone"]
+    assert _pruned(loom) == [("-", "gone")]
 
 
 def test_without_a_token_a_concept_from_a_named_org_coming_home_carries_no_origin(
@@ -954,7 +1113,10 @@ def test_prune_refuses_an_export_into_a_reused_directory(tmp_path: Path, loom: _
 
 
 def test_an_export_into_its_last_directory_carries_deletes_to_the_copy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    clock: _Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     # One machine exports into a git checkout, another imports it with --prune.
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
@@ -991,6 +1153,9 @@ def test_an_export_into_its_last_directory_carries_deletes_to_the_copy(
 
     use(dst)
     assert _run(repo, "--prune") == 0
+    assert _pruned(dst) == [("-", "gone")]
+    clock.tick()
+    dst.sweep()  # the expiry sweep tombstones the pruned copy
     assert {k: r["memory_type"] for (_a, _s, k), r in dst.rows.items()} == {
         "a": "semantic",
         "moved": "preference",
@@ -1166,7 +1331,7 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     _export(repo, namespace=None, token=_CALLER_TOKENS[caller])
     use(follow)
     assert _run(repo, "--prune", agent="from-laptop", namespace=None) == 0
-    assert follow["work"].rows == {}
+    assert _pruned(follow["work"]) == [("-", "deploy")]
 
 
 @pytest.mark.parametrize(
@@ -1402,7 +1567,7 @@ def test_two_bundles_in_one_namespace_never_prune_each_other(tmp_path: Path, loo
     assert _run(_bundle(tmp_path / "a" / "kb", [_entry("from-a")]), agent="sync-a") == 0
     root_b = _bundle(tmp_path / "b" / "kb", [_entry("from-b")])
     assert _run(root_b, "--prune", agent="sync-b") == 0
-    assert "memory.delete_version" not in loom.writes()
+    assert "memory.apply" not in loom.writes()
     assert ("sync-a", "-", "from-a") in loom.rows
 
 
@@ -1414,11 +1579,11 @@ def test_prune_dry_run_skips_and_counts_rows_another_token_wrote(
     capsys.readouterr()
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune", "--dry-run") == 0
     out = capsys.readouterr().out
-    assert "would delete" not in out
+    assert "would prune" not in out
     assert "0 would be pruned (1 kept: written by another writer under this --agent" in out
 
 
-def test_prune_keeps_a_row_replaced_between_its_read_and_the_delete(
+def test_prune_keeps_a_row_replaced_between_its_read_and_the_expiry(
     tmp_path: Path,
     loom: _FakeLoom,
     monkeypatch: pytest.MonkeyPatch,
@@ -1429,7 +1594,7 @@ def test_prune_keeps_a_row_replaced_between_its_read_and_the_delete(
 
     async def replace_after_read(op: str, body: dict[str, Any]) -> dict[str, Any]:
         res = await post(op, body)
-        if _prune_read(op, body):  # another writer lands between prune's read and delete
+        if _prune_read(op, body):  # another writer lands between prune's read and expiry
             loom.put("okf-sync", "gone", source_trace="okf:b/x.md", tags=[], actor="human:bob")
         return res
 
@@ -1440,32 +1605,35 @@ def test_prune_keeps_a_row_replaced_between_its_read_and_the_delete(
     assert "0 pruned (1 kept:" in capsys.readouterr().out
 
 
-def test_an_older_target_deletes_nothing(
+def test_a_target_that_does_not_know_target_rows_retires_nothing(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # A replica on the older build has no memory.delete_version: each delete is refused
-    # before it runs, and every copy stays.
+    # A replica on a build whose memory.apply has no `target.rows` refuses each expiry
+    # before it runs: every copy stays as it was, and the run says so and exits 1.
     entries = [_entry("a"), _entry("gone-1"), _entry("gone-2")]
     assert _run(_bundle(tmp_path / "1" / "b", entries)) == 0
     loom.older_server = True
     capsys.readouterr()
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 1
     out = capsys.readouterr()
-    assert "memory.delete_version → HTTP 404" in out.err
+    assert out.err == "".join(
+        f"  ✗ prune {key}: memory.apply → HTTP 422 VALIDATION_FAILED: target\n"
+        for key in ("gone-1", "gone-2")
+    )
     assert "0 pruned (2 failed)" in out.out
-    assert {("okf-sync", "-", "gone-1"), ("okf-sync", "-", "gone-2")} <= set(loom.rows)
+    assert not any(r.get("expires_at") for r in loom.rows.values())
 
 
 def test_prune_keeps_a_row_read_without_a_version(tmp_path: Path, loom: _FakeLoom) -> None:
-    # Nothing to name in memory.delete_version: the copy is kept.
+    # No version to name in `target.rows`: the copy is kept.
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
     del loom.rows[("okf-sync", "-", "gone")]["version"]
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
-    assert "memory.delete_version" not in loom.writes()
+    assert "memory.apply" not in loom.writes()
     assert ("okf-sync", "-", "gone") in loom.rows
 
 
-def test_prune_deletes_a_copy_whose_key_is_shaped_like_a_chunk_id(
+def test_prune_retires_a_copy_whose_key_is_shaped_like_a_chunk_id(
     tmp_path: Path, loom: _FakeLoom
 ) -> None:
     # memory.get reads a `chunk:` key from the chunk table; prune reads with bulk_get, which
@@ -1473,7 +1641,7 @@ def test_prune_deletes_a_copy_whose_key_is_shaped_like_a_chunk_id(
     key = "chunk:memory.set:x:0"
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry(key)])) == 0
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
-    assert ("okf-sync", "-", key) not in loom.rows
+    assert _pruned(loom) == [("-", key)]
 
 
 def test_prune_keeps_a_copy_bulk_get_answered_with_a_parent(
@@ -1492,7 +1660,7 @@ def test_prune_keeps_a_copy_bulk_get_answered_with_a_parent(
 
     monkeypatch.setattr(loom, "post", parent_answers)
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
-    assert "memory.delete_version" not in loom.writes()
+    assert "memory.apply" not in loom.writes()
 
 
 def test_only_an_export_that_read_every_row_is_marked_complete(
@@ -1587,7 +1755,7 @@ def test_a_target_that_cannot_be_read_exits_1_before_any_write(
     assert capsys.readouterr().err == f"cannot read {target}: memory.list → 503\n"
 
 
-@pytest.mark.parametrize("failing_op", ["memory.set", "memory.link", "memory.delete_version"])
+@pytest.mark.parametrize("failing_op", ["memory.set", "memory.link", "memory.apply"])
 def test_a_failed_write_exits_1(
     tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch, failing_op: str
 ) -> None:
@@ -1616,13 +1784,21 @@ def test_a_failed_evidence_batch_exits_1_and_stays_out_of_the_row_count(
     assert "1 written, 0 unchanged, 0 failed" in out
 
 
-def test_a_key_renamed_in_the_source_is_written_under_its_new_name(
-    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+def test_a_key_renamed_in_the_source_is_written_once_the_sweep_took_its_old_copy(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    clock: _Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """Fails when the run that prunes the old key's copy fails on the new key, or counts
+    it as written while memory.set still folds it into that copy, or when the first run
+    after the expiry sweep tombstoned the copy does not write the new key."""
     serve = loom.post
 
-    async def merges_into_a_live_copy(op: str, body: dict[str, Any]) -> dict[str, Any]:
-        # memory.set folds a value another live key already holds into that key's row.
+    async def merges_into_an_unswept_copy(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        # memory.set folds a value another key's row holds into that row: a row past its
+        # expiry is such a peer until the sweep tombstones it.
         if op == "memory.set" and any(
             r["memory_key"] != body["memory_key"] and r.get("value") == body["value"]
             for r in loom.rows.values()
@@ -1632,9 +1808,24 @@ def test_a_key_renamed_in_the_source_is_written_under_its_new_name(
         return await serve(op, body)
 
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("x", value="same fact")])) == 0
-    monkeypatch.setattr(loom, "post", merges_into_a_live_copy)
-    assert _run(_bundle(tmp_path / "2" / "b", [_entry("y", value="same fact")]), "--prune") == 0
+    monkeypatch.setattr(loom, "post", merges_into_an_unswept_copy)
+    renamed = _bundle(tmp_path / "2" / "b", [_entry("y", value="same fact")])
+    capsys.readouterr()
+    assert _run(renamed, "--prune") == 0
+    out = capsys.readouterr().out
+    assert "0 written, 0 unchanged, 0 failed, 1 merged into another key" in out
+    assert "1 pruned" in out
+
+    clock.tick()
+    assert _run(renamed, "--prune") == 0  # the old copy has expired and is not swept yet
+    out = capsys.readouterr().out
+    assert "0 written, 0 unchanged, 0 failed, 1 merged into another key" in out
+    assert "0 pruned" in out
+
+    loom.sweep()
+    assert _run(renamed, "--prune") == 0
     assert [k for (_a, _s, k) in loom.rows] == ["y"]
+    assert "1 written, 0 unchanged, 0 failed" in capsys.readouterr().out
 
 
 def test_conflicts_found_inline_and_by_the_judge_are_counted(
@@ -1660,9 +1851,8 @@ def test_conflicts_found_inline_and_by_the_judge_are_counted(
 
 
 def test_a_row_past_its_expiry_is_written_again_and_never_pruned(
-    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, loom: _FakeLoom
 ) -> None:
-    monkeypatch.setattr(cli_okf, "_now", lambda: _CLOCK)
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
     for key in ("a", "gone"):
         loom.rows[("okf-sync", "-", key)]["expires_at"] = "2026-09-01T11:59:59"  # a second ago
@@ -1671,16 +1861,16 @@ def test_a_row_past_its_expiry_is_written_again_and_never_pruned(
     assert loom.writes() == ["memory.set"]
 
 
-def test_a_row_with_an_expiry_still_ahead_is_left_alone(
-    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(cli_okf, "_now", lambda: _CLOCK)
-    root = _bundle(tmp_path / "b", [_entry("a")])
-    assert _run(root) == 0
-    loom.rows[("okf-sync", "-", "a")]["expires_at"] = "2026-09-01T12:00:01"  # a second ahead
+def test_a_row_with_an_expiry_still_ahead_is_still_live(tmp_path: Path, loom: _FakeLoom) -> None:
+    """Fails when a row whose expiry has not passed stops counting as live: a concept it
+    already holds would be written on every run, and a copy whose key left the bundle
+    would never be pruned."""
+    assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
+    for key in ("a", "gone"):
+        loom.rows[("okf-sync", "-", key)]["expires_at"] = "2026-09-01T12:00:01"  # a second ahead
     loom.calls.clear()
-    assert _run(root) == 0
-    assert loom.writes() == []
+    assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
+    assert loom.writes() == ["memory.apply"] and _pruned(loom) == [("-", "gone")]
 
 
 def test_tags_that_are_not_a_list_refuse_the_import_and_force_import_drops_them(
@@ -1705,7 +1895,7 @@ def test_prune_keeps_a_copy_someone_locked(
     loom.rows[("okf-sync", "-", "gone")]["lock_mode"] = "no_delete"
     capsys.readouterr()
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
-    assert "memory.delete_version" not in loom.writes()
+    assert "memory.apply" not in loom.writes()
     assert "0 pruned (1 kept" in capsys.readouterr().out
 
 
@@ -1728,7 +1918,7 @@ def test_a_failed_verify_exits_1(
     assert "1 failed to re-attest" in capsys.readouterr().out
 
 
-def test_a_copy_gone_before_the_delete_counts_as_kept(
+def test_a_copy_gone_before_the_expiry_counts_as_kept(
     tmp_path: Path,
     loom: _FakeLoom,
     monkeypatch: pytest.MonkeyPatch,
@@ -1737,12 +1927,12 @@ def test_a_copy_gone_before_the_delete_counts_as_kept(
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
     post = loom.post
 
-    async def gone_before_the_delete(op: str, body: dict[str, Any]) -> dict[str, Any]:
-        if op == "memory.delete_version":
+    async def gone_before_the_expiry(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "memory.apply":
             loom.rows.pop(("okf-sync", "-", "gone"))
         return await post(op, body)
 
-    monkeypatch.setattr(loom, "post", gone_before_the_delete)
+    monkeypatch.setattr(loom, "post", gone_before_the_expiry)
     capsys.readouterr()
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
     assert "0 pruned (1 kept" in capsys.readouterr().out
@@ -1798,7 +1988,7 @@ def test_prune_keeps_a_row_its_writer_rewrote_without_the_import_trace(
     capsys.readouterr()
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
     assert ("okf-sync", "-", "gone") in loom.rows
-    assert "memory.delete_version" not in loom.writes()
+    assert "memory.apply" not in loom.writes()
     assert "0 pruned (1 kept" in capsys.readouterr().out
 
 
@@ -1906,12 +2096,12 @@ def test_prune_retracts_only_its_own_row_of_a_link_that_left_the_bundle(
 def test_a_link_whose_end_row_this_run_pruned_is_retracted(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the link of a row this run deletes outlives it: its key is no longer
+    """Fails when the link of a row this run retires outlives it: its key is no longer
     in the bundle, yet this run pruned its row."""
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")], edges=[_A_GONE])) == 0
     loom.calls.clear()
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
-    assert [b["memory_key"] for op, b in loom.calls if op == "memory.delete_version"] == ["gone"]
+    assert _pruned(loom) == [("-", "gone")]
     assert _retracted(loom) == [("a", "gone", "supports")]
     assert loom.link_rows == {}
     assert "1 pruned, 1 typed edges retracted" in capsys.readouterr().out
@@ -1930,7 +2120,7 @@ def test_a_bundle_whose_links_are_not_marked_complete_retracts_none_and_says_so(
     root = _bundle(tmp_path / "2" / "b", _abc(), links_complete=False)
     assert "links_complete" not in okf_lint.generation_pointer(okf_lint.read_bundle(root))
     assert _run(root, "--prune") == 0
-    assert loom.writes() == ["memory.delete_version"]
+    assert loom.writes() == ["memory.apply"]
     assert not any(body.get("own") for _, body in loom.calls)
     out = capsys.readouterr().out
     assert "1 pruned, no typed edge retracted: the export does not mark its typed links" in out
@@ -1965,7 +2155,7 @@ def test_prune_dry_run_lists_the_links_the_run_retracts_and_writes_nothing(
     assert _run(root, "--prune", "--dry-run") == 0
     assert loom.writes() == [] and loom.link_rows == held
     out = capsys.readouterr().out
-    assert "  would delete gone\n" in out
+    assert "  would prune gone\n" in out
     assert "  would retract a supports b\n  would retract a supports gone\n" in out
     assert "1 would be pruned, 2 typed edges would be retracted" in out
 
@@ -2064,12 +2254,11 @@ def test_a_key_pruned_in_one_session_and_kept_in_another_keeps_its_links(
         assert f"0 typed edges{would} retracted (1 {_KEPT})" in out
         assert ("a", "k", "supports", loom.author) in loom.link_rows
         assert ("okf-sync", "s2", "k") in loom.rows
-    assert loom.writes() == ["memory.delete_version"]
-    assert ("okf-sync", "s1", "k") not in loom.rows
+    assert loom.writes() == ["memory.apply"] and _pruned(loom) == [("s1", "k")]
 
 
 def test_a_link_whose_end_an_earlier_run_pruned_without_retracting_stays(
-    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, loom: _FakeLoom, clock: _Clock, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The documented limit of a run that prunes a row and cannot retract its link, here
     against a server that does not list a caller's own links: on a later run, against a
@@ -2082,10 +2271,11 @@ def test_a_link_whose_end_an_earlier_run_pruned_without_retracting_stays(
     loom.calls.clear()
     capsys.readouterr()
     assert _run(root, "--prune") == 0
-    assert loom.writes() == ["memory.delete_version"]
+    assert loom.writes() == ["memory.apply"]
     out = capsys.readouterr().out
     assert "1 pruned, no typed edge retracted: the server does not list a caller's own" in out
 
+    clock.tick()  # the pruned row's expiry passes
     loom.knows_own = True
     for _later in range(2):
         loom.calls.clear()
