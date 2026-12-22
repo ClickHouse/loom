@@ -375,7 +375,7 @@ NO_FEED_RUN: Final = "no feed run recorded"
 REFERENCE_NOTE: Final = "Value, age and rotation are kept in the operator's secret store."
 # A source's row that names its sync-worker profile adds it.
 PROFILE_NOTE: Final = "The profile is replaced in the operator's secret store."
-# How each kind's credential goes: the words of the op reference and of each dashboard row.
+# How each kind's credential goes: the words of the feature page and of each dashboard row.
 REMOVAL_BY_KIND: Final[Mapping[CredentialKind, str]] = {
     "source": "Goes when its source is retired (knowledge.source.remove).",
     "push_source": "Goes when its source is retired (knowledge.source.remove).",
@@ -408,8 +408,8 @@ REMOVAL_BY_KIND: Final[Mapping[CredentialKind, str]] = {
         "runs loom bot disable."
     ),
     "sign_in_connection": (
-        "Goes when an org admin deletes the sign-in connection (org.sso.delete, from the API "
-        "or an SDK: loom call org.sso.delete connection_id=<id>); no dashboard page holds it."
+        "Goes when an org admin deletes the sign-in connection (org.sso.delete with its "
+        "connection_id, from the API, an SDK or loom call); no dashboard page holds it."
     ),
     "signing_key": "Rotated or replaced only, by a platform admin or the operator.",
     "model_provider": "Rotated or replaced only, by a platform admin or the operator.",

@@ -69,8 +69,13 @@ class CoveringRow(BaseModel):
     title: str
     # Where the document's text is changed.
     text_owner: TextOwner
+    # The document's source class: `imported` or `external` for text copied from outside
+    # Loom or read live, whose title and repository path an MCP reply fences.
+    source_class: str = ""
     # How lines name the section: `docs/specs/auth.md › Token validation` for a
-    # repository document, else `[source_uri] Title › Heading`.
+    # repository document, else `[source_uri] Title › Heading`. Over MCP, for a copied
+    # document, the file is named by its field (the file `text_owner.repo_path` names) and
+    # no title is given, and so are the row's lines and note.
     location: Annotated[str, CONTENT]
     # The section's address (heading, or path joined with ` > `, `[2]` for a duplicate);
     # '' for the document level.
@@ -142,9 +147,8 @@ class HookDocumentRow(CoveringRow):
     # Printed above `text` when nearer sections are marked and this row's text is shown in
     # their place: "(nearer sections are possibly stale; showing <location>)"; '' otherwise.
     substituted: Annotated[str, CONTENT] = ""
-    # Who wrote the section's revision, and its source class.
+    # Who wrote the section's revision.
     author_kind: Literal["person", "agent", "worker"] = "person"
-    source_class: str = ""
     # Where to read the section: the local file and heading for a repository document,
     # else a knowledge.outline call.
     pointer: Annotated[str, CONTENT]
@@ -185,6 +189,8 @@ class AnchoredSection(BaseModel):
     section_path: Annotated[list[str], CONTENT] = Field(default_factory=list)
     ordinal: int = 1
     text_owner: TextOwner
+    # The document's source class, as `CoveringRow.source_class`.
+    source_class: str = ""
     mark: MarkOut | None = None
     # How the reader changes the section's text.
     write_mode: WriteMode

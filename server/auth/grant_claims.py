@@ -278,9 +278,7 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
             with own_write_reads(), statement_timeout(statement_s):
                 yield
     except TimeoutError as e:
-        # The timeout's cause is the cancel that cut the change, which `pg.transaction`
-        # marks from its COMMIT on.
-        if e.__cause__ is not None and pg.may_have_committed(e.__cause__):
+        if pg.timeout_cut_a_commit(e):
             raise BackendUnavailableError(
                 f"the change to {what} was cut off at a commit and may be in force; "
                 "read it before sending it again",
