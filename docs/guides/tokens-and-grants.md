@@ -911,7 +911,10 @@ classification cannot be read, access is denied.
   unlike the memberships `admin.users` leaves out, a registration is the operator's
   configuration and admits no bot there by itself. `/v1/admin/bots.list` lists a platform
   admin the bots of the orgs that admit it, and `loom bot list` an operator on the host
-  the bots of every org.
+  the bots of every org. An org admin's `/v1/admin/bots.list` lists its own org's bots
+  with each role, mapping and use cut to its view, so a restricted namespace it cannot
+  read is not named; the dashboard reads a bot's delegations from `delegation.list`
+  (scope `org`), cut the same way.
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever
@@ -1112,6 +1115,14 @@ and `/v1/whoami` report `bot_flags: pending`, and a registration that sets one i
 `--require-audience` waits for a later migration of its own, named the same way. The bot's flags
 show in `loom bot list`, `/v1/admin/bots.list` and the bot's own `/v1/whoami`.
 
+A bot can also be registered with audience groups, `--audience-groups <group>`
+(`audience_groups`), repeatable, up to 64 `group:<id>` principals: the groups whose members
+it may check with its own token (`identity.members_in`,
+[choosing an audience](./audience-scoped-retrieval.md#choosing-an-audience)). They narrow
+nothing and are never in a token: each call reads them from the bot's row, so a
+registration that sets them waits for no migration. Neither a platform-admin bot nor an
+`--agent-claim` trust takes audience groups.
+
 A change of flags is a replace (`--replace`, `replace: true`), which ends the bot's earlier
 tokens, its delegation tokens included. A replace names every flag the bot keeps: one that
 leaves out a flag or attribute the bot carries is refused, naming each as its option is
@@ -1140,8 +1151,11 @@ org. A namespace outside either answers as one that does not exist, with no hint
 joining it, and mirrored sources read as for no one. `/v1/whoami` with the header, or
 `loom whoami --on-behalf-of <subject>` with the bot's token, reports `act` (the bot),
 `acting_for_mode` (`attribution` or `strict`) and `ceiling`, the roles that bound every
-call. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to act for anyone;
-`loom bot create` warns when it is not.
+call, and `holds_own_grant`: whether the person holds a grant of their own (not through a
+group, `everyone` or a public grant) of at least viewer on a namespace of the caller's
+token, or on a collection above one; null when it cannot be read. It names none of the
+person's groups or grants. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to
+act for anyone; `loom bot create` warns when it is not.
 
 ## Act for a service's end users
 

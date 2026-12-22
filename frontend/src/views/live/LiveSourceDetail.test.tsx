@@ -171,6 +171,43 @@ describe("a live source's detail", () => {
     expect(items[2].querySelectorAll("div")).toHaveLength(0);
   });
 
+  // Fails when a PromQL source's checklist hides the matchers or the caps it judged.
+  it("shows a PromQL item's subject under its sentence", () => {
+    detail(
+      liveRow({
+        engine: "promql",
+        objects: [],
+        checks: [
+          {
+            item: 6,
+            code: "promql_matchers",
+            ok: true,
+            sentence: "Every enforced matcher is valid",
+            subject: 'tenant="a"',
+          },
+          {
+            item: 7,
+            code: "promql_caps",
+            ok: true,
+            sentence: "The range, step, point and series caps are in range",
+            subject: "range 7d, step at least 15s, 11000 points per series, 500 series",
+          },
+        ],
+      }),
+    );
+    const items = within(screen.getByRole("list", { name: "Checklist" })).getAllByRole("listitem");
+    // The subject is its own block right after the sentence.
+    const under = (item: HTMLElement, subject: string) => {
+      const block = within(item).getByText(subject);
+      return [block.tagName, block.previousSibling?.textContent];
+    };
+    expect(under(items[0], 'tenant="a"')).toEqual(["DIV", "Every enforced matcher is valid"]);
+    expect(under(items[1], "range 7d, step at least 15s, 11000 points per series, 500 series")).toEqual([
+      "DIV",
+      "The range, step, point and series caps are in range",
+    ]);
+  });
+
   // Fails when a spec an agent staged cannot be told from one an admin set, or Approve
   // names another digest than the pending one.
   it("shows who set a pending spec above its diff", () => {

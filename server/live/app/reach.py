@@ -8,6 +8,11 @@ caller's role on each namespace through `authz.row_reach`, once per namespace an
 for the request. Under a request cut to an audience (`narrowed`), a namespace the audience
 does not read is refused as one the caller cannot read; `row_reach` applies the same rule
 in the gate, and the audience's set is read first only to skip the grant read.
+
+`mode`, `person`, `acting_bot` and `delegation_id` are the bound request's
+(`reach.current()`): whom a `connected` or `obo` leg may run as (`view`,
+`leg_identity.identity_for`), with `signed_in_subject`, which tells a person's own
+sign-in session from their other tokens.
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ from dataclasses import dataclass, field
 
 from server.auth import authz
 from server.auth import reach as auth_reach
+from server.live.domain.leg_identity import ReachView
 from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -33,8 +39,6 @@ class LiveReach:
     subject: str
     # The caller's principal-set digest (`principal_of`).
     principal: str
-    # A bot with no person behind it.
-    headless: bool
     # The caller's token could not be read: every `admits` answers None.
     unreadable: bool = False
     # Whom a mirrored item's current access list is checked for (`reader_subject`); ""
@@ -47,10 +51,23 @@ class LiveReach:
     # the read: a leg then runs only where the audience reads too.
     audience: str = ""
     narrowed: bool = False
+    # How the request reads (`Reach.mode`): own, delegated, strict or attribution; ''
+    # with no reach bound.
+    mode: str = ""
+    # The person read as or for, as the token spells it (`Reach.person`); '' for none.
+    person: str = ""
+    # The bound reach's bot (`Reach.bot`), a delegated one included; `bot` is for `reads_as`.
+    acting_bot: str = ""
+    # The consent a delegated bot reads under (`Reach.delegation_id`).
+    delegation_id: str = ""
+    # The subject of the caller's own sign-in session (`signed_in_subject`); '' for any
+    # other token, one reading as its creator included.
+    signed_in_subject: str = ""
     # One read per (namespace, role), shared by the legs that ask while it runs.
     _reads: dict[tuple[str, Role], asyncio.Task[bool | None]] = field(
         default_factory=dict, repr=False
     )
+    _view: asyncio.Task[ReachView | None] | None = field(default=None, repr=False)
 
     async def admits(self, namespace: str, role: Role = Role.VIEWER) -> bool | None:
         """Whether the caller holds `role` on `namespace`; None when that could not be
@@ -74,6 +91,36 @@ class LiveReach:
         except Exception as e:  # noqa: BLE001 — an unreadable reach refuses the leg, never serves it
             log.warning("live reach unreadable: %s", type(e).__name__)
             return None
+
+    async def view(self) -> ReachView | None:
+        """Whom the request reads as, for `identity_for`: the person, and whether this is
+        their own sign-in session (`signed_in_subject` is the person), compared by login
+        handle, the spelling a connected account's owner is stored under. The bound request
+        reads each handle once (`reach.login_handle`), for its connected-account check too.
+        Built once for the request, also when legs ask at once; None when the directory
+        could not be read."""
+        if self._view is None:
+            self._view = asyncio.create_task(self._read_view())
+        return await asyncio.shield(self._view)
+
+    async def _read_view(self) -> ReachView | None:
+        try:
+            person = await self._login_handle(self.person)
+            session = await self._login_handle(self.signed_in_subject) if person else ""
+        except Exception as e:  # noqa: BLE001 — a person who cannot be named runs no leg as them
+            log.warning("live reach: the person could not be read: %s", type(e).__name__)
+            return None
+        return ReachView(
+            mode=self.mode,
+            person=person,
+            bot=self.acting_bot,
+            delegation_id=self.delegation_id,
+            audience=self.audience,
+            signed_in=bool(session) and session == person,
+        )
+
+    async def _login_handle(self, subject: str) -> str:
+        return await auth_reach.login_handle(self.org, subject) if subject else ""
 
     async def _audience_reads(self, namespace: str) -> bool:
         bound = auth_reach.current()

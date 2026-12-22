@@ -298,7 +298,7 @@ def _unavailable(res: LegResult) -> FreshUnavailable:
         return FreshUnavailable(reason="rate_limited", retry_after_s=res.retry_after_s)
     if res.state == "cut_off":
         return FreshUnavailable(reason="deadline")
-    if res.state == "not_found" or (res.state, res.reason) == ("skipped", "identity"):
+    if res.state == "not_found" or (res.state == "skipped" and res.reason in ("identity", "owner")):
         return FreshUnavailable(reason="not_permitted")
     return FreshUnavailable(reason="unavailable")
 

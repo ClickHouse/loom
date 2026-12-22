@@ -21,7 +21,7 @@ from server.auth.grant_claims import (
     to_its_end_within_claims,
     trusts_change,
 )
-from server.core import pg, pg_grants, pg_registry
+from server.core import pg, pg_grants, pg_registry, principals
 from server.core.errors import AuthInsufficientError, GrantBusyError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -47,6 +47,9 @@ _BOT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 # A person's service accounts are `sa:<name>-<6 hex>`: a bot named so would
 # share their subject, and a disable would cut off their tokens.
 _SERVICE_ACCOUNT_SUFFIX = re.compile(r"-[0-9a-f]{6}")
+# The groups one bot may check membership of with identity.members_in.
+# not a setting: the bound of a stored bot row's list and of the bot input's schema
+MAX_AUDIENCE_GROUPS = 64
 
 
 # Claims every token of an issuer carries: alone they tell no workload apart.
@@ -541,6 +544,7 @@ def bot_from(
     delegation: bot_flags.Delegation = "",
     redirect_uris: list[str] | None = None,
     reads_as: list[str] | None = None,
+    audience_groups: list[str] | None = None,
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
@@ -556,7 +560,8 @@ def bot_from(
     (server/auth/consent.py), and sends each back to one of its `redirect_uris`. Its
     `reads_as` labels are identity labels a namespace administrator maps, on a mirrored
     source, to principals that source's lists name (server/knowledge/app/source_access.py).
-    """
+    Its `audience_groups` are the `group:<id>` principals whose membership its own token
+    may check (identity.members_in); they never enter a token."""
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -626,6 +631,9 @@ def bot_from(
         platform_admin=platform_admin,
         grants_only=grants_only,
     )
+    groups = _audience_groups_checked(
+        audience_groups or [], platform_admin=platform_admin, agent_claim=agent_claim
+    )
     if agent_claim:
         # Every agent's token names these and its own namespace (an agent name
         # is at most 63 characters): they must fit before anything is lent.
@@ -660,6 +668,7 @@ def bot_from(
                 delegation=delegation,
                 redirect_uris=tuple(uris),
                 reads_as=tuple(_labels_checked(reads_as or [])),
+                audience_groups=tuple(groups),
             )
         ),
     }
@@ -675,6 +684,28 @@ def _labels_checked(labels: list[str]) -> list[str]:
     if len(set(labels)) != len(labels):
         raise ValueError("reads_as: each label is named once")
     return list(labels)
+
+
+def _audience_groups_checked(
+    groups: list[str], *, platform_admin: bool, agent_claim: str
+) -> list[str]:
+    """The bot's audience groups when each is a `group:<id>` principal, given once, and the
+    bot has a token of its own in one org; ValueError otherwise."""
+    if len(groups) > MAX_AUDIENCE_GROUPS:
+        raise ValueError(f"a bot has at most {MAX_AUDIENCE_GROUPS} audience groups")
+    for g in groups:
+        if not principals.principal_id(g, principals.GROUP):
+            raise ValueError(f"an audience group is group:<id>, got {quoted_name(g)}")
+    if len(set(groups)) < len(groups):
+        raise ValueError("each audience group is given once")
+    if groups and platform_admin:
+        raise ValueError("a platform-admin bot checks no group: its tokens span every org")
+    if groups and agent_claim:
+        raise ValueError(
+            "audience groups are checked with the bot's own token, which a trust whose "
+            "agents each get their own subject does not have"
+        )
+    return groups
 
 
 def _delegation_checked(

@@ -215,15 +215,136 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
     )
     with pytest.raises(SystemExit, match="search_fusion_rrf_k"):
         gate(base, moved, arm_setting=WEIGHTS)
-    # The server strips the default reranker's name, so a padded copy is the same arm.
+    # The server serves an empty default reranker as none, so the two are one arm.
     setting = "knowledge_search_rerank_default"
+    with pytest.raises(SystemExit, match=f"do not differ in {setting}"):
+        gate(
+            _report(_scores(300, 0.5), params={}, settings={setting: ""}),
+            _report(_scores(300, 0.5), params={}, settings={setting: " none"}),
+            arm_setting=setting,
+        )
+    # The server strips the default reranker's name, so a padded copy is the same arm.
     named, padded = ({setting: "builtin:openai"}, {setting: "builtin:openai "})
     with pytest.raises(SystemExit, match=f"do not differ in {setting}"):
         gate(
-            _report(_scores(300, 0.5), settings=named),
-            _report(_scores(300, 0.5), settings=padded),
+            _report(_scores(300, 0.5), params={}, settings=named),
+            _report(_scores(300, 0.5), params={}, settings=padded),
             arm_setting=setting,
         )
+
+
+# Each refusal's reason and the runs it names, matched to the end of the message.
+RERANK_NOTHING = "they rerank nothing.*: run each arm with --param rerank=NAME$"
+OPERATOR_ENDPOINT = (
+    "'partner-rerank' is an operator endpoint.*: run each arm with a builtin reranker$"
+)
+RERANK_NOTHING_TIMEOUT = (
+    "they rerank nothing.*: run each arm with --param rerank naming a builtin reranker$"
+)
+FIELD_ARM = "measure the leg as a field arm, --arm-field rewrite, on a deployment that turns it on$"
+NO_RUN = "so the leg is served off and the run fails: no harness run measures it$"
+
+
+@pytest.mark.parametrize(
+    ("setting", "values", "params", "settings", "why"),
+    [
+        (
+            "knowledge_search_rerank_default",
+            ("", "builtin:openai"),
+            {"rerank": "none"},
+            {},
+            "overrides it: run each arm on --op search.query without --param rerank$",
+        ),
+        ("knowledge_search_rerank_default", ("", "builtin:openai"), {}, {}, None),
+        ("knowledge_search_rerank_top", (30, 60), {"rerank": "none"}, {}, RERANK_NOTHING),
+        (
+            "knowledge_search_rerank_top",
+            (30, 60),
+            {},
+            {"knowledge_search_rerank_default": " "},
+            RERANK_NOTHING,
+        ),
+        ("knowledge_search_rerank_top", (30, 60), {"rerank": "builtin:openai"}, {}, None),
+        (
+            "knowledge_search_rerank_excerpt_chars",
+            (800, 1600),
+            {},
+            {"knowledge_search_rerank_default": "builtin:openai"},
+            None,
+        ),
+        (
+            "knowledge_search_rerank_timeout_s",
+            (8.0, 2.0),
+            {"rerank": "partner-rerank"},
+            {},
+            OPERATOR_ENDPOINT,
+        ),
+        (
+            "knowledge_search_rerank_timeout_s",
+            (8.0, 2.0),
+            {},
+            {"knowledge_search_rerank_default": "partner-rerank"},
+            OPERATOR_ENDPOINT,
+        ),
+        ("knowledge_search_rerank_timeout_s", (8.0, 2.0), {"rerank": "builtin:cohere"}, {}, None),
+        (
+            "knowledge_search_rerank_timeout_s",
+            (8.0, 2.0),
+            {"rerank": "none"},
+            {},
+            RERANK_NOTHING_TIMEOUT,
+        ),
+        ("search_rewrite_enabled", (False, True), {"rerank": "none"}, {}, FIELD_ARM),
+        ("search_rewrite_enabled", (False, True), {"rewrite": "on"}, {}, FIELD_ARM),
+        ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rerank": "none"}, {}, NO_RUN),
+        ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rewrite": "on"}, {}, NO_RUN),
+    ],
+    ids=[
+        "default-sent",
+        "default-left-out",
+        "top-sent-none",
+        "top-default-unset",
+        "top-sent-named",
+        "excerpt-default-set",
+        "timeout-operator-endpoint",
+        "timeout-operator-default",
+        "timeout-builtin",
+        "timeout-sent-none",
+        "rewrite-not-asked",
+        "rewrite-asked",
+        "hyde-timeout-not-asked",
+        "hyde-timeout-asked",
+    ],
+)
+def test_a_setting_arm_the_reports_cannot_measure_is_refused(
+    setting: str,
+    values: tuple[Any, Any],
+    params: dict[str, Any],
+    settings: dict[str, Any],
+    why: str | None,
+) -> None:
+    """Fails when two runs pass as an arm of a setting they cannot measure, so a treatment
+    that changed nothing could pass: the default reranker under a sent `rerank`, a
+    reranker's setting in runs that rerank nothing (sent `none`, or a `search.query` run
+    whose recorded default is unset), its timeout under an operator endpoint, sent or the
+    recorded default, which may set its own `timeout_s`, the rewrite switch, which a run
+    served off fails on, so only a field arm measures it, and the rewrite leg's model
+    timeout, which no harness run measures, since a run whose call it cuts off fails. Runs
+    that read the setting are judged, and a refusal comes before the one that asks a run to
+    record the setting, so no run is repeated for it."""
+    reports = [
+        _report(_scores(300, 0.5), params=params, settings={**settings, setting: v}) for v in values
+    ]
+    if why:
+        refusal = f"^the reports cannot measure {setting}: .*{why}"
+        with pytest.raises(SystemExit, match=refusal):
+            gate(*reports, arm_setting=setting)
+        unrecorded = [_report(_scores(300, 0.5), params=params, settings=settings)] * 2
+        with pytest.raises(SystemExit, match=refusal):
+            gate(*unrecorded, arm_setting=setting)
+        return
+    (verdict,) = gate(*reports, arm_setting=setting)
+    assert verdict.verdict == "pass"
 
 
 def test_a_setting_arm_prints_the_value_each_run_recorded(

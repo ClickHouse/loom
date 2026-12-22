@@ -722,7 +722,7 @@ export async function changeOrgAdmin(org: string, subject: string, admin: boolea
   await post(admin ? "/v1/org.admin.add" : "/v1/org.admin.remove", { org, subject });
 }
 
-// ===== Admin: bot quotas =====
+// ===== Admin: bots =====
 
 /** A bot's own quota as set (`server/core/bot_quota.py`): a null rate (and its null burst)
  *  leaves the bot the subject tier's share, a set rate comes with its burst, and a 0 daily
@@ -736,17 +736,66 @@ export interface BotQuota {
   own: boolean;
 }
 
-/** One registered bot of `/v1/admin/bots.list`, the fields the dashboard reads; `quota` is
- *  absent from a server a release behind. */
+/** A bot's flags as its row holds them (`server/auth/bot_flags.py`); `label` words them. */
+export interface BotFlags {
+  read_only: boolean;
+  grants_only: boolean;
+  grants_only_max_role: string;
+  acting_for: string;
+  require_audience: boolean;
+  /** Flags this build does not know, kept as saved. */
+  unknown: string[];
+  delegation?: string;
+}
+
+/** An identity label the bot declares, with the sources within the reader's view that map it. */
+export interface BotMapping {
+  label: string;
+  sources: { namespace: string; name: string }[];
+}
+
+/** One registered bot of `/v1/admin/bots.list`, the fields the dashboard reads. The mappings
+ *  and use are cut to the reader's view, and the roles to an org admin's: a platform admin's
+ *  list every role the bot is registered with. The optional fields are absent from a server
+ *  a release behind. */
 export interface AdminBotRow {
   name: string;
   org: string;
+  active: boolean;
+  namespace_roles: string[];
+  key: boolean;
+  issuer: string;
+  flags?: BotFlags;
+  label?: string;
+  audience_groups?: string[];
+  reads_as?: BotMapping[];
+  /** False when more sources map its labels than the answer lists. */
+  reads_as_complete?: boolean;
   quota?: BotQuota;
+  /** Its requests and spend over `use_window_s`; null when the ledger could not be read. */
+  use?: { requests: number; cost_usd: number } | null;
 }
 
-/** The registered bots of the orgs the caller may read; a platform admin's read. */
-export async function listBots(signal?: AbortSignal): Promise<{ bots: AdminBotRow[] }> {
+/** The answer of `/v1/admin/bots.list`; the fields beside `bots` are absent from a server a
+ *  release behind. */
+export interface AdminBotsPage {
+  bots: AdminBotRow[];
+  /** `enforced` once every replica enforces the flags a registration sets. */
+  bot_flags?: "pending" | "enforced";
+  use_window_s?: number;
+  use_unread?: boolean;
+}
+
+/** The registered bots the caller may read: an org admin's own org, or every org a platform
+ *  admin is admitted in. */
+export async function adminListBots({ signal }: { signal?: AbortSignal } = {}): Promise<AdminBotsPage> {
   return post("/v1/admin/bots.list", {}, signal);
+}
+
+/** Disable bot `name` (a platform admin's write): its tokens are revoked and its key leaves
+ *  the credential lists. `disabled` is false when no bot the caller reaches holds the name. */
+export async function adminDisableBot({ name }: { name: string }): Promise<{ disabled: boolean }> {
+  return post("/v1/admin/bots.disable", { name });
 }
 
 /** The bounds a quota sets; a field left out adds no bound. */
@@ -1713,4 +1762,65 @@ export async function getOrgBudgetStatus(id: Pick<Identity, "org">, opts: Reques
 
 export async function claimRelease(org: string, namespace: string, reason: string = ""): Promise<ClaimReleaseResponse> {
   return post<ClaimReleaseResponse>("/v1/admin/claim_release", { org, namespace, reason });
+}
+
+// ===== Read receipts =====
+
+/** One read receipt (`server/insights/api/models_reads.py::ReceiptRow`): which item a request
+ *  read, for whom and through which leg. A field an older server does not send is absent. */
+export interface ReceiptRow {
+  ts: string;
+  receipt_id: string;
+  /** "private": a mirror leg's, private work's or a reserved name's receipt, whose namespace
+   *  reads "mirror" or "private". */
+  store: "ordinary" | "private";
+  request_id: string;
+  operation: string;
+  namespace: string;
+  kind: string;
+  item_key: string;
+  version?: number | null;
+  source_id?: string;
+  leg?: string;
+  credential_mode?: string;
+  bot?: string;
+  /** The reader. */
+  actor?: string;
+  /** The person the read was made for. */
+  person?: string;
+  /** The one principal the answer was addressed to; empty when the caller read for itself. */
+  audience?: string[];
+}
+
+export interface AuditReadsInput {
+  org: string;
+  /** Unset: every namespace the caller administers in the org. */
+  namespace?: string;
+  /** Exact principals, at most 20. */
+  actor?: string[];
+  bot?: string;
+  /** A subject or an email, as the reader, the person read for or a member of the audience. */
+  person?: string;
+  source_id?: string;
+  item?: { kind: string; key: string };
+  request_id?: string;
+  since?: string;
+  until?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface AuditReadsOutput {
+  rows: ReceiptRow[];
+  /** The window read, as the server resolved it: a start before the receipts kept is moved up. */
+  since: string;
+  until: string;
+  /** The call that reads the next, older page; absent on the last page. */
+  next?: { op: string; arguments: AuditReadsInput } | null;
+}
+
+/** POST /v1/audit.reads: one page of read receipts, newest first. A later page is read by
+ *  sending the previous page's `next.arguments` as they are. */
+export async function auditReads(input: AuditReadsInput, opts: RequestOpts = {}): Promise<AuditReadsOutput> {
+  return post("/v1/audit.reads", input, opts.signal);
 }

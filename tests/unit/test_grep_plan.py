@@ -14,6 +14,7 @@ import pytest
 import re2
 
 from server.code.domain.index import grep_plan as gp
+from server.core.ascii_case import ascii_lower
 
 # --------------------------------------------------------------------------
 # named shapes
@@ -25,10 +26,6 @@ def test_literal_plan_requires_itself_lowered_and_short_literals_scan() -> None:
     assert gp.is_scan(gp.plan_literal(""))
     # a two-char UTF-8 literal can be ≥ 3 bytes: still one n-gram, still emitted
     assert gp.plan_literal("é!") == gp.And(("é!",))
-
-
-def test_only_ascii_is_folded_like_clickhouse_lower() -> None:
-    assert gp.ascii_lower("ÉCOLE Ab") == "École ab"
 
 
 def test_regex_concat_of_literals_is_one_literal_and_classes_break_the_run() -> None:
@@ -371,7 +368,7 @@ def test_plans_and_needles_never_refuse_what_re2_matches(seed: int) -> None:
                 checked[case_sensitive] += 1
                 assert gp.admits(plan, text), (pat, case_sensitive, text, plan)
                 if needles:
-                    low = gp.ascii_lower(text)
+                    low = ascii_lower(text)
                     assert any(n in low for n in needles), (pat, case_sensitive, text, needles)
     assert min(checked.values()) > 300
 
@@ -383,7 +380,7 @@ def test_literal_plan_never_refuses_a_containing_text(seed: int) -> None:
         lit = "".join(rng.choice(_ALPHA + "%_\\é") for _ in range(rng.randint(1, 8)))
         text = _gen_text(rng, [lit, lit.upper(), lit.lower()])
         plan = gp.plan_literal(lit)
-        if lit in text or gp.ascii_lower(lit) in gp.ascii_lower(text):
+        if lit in text or ascii_lower(lit) in ascii_lower(text):
             assert gp.admits(plan, text), (lit, text)
 
 

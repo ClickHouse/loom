@@ -99,6 +99,8 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
     # A bot asks for a consent link with its own token, which holds namespace roles alone,
     # and names no namespace; the handler answers only that token, and the approval only a
     # person's own session (tests/unit/test_authz_org_level_ops.py).
+    # A membership check names no namespace: its handler answers only a bot's own token,
+    # whose namespace roles are all it holds, and only for the groups the bot's row names.
     assert scoped == [
         "code.agent_sessions",
         "code.agent_use",
@@ -114,6 +116,7 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
         "grants.pending_for_me",
         "help.get",
         "help.search",
+        "identity.members_in",
         "memory.copy_to",
         "memory.cross_promote",
         "mentor.guide",

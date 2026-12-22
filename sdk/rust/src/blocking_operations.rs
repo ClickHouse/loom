@@ -4613,6 +4613,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::AuditListOutput>, crate::CallFailure> {
         self.call("audit.list", &request, options)
     }
+    /// Call `audit.reads`.
+    pub fn audit_reads(
+        &self,
+        request: crate::AuditReadsInput,
+    ) -> Result<crate::AuditReadsOutput, crate::Error> {
+        self.audit_reads_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `audit.reads` with per-request options and metadata.
+    pub fn audit_reads_with_options(
+        &self,
+        request: crate::AuditReadsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AuditReadsOutput>, crate::CallFailure> {
+        self.call("audit.reads", &request, options)
+    }
     /// Call `namespace.register`.
     pub fn namespace_register(
         &self,
@@ -6307,6 +6324,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::DelegationRevokeOutput>, crate::CallFailure> {
         self.call("delegation.revoke", &request, options)
+    }
+    /// Call `identity.members_in`.
+    pub fn identity_members_in(
+        &self,
+        request: crate::IdentityMembersInInput,
+    ) -> Result<crate::IdentityMembersInOutput, crate::Error> {
+        self.identity_members_in_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `identity.members_in` with per-request options and metadata.
+    pub fn identity_members_in_with_options(
+        &self,
+        request: crate::IdentityMembersInInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::IdentityMembersInOutput>, crate::CallFailure> {
+        self.call("identity.members_in", &request, options)
     }
     /// Call `facts.list`.
     pub fn facts_list(

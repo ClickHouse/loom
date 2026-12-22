@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
 from server.core.read_envelope import LegState
+from server.live.domain.leg_identity import LegIdentity
 
 if TYPE_CHECKING:
     from server.core.upstream_budget import Declared
@@ -112,7 +113,8 @@ class Registration:
     engine: Engine
     credential_mode: CredentialMode
     generation: int
-    # A connected registration's owner subject.
+    # A connected registration's owner, by login handle: its legs run only in the owner's
+    # own session (`leg_identity.identity_for`).
     owner: str = ""
     limits: Limits = Limits()
     # The approved spec's digest; "" with none.
@@ -270,7 +272,9 @@ class Operation:
     # Seconds a result may be served from a process's cache; None or 0: never cached.
     cache_ttl_s: float | None = None
     tags: tuple[str, ...] = ()
-    # What runs: one of {"sql": ...}, {"view": "<db>.<view>"} or {"endpoint": ...}.
+    # What runs, in its engine's terms: one of {"sql": ...}, {"view": "<db>.<view>"} or
+    # {"endpoint": ...} for ClickHouse, {"promql": ..., "query": "range" | "instant"} for
+    # PromQL.
     body: Mapping[str, str] = field(default_factory=dict, repr=False)
     params: tuple[Param, ...] = ()
     # The (name, type) of each column it answers, in order, as the target reports them.
@@ -354,6 +358,8 @@ class Estimate:
     # operation kind that has none.
     estimable: bool
     counts_withheld: bool
+    # A series engine's points per series, which `ceiling` then bounds; None for rows.
+    points: int | None = None
 
     @classmethod
     def unestimated(cls, ceiling: int) -> Estimate:
@@ -377,7 +383,8 @@ def estimate_ceiling(op: Operation | None, limits: Limits) -> int:
 
 @dataclass(frozen=True, slots=True)
 class LegContext:
-    """What a runner knows of its leg's run. Never the caller's token or reach."""
+    """What a runner knows of its leg's run. Never the caller's token or reach: whom the leg
+    runs as is `identity`, and an `obo` runner's only bearer is `hop_grant()`."""
 
     org: str
     request_id: str
@@ -395,6 +402,12 @@ class LegContext:
     nonce: str
     # 0, or 1 on the broker's one retry.
     attempt: int = 0
+    # Whom the leg runs as (`leg_identity.identity_for`); None when the broker did not say,
+    # which a runner reading as a person refuses.
+    identity: LegIdentity | None = None
+    # On an `obo` leg, a new grant for each request the runner sends upstream, and
+    # TimeoutError past `deadline` (`hop_grant.signer`); None on every other leg.
+    hop_grant: Callable[[], str] | None = field(default=None, repr=False)
 
     def remaining_s(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
@@ -510,6 +523,10 @@ class Leg:
     # The ad hoc statement as the guard's text rules passed it when the call resolved, so
     # the runner never reads the text again.
     lexed: Lexed | None = field(default=None, repr=False)
+    # An ad hoc PromQL query's (range, resolution) of each `[range]` and
+    # `[range:resolution]`, in seconds, read with its selectors when the call resolved, so
+    # the runner never reads the text again.
+    ranges: tuple[tuple[float, float | None], ...] = ()
     # A search leg's query.
     query: str | None = field(default=None, repr=False)
     # The rows the call reads at most; None: the operation's own bound.

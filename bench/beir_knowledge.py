@@ -36,16 +36,18 @@ is judged as an agent gets it; filters, scope, depth, order and reply shape are 
 `knowledge.search` that leaves `rerank` out runs with `rerank="none"`, whatever the
 deployment default. A run records the server's embedding model and build and the corpus,
 queries and judgements it scored, and refuses a fake embedder; a hybrid or lexical arm
-whose lexical leg never fired fails, and so does an arm whose reranker did not run as it
-says (`check_reranked`).
+whose lexical leg never fired fails, and so does a run whose reranker did not run as the
+arm says (`check_arm_reranked`) or whose answer names a field the arm sent in
+`ignored_args` or `applied`.
 
 `--op search.query` scores the knowledge section of `search.query` instead, as
 `knowledge_retrieval.py --op search.query` does: under the similarity floor, with that
 op's own defaults and its knobs only. An arm that leaves `rerank` out runs at the
 deployment's default reranker, none unless one is set, which the report records in
-`settings`; one that names a reranker, or `none`, fails when it did not run as it says,
-as on `knowledge.search`. On either op, `literal_ran` counts the queries whose literal
-passes ran, and a query whose passes failed fails the run.
+`settings`, and fails when its answers disagree with that default; one that names a
+reranker, or `none`, fails when it did not run as it says, as on `knowledge.search`. On
+either op, `literal_ran` counts the queries whose literal passes ran, and a query whose
+passes failed fails the run.
 
 A search returns at most 100 hits, which are chunks: recall@100 is over the
 documents they hold (`depth` in the report: 100 when every passage is one chunk,
@@ -67,6 +69,7 @@ import math
 import os
 import sys
 import zipfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -83,8 +86,8 @@ from bench.bench_namespaces import (
 from bench.knowledge_retrieval import (
     OPS,
     Op,
+    check_arm_reranked,
     check_corpus,
-    check_reranked,
     digest,
     listed_documents,
     parse_params,
@@ -96,6 +99,7 @@ from bench.knowledge_retrieval import (
     settings_to_record,
 )
 from bench.quality import run_metadata
+from bench.retrieval_gate import QUERY_RERANK_SETTING
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.domain.discussion import discussion_kind
 
@@ -256,9 +260,14 @@ def search(
     qrels: dict[str, dict[str, int]],
     params: dict,
     op: Op = "knowledge.search",
+    *,
+    rerank_default: str | None = None,
 ) -> dict:
+    """The report of `params` over `queries`, judged by `qrels`; `rerank_default` as in
+    `knowledge_retrieval.search`."""
     rows = []
     reranked = lexical_fired = literal_ran = 0
+    in_force: Counter[str] = Counter()  # answers by the reranker in force, "" for none
     sent = sent_params(op, params)
     # Each document scores once already; `search.query` keeps its default, as an agent gets it.
     fixed = {"collapse_sections": False} if op == "knowledge.search" else {}
@@ -273,6 +282,7 @@ def search(
             "top_k": DEPTH,
         }
         found = search_hits(post, op, body)
+        in_force[found.reranker] += 1
         reranked += found.reranked
         lexical_fired += any(h.get("lexical_score", 0) > 0 for h in found.hits)
         literal_ran += found.literal_ran
@@ -284,9 +294,7 @@ def search(
     mode = params.get("search_mode", KnowledgeSearchInput.model_fields["search_mode"].default)
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
-    # Only a `search.query` arm that leaves `rerank` out omits it: it runs at the default.
-    if "rerank" in sent:
-        check_reranked(sent["rerank"], reranked)
+    check_arm_reranked(sent, in_force, reranked, rerank_default)
     keys = rows[0]["metrics"]
     means = {k: round(sum(r["metrics"][k] for r in rows) / len(rows), 4) for k in keys}
     return {
@@ -378,7 +386,16 @@ def main() -> int:
                 return 0
             instrument["chunks"] = check_corpus(post, args.org, namespace, docs, tag)
             recorded = read_settings(post, settings_to_record(args.setting, args.op))
-            report = search(post, args.org, namespace, queries, qrels, params, args.op)
+            report = search(
+                post,
+                args.org,
+                namespace,
+                queries,
+                qrels,
+                params,
+                args.op,
+                rerank_default=recorded.get(QUERY_RERANK_SETTING),
+            )
     report = {"instrument": instrument, "settings": recorded, **report}
     if args.out:
         args.out.write_text(json.dumps(report, indent=1) + "\n")

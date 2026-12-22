@@ -17,8 +17,9 @@ monotonic deadline and the caller's reach:
 1. **Classify.** Every leg is checked before any starts, all checks at once: the caller
    reads the registration's namespace, and the operation's audience when it names one
    (`not_found` otherwise); the reach could be read (`unavailable: reach_unverified`
-   otherwise); a caller with no person behind it reaches no connected or on-behalf-of
-   registration (`skipped: identity`); the registration serves
+   otherwise); a leg that reads a person's account runs only for whom its credential
+   mode allows (`skipped: owner` or `skipped: identity` otherwise,
+   [below](#whom-a-leg-runs-as)); the registration serves
    (`unavailable: registration_refused` otherwise, [below](#checks-and-their-age)). A
    registration of another org reads `not_found`.
 2. **Start together.** The admitted legs are started in one event-loop turn.
@@ -392,6 +393,96 @@ An operation's `audience` admits every reader when empty, else a caller holding
 A reach that cannot be read refuses: a missing or unreadable token, or a role check that
 raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
 
+### Whom a leg runs as
+
+A registration's credential mode says whose account its legs read.
+`leg_identity.identity_for(mode, reach, owner=...)` (`server/live/domain/leg_identity.py`)
+is the one rule, asked before any credential is used. It reads the request's bound reach
+([reading for an audience](sharing.md#reading-for-an-audience)), with the person by login
+handle (`aliases.canonical_subject`), the spelling a connected account's owner is stored
+under, so an email spelling of the owner is the owner. A person's own sign-in session is
+the one token `reader_identity.signed_in_subject` names, the line
+`connected_accounts.own_subject` holds for a connected account's other readers: a token
+with no sign-in session, one a person minted, one reading as its creator (such as an
+assistant's answer token), a bot's and one reading as another user are not. It is wider
+than `sessions.is_primary_session`, which an act only the person may take requires, such
+as connecting an account: it admits a third-party client's sign-in session and a token
+made from a session (`parents`), as connected search does, so such a client runs
+`connected` legs as the owner and `obo` legs with no bot.
+
+| Mode              | Runs for                                                                             | Skipped otherwise                                                                                                                                                                                        |
+| ----------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `service`, `none` | every caller the reach admits                                                        |                                                                                                                                                                                                          |
+| `connected`       | the account owner's own sign-in session, with no bot                                 | `owner` for any other request that carries a person: another person, or the owner through another token, a delegation token or a trusted caller acting for them; `identity` for a request with no person |
+| `obo`             | a person's own sign-in session, with no bot, and a bot holding a person's delegation | `identity`: a bot alone, another token of the person, or a trusted caller acting for a person, who gave no consent                                                                                       |
+
+A delegation lets a bot read what a person reads in Loom; it never drives the person's
+connected account, which only an `obo` leg reads for a bot, under a grant the upstream can
+check. A request under a narrowed audience skips both modes with `audience` before the
+rule runs, and a request with no reach bound skips both with `identity`. `owner` and
+`identity` narrow: the leg is listed, not selected, and the answer stays complete. The
+bound request reads each login handle once (`reach.login_handle`), so its
+connected-account check and the broker share one directory read. A person whose login
+handle cannot be read makes the leg `unavailable: reach_unverified`. The runner reads whom
+it runs as from `LegContext.identity`, never the caller's token, reach or request headers.
+
+### Per-hop grants
+
+An `obo` leg's runner sends its upstream a grant as its only bearer
+(`server/live/domain/hop_grant.py`): an EdDSA JWT signed with the registration's own
+Ed25519 key, made for each request the runner sends (`LegContext.hop_grant()`), and never
+stored, cached or logged. It never carries a Loom token, and none is made past the leg's
+deadline: the call raises `TimeoutError`, which ends the leg `cut_off: deadline`. Nor is
+one made past 4,096 bytes: a claim's bound counts characters, and the grant's JSON writes
+each one beyond ASCII as an escape, so a long login handle beyond ASCII can pass it. The
+leg then reads `unavailable`, sends nothing and leaves the source's breaker alone, since
+the cause is the person's claims, not the upstream. Its claims:
+
+| Claim        | Value                                                               |
+| ------------ | ------------------------------------------------------------------- |
+| `iss`        | `urn:loom:<jwt_issuer>`                                             |
+| `aud`        | `urn:loom:live:<source_id>`                                         |
+| `iat`, `exp` | a lifetime of 1 to 30 s that ends with the leg's deadline           |
+| `jti`        | 32 hex characters, new for every request                            |
+| `org`        | the registration's org                                              |
+| `person`     | the person's login handle                                           |
+| `bot`        | the bot reading for the person, by name; empty in their own session |
+| `audience`   | whom the answer reaches; empty for the person alone                 |
+| `operation`  | `<source>@<spec digest>/<operation>`                                |
+| `request_id` | the Loom request's id                                               |
+
+An add of an `obo` registration makes its key pair: the private key is sealed as the
+registration's credential, and a re-add to the same upstream (`checklist.upstream`: host,
+port, login and replicas) keeps it, so the key the upstream pinned stays valid; a TLS
+change alone keeps it too, since the same upstream verifies the grants. The key is the
+server's, never a caller's secret: an add that sends a credential for an `obo`
+registration is refused, `live.source.rotate` refuses one, and no checklist login, golden
+check, cards run's value read or runner is handed the key: engine code reads an `obo` row
+without it (`registrations.engine_row`), and only the broker opens it, to sign the grants.
+A new key comes from a remove and an add, which also gives the registration a new
+`source_id`, so the upstream pins the new public key and the new audience. A re-add that
+moves an `obo` registration to another upstream makes a new key too, with the same
+`source_id`: a grant sent to the new host never verifies at the old one, and the new host
+pins the new public key before its legs are accepted. A re-add that moves a registration
+into `obo` makes a new key, and one that moves it out asks for the new mode's credential.
+A key that no longer opens (its root secret rotated away) fails the registration's check
+at its login item, and a re-add to the same upstream is refused and stores nothing: a
+replica that lacks the key's sealing root must not replace a key the others still open,
+so the new key comes from a remove and an add.
+`live.source.list` shows a namespace admin the public key (`hop_grant_public_key`, PEM)
+and the issuer (`hop_grant_issuer`); other readers see neither. The upstream accepts a
+grant that is signed by that key with `alg` `EdDSA`, carries that issuer and its own
+audience, holds exactly these claims, lives at most 30 s (`exp - iat <= 30`), has an `iat`
+at most 2 s ahead of its clock and an `exp` not yet past, and carries a `jti` it has not
+accepted before, each `jti` held until its grant's `exp` has passed. A key that cannot be
+opened makes the leg `unavailable: credential`, whose `rewrite` asks a namespace admin to
+remove the registration and add it again. A registration row the store does not answer
+for, and a key whose sealing root the key manager has not unwrapped yet, make the leg
+`unavailable` with no reason: the key is intact, so nothing asks for a new one. None of
+the three sends anything. The ClickHouse and Postgres engines
+take `service` only; an engine adapter that lists `obo` among its modes gets the grant
+with no code of its own.
+
 ## Private work
 
 Work that reads a mirrored or connected source, or a person's own account, runs as
@@ -667,6 +758,18 @@ stops the read. The plan's text counts against the process's live results
 counts the statements it sent before the one that failed (`LegFailure.sent_before`), an
 estimate's included. The broker caches no ad hoc leg.
 
+A Prometheus-compatible API registers as engine `promql` through its own adapter
+(`server/live/app/engines/promql.py`, [guide](../guides/live-promql-registration.md)):
+its checklist reads the API's build information and one query through the pinned
+address, its runner sends one request per leg after `server/live/domain/promql.py` has
+added the source's enforced matchers to every selector and checked the range, step and
+points, and its `golden` check sends one request of each operation's kind outside any
+leg. The adapter derives the mode from the options' `auth`, refuses every table field,
+and draws each request on `promql.range` or `promql.instant`. An answer's body counts
+against the result lease as it is read (`broker.reserve_result_bytes`), so a body the
+process has no room for reads `skipped: budget`, and the rows built from it take that
+reservation over, with only the bytes past it held on top.
+
 A namespace admin adds a ClickHouse target with `live.source.add`
 ([guide](../guides/live-clickhouse-registration.md)). The add runs its engine's checklist
 on what it would store before it takes the claim, so a slow target never holds the claim,
@@ -709,13 +812,15 @@ executor, whose threads Loom's own ClickHouse reads need.
 
 The password is sealed (`live_sources.credential`) and opened only to connect. A re-add
 merges first: each field the caller left out keeps its stored value. One without the
-credential may change what the source reads, never where or as whom it connects
-(`checklist.target`), so a stored credential never reaches a host it was not sent for. A
-rotate checks the new credential on the stored target first, so a failed rotate keeps the
-working one. A re-add or rotate that moves the target drops the stored golden check, which
-never ran there, and the registration reads `pending` until its spec is approved on the
-new target. `live.source.add`, `.rotate` and `.remove` are kept off MCP: the first two
-carry a credential, and a person removes a source.
+credential may change what the source reads, never where, as whom or in which credential
+mode it connects (`checklist.target`), so a stored credential never reaches a host it was
+not sent for. An `obo` registration holds no caller's credential: a re-add may move it,
+and it gets a new key on another upstream ([per-hop grants](#per-hop-grants)). A rotate
+checks the new credential on the stored target first, so a failed rotate keeps the working
+one. A re-add or rotate that moves the target drops the stored golden check, which never
+ran there, and the registration reads `pending` until its spec is approved on the new
+target. `live.source.add`, `.rotate` and `.remove` are kept off MCP: the first two carry a
+credential, and a person removes a source.
 
 ### Postgres
 
@@ -1083,7 +1188,9 @@ no unknown key, so an estimate alone is never answered as a full read. An earlie
 runs a ClickHouse statement with no estimate, no kill at its deadline and no refusal of a
 range that leaves out its start, and answers a too-wide range's `rewrite` with `param`,
 `schema` and `value` where this build sends `text` and `params`. A leg's `estimate` is one
-more audit subject field. Ad hoc SQL adds no column: an earlier build refuses a call with
+more audit subject field. Whom a leg runs as adds no stored shape: a build before it runs a
+connected leg for any caller with a person behind it, signs no grant and serves no engine
+that takes `obo`. Ad hoc SQL adds no column: an earlier build refuses a call with
 `source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
 keeps the stored switch on its re-add, so turn a source's switch on once every replica
 runs this build. A `live.source.list` whose `fields` names a column an earlier build does

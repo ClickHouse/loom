@@ -33,7 +33,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, get_args
 
 from server.auth.fanout import named_scope
-from server.code.app.repo_scope import repo_namespace_in_scope
+from server.code.app.repo_scope import repo_cut_in_scope, repo_namespace_in_scope
 from server.core.errors import ValidationError
 from server.core.evidence import is_card_ref, is_hit_ref
 from server.core.past_time import Instants
@@ -277,9 +277,10 @@ async def build_plan(
     # Under a code scope the repository's documents and decisions are read too (on a later
     # page, its documents only); at another time no section reads them, and a named set
     # reads a listed repository as any other of its names.
-    repo_namespace = ""
+    repo_namespace, repo_cut = "", False
     if instants is None and names is None:
         repo_namespace = await repo_namespace_in_scope(input.org)
+        repo_cut = not repo_namespace and repo_cut_in_scope(input.org)
     narrowed = request_scope().narrowed
     if input.page.strip() or (
         input.sections is None and not settings.mcp_loom_search_catalog_enabled
@@ -331,6 +332,7 @@ async def build_plan(
         namespaces=tuple(read),
         namespaces_skipped=tuple(skipped),
         repo_namespace=repo_namespace,
+        repo_cut=repo_cut,
         tracker=tracker,
         sections=frozenset(sections),
         narrowed=narrowed,

@@ -157,21 +157,30 @@ def held_sql(
     )
 
 
-def counted_columns(held: tuple[str, str] | None) -> tuple[str, str]:
-    """What a ranked statement that counts its withheld copies adds, given the two
-    expressions of `held_sql`: the columns `held` and `stale`, and the factor of its
-    LIMIT, so that the held rows cannot crowd out the ones it serves. Both '' for a
-    statement sent as it is (`held` None)."""
+def counted_columns(held: tuple[str, str, str] | None) -> tuple[str, str]:
+    """What a ranked statement that counts its withheld rows adds, given the three
+    expressions of a counted read (`copy_freshness.Withheld.held_sql`: a row held, a
+    copy past its age bound, a row of a namespace the request's audience cut, '' when
+    the audience cut none): the columns `held`, `stale` and, for an audience,
+    `aud_held`, and the factor of its LIMIT, so that the held rows cannot crowd out the
+    ones it serves. Both '' for a statement sent as it is (`held` None)."""
     if held is None:
         return "", ""
-    return f", {held[0]} AS held, {held[1]} AS stale", " * 2"
+    return f", {held[0]} AS held{_why_held(held[1], held[2])}", " * 2"
 
 
-def stale_column(stale: str) -> tuple[str, str]:
-    """What a ranked statement whose WHERE keeps the withheld copies alone adds, given
-    the second expression of `held_sql`, in `counted_columns`' form: the column `stale`
-    and no LIMIT factor, since every row it reads is held."""
-    return f", {stale} AS stale", ""
+def stale_column(stale: str, audience: str) -> tuple[str, str]:
+    """What a ranked statement whose WHERE keeps the held rows alone adds, given the
+    last two expressions of a counted read, in `counted_columns`' form: the columns
+    `stale` and, for an audience, `aud_held`, and no LIMIT factor, since every row it
+    reads is held."""
+    return _why_held(stale, audience), ""
+
+
+def _why_held(stale: str, audience: str) -> str:
+    """The columns that say why a row is held: `stale`, a copy past its age bound, and
+    `aud_held`, a row of a namespace the audience cut, when `audience` is set."""
+    return f", {stale} AS stale" + (f", {audience} AS aud_held" if audience else "")
 
 
 def _held(
