@@ -1791,12 +1791,17 @@ def _pg_repack_problems(st: HealthState) -> list[Problem]:
 
 def _canary_failed_text(c: CanaryHealth) -> str:
     """The failed and the not-run checks in two sentences, each only when its list is not
-    empty: a check that did not run fails the round, but is never called failed."""
+    empty: a check that did not run fails the round, but is never called failed. The
+    not-run checks are grouped by reason, so a round stopped before its first request
+    names its one reason once."""
     sentences = []
     if c.failed:
         sentences.append(f"The security canary's last round failed: {', '.join(c.failed)}.")
     if c.not_run:
-        listed = ", ".join(f"{check} ({why})" for check, why in c.not_run)
+        by_why: dict[str, list[str]] = {}
+        for check, why in c.not_run:
+            by_why.setdefault(why, []).append(check)
+        listed = "; ".join(f"{', '.join(checks)} ({why})" for why, checks in by_why.items())
         sentences.append(f"Did not run: {listed}.")
     return " ".join(sentences)
 

@@ -2286,7 +2286,8 @@ def _register_security_canary_gauges(meter: Any) -> None:
         name="loom.security_canary.last_pass_timestamp",
         callbacks=[_canary_reading("last_pass")],
         description="Unix seconds at which the newest security canary round whose every "
-        "check passed started; absent when none did within two intervals",
+        "check passed started; absent when none did within the canary's read window (two "
+        "intervals, a round and an hour)",
         unit="s",
     )
 

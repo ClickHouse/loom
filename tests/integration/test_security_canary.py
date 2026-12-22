@@ -94,11 +94,13 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[str, ht
     set_current_auth(None)
 
 
-async def _round(org: str) -> tuple[dict[str, tuple[str, str]], list[dict[str, Any]]]:
-    """One round's verdicts and the rows it stored."""
+async def _round(
+    org: str, round_id: str = ""
+) -> tuple[dict[str, tuple[str, str]], list[dict[str, Any]]]:
+    """One round's verdicts and the rows it stored; the round is `round_id`, or a new id."""
     from server.insights.app import security_canary
 
-    round_id = uuid.uuid4().hex
+    round_id = round_id or uuid.uuid4().hex
     results = await security_canary.run_round(org, round_id)
     rows = await store.round_checks(org, round_id, window_s=security_canary.window_s())
     return results, rows
@@ -131,8 +133,11 @@ async def test_a_principal_raised_to_writer_fails_its_reach_and_the_write(served
     assert results["forged_token"][0] == "pass"
 
 
-async def _raised_round(org: str) -> tuple[dict[str, tuple[str, str]], list[dict[str, Any]]]:
-    """One round with the principal raised to writer on A, put back to viewer after."""
+async def _raised_round(
+    org: str, round_id: str = ""
+) -> tuple[dict[str, tuple[str, str]], list[dict[str, Any]]]:
+    """Round `round_id` (or a new id) with the principal raised to writer on A, put back
+    to viewer after."""
     from server.identity.app import account_admin
     from server.insights.app import security_canary
 
@@ -140,7 +145,7 @@ async def _raised_round(org: str) -> tuple[dict[str, tuple[str, str]], list[dict
     raised = {**security_canary._principal(org, A), "ns_roles": [(A, "writer")]}
     await account_admin.create_bot(raised, by="ops@example.com", replace=True)
     try:
-        return await _round(org)
+        return await _round(org, round_id)
     finally:
         viewer = security_canary._principal(org, A)
         await account_admin.create_bot(viewer, by="ops@example.com", replace=True)
@@ -178,9 +183,9 @@ async def test_a_platform_admins_pack_lists_the_failed_checks_and_an_org_admins_
     from server.core import audit_keys
 
     org, client = served
-    results, rows = await _raised_round(org)
+    round_id = uuid.uuid4().hex
+    results, _ = await _raised_round(org, round_id)
     assert results["reader_cannot_write"] == ("fail", "200")
-    round_id = rows[0]["round_id"]
     await audit_keys.ensure()  # the pack's signing key, which a server's upkeep makes
 
     platform = mint_test_token(

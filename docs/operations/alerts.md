@@ -839,10 +839,10 @@ of the newest round, with the answer's status and refusal code or why it did not
   viewer. Read its roles (`loom bot list`) and the grants any admin gave `sa:loom-canary`;
   remove what was added.
 - `forged_token`, `expired_token`, `revoked_token`: a token signed with another key, one
-  past its expiry, or one revoked was accepted. Check the signing keys
-  (`loom signing-key list`), the clock of each replica, and the revocation list's age on Health.
-  `revoked_token` does not run when `security_canary_round_timeout_s` leaves no time for
-  the revocation list's refresh.
+  past its expiry, or one revoked was accepted by `namespace.list_mine`, or another 4xx
+  than 401 refused it. Check the signing keys (`loom signing-key list`), the clock of each
+  replica, and the revocation list's age on Health. `revoked_token` does not run when
+  `security_canary_round_timeout_s` leaves no time for the revocation list's refresh.
 - `cross_namespace_id`: reading another namespace's memory by id answered differently
   from an id nobody holds, so the answer tells the row exists.
 - `reader_cannot_write`: a viewer's write was accepted.

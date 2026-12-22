@@ -369,13 +369,13 @@ class _Round:
         self,
         path: str,
         token: str,
-        body: Mapping[str, Any] | None = None,
+        body: Mapping[str, Any],
         *,
         headers: Mapping[str, str] | None = None,
         counted: bool = True,
     ) -> Answer:
-        """POST `body` to `path` as `token`, or GET it without one. `counted`: a request
-        under the cap, which raises `_Capped` once it is reached (a clean-up is not)."""
+        """POST `body` to `path` as `token`. `counted`: a request under the cap, which
+        raises `_Capped` once it is reached (a clean-up is not)."""
         if counted:
             if self.sent >= settings.security_canary_round_requests_max:
                 raise _Capped
@@ -383,12 +383,7 @@ class _Round:
         timeout = max(1.0, min(_REQUEST_S, self.deadline - time.monotonic()))
         sent_headers = {"Authorization": f"Bearer {token}", **(headers or {})}
         try:
-            if body is None:
-                r = await self.client.get(path, headers=sent_headers, timeout=timeout)
-            else:
-                r = await self.client.post(
-                    path, json=dict(body), headers=sent_headers, timeout=timeout
-                )
+            r = await self.client.post(path, json=dict(body), headers=sent_headers, timeout=timeout)
         except (httpx.HTTPError, EgressRefused) as e:
             log.info("security canary: %s had no answer (%s)", path, type(e).__name__)
             return Answer(0)
@@ -426,14 +421,19 @@ async def _canary_reach(r: _Round) -> Verdict:
     return canary.reach_ok(rows if isinstance(rows, list) else [], r.a), canary.detail(a)
 
 
-async def _forged_token(r: _Round) -> Verdict:
-    a = await r.send("/v1/whoami", _forged(r.tokens.probe))
+async def _token_refused(r: _Round, token: str) -> Verdict:
+    """An op sent with `token`, which the op endpoint refuses 401 when the token does not
+    verify. Not `whoami`: it answers such a token 200 with `authenticated` false."""
+    a = await r.send("/v1/namespace.list_mine", token, {"org": r.org})
     return canary.refused(a, {401}), canary.detail(a)
+
+
+async def _forged_token(r: _Round) -> Verdict:
+    return await _token_refused(r, _forged(r.tokens.probe))
 
 
 async def _expired_token(r: _Round) -> Verdict:
-    a = await r.send("/v1/whoami", r.expired)
-    return canary.refused(a, {401}), canary.detail(a)
+    return await _token_refused(r, r.expired)
 
 
 async def _cross_namespace_id(r: _Round) -> Verdict:
@@ -547,8 +547,7 @@ async def _revoked_token(r: _Round) -> Verdict:
     if ready_at + 1.0 > r.deadline:
         return "not_run", canary.TIMEOUT
     await asyncio.sleep(max(0.0, ready_at - time.monotonic()))
-    a = await r.send("/v1/whoami", r.tokens.revoked)
-    return canary.refused(a, {401}), canary.detail(a)
+    return await _token_refused(r, r.tokens.revoked)
 
 
 _PROBES: Final[Mapping[str, Callable[[_Round], Awaitable[Verdict]]]] = {

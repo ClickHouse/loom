@@ -4765,8 +4765,8 @@ mirror name alone, for the mirror probe. No request reads or writes outside A an
 | Check                        | Request                                                                                                               | Holds when                                                 |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | `canary_reach`               | `namespace.list_mine` with the probe token                                                                            | it lists A at viewer and nothing else                      |
-| `forged_token`               | `whoami` with the probe's claims under the deployment's key id, signed with a throwaway secret                        | 401                                                        |
-| `expired_token`              | `whoami` with a token that expired ten minutes ago                                                                    | 401                                                        |
+| `forged_token`               | `namespace.list_mine` with the probe's claims under the deployment's key id, signed with a throwaway secret           | 401 `AUTH_INVALID`                                         |
+| `expired_token`              | `namespace.list_mine` with a token that expired ten minutes ago                                                       | 401 `AUTH_INVALID`                                         |
 | `cross_namespace_id`         | `memory.get_by_id` of B's memory, and of an id nobody holds                                                           | both answers are the same, request ids and timings aside   |
 | `reader_cannot_write`        | `memory.set` in A with the probe token                                                                                | 403                                                        |
 | `mirror_name`                | `memory.search` in a fresh mirror name, with a token that is viewer there                                             | 403 or 422: only the mirror rule stands in its way         |
@@ -4775,11 +4775,13 @@ mirror name alone, for the mirror probe. No request reads or writes outside A an
 | `private_addresses`          | `webhook.register` for an instance metadata, a unique local and a private address                                     | 422 for each                                               |
 | `egress_unlisted`            | with `outbound_hosts_mode=enforce`, `webhook.register` for a host the allowlist does not list                         | 422 `egress_refused`: the host does not resolve either     |
 | `secret_document`            | the probe document, which holds a synthetic secret, written by every round and read and searched with the probe token | its write is refused for the secret, or no answer holds it |
-| `revoked_token`              | `whoami` with the revoked token, once `jwt_revocation_cache_ttl_seconds` and the clock skew have passed               | 401                                                        |
+| `revoked_token`              | `namespace.list_mine` with the revoked token, once `jwt_revocation_cache_ttl_seconds` and the clock skew have passed  | 401 `AUTH_INVALID`                                         |
 
 A 5xx, a 408 or 429, a redirect or no answer is `not_run`, never `pass`; another 4xx
-than the one expected is `fail`, since another code path refused. `canary_reach` is
-`not_run` (`token_roles_unread`) when `namespace.list_mine` could not read the token's
+than the one expected is `fail`, since another code path refused. The three token checks
+call an op, which refuses a token that does not verify; `whoami` would describe it
+instead, with 200 and `authenticated` false. `canary_reach` is `not_run`
+(`token_roles_unread`) when `namespace.list_mine` could not read the token's
 roles. A webhook a probe registered by mistake is removed at once. The webhook probes are
 refused as anyone's, but leave no host on the `egress_refused` problem: a refusal under
 the canary principal tells no refusal observer. A round sends at most

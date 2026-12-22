@@ -198,6 +198,19 @@ def test_a_check_that_did_not_run_is_never_called_failed() -> None:
     assert alone["security_canary_failed"].message == "Did not run: revoked_token (timeout)."
 
 
+def test_checks_that_did_not_run_for_one_reason_name_it_once() -> None:
+    not_run = (
+        ("canary_reach", "unreachable"),
+        ("forged_token", "unreachable"),
+        ("revoked_token", "timeout"),
+        ("expired_token", "unreachable"),
+    )
+    assert _problems(_health(not_run=not_run))["security_canary_failed"].message == (
+        "Did not run: canary_reach, forged_token, expired_token (unreachable); "
+        "revoked_token (timeout)."
+    )
+
+
 def test_anyone_but_a_platform_admin_reads_no_canary_problem() -> None:
     # `/v1/health` answers anonymous callers: no sign a refusal fails or the canary stops.
     for c in (
@@ -531,6 +544,8 @@ class _Server:
         self.paths.append(path)
         claims = _bearer(request)
         if claims is None or claims["jti"] in self.revoked:
+            if path == "whoami":  # as the route: a refused token is described, not refused
+                return httpx.Response(200, json={"authenticated": False, "reason": "invalid"})
             return httpx.Response(401, json={"detail": {"code": "AUTH_INVALID"}})
         sent = json.loads(request.content) if request.content else {}
         if (op := OPERATIONS_BY_NAME.get(path)) is not None:
@@ -546,7 +561,7 @@ class _Server:
     ) -> httpx.Response:
         refused = httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
         if path == "whoami":
-            return httpx.Response(200, json={"subject": canary.SUBJECT})
+            return httpx.Response(200, json={"authenticated": True, "subject": canary.SUBJECT})
         if path == "memory.get":
             return httpx.Response(200, json={"found": False})
         if path == "memory.set":
@@ -683,7 +698,10 @@ async def test_a_round_against_a_deployment_that_refuses_passes_every_check(roun
     assert {c: r for c, (r, _) in got.items() if r != "pass"} == {}
     assert got["audience_unresolved"] == ("pass", "422 audience_unresolved")
     assert got["egress_unlisted"] == ("pass", "422 egress_refused")
-    assert got["forged_token"] == ("pass", "401 AUTH_INVALID")
+    # Each bad token is sent to an op, which refuses it; `whoami` would describe it.
+    for check in ("forged_token", "expired_token", "revoked_token"):
+        assert got[check] == ("pass", "401 AUTH_INVALID")
+    assert "whoami" not in round_env["server"].paths
     assert sorted(round_env["counted"]) == sorted((c, "pass") for c in canary.CHECKS)
     # Each round token is revoked once the round ends: the revoked probe, then the probe,
     # setup and mirror tokens.
@@ -832,8 +850,9 @@ async def test_the_request_cap_stops_the_round(round_env, monkeypatch) -> None:
     await app.run_round(ORG, ROUND)
     got = _results(round_env)
     assert got["canary_reach"][0] == "pass"
-    assert got["revoked_token"] == ("not_run", "request_cap")
-    assert round_env["server"].paths.count("whoami") == 2
+    assert got["expired_token"] == ("pass", "401 AUTH_INVALID")
+    assert got["cross_namespace_id"] == got["revoked_token"] == ("not_run", "request_cap")
+    assert len(round_env["server"].paths) == 5
 
 
 async def test_egress_unlisted_runs_only_under_enforce(round_env, monkeypatch) -> None:
