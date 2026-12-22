@@ -4693,8 +4693,9 @@ reads it so. The answer is used for the request alone and never stored. A reques
 the model once: a wider page of its search reuses the rewrite its first page resolved.
 It runs only where `search_rewrite_enabled` is on (off by default), on a read that may
 call a model, in a search ranked by relevance with a vector leg. Otherwise the search
-runs without it and `applied` names why: `setting` for the deployment's switch or
-`reads_llm_free`, `reason` for `order_recent` or `search_mode`. The leg is additive: when
+runs without it and `applied` names why: `setting` for the deployment's switch,
+`llm_provider` under `LOOM_LLM_PROVIDER=none` or `reads_llm_free`, `reason` for
+`order_recent` or `search_mode`. The leg is additive: when
 the model gives no answer (`reason: "no_answer"`), the answer cannot be embedded
 (`embed_failed`) or the leg's statement fails (`read_failed`), the search runs without
 it. A model call that fails or outlasts `memory_search_hyde_timeout_s` gives no answer.
