@@ -430,7 +430,8 @@ def test_a_file_whose_edge_extraction_returned_an_error_is_tried_again_then_repo
 
     async def ingest_file(_repo: Any, _o: str, _n: str, *, path: str, **_kw: Any) -> Any:
         tried.append(path)
-        return SimpleNamespace(error="edges: parse failed" if path == "a.cpp" else "")
+        error = "edges: parse failed" if path == "a.cpp" else ""
+        return SimpleNamespace(error=error, skipped=False)
 
     monkeypatch.setattr(ing, "ingest_file", ingest_file)
     repo = _Repo()
@@ -438,6 +439,30 @@ def test_a_file_whose_edge_extraction_returned_an_error_is_tried_again_then_repo
     progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
     assert sorted(tried) == ["a.cpp", "a.cpp", "b.cpp"]
     assert progress["edge_errors"] == 1
+
+
+def test_a_parse_the_edge_pass_declines_is_neither_tried_again_nor_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file whose parse fails is skipped with its error: the index phase kept it as a
+    success, and its live edges stay as they are."""
+    from server.code.app.index import ingest as ing
+
+    _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    tried: list[str] = []
+
+    async def ingest_file(_repo: Any, _o: str, _n: str, *, path: str, **_kw: Any) -> Any:
+        tried.append(path)
+        error = "parse: grammar failed" if path == "a.cpp" else ""
+        return SimpleNamespace(error=error, skipped=bool(error))
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "2"
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert sorted(tried) == ["a.cpp", "b.cpp"]
+    assert progress.get("edge_errors", 0) == 0
+    assert progress["stage"] == "ready"
 
 
 class _LaggingRepo(_Repo):

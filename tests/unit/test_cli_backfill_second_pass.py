@@ -117,6 +117,37 @@ async def test_a_file_whose_edges_only_ingest_returned_an_error_counts_as_an_err
     assert (run.edges["errors"], run.edges["files"]) == (1, 0)
 
 
+@pytest.mark.asyncio
+async def test_a_parse_the_edges_only_ingest_declined_is_not_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed parse is skipped with its error in edges-only mode, as the index phase
+    kept it: the file's live edges stay, and the run's exit code does not count it."""
+    from server.code.app.index import ingest
+    from server.code.app.index.ingest_stats import FileIngestStats
+
+    async def ingest_file(*_a: Any, path: str, **_k: Any) -> FileIngestStats:
+        return FileIngestStats(path=path, error="parse: grammar failed", skipped=True)
+
+    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
+    repo = _Store()
+    run = code_backfill._Run(
+        repo,
+        repo_config(),
+        argparse.Namespace(paths_file=""),
+        "o",
+        "n",
+        "f" * 40,
+        "model",
+        None,
+        None,
+        asyncio.Semaphore(1),
+    )
+    await run.edge_one(argparse.Namespace(parsed={}), "a.py", b"x = (")
+    assert (run.edges["errors"], run.edges["files"], run.edges["edges"]) == (0, 1, 0)
+    assert code_backfill.backfill_index_exit_code(1, run.edges["errors"]) == 0
+
+
 @pytest.mark.parametrize("held", ["", "model calls are held"])
 @pytest.mark.asyncio
 async def test_a_targeted_batch_attests_only_to_completed_tombstones(monkeypatch, held):
