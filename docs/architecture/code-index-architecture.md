@@ -2249,16 +2249,18 @@ is not `i + ++j`), also where they join none (`x = !y` prints apart from `x =!y`
 one after `=`, `<`, `>`, `*` or `/` before a sign, so `x = -1` prints as `x=-1`. Some
 spaces that change the code are read as layout all the same, a known limit. PostgreSQL
 joins a sign to an operator that holds one of `~`, `!`, `@`, `#`, `%`, `^`, `&`, `|`, `?`
-or a backtick (such as `!=`, `@>` or `~=`), and HCL's `<<-` opens a heredoc, so a
-statement edited between `!= -1` and `!=-1` reads unchanged, and so does `<<-EOT` edited
-to `<< -EOT`. `#`, `@` and a backtick are not operator characters here, so a space beside
-one is layout: `x # -1` prints as `x #-1` does, though PostgreSQL reads `#-` as one
-operator. PHP's `1 . 2`, a concatenation, prints as the number `1.2`. A string ends at its
-line, so the text of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the
-lines of a multi-line string after its first lose the spaces too, up to a quote on that
-line, which opens a string to the line's end. Ruby, the shell, Swift, Scala, YAML and
-markup keep them, as a space there can separate arguments or tokens (`empty_? : Boolean`
-is not `empty_?: Boolean` in Scala). A head runs from the definition's first line through
+or a backtick (such as `!=`, `@>` or `~=`) and to the operator characters after the sign
+(`<->`), and HCL's `<<-` opens a heredoc, so a statement edited between `!= -1` and `!=-1`
+reads unchanged, and so do `a <-> b` edited to `a < -> b` and `<<-EOT` edited to
+`<< -EOT`. `#`, `@` and a backtick are not operator characters here, so a space beside one
+is layout: `x # -1` prints as `x #-1` does, though PostgreSQL reads `#-` as one operator.
+PHP's `1 . 2`, a concatenation, prints as the number `1.2`. A string ends at its line, so
+the text of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the lines of
+a multi-line string after its first lose the spaces too, outside the quotes on that line:
+a quote there opens a string that runs to the next same quote, or to the line's end when
+none follows. Ruby, the shell, Swift, Scala, YAML and markup keep them, as a space there
+can separate arguments or tokens (`empty_? : Boolean` is not `empty_?: Boolean` in Scala).
+A head runs from the definition's first line through
 the attribute and annotation lines before the line naming it (`[HttpGet]`,
 `@Throws(...)`), on through the lines a parameter list stays open over, and stops at the
 body: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`). Where it names,

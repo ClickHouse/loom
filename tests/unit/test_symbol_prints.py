@@ -103,7 +103,8 @@ _SCALA = "class Spec {\n  def near(x: Double, tol: Double) = x + -tol\n}\n"
 # operators side by side
 _VIEW = "CREATE VIEW notes AS\nSELECT 'a ,\nb , c' AS t\nFROM x;\n"
 _HEREDOC = (
-    "<?php\nclass Notice\n{\n    const BODY = <<<EOT\nSorry, it's late, again\nEOT;\n"
+    "<?php\nclass Notice\n{\n    const BODY = <<<EOT\nSorry, it's late, again\n"
+    "It's late, isn't it , sorry\nEOT;\n"
     "    public $limit = array( 1, 2 );\n    const PAIR = 1 . 2 . -3;\n\n"
     "    public function f( $a ) {\n        return $a;\n"
     "    }\n}\n"
@@ -115,10 +116,11 @@ _COUNTER = (
 # an operator before a sign, which no lexer here joins into one operator
 _LIMITS = 'syntax = "proto2";\n\nmessage Limits {\n  optional int32 floor = 1 [default = -1];\n}\n'
 # `>` before a sign, which no lexer here joins with it, `%`, which PostgreSQL does, and
-# `!=` and `#`, which PostgreSQL joins with one too, though the prints do not
+# `!=`, `#` and `<` before `->`, which PostgreSQL joins with one too, though the prints
+# do not
 _OPEN = (
     "CREATE VIEW open_orders AS\nSELECT id FROM orders WHERE total > -1 AND id % -2 = 0\n"
-    "  AND code != -1 AND flags # -1 = 0;\n"
+    "  AND code != -1 AND flags # -1 = 0\n  ORDER BY pos <-> origin;\n"
 )
 # HCL's `<<-` heredoc opener
 _TERRAFORM = 'resource "aws_instance" "web" {\n  user_data = <<-EOT\n    echo hi\n  EOT\n}\n'
@@ -214,6 +216,7 @@ _EDITS = [
     ("n.php", "array( 1, 2 )", "array(1, 2)", _TEXT),
     ("n.php", "f( $a )", "f($a)", _TEXT),
     ("n.php", "Sorry, it's", "Sorry , it's", _TEXT),  # a heredoc's line before its quote
+    ("n.php", "it , sorry", "it, sorry", _TEXT),  # and after a quoted pair on it
     ("N.cs", "i++ + j", "i++ +j", _TEXT),
     ("l.proto", "[default = -1]", "[default=-1]", _TEXT),
     ("db/o.sql", "total > -1", "total>-1", _TEXT),
@@ -221,6 +224,7 @@ _EDITS = [
     # known limits: a space that changes what the language reads, printed as layout
     ("db/o.sql", "code != -1", "code !=-1", _TEXT),  # PostgreSQL reads `!=-` as one operator
     ("db/o.sql", "flags # -1", "flags #-1", _TEXT),  # and `#-`: `#` is no operator character
+    ("db/o.sql", "pos <-> origin", "pos < -> origin", _TEXT),  # and `<->`, `<` before a sign
     ("w.tf", "<<-EOT", "<< -EOT", _TEXT),  # `<< -EOT` opens no heredoc
     ("n.php", "1 . 2", "1.2", _TEXT),  # a concatenation, then a number
     # a comment marker inside a string is text
@@ -231,7 +235,8 @@ _EDITS = [
     # arguments or two operator characters, or is prose
     ("s.graphql", "use # cents", "use #cents", _OWN),
     ("db/o.sql", "AND id", "ANDid", _OWN),  # two words: `NOT NULL` is not `NOTNULL`
-    ("n.php", "late, again", "late , again", _OWN),  # a quote opens one to the line's end
+    ("n.php", "late, isn't", "late , isn't", _OWN),  # a quote opens one to the next quote
+    ("n.php", "late, again", "late , again", _OWN),  # or to the line's end when none follows
     ("a.rb", "@closed = true", "@closed=true", _BODY),
     ("a.scala", "x + -tol", "x +- tol", _BODY),  # one operator, not `+` and a negation
     ("a.md", "How we bill.", "How we bill .", _OWN),
@@ -469,12 +474,12 @@ _PINNED = {
     "a.scala": "cc7f9d1eb1d64b14",
     "l.proto": "bde0ad7af7ec9729",
     "db/ch.sql": "1b285e100c726f7d",
-    "db/o.sql": "093098ab8934c2a1",
+    "db/o.sql": "7fd7b2d8bbf53fa1",
     "db/schema.sql": "af26d32b4e09f4ea",
     "db/tax.sql": "6d03b8f7bf8c27c2",
     "db/v.sql": "6b03f9b78cc82672",
     "models/orders.sql": "a22f5107f0ae6c07",
-    "n.php": "7c38134d231695f7",
+    "n.php": "992a55e8a0afb204",
     "q.graphql": "341eca7d72c55525",
     "s.graphql": "f4c133d93448833c",
     "s.prisma": "479aa83cd6e906c1",

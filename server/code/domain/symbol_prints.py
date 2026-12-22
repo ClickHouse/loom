@@ -103,8 +103,10 @@ COMMENT_SYNTAX: Final[Mapping[str, CommentSyntax]] = {
 # in operator characters after `_`: `empty_? : Boolean` is not `empty_?: Boolean`), YAML
 # (`key:value` is no pair) or markup, whose text keeps its spaces. A string keeps them,
 # and it ends at its line (`_strings`): the text of a heredoc (PHP, HCL), a Jsonnet `|||`
-# block, a SQL `$$` body and the lines of a multi-line string after its first lose them,
-# up to a quote on that line, which opens a string to the line's end.
+# block, a SQL `$$` body and the lines of a multi-line string after its first lose them
+# outside the quotes on that line: a quote there opens a string that runs to the next
+# same quote, or to the line's end when none follows (`It's late, isn't it , sorry`
+# quotes `'s late, isn'`, and the space before the last comma is layout).
 _FREE_SPACING: Final = frozenset(
     {
         "sql",
@@ -155,8 +157,9 @@ _SIGNS: Final = frozenset("-+")
 # `--1`, and PostgreSQL reads `%-` and `?-` as one operator each. `.` joins no sign, and
 # keeps it too, so that the error there is an extra flag, never a missed one. Known
 # limits: PostgreSQL joins a sign to an operator that holds one of ~ ! @ # % ^ & | ` ?
-# (`!=-`, `@>-`), and HCL's `<<-` opens a heredoc, so an edit between `!= -1` and `!=-1`,
-# or between `<<-EOT` and `<< -EOT`, reads unchanged.
+# (`!=-`, `@>-`) and to the operator characters after the sign (`<->`), and HCL's `<<-`
+# opens a heredoc, so an edit between `!= -1` and `!=-1`, between `a <-> b` and
+# `a < -> b`, or between `<<-EOT` and `<< -EOT`, reads unchanged.
 _BEFORE_SIGN: Final = frozenset("=<>*/")
 # over the lines before they are folded, so a string ends at its line: a string, and
 # whitespace with punctuation on either side of it, which `_kept` drops or keeps. Each
