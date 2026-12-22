@@ -73,7 +73,7 @@ UNPROJECTED: dict[str, str] = {
     "ConsolidationsListInput": (
         "at most the 500 newest runs, sixteen fields each (ids, keys, model, counts), never a"
         " memory's text; the merged ids and keys are the cluster's members, at most 1000, each"
-        " key as long as `memory.set` took it"
+        " key of any length"
     ),
     "ConversationListInput": "messages carry content; a caller reads them whole",
     "CredentialsListInput": (
