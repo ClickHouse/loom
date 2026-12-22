@@ -971,9 +971,13 @@ def test_ci_runs_the_pg_repack_build_the_image_ships() -> None:
     (image,) = re.findall(r"^ARG PG_REPACK_VERSION=(\S+)$", dockerfile, re.M)
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
     start = (ROOT / "dev/ci_start_postgres.sh").read_text()
-    assert re.findall(r"PG_REPACK_VERSION: (\S+)", ci) == [image]
-    assert re.findall(r"PG_REPACK_VERSION:-([^}]+)\}", start) == [image]
-    for text in (dockerfile, ci, start):
+    installer = (ROOT / "dev/ci_pg_repack.sh").read_text()
+    assert "bash dev/ci_pg_repack.sh client" in ci
+    assert 'ci_pg_repack.sh" extension "$NAME"' in start
+    assert re.findall(r"PG_REPACK_VERSION:-([^}]+)\}", installer) == [image]
+    assert installer.count("-repack=$PG_REPACK_VERSION") == 2
+    assert "for db in template1 loom" in installer
+    for text in (dockerfile, installer):
         assert "apt-archive.postgresql.org/pub/repos/apt" in text
         assert "-repack=$PG_REPACK_VERSION" in text or "-repack=${PG_REPACK_VERSION}" in text
 

@@ -1244,8 +1244,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
 
     org: str
     namespace: str
-    # The document to fetch; `catalog://<namespace>/<card>` reads that catalogue card
-    # as Markdown.
+    # The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue
+    # card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as
+    # `registration/<live source>`.
     source_uri: str
     # Also return a soft-deleted or superseded version; False returns only the live one.
     include_superseded: bool = False

@@ -241,6 +241,54 @@ export interface CardLintFinding {
   detail: string;
 }
 
+/** One parameter of a live operation, as its approved spec declares it. */
+export interface LiveParamView {
+  name: string;
+  /** `string`, `int`, `float`, `bool`, `datetime`, `duration`, `enum`, `array_string` or
+   *  `array_int`. */
+  type: string;
+  required: boolean;
+  /** An enum's allowed values. */
+  values: string[];
+  /** On the first datetime of a pair: the widest span between the two, in seconds. */
+  max_range_s: number | null;
+  /** The other datetime of a range. */
+  pair: string | null;
+  description: string;
+}
+
+/** An approved live operation, with a `live.query` call that can be sent unchanged. */
+export interface LiveOperationView {
+  id: string;
+  /** `<namespace>/<source>/<operation>`: what a call names. */
+  address: string;
+  /** `query`, `get`, `status` or `search`. */
+  kind: string;
+  title: string;
+  description: string;
+  params: LiveParamView[];
+  /** The name and type of each column it answers, in order. */
+  columns: string[][];
+  /** What its last probe found: `ok`, `failing` or `unknown`. */
+  probe_state: string;
+  probed_at: string | null;
+  /** Why the last probe failed; "" when it passed or none ran. */
+  probe_reason: string;
+  example: { op: string; arguments: Record<string, unknown> };
+}
+
+/** What a live source's card adds: the operations its reader may call and the addresses
+ *  of its tables' schema cards. */
+export interface LiveCardView {
+  source_name: string;
+  engine: string;
+  /** The approved spec's digest. */
+  active_spec: string;
+  operations: LiveOperationView[];
+  schema_cards: string[];
+  ad_hoc_sql: boolean;
+}
+
 /** A source's card as `knowledge.source.list`, `.inspect` and a card write answer it. The
  *  item maps are inspect's and a write's, to a namespace admin; `card_lint` a namespace
  *  admin's. */
@@ -293,6 +341,8 @@ export interface CatalogCard {
    *  `fields` names `contract`, on a repository set's card, and when the source's card
    *  could not be read. */
   contract: ContractView | null;
+  /** A live source's operations and schema cards; null on every other card. */
+  live: LiveCardView | null;
   /** The header of a card an earlier page served, carrying this page's items of it. */
   continued?: boolean;
 }

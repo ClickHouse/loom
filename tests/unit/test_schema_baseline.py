@@ -15,6 +15,7 @@ from server.core.schema.partition_layout import TENANT_PARTITIONED
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.knowledge.domain.recording_scope import RECORDING_SCOPE_MIGRATION
 from server.knowledge.store.catalog import INDEX_MIGRATION
+from server.live.domain.cards import CATALOG_LINES_MIGRATION
 from server.memory.domain.entity_kinds import ENTITY_RECORDS_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
@@ -415,6 +416,7 @@ def test_the_journal_files() -> None:
         "338_agent_spend_by_bot.sql",
         "339_branch_inheritance.sql",
         "340_receipt_commit_gate.sql",
+        "341_live_catalog_lines_gate.sql",
     ]
 
 
@@ -432,6 +434,13 @@ def test_the_catalogue_index_constant_names_its_file() -> None:
     """The catalogue index writes no line until the fleet runs the constant's migration, so
     a renumber that misses the constant would open the gate on another file."""
     assert (MIGRATIONS / f"{INDEX_MIGRATION}_knowledge_catalog_index.sql").is_file()
+
+
+def test_the_live_catalog_lines_constant_names_its_file() -> None:
+    """No live line reaches the catalogue index until the fleet runs the constant's
+    migration, so a renumber that misses the constant would open the gate on another
+    file."""
+    assert (MIGRATIONS / f"{CATALOG_LINES_MIGRATION}_live_catalog_lines_gate.sql").is_file()
 
 
 def test_the_baseline_covers_every_file_before_it() -> None:

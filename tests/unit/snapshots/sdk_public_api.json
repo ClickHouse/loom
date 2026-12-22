@@ -168,7 +168,10 @@
           "namespace",
           "answer_chars",
           "turn_key",
-          "read_timeout_s"
+          "read_timeout_s",
+          "request_id",
+          "on_behalf_of",
+          "extra_headers"
         ],
         "stream": [
           "question",
@@ -176,7 +179,11 @@
           "namespace",
           "answer_chars",
           "turn_key",
-          "read_timeout_s"
+          "read_timeout_s",
+          "request_id",
+          "on_behalf_of",
+          "extra_headers",
+          "progress"
         ]
       }
     },
@@ -5323,8 +5330,10 @@
     "AssistantAnswer",
     "AssistantCitation",
     "AssistantCompletion",
+    "AssistantProgress",
     "AssistantStep",
     "AssistantText",
+    "AssistantTextRetry",
     "AssistantUsage",
     "AuthInsufficient",
     "AuthInvalid",

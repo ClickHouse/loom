@@ -1,0 +1,141 @@
+"""The platform's events over its socket-mode connection.
+
+The connection is outbound only, so the app takes no inbound traffic. Each event
+envelope is acknowledged on the connection it came on, once intake stored its turn; an
+envelope the app does not answer is acknowledged at once. The platform delivers an
+unacknowledged envelope again, and the turn id absorbs the repeat.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+from collections.abc import AsyncIterator, Mapping
+from datetime import UTC, datetime
+from typing import Any, Final, Literal
+
+import websockets
+from websockets.asyncio.client import ClientConnection
+
+from loom_chat_app import logs
+from loom_chat_app.adapters.base import PlatformEvent
+from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
+
+NAME: Final = "slack"
+FRAME_MAX: Final = 2**20
+RECONNECT_MAX_S: Final = 30.0
+# The message subtypes that are not a new message, by the event kind they map to.
+_SUBTYPE_KINDS: Final[Mapping[str, Literal["edit", "deleted"]]] = {
+    "message_changed": "edit",
+    "message_deleted": "deleted",
+}
+# The platform's subtypes of a message that asks, by the neutral names intake keeps
+# (`intake.KEPT_SUBTYPES`); any other subtype keeps its own name, a system message.
+_NEUTRAL_SUBTYPES: Final[Mapping[str, str]] = {
+    "file_share": "file",
+    "thread_broadcast": "broadcast_reply",
+}
+
+
+def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | None:
+    """A message event in a direct conversation with the app; None for anything else."""
+    event = payload.get("event")
+    if not isinstance(event, Mapping) or event.get("type") != "message":
+        return None
+    if event.get("channel_type") != "im":
+        return None
+    subtype = str(event.get("subtype") or "")
+    kind: Literal["direct", "edit", "deleted"] = _SUBTYPE_KINDS.get(subtype, "direct")
+    # An edit carries the message as it now reads, a deletion the message as it was.
+    inner = {"edit": "message", "deleted": "previous_message"}.get(kind)
+    message = event.get(inner) if inner else event
+    if not isinstance(message, Mapping):
+        return None
+    key = str(message.get("ts") or "")
+    try:
+        posted_at = datetime.fromtimestamp(float(key), UTC)
+    except ValueError:
+        return None
+    bot_id = str(message.get("bot_id") or "")
+    thread_ts = str(message.get("thread_ts") or "")
+    return PlatformEvent(
+        kind,
+        NAME,
+        str(payload.get("team_id") or event.get("team") or ""),
+        str(event.get("channel") or ""),
+        key,
+        thread_ts if thread_ts != key else "",
+        str(message.get("user") or bot_id),
+        posted_at,
+        bool(bot_id) or subtype == "bot_message",
+        _NEUTRAL_SUBTYPES.get(subtype, subtype),
+        envelope_id,
+    )
+
+
+class SocketEvents:
+    def __init__(self, web: WebApi) -> None:
+        self._web = web
+        self._ws: ClientConnection | None = None
+        self._greeted = self._replaced = False
+        self.connected = False  # the open connection said hello
+
+    async def events(self) -> AsyncIterator[PlatformEvent]:
+        """The events of one connection after another, until cancelled. When the
+        platform asks for a new connection it is opened at once; after any other end,
+        after 2, 4, 8 … seconds, at most 30, jittered, counted from the last connection
+        that said hello."""
+        failures = 0
+        while True:
+            try:
+                async for event in self._connection():
+                    yield event
+            except (PlatformError, websockets.WebSocketException, OSError, ValueError) as e:
+                logs.warning("events_disconnected", error=type(e).__name__)
+            else:
+                if self._replaced:
+                    continue
+            failures = 1 if self._greeted else failures + 1
+            wait = min(2.0**failures, RECONNECT_MAX_S)
+            await asyncio.sleep(wait * random.uniform(0.5, 1.0))
+
+    async def _connection(self) -> AsyncIterator[PlatformEvent]:
+        """One connection's events, until it closes or the platform asks for a new one."""
+        self._greeted = self._replaced = False
+        url = (await self._web.call("apps.connections.open"))["url"]
+        async with websockets.connect(url, max_size=FRAME_MAX) as ws:
+            self._ws = ws
+            try:
+                async for raw in ws:
+                    frame = json.loads(raw)
+                    if not isinstance(frame, dict):
+                        continue
+                    if frame.get("type") == "hello":
+                        self.connected = self._greeted = True
+                    elif frame.get("type") == "disconnect":
+                        self._replaced = True
+                        return
+                    elif envelope_id := str(frame.get("envelope_id") or ""):
+                        payload = frame.get("payload")
+                        event = (
+                            to_event(payload, envelope_id)
+                            if frame.get("type") == "events_api" and isinstance(payload, dict)
+                            else None
+                        )
+                        if event is None:
+                            await self.ack(envelope_id)
+                        else:
+                            yield event
+            finally:
+                self._ws = None
+                self.connected = False
+
+    async def ack(self, envelope_id: str) -> None:
+        """Acknowledge an envelope; a connection that closed since leaves it to come again."""
+        ws = self._ws
+        if ws is not None:
+            try:
+                await ws.send(json.dumps({"envelope_id": envelope_id}))
+            except websockets.ConnectionClosed:
+                return

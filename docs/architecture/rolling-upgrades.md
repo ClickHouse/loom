@@ -14333,7 +14333,49 @@ in ClickHouse as before.
      and stores nothing, then stores it once N-1 stops and clears it before N-1 starts
      again (`required_receipts_wait_for_the_fleet`).
 
-640. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
+640. **Live source cards** (`341_live_catalog_lines_gate.sql`, no statement;
+     `server/live/app/cards.py`): N writes a schema card of each allowed table of a live
+     source as a knowledge document at `live-card:<source>:<db.table>`. Its catalogue
+     provider adds a `registration` line of each live source and an `operation` line of
+     each approved operation to `loom.knowledge_catalog_index` only once
+     `machines.fleet_state_cached` says every live process runs migration 341, and a refresh
+     that cannot read the fleet keeps the lines it has: N-1 has no live provider, and an
+     index refresh N-1 runs (its governance pass, or a change to a document source's card)
+     turns each line its build did not produce into a tombstone. Until then N's `catalog`
+     section answers no registration or operation hit, and `knowledge.catalog` lists the
+     live sources' cards on N. N refuses a document write, move, restore or delete
+     at a `live-card:` address by any writer but the cards writer, unless the write leaves
+     the card exactly as it is and sends no links and no change note (422
+     `LIVE_CARD_LOCKED`); N-1 takes one. N refuses another document's `replaces` that
+     names a card (422 `replaces_unknown`, or a frontmatter link warning); N-1 links it, as
+     it links any document.
+     An N-1 write of other text makes its writer the card's author, and an N-1 edit of
+     only the title, description, tags or metadata keeps the cards writer as author; N's
+     next cards run for the source writes the card again either way, since it compares the
+     stored writer, title, description, tags and metadata, and the digest of the text in
+     `source_revision`, with the card it builds. That run comes at the source's next add,
+     rotate, approval or schema change, and a source added under N-1 has no cards until
+     then; a re-add that sends only its name starts one. A document N-1 takes at an
+     address that is no card of the source stays, since a cards run retires only the cards
+     writer's documents; N's applied `live.source.remove` of the name retires it with the
+     cards, because the prefix is the source's and the admin's remove asks for what is
+     under it, and N then refuses its writer's restore as it refuses any write there.
+     N-1's applied `live.source.remove` writes the tombstone without retiring the source's
+     cards, which stay searchable and which N refuses to delete as documents; once N
+     serves, an applied `live.source.remove` of the name retires them, as it retires a
+     card a legal hold kept once the hold is released. N answers `knowledge.get` of
+     `catalog://<namespace>/registration/<source>` with a live source's card when the
+     reader is shown it; N-1 reads that address as a document's and answers
+     `found: false` where none is stored. A rollback leaves the cards as ordinary
+     documents, which N-1 lets any writer change or delete, and N-1's next index refresh
+     turns the live lines into tombstones; once N serves again and every live process
+     runs migration 341, N's next refresh of the namespace writes them again, and its next
+     cards run for a source writes back each card that differs.
+     `tests/unit/test_live_cards.py` checks the gate, `tests/unit/test_live_cards_step.py`
+     the runs and `tests/unit/test_live_sources.py` the remove; the mixed-version gate does
+     not check this rule.
+
+641. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
      remote only when `code.repo.add` takes it** (no migration; no stored form differs):
      N starts a clone, a fetch or an `ls-remote` for a network remote only when the
      remote is one `code.repo.add` takes, or an `https://` URL it refuses for its

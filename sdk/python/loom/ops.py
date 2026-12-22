@@ -4782,9 +4782,10 @@ OPS: dict[str, OpSpec] = {
         False,
         "admin",
         "experimental",
-        1000,
+        170000,
         True,
         False,
+        client_timeout_s=180,
     ),
     "live.source.rotate": OpSpec(
         "live.source.rotate",
@@ -19807,6 +19808,7 @@ class CatalogCard(TypedDict, total=False):
     missing_fields: NotRequired[list[str]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     cost_30d: NotRequired[Optional["CostView"]]
+    live: NotRequired[Optional["LiveCardView"]]
     continued: NotRequired[bool]
 
 
@@ -19959,6 +19961,45 @@ class CostView(TypedDict, total=False):
     extraction_usd: Required[float]
     includes_mirrors: Required[bool]
     window_days: NotRequired[int]
+
+
+class LiveCardView(TypedDict, total=False):
+    "What a live source's card adds: its operations and the schema cards of its tables."
+
+    source_name: Required[str]
+    engine: Required[str]
+    active_spec: Required[str]
+    operations: NotRequired[list["LiveOperationView"]]
+    schema_cards: NotRequired[list[str]]
+    ad_hoc_sql: NotRequired[bool]
+
+
+class LiveOperationView(TypedDict, total=False):
+    "The catalogue's view of an approved live operation, with an example `live.query` call."
+
+    id: Required[str]
+    address: Required[str]
+    kind: Required[str]
+    title: Required[str]
+    description: NotRequired[str]
+    params: NotRequired[list["LiveParamView"]]
+    columns: NotRequired[list[tuple[str, str]]]
+    probe_state: NotRequired[Literal["ok", "failing", "unknown"]]
+    probed_at: NotRequired[Optional[str]]
+    probe_reason: NotRequired[str]
+    example: Required["NextCall"]
+
+
+class LiveParamView(TypedDict, total=False):
+    "One parameter of a live operation, as its approved spec declares it."
+
+    name: Required[str]
+    type: Required[str]
+    required: NotRequired[bool]
+    values: NotRequired[list[str]]
+    max_range_s: NotRequired[Optional[float]]
+    pair: NotRequired[Optional[str]]
+    description: NotRequired[str]
 
 
 class PushedSet(TypedDict, total=False):
@@ -27322,6 +27363,8 @@ class LiveOperationCard(TypedDict, total=False):
     params: NotRequired[list["LiveParamIn"]]
     columns: NotRequired[list["LiveColumnIn"]]
     probe_state: NotRequired[Literal["ok", "failing", "unknown"]]
+    probed_at: NotRequired[Optional[str]]
+    probe_reason: NotRequired[str]
 
 
 class LiveParamIn(TypedDict, total=False):
@@ -27443,7 +27486,7 @@ class LiveSourceListOutput(TypedDict, total=False):
 
 
 class LiveSourceRemoveInput(TypedDict, total=False):
-    "Remove a live source and its stored credential; without `apply`, say what would be"
+    "Remove a live source, its stored credential and its schema cards: every document"
 
     org: Required[str]
     namespace: Required[str]
@@ -27452,7 +27495,7 @@ class LiveSourceRemoveInput(TypedDict, total=False):
 
 
 class LiveSourceRemoveBody(TypedDict, total=False):
-    "Remove a live source and its stored credential; without `apply`, say what would be"
+    "Remove a live source, its stored credential and its schema cards: every document"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -27465,6 +27508,8 @@ class LiveSourceRemoveOutput(TypedDict, total=False):
     dry_run: Required[bool]
     name: Required[str]
     operations: NotRequired[int]
+    cards_retired: NotRequired[int]
+    cards_kept: NotRequired[int]
     summary: Required[str]
 
 
@@ -39593,7 +39638,7 @@ class CatalogSearchSection(TypedDict, total=False):
 class CatalogSearchHit(TypedDict, total=False):
     "A catalogue card the query names or means: where to read, never an answer."
 
-    type: Required[Literal["source", "item"]]
+    type: Required[Literal["source", "item", "registration", "operation"]]
     name: Required[str]
     namespace: Required[str]
     kind: Required[str]
@@ -39603,6 +39648,7 @@ class CatalogSearchHit(TypedDict, total=False):
     source_uri: NotRequired[str]
     ref: NotRequired[str]
     matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title"]]]
+    probe_state: NotRequired[Optional[Literal["ok", "failing", "unknown"]]]
     evidence: NotRequired[Literal["discovery"]]
     next: NotRequired[Optional["NextCall"]]
 

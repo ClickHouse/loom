@@ -2461,12 +2461,15 @@ source's and the item's names, the kind and the first sentence of the item's des
 A channel waiting for its notice has none, nor has a channel a source follows that no
 description names, which a `knowledge.catalog` listing of several sources counts in the
 source's summary line: such a channel is no hit, whatever other cards a search reads.
-A namespace indexes at most 2,000 lines, every card's own line before any item's. An item
-of a mirrored source has no line, since its name comes from the mirror, nor has a channel
-of a Slack source that reads private channels, which `knowledge.source.list` and
-`.inspect` show to the namespace's admins alone; no search finds one by name, and the
-source's card lists the items its reader is shown. A line holds no count, so a sync
-leaves it as it is.
+A namespace indexes at most 2,000 lines: every card's own line first, then the lines of
+the cards' items and operations, one line of each card in turn, so past the bound each
+card loses its last ones. An item of a mirrored source has no line, since its name comes
+from the mirror, nor has a channel of a Slack source that reads private channels, which
+`knowledge.source.list` and `.inspect` show to the namespace's admins alone; no search
+finds one by name, and the source's card lists the items its reader is shown. A line
+holds no count, so a sync leaves it as it is. A live source and each of its approved
+operations have a line too ([find an operation](live-queries.md#find-an-operation)), once
+every replica runs the release that adds them.
 
 - A card is a hit when the question names it exactly or when its line's cosine
   similarity to the question reaches `mcp_loom_search_catalog_min_similarity` (0.30 by
@@ -2476,18 +2479,25 @@ leaves it as it is.
   The words a line shares with the question only order the hits: exact names first, then
   the reciprocal rank fusion of the similarity and the shared words.
 - A hit holds `type`, `name`, `namespace`, `kind`, `description`, `mode`, `state`,
-  `source_uri`, `ref`, `matched_by`, `evidence` and `next`. `type` is `source` or `item`.
-  `description` is the first sentence of the card's or the item's; an item a namespace
-  admin sees by name alone carries no description and no mode. A card or an item the
-  reader is not shown is no hit, and is counted nowhere. `ref` (`card:` and 24 hex
-  digits) is the same for the card on every search, and `exclude` takes it. `matched_by`
-  is `key` for a card the question names exactly, else `meaning`, with `words` when its
-  line holds a word of the question. `evidence` is `discovery`: a hit says where to look,
-  not what is true.
+  `source_uri`, `ref`, `matched_by`, `evidence` and `next`. `type` is `source` or `item`,
+  `registration` for a live source and `operation` for one of its approved operations
+  ([find an operation](live-queries.md#find-an-operation)). `description` is the first
+  sentence of the card's or the item's; an item a namespace admin sees by name alone
+  carries no description and no mode. An operation's hit also holds `probe_state`, what
+  its last golden-parameter probe found, and its `next` calls it through `live.query`. A
+  card, an item or an operation the reader is not shown is no hit, and is counted
+  nowhere. `ref` (`card:` and 24 hex digits) is the same for the card on every search,
+  and `exclude` takes it. `matched_by` is `key` for a card the question names exactly,
+  else `meaning`, with `words` when its line holds a word of the question. `evidence` is
+  `discovery`: a hit says where to look, not what is true.
 - `source_uri` is the card's address, which `next` reads whole: `knowledge.get`
   (`loom call knowledge.get`; over MCP, `loom_fetch`, where a hit leaves out a `next`
   that reads its own address) with `source_uri` `catalog://<namespace>/<card>`, each
-  part percent-encoded, and `namespace`. An item's hit reads its source's card. The card comes
+  part percent-encoded, and `namespace`. A card of another type than a source's is
+  addressed under its type, such as `catalog://<namespace>/registration/<live source>`,
+  so a source and a live source of one name each keep their own. An item's hit reads its
+  source's card, and an operation's `source_uri` is its live source's card's address. The
+  card comes
   back as Markdown: its description, kind, engine, mode with its ceilings, tier, clocks,
   facets, items, data sets, examples and last probe, as `knowledge.catalog` shows it to
   that reader, and a long card pages by `chars` as a document does. On the address of a
@@ -2507,9 +2517,10 @@ leaves it as it is.
 - `exclude` names a hit by its `ref`, which leaves out that hit alone, or a card by the
   `catalog://` address its `next` reads: a search whose `exclude` holds that address
   serves no hit that reads it, so a source's address leaves out its items' hits too. An
-  address still counts toward `search_exclude_max` and is compared with memory keys as
-  any other ref is. `dedupe` and `collapse_documents` fold nothing here, since each line
-  is a distinct card.
+  operation's hit reads no card, so only its `ref` leaves it out. An address still counts
+  toward `search_exclude_max` and is compared with memory keys as any other ref is.
+  `dedupe` and `collapse_documents` fold nothing here, since each line is a distinct
+  card.
 - The section reads the namespaces the knowledge section reads: under `namespace_scope`
   `all_mine`, the addressed namespace and the caller's namespaces of
   `knowledge_search_fanout_kinds` (memory, collection and personal namespaces by
@@ -2541,13 +2552,15 @@ leaves it as it is.
   `withheld.changed_since_page`. The caller's own reads of a card can lift it among the
   first cards it is shown ([catalogue cards](./unified-search.md#catalogue-cards)): a
   `knowledge.get` of a card's address from its start, by a request that reads as its
-  token's subject alone, leaves a `catalog_card` read receipt, and a later page of the
-  read leaves none.
+  token's subject alone, leaves a `catalog_card` read receipt under the card's type and
+  name, and a later page of the read leaves none.
 - The lines and their vectors are refreshed at once, after any refresh of the namespace
   the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
   and a `knowledge.source.update` of a field a line holds (`description`,
   `item_descriptions`) or of the card's contract (`modes`, `lag_bounds`, `terms`); an
-  update of `tags`, `item_tags` or `authority` changes no line. The governance
+  update of `tags`, `item_tags` or `authority` changes no line. A process runs one such
+  refresh per namespace: the changes that come while it waits or runs cost one more
+  refresh, when it ends. The governance
   worker's passes refresh the rest, the longest ago first (its
   [index lane](../architecture/source-governance.md#card-tags)): a namespace whose last
   refresh failed or ran out of time, one with a source written since that refresh

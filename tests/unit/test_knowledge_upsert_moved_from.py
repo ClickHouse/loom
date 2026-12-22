@@ -22,6 +22,7 @@ from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, Knowledg
 from server.knowledge.app import writes as kh
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import STICKY_COLUMNS, DocumentRow
+from server.memory.app.provenance import acting_as
 from tests.unit.test_knowledge_write_claims import _Claimed
 
 pytestmark = pytest.mark.asyncio
@@ -66,7 +67,7 @@ async def _write(uri: str, text: str = "Restart the worker.", **kw: Any) -> Any:
         title="Runbook",
         source_class="imported",
     )
-    with leg._as_pipeline():
+    with acting_as(leg.ACTOR):
         return await kh.handle_knowledge_upsert(
             body, duplicate_hints=False, review_route="internal:repo-documents", **kw
         )
@@ -82,7 +83,7 @@ async def _stored(store: _Claimed, uri: str, **columns: Any) -> DocumentRow:
 async def _deleted(store: _Claimed, uri: str, **columns: Any) -> DocumentRow:
     """A deleted document of the leg at `uri`, holding `columns`."""
     await _stored(store, uri, **columns)
-    with leg._as_pipeline():
+    with acting_as(leg.ACTOR):
         out = await kh.handle_knowledge_delete(
             KnowledgeDeleteInput(org="o", namespace="n", source_uri=uri),
             review_route="internal:repo-documents",

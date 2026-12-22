@@ -1635,3 +1635,24 @@ def test_the_cached_fleet_keeps_each_migrations_answer_and_no_failed_read(
     assert reads == [305, 306, 306, 306]
     clock.advance(machines.FLEET_CACHE_S)
     assert ask(305) is True and reads[-1] == 305
+
+
+def test_the_cached_fleet_state_tells_a_fleet_behind_from_one_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the cached state answers a fleet that cannot be read as one behind,
+    which a gate deciding what to retire must tell apart, keeps that unread answer, or
+    reads the heartbeats again for a behind answer it holds."""
+    answers: dict[int, bool | None] = {305: False, 306: None}
+    reads: list[int] = []
+
+    async def fleet_state(_ch: Any, migration: int) -> bool | None:
+        reads.append(migration)
+        return answers[migration]
+
+    def ask(migration: int) -> bool | None:
+        return asyncio.run(machines.fleet_state_cached(migration))
+
+    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    assert (ask(305), ask(305), ask(306), ask(306)) == (False, False, None, None)
+    assert reads == [305, 306, 306]
