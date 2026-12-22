@@ -168,10 +168,10 @@ def apply_channels(
     out = []
     for c in channels:
         shown = view.visibility.get(c.id, "hidden")
-        counted = {"documents": view.documents.get(c.id), "listing_state": view.listing_state}
+        figures = {"documents": view.documents.get(c.id), "listing_state": view.listing_state}
         if shown == "full":
-            out.append(c.model_copy(update=counted))
-        elif (entry := listing_visibility.project(c.model_dump() | counted, shown)) is not None:
+            out.append(c.model_copy(update=figures))
+        elif (entry := listing_visibility.project(c.model_dump() | figures, shown)) is not None:
             out.append(KnowledgeSourceChannel.model_validate(entry))
     return out
 

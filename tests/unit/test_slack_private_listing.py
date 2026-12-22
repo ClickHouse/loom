@@ -42,6 +42,7 @@ from tests.unit.test_slack_private_options import (
     OTHER_SECRET,
     SECRET,
     _added,
+    _waiting,
 )
 from tests.unit.test_slack_private_options import private as private
 
@@ -52,6 +53,8 @@ OLDEST_TS = "1765000000.000100"
 # Followed channels a source does not read: one an older source reads, one the follow
 # limit left out before it was read.
 OVERLAP, CAPPED = "G0123THRE", "G0123FOUR"
+# Followed channels waiting for their notice: one an update confirms, one left waiting.
+CONFIRMED, WAITING = "G0123FIVE", "G0123SIXX"
 # Who reads a source's channels as its namespace's admin, before `seen` stands in for it.
 _CHANNEL_ADMIN = app._channel_admin
 
@@ -326,6 +329,39 @@ def test_an_update_that_leaves_the_channels_answers_them_as_list_shows_an_admin(
     seen["lists"] = (MEMBER,)
     [item] = asyncio.run(app.handle_knowledge_source_update(rated)).items
     assert (item["id"], bool(item["read_from"])) == (SECRET, True)
+
+
+@pytest.mark.parametrize("options", [MEMBERS, NAMESPACE], ids=["members", "namespace"])
+def test_a_confirmation_answers_the_admin_who_sent_it_as_list_shows_an_admin(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, options: dict[str, Any]
+) -> None:
+    """Fails when a confirmation's `channels` or `items` show the admin who sent it more
+    of a channel than list and inspect show that admin: on a mirrored source whose copies
+    do not admit the admin, each channel by name and each channel item by its id, with no
+    reading position. A namespace-read source reads the confirmed channel for every
+    reader, so it shows in full, and the one still waiting by name."""
+    monkeypatch.setattr(source_access, "admin_reads_listing", lambda auth, src: True)
+    monkeypatch.setattr(source_items_view, "mark_mirrored", lambda: True)
+    follow = {"type": "follow", "include": ["secret-*"], "exclude": []}
+    _added(world, options, items=[{"type": "channel", "id": SECRET}, follow])
+    for cid in (CONFIRMED, WAITING):
+        _waiting(world, _stored(world), cid)
+    body = _update(confirm_channels=[CONFIRMED], members_notified=True)
+    out = asyncio.run(app.handle_knowledge_source_update(body))
+    assert out.confirmed == [CONFIRMED]
+    channels = {c.id: c for c in out.channels}
+    assert set(channels) == {SECRET, CONFIRMED, WAITING}
+    assert (channels[CONFIRMED].follow, channels[WAITING].follow) == ("reading", "pending_notice")
+    full = set() if options is MEMBERS else {SECRET, CONFIRMED}
+    for cid, c in channels.items():
+        assert bool(c.read_from) is (cid in full)
+        if cid not in full:
+            shown = {k for k, v in c.model_dump().items() if v not in ("", 0, None)}
+            assert shown <= NAME_ONLY_FIELDS
+    [item, followed] = out.items
+    assert (item["id"], bool(item.get("read_from")), followed) == (SECRET, bool(full), follow)
+    if not full:
+        assert item == {"type": "channel", "id": SECRET}
 
 
 def test_a_mirror_state_that_cannot_be_read_fails_no_answer_and_is_named(

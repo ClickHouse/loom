@@ -666,11 +666,13 @@ class KnowledgeSourceChannel(BaseModel):
     followed_since: str = ""
     pending_since: str = ""
     confirmed_at: str = ""
-    # The channel's copies the caller may read, as the catalogue last counted them; null
-    # when not counted or shown by name alone.
+    # On list, inspect and update: the channel's copies the caller may read, as the
+    # catalogue last counted them; null when not counted or shown by name alone, and in
+    # the channels of a probe, an add and a check.
     documents: int | None = None
-    # A member-access source's access lists: fresh, stale (its copies admit nobody) or
-    # unknown; '' for another source.
+    # On list, inspect and update: a member-access source's access lists, fresh, stale
+    # (its copies admit nobody) or unknown; '' for another source, and in the channels of
+    # a probe, an add and a check.
     listing_state: str = ""
 
 

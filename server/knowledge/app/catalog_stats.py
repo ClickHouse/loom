@@ -157,7 +157,8 @@ def followed_items(
     notice, `notice_sha256`, was given since it began to wait), with when it began. A
     confirmed one is read from the next sync turn on, so it waits no longer here; one the
     patterns no longer match is dropped by the next resolution, nothing of it read. Only
-    a read one, and one the limit left out after it was read, keep their copies (`held`)."""
+    a read one, one the limit left out after it was read, and one confirmed for the
+    current notice, which is read from its confirmation, keep their copies (`held`)."""
     rule = slack_follow.FollowItem.of(follow)
     given = slack_follow.confirmations(confirmed)
     out: list[Item] = []
