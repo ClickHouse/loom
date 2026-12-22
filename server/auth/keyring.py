@@ -614,11 +614,6 @@ def _root_record(secret: str | None = None) -> str:
     return _ROOT_PREFIX + mac.hexdigest()
 
 
-def records_root(recorded: str, secret: str) -> bool:
-    """Whether the `default` row's `recorded` value is `secret`'s."""
-    return hmac.compare_digest(recorded, _root_record(secret))
-
-
 def _is_this_root(recorded: str) -> bool:
     return hmac.compare_digest(recorded, _root_record())
 
@@ -662,10 +657,9 @@ def _root_row_values() -> dict[str, Any]:
 
 async def _same_root(ch: _CHClient) -> _View:
     """Refuse a keyring change unless this process read the keyring and holds
-    the root secret it was recorded under: a key sealed with another root does
-    not open on the servers, and which keys sign here is not what they see.
-    Returns the view read: the change judges it, not `_view`, which the
-    refresh loop may replace meanwhile."""
+    the root secret it was recorded under: which keys sign here would not be what
+    the servers see. Returns the view read: the change judges it, not `_view`,
+    which the refresh loop may replace meanwhile."""
     view = await _read(ch=ch)
     if view is None:
         raise ValueError("the keyring could not be read; nothing was changed")

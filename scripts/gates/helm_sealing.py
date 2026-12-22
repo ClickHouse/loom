@@ -9,8 +9,8 @@ root rolls the pods; the post-upgrade reseal Job's command runs `loom secrets re
 a sealing root is set, retries an exit 2, ends successfully on an exit 3 and fails on any
 other failure; and the pre-upgrade sealing-check Job, on every upgrade and ahead of the
 publish Job, refuses the upgrade with the release `install.sh` names whenever
-`loom secrets reseal --check-open` fails. The commands run under `sh` with a stub `loom` on
-PATH.
+`loom secrets reseal --check-open` fails, and Argo CD, which would run it before a first
+sync too, skips it. The commands run under `sh` with a stub `loom` on PATH.
 
     python -m scripts.gates.helm_sealing
 
@@ -36,6 +36,7 @@ KEYS = ("LOOM_SEALING_SECRET", "LOOM_SEALING_SECRET_PREVIOUS")
 # The env names whose presence starts the reseal.
 ROOT_NAMES = ("LOOM_SEALING_SECRET", "LOOM_SEALING_SECRET_PREVIOUS", "LOOM_SEALING_KMS_KEY")
 ROLLED = ("Deployment/loom", "StatefulSet/loom-workers")
+ARGO_HOOK = "argocd.argoproj.io/hook"
 # A render whose sealing root is a key manager's wrapped one, so no Secret holds the root.
 KMS = ("secrets.sealingSecret=", "secrets.extra.LOOM_SEALING_KMS_KEY=wrapped")
 REQUIRED_ROOT = (
@@ -237,7 +238,20 @@ def check_the_sealing_check_hook() -> None:
         assert err.strip() == refusal, err
     rc, calls, err = _run_err(command, {}, [0])
     assert (rc, calls, err) == (0, ["secrets reseal --check-open"], ""), (rc, calls, err)
-    print("sealing roots: the sealing-check Job runs before publish and refuses a failed check")
+    # Argo CD reads its own hook annotation in place of Helm's: the Job and the Secret and
+    # ConfigMap it reads are never applied there, and every other hook keeps Helm's.
+    name = "loom-sealing-check"
+    for docs in (publishing, plain):
+        skipped = {
+            f"{d['kind']}/{d['metadata']['name']}"
+            for d in docs
+            if (d["metadata"].get("annotations") or {}).get(ARGO_HOOK) == "Skip"
+        }
+        assert skipped == {f"Job/{name}", f"Secret/{name}", f"ConfigMap/{name}"}, skipped
+    print(
+        "sealing roots: the sealing-check Job runs before publish, refuses a failed check "
+        "and is skipped by Argo CD"
+    )
 
 
 def main() -> None:

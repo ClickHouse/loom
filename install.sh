@@ -354,6 +354,12 @@ main() {
     [ "$below" = 0 ] || fail "Loom $installed is installed and this installer installs the older $version: to downgrade, pin LOOM_CLICKHOUSE_IMAGE in .env first (the upgrades guide, Downgrading an installer install), then set LOOM_VERSION=$version"
   fi
 
+  # The installed release's files until the bundle is copied below, this one's after.
+  compose() {
+    docker compose --project-directory "$INSTALL_DIR" --env-file "$INSTALL_DIR/.env" \
+      -f "$INSTALL_DIR/compose.yaml" "$@"
+  }
+
   # An upgrade whose stored credentials may still be under LOOM_JWT_SECRET goes through
   # the release that moves them first: refused here, before any file changes, when .env
   # names no sealing root or when the installed release's check finds a value no sealing
@@ -365,11 +371,16 @@ main() {
       printf 'Not checked with LOOM_SKIP_START=1: `loom secrets reseal --check-open` must exit 0 on the installed Loom before this one starts\n'
     else
       checked="$tmp_dir/check-open.out"
-      if ! docker compose --project-directory "$INSTALL_DIR" --env-file "$INSTALL_DIR/.env" \
-        -f "$INSTALL_DIR/compose.yaml" run --rm loom loom secrets reseal --check-open \
-        >"$checked" 2>&1; then
+      check_status=0
+      compose run --rm loom loom secrets reseal --check-open >"$checked" 2>&1 || check_status=$?
+      if [ "$check_status" != 0 ]; then
         cat "$checked" >&2
-        fail "$sealing_refusal"
+        installed=$(sed -n '1p' "$INSTALL_DIR/VERSION")
+        older=$(version_below "$installed" "$SEALING_RELEASE") || fail "could not compare the installed Loom $installed with $SEALING_RELEASE"
+        # Below that release, or without the check's flag, the release that moves them comes
+        # first; from it on, its own reseal moves what it opens.
+        [ "$older" = 0 ] && [ "$check_status" != 2 ] || fail "$sealing_refusal"
+        fail "This release opens stored credentials only under the sealing root, and the values above do not open under it. Run \`docker compose --project-directory $INSTALL_DIR run --rm loom loom secrets reseal\`, which moves those the installed Loom opens, or enter again each value named above. Then run this installer again. Nothing was changed."
       fi
     fi
   fi
@@ -572,11 +583,6 @@ main() {
     esac
     exit 0
   fi
-
-  compose() {
-    docker compose --project-directory "$INSTALL_DIR" --env-file "$INSTALL_DIR/.env" \
-      -f "$INSTALL_DIR/compose.yaml" "$@"
-  }
 
   port=$(get_env LOOM_PORT)
   port=${port:-7777}

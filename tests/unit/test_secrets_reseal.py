@@ -376,8 +376,33 @@ def test_a_value_under_the_signing_root_is_not_resealed_and_is_named_to_enter_ag
     assert _run(store, monkeypatch) == 0
     out = capsys.readouterr().out
     key = "/".join(f"{k}-1" for k in entry.key)
-    assert f"! {entry.table}.{entry.column}: opens under no root" in out and key in out
+    named = f"! {entry.table}.{entry.column}: opens under no root"
+    assert named in out and key in out
     assert not [t for t, _ in store.inserted if t == entry.table]
+    # Whether the previous root may be removed: not while a value opens under no root.
+    assert _run(store, monkeypatch, check=True) == 1
+    captured = capsys.readouterr()
+    assert named in captured.out and key in captured.out
+    assert f"✗ values open under no root: {cli.LOST_FIX}" in captured.err
+
+
+def test_check_fails_while_a_mistyped_previous_root_leaves_values_unopened(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--check` passes with the previous root mistyped: every value under the
+    real one reads as lost, and removing the previous root would drop the only root that
+    opens them."""
+    store = _seeded()
+    monkeypatch.setattr(settings, "sealing_secret", SEALING_NEXT)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "m" * 40)
+    assert _run(store, monkeypatch) == 0
+    assert store.inserted == []
+    capsys.readouterr()
+    assert _run(store, monkeypatch, check=True) == 1
+    assert cli.LOST_FIX in capsys.readouterr().err
+    _rotate(monkeypatch)  # the previous root set right: the reseal moves them, and it passes
+    assert _run(store, monkeypatch) == 0
+    assert _run(store, monkeypatch, check=True) == 0
 
 
 def test_to_sealing_root_sends_exactly_what_the_plain_reseal_sends(

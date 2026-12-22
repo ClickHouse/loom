@@ -60242,7 +60242,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Write nothing; exit 1 while a value, or a sign-in in flight, opens only with LOOM_SEALING_SECRET_PREVIOUS",
+           "help": "Write nothing; exit 1 while a value, or a sign-in in flight, opens only with LOOM_SEALING_SECRET_PREVIOUS, or a value opens under no root",
            "metavar": null
           },
           {

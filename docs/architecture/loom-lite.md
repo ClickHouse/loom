@@ -124,11 +124,12 @@ can stop both when it receives Ctrl-C.
 - It gives the directory a root secret of its own, `loom.key` (`0600`), unless a setting
   names `LOOM_JWT_SECRET`. The server signs with it and, with auth off and no sealing
   root set, Lite passes it as `LOOM_SEALING_SECRET` too, so the provider keys saved in
-  the dashboard are sealed with it and stay with the data they decrypt. With auth on, a
-  separate `LOOM_SEALING_SECRET` is required, and keys saved under the directory's root
-  are entered again. The key is written
-  and synced under a temporary name, then linked into place, so it is never seen partial
-  and never replaced; one shorter than 32 bytes stops the start, naming the backup
+  the dashboard are sealed with it and stay with the data they decrypt. With auth on, the
+  sealing root must differ from the signing root: set `LOOM_SEALING_SECRET` to the value
+  of `loom.key` and `LOOM_JWT_SECRET` to a new secret of at least 32 bytes, and the saved
+  keys keep opening. The key is written and synced under a temporary name, then linked
+  into place, so it is never seen partial and never replaced; one shorter than 32 bytes
+  stops the start, naming the backup
   ([backing up Lite](../operations/backup-and-recovery.md#loom-lite)).
 - With a local embedder, it fetches the model before the server starts
   (`python -m server.embedding.local_models fetch`), so the first write does not wait

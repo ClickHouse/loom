@@ -1017,13 +1017,31 @@ def test_a_new_install_runs_no_check(install, installer_env: dict[str, str]) -> 
     assert "--check-open" not in docker_log.read_text()
 
 
-# 1: a value opens under no sealing root; 2: a release without the check refuses its flag.
-@pytest.mark.parametrize("status", [1, 2])
+def _entered_again(target: Path) -> str:
+    return (
+        "Loom installer: This release opens stored credentials only under the sealing root, "
+        "and the values above do not open under it. Run `docker compose --project-directory "
+        f"{target} run --rm loom loom secrets reseal`, which moves those the installed Loom "
+        "opens, or enter again each value named above. Then run this installer again. "
+        "Nothing was changed."
+    )
+
+
+# 1: a value opens under no sealing root; 2: a release without the check refuses its flag,
+# as does one without a root the key manager has unwrapped.
+@pytest.mark.parametrize(
+    ("installed", "status", "names_the_release"),
+    [("9.9.8", 1, False), ("9.9.8", 2, True), ("1.4.2", 1, True)],
+)
 def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
-    install, installer_env: dict[str, str], status: int
+    install, installer_env: dict[str, str], installed: str, status: int, names_the_release: bool
 ) -> None:
+    """Fails when the refusal sends an install at or past the release that moves values to
+    the sealing root back to it: from there that is a downgrade, and its reseal moves
+    nothing the installed release does not."""
     run, target = install
     assert run().returncode == 0
+    (target / "VERSION").write_text(f"{installed}\n")
     before = _installed(target)
     _start_stubs(
         installer_env,
@@ -1035,7 +1053,8 @@ def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
     result = run(LOOM_SKIP_START="0")
     assert result.returncode == 1
     assert "values open under no root" in result.stderr
-    assert SEALING_REFUSAL in result.stderr
+    assert (SEALING_REFUSAL in result.stderr) is names_the_release
+    assert (_entered_again(target) in result.stderr) is not names_the_release
     assert _installed(target) == before
 
 

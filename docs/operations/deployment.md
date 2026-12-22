@@ -321,10 +321,11 @@ back.
 | `LOOM_TRUSTED_CALLERS`   | empty                                  | In `gateway` mode, a subject may send `X-Loom-On-Behalf-Of` to act for an end user.                                     |
 
 - **`LOOM_JWT_SECRET`** is the signing root: it signs tokens as kid `default` (HS256)
-  and seals the cookies and cursors a caller hands back; it opens no stored value. A deployment (`LOOM_DEPLOYMENT=1`, set by the
-  compose files) with auth on refuses to start with the checked-in value. Only the local
-  stack (`LOOM_INSTANCE_LABEL=deploy:dev`) may use it; other processes are flagged by
-  `/v1/health` (`dev_jwt_secret`) and `loom doctor`.
+  and seals the cookies and cursors a caller hands back; it opens no stored value. A
+  deployment (`LOOM_DEPLOYMENT=1`, set by the compose files) with auth on refuses to
+  start with the checked-in value. Only the local stack (`LOOM_INSTANCE_LABEL=deploy:dev`)
+  may use it; other processes are flagged by `/v1/health` (`dev_jwt_secret`) and
+  `loom doctor`.
 - **`LOOM_SEALING_SECRET`** is the sealing root: stored credentials, signing keys and the
   audit key are sealed under it and open under it alone, so a leaked signing root opens
   none of them, and replacing `LOOM_JWT_SECRET` leaves every stored value opening
@@ -347,7 +348,10 @@ back.
   the current `LOOM_SEALING_SECRET` and recreate the containers; swap the two and recreate
   them again; run `loom secrets reseal`; and remove `LOOM_SEALING_SECRET_PREVIOUS` once
   `loom secrets reseal --check` exits 0. Each replica then holds the new root before any
-  replica seals under it.
+  replica seals under it. The check also fails while a value opens under neither root,
+  naming it: a previous root that is not the one replaced opens none of the values under
+  that one. Keep the previous root until each named value is entered again, or until the
+  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`.
 - **Before removing a previous root,** the operator who runs the tracker feed syncs it:
   the reseal and its check do not reach a feed's token, which is kept in the team's own
   record database, and `--check`, `--dry-run`, `--check-open` and `loom doctor` each say
@@ -365,8 +369,8 @@ back.
 - **Refusals.** Each `loom secrets reseal` refuses with exit 3 while a model change is
   pending, writing nothing: let a rebuild finish, and retry or discard a failed one in
   Admin › Models first. It refuses with exit 2 while no sealing root is set or the key
-  manager has not unwrapped it. Under the Postgres authority it
-  also refuses, `--dry-run` and `--check` included, until the upgrade's first boot or
+  manager has not unwrapped it. Under the Postgres authority it also refuses, `--dry-run`
+  and `--check` included, until the upgrade's first boot or
   `loom migrate` has copied the signing keys, the sessions' refresh grants, the model
   provider configurations, the repository fetch tokens and the audit keys into Postgres,
   so the upgrade that copies them publishes no root change ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). The keyring

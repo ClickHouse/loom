@@ -14725,22 +14725,29 @@ in ClickHouse as before.
 654. **Stored values open only under the sealing root** (no migration): N opens a stored
      credential, signing key or audit key under `LOOM_SEALING_SECRET` (or the root the key
      manager unwraps from `LOOM_SEALING_KMS_KEY`) and `LOOM_SEALING_SECRET_PREVIOUS` alone,
-     and seals under the sealing root alone; `LOOM_JWT_SECRET` seals and opens only the
-     handles a caller holds (cookies, cursors), which N also opens under the sealing root,
-     where N-1 sealed them. N ignores `LOOM_JWT_SECRET_PREVIOUS`, and a server with auth on
-     and no sealing root fails readiness. N-1 is the release of rule 653, which opens every
-     root N seals under, so a mixed fleet reads every value either build writes. N-1 may
-     still hold values under `LOOM_JWT_SECRET` that N does not open, so the upgrade is
-     refused until `loom secrets reseal --check-open` exits 0 against N-1's stores: the
-     installer runs N-1's before it changes a file, the chart runs N's in a `pre-upgrade`
-     Job ahead of every other hook Job. Under the Postgres authority the check reads the
-     sessions' refresh grants too, so the upgrade waits while one N-1 sealed under
-     `LOOM_JWT_SECRET` is live (30 days at most). A rollback to N-1 needs no step.
-     `tests/unit/test_secrets_at_rest.py` checks that a value under the signing root opens
-     under no root; `tests/unit/test_secrets_reseal.py` the check's exits and the grants it
-     names; `scripts/gates/helm_sealing.py` and `tests/unit/test_install_script.py` the
-     refusals; the mixed-version gate checks that a value each build seals opens on the
-     other (`sealed_values_across`).
+     and seals under the sealing root alone. N and N-1 both seal and open the handles a
+     caller holds (cookies, cursors) under `LOOM_JWT_SECRET` alone. N ignores
+     `LOOM_JWT_SECRET_PREVIOUS`, and a server with auth on and no sealing root fails
+     readiness. N-1 is the release of rule 653, which opens every root N seals under and,
+     with the root set fleet-wide, seals under it too, so a mixed fleet reads every value
+     either build writes but one: an N-1 replica whose fleet read fails or finds no live
+     replica seals under `LOOM_JWT_SECRET` until its next refresh
+     (`LOOM_JWT_KEYRING_REFRESH_SECONDS`), and N opens no value it saves meanwhile. After
+     the roll `loom secrets reseal --check` on N names each such value and fails until it
+     is entered again. N-1 may still hold values under `LOOM_JWT_SECRET` that N does not
+     open, so the upgrade is refused until `loom secrets reseal --check-open` exits 0
+     against N-1's stores: the installer runs N-1's before it changes a file, the chart runs
+     N's in a `pre-upgrade` Job ahead of every other hook Job, which Argo CD skips. Under
+     the Postgres authority the check reads the sessions' refresh grants too, so the
+     upgrade waits while one N-1 sealed under `LOOM_JWT_SECRET` is live (30 days at most).
+     A rollback to N-1 needs no step. `tests/unit/test_secrets_at_rest.py` checks that a
+     value under the signing root opens under no root; `tests/unit/test_secrets_reseal.py`
+     the checks' exits and the values and grants they name;
+     `scripts/gates/helm_sealing.py` and `tests/unit/test_install_script.py` the refusals.
+     The mixed-version gate's run against the published N-1 gives both builds one sealing
+     root: a value each build seals opens on the other (`sealed_values_across`), and N-1
+     serves `insights.query` only once it opens the analyst secrets N sealed
+     (`Scenario.analysis_across`).
 
 654. **The assistant searches a namespace with documents through `loom_search`** (no
      migration; no stored shape). N's `?toolset=assistant` listing carries

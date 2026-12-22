@@ -1269,9 +1269,8 @@ Loom Lite keeps everything in one data directory (`--path`, else `LOOM_CHDB_PATH
 `~/.loom/lite`): the engine's tables with its Keeper's log and snapshots, the document
 originals while `LOOM_DOCUMENT_OBJECT_STORE` keeps its default, and `loom.key`, the root
 secret that signs Lite's tokens and, with auth off, seals the provider keys saved in the
-dashboard. A
-backup is a copy of the whole directory taken with Lite stopped: the tables alone lose
-the Keeper's rows, and a directory without its key opens none of the saved keys.
+dashboard. A backup is a copy of the whole directory taken with Lite stopped: the tables
+alone lose the Keeper's rows, and a directory without its key opens none of the saved keys.
 
 The settings Lite starts with belong to the backup when they live outside the directory:
 the settings file it reads (`<dir>/loom.env`, or the file `LOOM_ENV_FILE` names in its
@@ -1279,9 +1278,9 @@ place) and the `LOOM_*` variables of the shell or application that starts it. A 
 `LOOM_JWT_SECRET` is the root secret, and Lite then writes no `loom.key`; a set
 `LOOM_SEALING_SECRET` seals the keys in its place. A restore needs the embedding model and
 width of the stored vectors, the document store that holds the originals and the root
-that sealed the keys. With
-`LOOM_DOCUMENT_OBJECT_STORE=s3`, the bucket belongs to the backup as on a server. The
-local embedding model in `~/.loom/models` does not: a start fetches it again.
+that sealed the keys. With `LOOM_DOCUMENT_OBJECT_STORE=s3`, the bucket belongs to the
+backup as on a server. The local embedding model in `~/.loom/models` does not: a start
+fetches it again.
 
 ### Backing up Lite
 

@@ -214,20 +214,20 @@ async def test_retiring_default_with_no_row_writes_the_roots_record_retired(
     assert await keyring.retire("default", ch=_Recorder())
     root = postgres.rows["default"]
     assert root["retired_at"] == postgres.clock
-    assert keyring.records_root(root["sealed_key"], ROOT_SECRET)
+    assert root["sealed_key"] == keyring._root_record(ROOT_SECRET)
 
 
 async def test_record_root_writes_the_record_in_place_and_keeps_a_retirement(
     postgres: _Postgres,
 ) -> None:
     await keyring.record_root(ch=_Recorder())
-    assert keyring.records_root(postgres.rows["default"]["sealed_key"], ROOT_SECRET)
+    assert postgres.rows["default"]["sealed_key"] == keyring._root_record(ROOT_SECRET)
     postgres.rows["default"]["retired_at"] = postgres.clock
     settings.jwt_secret = "n" * 40
     await keyring.record_root(ch=_Recorder())  # one is there: kept
-    assert keyring.records_root(postgres.rows["default"]["sealed_key"], ROOT_SECRET)
+    assert postgres.rows["default"]["sealed_key"] == keyring._root_record(ROOT_SECRET)
     await keyring.record_root(ch=_Recorder(), force=True)
-    assert keyring.records_root(postgres.rows["default"]["sealed_key"], "n" * 40)
+    assert postgres.rows["default"]["sealed_key"] == keyring._root_record("n" * 40)
     assert postgres.rows["default"]["retired_at"] == postgres.clock
 
 
@@ -332,7 +332,7 @@ def test_record_root_runs_once_the_copy_is_done(
         signing_keys, "run_connected", lambda run, **_: asyncio.run(run(_Recorder()))
     )
     assert main(["signing-key", "record-root"]) == 0
-    assert keyring.records_root(postgres.rows["default"]["sealed_key"], ROOT_SECRET)
+    assert postgres.rows["default"]["sealed_key"] == keyring._root_record(ROOT_SECRET)
 
 
 @pytest.mark.parametrize(

@@ -148,6 +148,8 @@ def root_names() -> str:
 def _fernet(purpose: str, secret: str) -> Any:
     from cryptography.fernet import Fernet  # pyjwt[crypto] guarantees it
 
+    if not secret:  # an empty root derives a key anyone can compute
+        raise RuntimeError(f"no root secret is set; a {purpose} cannot be sealed or opened")
     salt = f"loom.{purpose}:".encode()
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(salt + secret.encode()).digest()))
 

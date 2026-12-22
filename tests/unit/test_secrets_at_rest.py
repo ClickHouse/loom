@@ -1366,6 +1366,21 @@ def test_a_handle_opens_under_the_signing_root_alone(
     assert unseal("cursor", under_old_signing, warn=False) == ""
 
 
+def test_with_no_signing_root_no_handle_is_sealed_or_opened(
+    monkeypatch: pytest.MonkeyPatch, sealing_reset
+) -> None:
+    """Fails when an empty signing root seals a handle, or opens one forged under the key it
+    derives, which anyone can compute."""
+    from server.core.secrets_at_rest import open_sealed, seal_handle
+
+    monkeypatch.setattr(settings, "jwt_secret", "")
+    monkeypatch.setattr(settings, "sealing_secret", SEALING)
+    with pytest.raises(RuntimeError, match="no root secret is set"):
+        seal_handle("cursor", "c")
+    forged = _legacy(b"loom.cursor:", "").encrypt(b"c").decode()
+    assert open_sealed("cursor", forged) is None
+
+
 def test_the_names_of_the_roots_follow_the_configuration(
     monkeypatch: pytest.MonkeyPatch, sealing_reset
 ) -> None:

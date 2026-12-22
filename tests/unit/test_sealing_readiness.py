@@ -346,7 +346,7 @@ def test_a_process_that_starts_while_the_key_manager_is_down_serves_and_opens_la
         return src.password, cfg.github_token
 
     async def boot_then_answer() -> list[tuple[str, str]]:
-        loop = await boot.open_sealed_values()
+        (loop,) = await boot.open_sealed_values()
         try:
             await registry_sources.refresh_db_sources(force=True)
             await repo_registry.read_registry()
@@ -368,6 +368,19 @@ def test_a_process_that_starts_while_the_key_manager_is_down_serves_and_opens_la
     assert before == ("", "")
     assert after == ("tracker-password", "repo-token")
     keyring.refresh.assert_awaited_once()
+
+
+@pytest.mark.parametrize("root", [ROOT, ""])
+def test_no_refresh_loop_runs_without_a_key_managers_root(
+    monkeypatch: pytest.MonkeyPatch, root: str
+) -> None:
+    """Fails when a process whose sealing root is LOOM_SEALING_SECRET, or none, keeps a loop
+    that never has anything to do."""
+    monkeypatch.setattr(settings, "sealing_secret", root)
+    refreshed = AsyncMock()
+    monkeypatch.setattr(sealing, "refresh", refreshed)
+    assert asyncio.run(sealing.start_refresh_loop()) is None
+    refreshed.assert_not_awaited()
 
 
 def test_unsealable_signing_keys_are_told_by_the_roots_configured(

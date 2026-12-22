@@ -4443,9 +4443,9 @@ one. The signing root, `LOOM_JWT_SECRET`, opens no stored value, so a leaked sig
 opens none, and replacing it leaves every stored value opening. With no sealing root
 nothing is stored: `seal` raises, and a server with auth on does not start. A handle a
 caller holds and hands back (a sign-in cookie, a page cursor, a signup link) is no stored
-value: it is sealed under the signing root alone (`seal_handle`, `open_sealed`), so it never
-waits for the key manager and opens on every replica while they roll a sealing root. With
-auth off a token grants nothing a
+value: it is sealed under the signing root alone (`seal_handle`, `open_sealed`), so it
+never waits for the key manager and opens on every replica while they roll a sealing root,
+and with no signing root none is sealed or opened. With auth off a token grants nothing a
 tokenless call lacks, so the two roots may be equal; Loom Lite passes its directory's
 signing root as the sealing root when none is set.
 
@@ -4487,26 +4487,29 @@ signing root as the sealing root when none is set.
   reads under the sealing root takes no lease and is not read again, so a reseal with
   nothing to move, such as the chart's hook on an upgrade that changes no root, reads each
   registry once. `--check` exits 1 while a value, or a sign-in in flight, opens only under
-  the previous root: whether it may be removed. `--check-open` exits 1 while a stored
-  value opens under neither sealing root, writing nothing, and under the Postgres
-  authority while the upgrade's copy of a table it reads there has not passed; an upgrade
-  from the release that still opened values under the signing root runs it first
-  ([upgrades](../operations/upgrades.md)). Under the Postgres authority the sessions'
-  refresh grants are not resealed: a session's next refresh writes its grant under the
-  sealing root, and the others lapse 30 days after their token was issued. `--check`
-  counts those under the previous root, and `--check-open` names those under none. Exit 2
-  is a refusal to start (a missing root, a sealing configuration readiness refuses, the
-  key manager), also when the saved model configuration the command opens first waits for
-  the key manager, and exit 3 a pending model change; nothing was written in either.
+  the previous root, or a value opens under neither root, which a mistyped previous root
+  makes of every value under the replaced one: whether the previous root may be removed.
+  `--check-open` exits 1 while a stored value opens under neither sealing root, writing
+  nothing, and under the Postgres authority while the upgrade's copy of a table it reads
+  there has not passed; an upgrade from the release that still opened values under the
+  signing root runs it first ([upgrades](../operations/upgrades.md)). Under the Postgres
+  authority the sessions' refresh grants are not resealed: a session's next refresh writes
+  its grant under the sealing root, and the others lapse 30 days after their token was
+  issued. `--check` counts those under the previous root, and `--check-open` names those
+  under none. Exit 2 is a refusal to start (a missing root, a sealing configuration
+  readiness refuses, the key manager), also when the saved model configuration the command
+  opens first waits for the key manager, and exit 3 a pending model change; nothing was
+  written in either.
   A tracker feed's token is in its team's record database, which neither the reseal nor
   `loom doctor` reads: each of these says so in one line, and a `loom tracker-feed sync`
   of the repository seals it again.
 - **Health and doctor.** `/v1/health` raises `sealing_root` (error) on a sealing
   configuration the process refuses, auth on with no root among them, and while the key
-  manager has not answered. `loom doctor`'s `sealing_root` line fails on a refused configuration or a key
-  manager that did not answer, warns while no root is set (auth off) or values remain
-  under the previous root (it counts them by root) or under none (to enter again), and
-  passes otherwise. A value no root opens counts `loom.secrets.unseal_failed{purpose}`.
+  manager has not answered. `loom doctor`'s `sealing_root` line fails on a refused
+  configuration or a key manager that did not answer, warns while no root is set (auth
+  off) or values remain under the previous root (it counts them by root) or under none
+  (to enter again), and passes otherwise. A value no root opens counts
+  `loom.secrets.unseal_failed{purpose}`.
 
 ### Audit key
 

@@ -41,6 +41,11 @@ _SCAN_MAX = 100_000
 # The refusals of a reseal: no sealing root, or one the key manager does not unwrap.
 SET_ROOT_FIRST: Final = "set LOOM_SEALING_SECRET or LOOM_SEALING_KMS_KEY first"
 NOT_UNWRAPPED: Final = "the key manager did not unwrap LOOM_SEALING_KMS_KEY"
+# What `--check` asks for while a value opens under no root.
+LOST_FIX: Final = (
+    "enter each one again, or set LOOM_SEALING_SECRET_PREVIOUS to the root that sealed it "
+    "and reseal; keep the previous root until then"
+)
 
 
 def _keys(table: str) -> tuple[str, ...]:
@@ -161,8 +166,8 @@ async def reseal_all(
 ) -> tuple[dict[str, int], dict[str, int], dict[str, list[str]]]:
     """Per table and column: how many values opened only with the previous root (and were
     written again, unless `dry_run`), how many removed rows' leftovers no such root opens
-    were written empty, and the keys of the rows whose value opens with neither (lost
-    before this rotation: re-enter them)."""
+    were written empty, and the keys of the rows whose value opens with neither: to enter
+    again, unless the previous root is not the one that sealed them."""
     from server.core import audit_keys, mode_steps, pg, pg_code_repos
     from server.core.secrets_at_rest import sealed_root
 
@@ -659,6 +664,11 @@ async def _reseal(ch: Any, args: argparse.Namespace) -> int:
     if args.check and (any(counts.values()) or pending or grants):
         print("✗ values still open only with LOOM_SEALING_SECRET_PREVIOUS", file=sys.stderr)
         return 1
+    if args.check and lost:
+        # A mistyped previous root reads every value under the real one as lost: the check
+        # holds until each is entered again or the previous root opens it.
+        print(f"✗ values open under no root: {LOST_FIX}", file=sys.stderr)
+        return 1
     print(
         "✓ dry run, nothing written"
         if dry
@@ -865,7 +875,7 @@ def register_secrets_cli(sub: Any) -> None:
         "--check",
         action="store_true",
         help="Write nothing; exit 1 while a value, or a sign-in in flight, opens only with "
-        "LOOM_SEALING_SECRET_PREVIOUS",
+        "LOOM_SEALING_SECRET_PREVIOUS, or a value opens under no root",
     )
     mode.add_argument(
         "--check-open",

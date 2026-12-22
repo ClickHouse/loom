@@ -162,11 +162,14 @@ async def refresh() -> None:
                     log.warning("reading a snapshot again after the unwrap failed: %s", e)
 
 
-async def start_refresh_loop() -> asyncio.Task[None]:
+async def start_refresh_loop() -> asyncio.Task[None] | None:
     """Refresh now, so this process holds a key manager's root from its first request,
-    then every `jwt_keyring_refresh_seconds`."""
+    then every `jwt_keyring_refresh_seconds`. None without LOOM_SEALING_KMS_KEY: a root set
+    as LOOM_SEALING_SECRET, or none, never changes in a process."""
     from server.core.ch import set_query_tag
 
+    if not settings.sealing_kms_key:
+        return None
     await refresh()
 
     async def _run() -> None:

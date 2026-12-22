@@ -771,7 +771,8 @@ upgrade through it. On 1.5.0, before upgrading to this release:
 This release's installer runs that check on the installed 1.5.0 before it changes a file,
 and refuses the upgrade while it fails, with `.env`, `compose.yaml` and `VERSION` as they
 were. The chart runs it with this release's build in a `pre-upgrade` Job ahead of every
-other hook Job, and the upgrade fails while it does. Under the Postgres authority that can
+other hook Job, and the upgrade fails while it does; Argo CD skips that Job, so there step 4
+is the only check ([Kubernetes](./kubernetes.md)). Under the Postgres authority that can
 take up to 30 days after the reseal, while the sessions step 4 names lapse.
 
 A rollback to 1.5.0 needs no step: it opens values under the sealing root. Below 1.5.0,

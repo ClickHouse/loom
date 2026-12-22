@@ -73,9 +73,9 @@ sealing root fails: stored credentials open under it alone. The roots can instea
 the `secrets.existingSecret` Secret, whose contents the chart cannot check; a set
 `secrets.sealingSecret` or `secrets.sealingSecretPrevious` then fails. A key manager's
 wrapped root goes in `secrets.extra.LOOM_SEALING_KMS_KEY` and its command in
-`env.LOOM_SEALING_KMS_COMMAND`; readiness checks both. The chart refuses all of them in `env`, `extraEnv`,
-`settingsFile` and `secrets.extra`, and an `envFrom` source must not carry them either. The
-deployment probe port goes through `cellProbe.port` below. Every other
+`env.LOOM_SEALING_KMS_COMMAND`; readiness checks both. The chart refuses all of them in
+`env`, `extraEnv`, `settingsFile` and `secrets.extra`, and an `envFrom` source must not
+carry them either. The deployment probe port goes through `cellProbe.port` below. Every other
 setting goes in `env` (plain values) or `secrets.extra` (keys), named as in
 the [configuration reference](../reference/configuration.md), except the
 [compiler-tier switches](#compiler-tiers), which go in `env`, `extraEnv` or
@@ -261,8 +261,8 @@ Postgres authority a pre-upgrade publish Job ([changing what cannot
 roll](#changing-what-cannot-roll)) that runs before the new build's `loom migrate` or first
 boot has copied the signing keys, the sessions' refresh grants and the model provider
 configurations into Postgres fails: its `loom signing-key record-root` refuses until the
-signing keys are copied. Publish a root change
-with a later upgrade, once the new build serves.
+signing keys are copied. Publish a root change with a later upgrade, once the new build
+serves.
 
 A stopping pod answers not-ready and keeps serving for `shutdown.readyDelaySeconds`
 (15 s) while the Service and the balancer drop it. uvicorn then waits up to
@@ -349,11 +349,13 @@ the publish revision brings that strategy back too: follow it the same way. Then
   are not rewritten, and expire within minutes; the check names when the last one does.
   Under the Postgres authority it waits the same way for the SSO sessions whose
   identity-provider token only the previous root opens: they are not resealed, and lapse
-  within 30 days. A value it lists as opening under neither root was lost before this
-  rotation: enter it again. Neither the reseal nor its check reaches a tracker feed's
-  token, which is kept in the team's own record database: before clearing the previous
-  root, sync every repository the feed configures, as
-  [the rotation steps](./deployment.md#identity-and-authentication) give.
+  within 30 days. The check also fails while it lists a value as opening under neither
+  root: a previous root that is not the one replaced opens none of the values under it,
+  so keep the previous root until each listed value is entered again, or until the
+  reseal moves it with the replaced root set as `secrets.sealingSecretPrevious`. Neither
+  the reseal nor its check reaches a tracker feed's token, which is kept in the team's own
+  record database: before clearing the previous root, sync every repository the feed
+  configures, as [the rotation steps](./deployment.md#identity-and-authentication) give.
 - **New embedding model:** run `loom reembed` in a pod
   ([deployment](./deployment.md)).
 
@@ -371,7 +373,12 @@ Every upgrade first runs a `pre-upgrade` Job, before every other hook:
 under the sealing root or `LOOM_SEALING_SECRET_PREVIOUS` (a value an earlier release
 sealed under `LOOM_JWT_SECRET`), or no sealing root is set, the upgrade stops there with
 nothing changed: the Job's log names each value and the release to upgrade to first, whose
-`post-upgrade` reseal moves them under the sealing root.
+`post-upgrade` reseal moves them under the sealing root. Argo CD would run that Job before
+every sync, the first one too, while the release's ClickHouse may not exist yet, so the
+Job carries `argocd.argoproj.io/hook: Skip` and Argo CD never runs it. There, before the
+sync that moves to this release, see
+`kubectl exec deploy/loom -- loom secrets reseal --check-open` exit 0 on the running
+release, Loom 1.5.0 or later ([upgrades](./upgrades.md#the-sealing-root)).
 
 Every `helm rollback` first runs `loom deployment publish --check` with the target
 revision's env, and refuses a rollback whose root secret or embedding settings are not the
@@ -394,9 +401,9 @@ so they read it. The guard and the live replica count read the release with `loo
 which `helm template` (and so Argo CD) does not run: there the guard is off, and every
 render with a token set would publish again, so never set `mustMatchChange.publish` there.
 A publish is then `loom signing-key record-root && loom deployment publish --yes` in a pod
-with the new env. A `loom login` code shown while the root changes stops matching (its key derives
-from the root): run `loom login` again. So does an SSO sign-in started on a pod with the
-other root: start it again.
+with the new env. A `loom login` code shown while the root changes stops matching (its key
+derives from the root): run `loom login` again. So does an SSO sign-in started on a pod
+with the other root: start it again.
 
 ## Cache and git mirrors
 
