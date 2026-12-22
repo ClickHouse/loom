@@ -781,6 +781,36 @@ tests:
       - eval_time: 9h
         alertname: LoomCodeTierSweepHigh
         exp_alerts: []
+  - name: the oldest ready shipped index waits past 15 minutes for 15 minutes
+    interval: 1m
+    input_series:
+      - series: loom_code_paths_apply_lag_seconds{job="loom/loom.loom",instance="workers-0:12"}
+        values: 1000+60x40
+      - series: loom_code_paths_apply_lag_seconds{job="loom/loom.loom",instance="workers-1:12"}
+        values: 0x40
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: LoomCodePathsApplyBehind
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomCodePathsApplyBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: The oldest shipped index ready to apply has waited 2200 s
+              description: "Indexes other Loom instances ship wait longer than the apply takes them; loom.code.paths_apply_pending counts them. Under the Postgres authority add workers pods (workers.replicaCount): each claims the batches of its shard group. Check the embedder's rate limit, which paces each batch's new chunks, and LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES, which bounds what one org stages."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcodepathsapplybehind
+  - name: a backlog the apply clears within 15 minutes fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_code_paths_apply_lag_seconds{job="loom/loom.loom",instance="workers-0:12"}
+        values: 1000x10 0x30
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomCodePathsApplyBehind
+        exp_alerts: []
   - name: a workers pod whose mirrors and the most one peer hands it pass 80% of its disk
     interval: 1m
     input_series:

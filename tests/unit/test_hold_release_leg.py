@@ -1227,6 +1227,7 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "candidates_cancelled": 0,
         "sources": 0,
         "blocked": 0,
+        "retired_links": 0,
         "released": 1000,
         "cancelled": 0,
         "held_unreadable": 0,

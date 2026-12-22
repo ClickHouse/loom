@@ -22262,6 +22262,8 @@ pub struct CodePathsStatusOutput {
     pub stage_stamps: std::collections::HashMap<String, String>,
     #[serde(default = "default_code_paths_status_output_language_stamps")]
     pub language_stamps: std::collections::HashMap<String, String>,
+    #[serde(default = "default_code_paths_status_output_settings")]
+    pub settings: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124685,6 +124687,9 @@ fn default_code_paths_status_output_stage_stamps() -> std::collections::HashMap<
     serde_json::from_str("{}").expect("schema default")
 }
 fn default_code_paths_status_output_language_stamps() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_paths_status_output_settings() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
 }
 fn default_code_pr_check_output_verdict() -> String {

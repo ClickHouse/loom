@@ -299,6 +299,16 @@ def _after_first_read(fake: _Store, change: Any) -> None:
     fake.get_source = _read_then_change  # type: ignore[method-assign]
 
 
+def _unmarked(fake: _Store, name: str) -> dict[str, str]:
+    """`name`'s sync state once its removal's mark, which names the retired row, is taken
+    out of it: a removal adds the mark and leaves the rest of the state as it was."""
+    state = dict(fake.states[name])
+    detail = json.loads(state["detail"])
+    assert domain.removal_mark(state["detail"], fake.rows[(ORG, NS, name)].source_id) is not None
+    del detail[domain.REMOVAL_MARK]
+    return {**state, "detail": json.dumps(detail)}
+
+
 def _code(call: Any) -> str:
     with pytest.raises((ValidationError, NotFoundError)) as e:
         asyncio.run(call)
@@ -624,9 +634,11 @@ def test_remove_needs_the_name_and_keeps_documents_by_default(fake: _Store) -> N
     out = asyncio.run(app.handle_knowledge_source_remove(body))
     assert out.documents_pending == 0
     assert fake.rows[(ORG, NS, "design-decks")].active is False
-    assert fake.states == {"design-decks": {"state_value": "", "detail": "{}"}}  # add's reset only
-    # The name is free again.
+    # the add's reset, and the removal's mark
+    assert _unmarked(fake, "design-decks") == {"state_value": "", "detail": "{}"}
+    # The name is free again, and the add's fresh state carries no removal's mark.
     asyncio.run(app.handle_knowledge_source_add(_add()))
+    assert domain.REMOVAL_MARK not in json.loads(fake.states["design-decks"]["detail"])
 
 
 @pytest.mark.parametrize(
@@ -1296,9 +1308,12 @@ def test_remove_with_documents_marks_them_for_the_worker(fake: _Store) -> None:
     assert asyncio.run(app.handle_knowledge_source_remove(body)).documents_pending == 7
     row = fake.rows[(ORG, NS, "design-decks")]
     assert (row.active, row.pending_delete, row.credential_enc) == (False, True, "")
-    # The request is on the registry row; the sync state is left as it was.
-    assert fake.states["design-decks"]["state_value"] == "stamp"
-    assert json.loads(fake.states["design-decks"]["detail"]) == {"status": "ok"}
+    # The request is on the registry row; the sync state is left as it was, but for the
+    # removal's mark.
+    assert _unmarked(fake, "design-decks") == {
+        "state_value": "stamp",
+        "detail": json.dumps({"status": "ok"}),
+    }
 
 
 def test_a_source_retired_with_its_namespace_can_still_have_its_documents_retired(
@@ -1643,7 +1658,7 @@ def test_a_sync_now_after_a_remove_leaves_the_delete_request(
     states = dict(fake.states)
     sync = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
     assert _code(app.handle_knowledge_source_sync_now(sync)) == "SOURCE_NOT_FOUND"
-    assert fake.states == states
+    assert {**fake.states, "design-decks": _unmarked(fake, "design-decks")} == states
     row = fake.rows[(ORG, NS, "design-decks")]
     assert (row.active, row.pending_delete) == (False, True)
 

@@ -3160,6 +3160,7 @@ type CodePathsStatusOutput struct {
 	ExtractorStamp *string            `json:"extractor_stamp,omitempty"`
 	StageStamps    *map[string]string `json:"stage_stamps,omitempty"`
 	LanguageStamps *map[string]string `json:"language_stamps,omitempty"`
+	Settings       *map[string]string `json:"settings,omitempty"`
 }
 
 // CodePrCheckInput is the request to code.pr_check.

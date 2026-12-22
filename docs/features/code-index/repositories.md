@@ -821,11 +821,11 @@ former one:
 
 An entry's `indexer` key says who builds its index: `local` (the default) or `external`. An
 `external` entry is not cloned, fetched or indexed by this deployment's workers, and no
-replica keeps a mirror of it: another Loom instance builds its index. This build stages what
-that instance ships (`code.paths_ingest`) and applies none of it, so such an entry has no
-index. `code.repos` and `code.index_status` report the entry's `indexer`. A value that is
-neither skips the entry: the server logs the reason once and counts the entry in
-`loom.code.repos_config_errors`. What such an entry refuses is in the
+replica keeps a mirror of it: another Loom instance builds its index, ships it
+(`code.paths_ingest`), and the `code_paths_apply` worker applies it here. `code.repos` and
+`code.index_status` report the entry's `indexer`. A value that is neither skips the entry:
+the server logs the reason once and counts the entry in `loom.code.repos_config_errors`.
+What such an entry refuses, and how its shipments are applied, is in the
 [runbook](../../operations/code-index-operations.md#an-entry-indexed-by-another-loom-instance).
 
 ## Who can read

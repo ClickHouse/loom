@@ -23,7 +23,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from server.core.errors import BadConfigError
 from server.knowledge.domain.access_list import AccessList
@@ -1173,6 +1173,36 @@ def json_object(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+# The sync state's mark of a source `knowledge.source.remove` retired: its id and when, as
+# {"source_id": ..., "at": ISO time}, and "done_at" once the governance pass's link repair
+# (`source_governance._retired_links`) left the source holding no item. Only a removal
+# writes it, so the repair reaches no other retirement.
+REMOVAL_MARK = "removal"
+
+
+class RemovalMark(NamedTuple):
+    """A removal's mark as a sync state holds it (`REMOVAL_MARK`)."""
+
+    at: datetime
+    done: bool  # the link repair left the source holding no item
+
+
+def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
+    """The mark in the stored sync state `detail` that `knowledge.source.remove` retired
+    the source `source_id` (`REMOVAL_MARK`); None when it names no removal, another
+    source's, or a time it cannot read."""
+    mark = json_object(detail).get(REMOVAL_MARK)
+    if not isinstance(mark, dict) or mark.get("source_id") != source_id:
+        return None
+    try:
+        at = datetime.fromisoformat(str(mark.get("at")))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        return None
+    return RemovalMark(at, isinstance(mark.get("done_at"), str))
+
+
 # The key of a source's stored options (`options_json`) that turns `discover_org_wide`
 # on; written only as true, and only once every live process reads it
 # (`access_list.DISCOVERABILITY_MIGRATION`).
@@ -1213,12 +1243,13 @@ CHECKS_HELD_RECORDED = 500  # not a setting: it bounds one source's stored sync 
 # The held files a source's status lists, by address; `checks_held_total` counts all.
 CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely on
 
-# The parts of a stored sync state a reader sees, with their types. The rest
-# (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
+# The parts of a stored sync state a reader sees, with their types. The rest (`full`,
+# `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
 # `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is
-# the worker's own bookkeeping, and an assigned source's `rate_budget` its admin's
-# declared rate, which inspect answers to an admin. `checks_held` and
-# `checks_held_total` are derived from the stored record of held files (`sync_of`).
+# the worker's own bookkeeping, a removed source's `removal` the governance pass's
+# (`REMOVAL_MARK`), and an assigned source's `rate_budget` its admin's declared rate,
+# which inspect answers to an admin. `checks_held` and `checks_held_total` are derived
+# from the stored record of held files (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,

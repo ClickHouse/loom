@@ -1,13 +1,16 @@
 """The follow engine's subject for vocabulary refs, on a real git history: a pending row
 is baselined at the commit it was resolved at; a docstring edit, a comment edit and a
 method body edit move the baseline quietly, also after an exact rename; a method renamed
-in a referenced class, a parameter added and a message field retyped read Changed, with
-the members or the signatures before and after and the commit of the change; a ref whose
-code comes back leaves the stale states with nothing left over; a file ref is never
-Changed; and rows printed under other rules are printed again without a flag (a checked
-text gone with a rewrite reads as the baseline), or baselined at head when their
-baseline cannot be printed again, while a change behind them is still found, also when
-the backlog outlasts a slice."""
+in a referenced class, a parameter added, a message field retyped and a Go struct field
+renamed or embedded read Changed, with the members or the signatures before and after
+and the commit of the change; a definition renamed on a lane without a grammar reads
+Renamed, or Unresolved for a small one under an unrelated name, and a reformat there is
+quiet; a Markdown section reads Changed with its text; a ref whose code comes back leaves
+the stale states with nothing left over; a file ref is never Changed; and rows printed
+under other rules are printed again without a flag (a checked text gone with a rewrite
+reads as the baseline, and a change the older rules read settles as these read it), or
+baselined at head when their baseline cannot be printed again, while a change behind them
+is still found, also when the backlog outlasts a slice."""
 
 from __future__ import annotations
 
@@ -53,6 +56,46 @@ message Customer {
   string name = 2;
 }
 """
+
+DISPATCHER_GO = """package billing
+
+// Dispatcher sends the payouts of a subscription term.
+type Dispatcher struct {
+	PausedAt int64
+	RenewsAt int64
+}
+"""
+WISHLIST_GRAPHQL = "type Wishlist {\n  id: ID!\n  items: [String!]!\n}\n"
+# a definition without a grammar, and its rename: each keeps a word of its old name, as a
+# small definition's rename must for the follow to name it (`successor._kin`)
+RENAMES = [
+    (
+        "s.sql",
+        "CREATE TABLE payment_holds (\n    id BIGINT PRIMARY KEY,\n    days INT NOT NULL\n);\n",
+        "payment_holds",
+        "card_holds",
+        "table",
+        "leaf",
+    ),
+    ("o.proto", CUSTOMER_PROTO, "Customer", "PayingCustomer", "struct", "container"),
+    (
+        "s.prisma",
+        "model Carrier {\n  id   Int    @id\n  name String\n}\n",
+        "Carrier",
+        "ShippingCarrier",
+        "model",
+        "leaf",
+    ),
+    ("s.graphql", WISHLIST_GRAPHQL, "Wishlist", "SavedWishlist", "struct", "container"),
+    (
+        "r.md",
+        "# Runbook\n\n## Refund window\n\nRefunds are accepted for 30 days.\n",
+        "Refund window",
+        "Refund window for returns",
+        "section",
+        "leaf",
+    ),
+]
 
 
 class _State:
@@ -356,6 +399,130 @@ async def test_a_message_without_a_grammar_reads_its_fields_and_ignores_comments
     assert "string id = 1;" in row["members_now"]
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "members_now"),
+    [
+        ("PausedAt", "PausedSince", ["PausedSince int64", "RenewsAt int64"]),  # renamed
+        # an embedded field names nothing, and is listed by its line
+        (
+            "\tPausedAt",
+            "\tsync.Mutex\n\tPausedAt",
+            ["sync.Mutex", "PausedAt int64", "RenewsAt int64"],
+        ),
+    ],
+)
+async def test_a_go_struct_field_renamed_or_embedded_reads_a_members_change_with_its_fields(
+    table: RefsTable, repo: _Repo, old: str, new: str, members_now: list[str]
+) -> None:
+    """A Go type's fields are in its type, which `sig_hash` covers and `head_hash` does
+    not: the ref reads its members changed, with the field lines before and now, and two
+    equal heads."""
+    c0 = repo.commit({"b.go": DISPATCHER_GO})
+    await _baselined(table, c0, "b.go", "Dispatcher", kind="struct", def_kind="container")
+    c1 = repo.commit({"b.go": DISPATCHER_GO.replace(old, new)})
+    row, result = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"], row["last_change_commit"]) == (
+        "changed",
+        "members",
+        c1,
+    )
+    assert row["sig_hash"] == row["checked_sig_hash"]
+    assert (row["members_before"], row["members_now"]) == (
+        ["PausedAt int64", "RenewsAt int64"],
+        members_now,
+    )
+    assert result.flagged == 1
+
+
+@pytest.mark.parametrize(("path", "text", "name", "renamed", "kind", "def_kind"), RENAMES)
+async def test_a_rename_without_a_grammar_reads_renamed(
+    table: RefsTable,
+    repo: _Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    text: str,
+    name: str,
+    renamed: str,
+    kind: str,
+    def_kind: str,
+) -> None:
+    """The follow finds the definition under its new name, and no print the quiet-change
+    rule compares holds the name: Renamed, never Changed."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_sql_statement_records", True)
+    c0 = repo.commit({path: text})
+    await _baselined(table, c0, path, name, kind=kind, def_kind=def_kind)
+    c1 = repo.commit({path: text.replace(name, renamed)})
+    row, result = await _followed(table, c0, c1)
+    assert (row["state"], row["shown_state"], row["change_kind"]) == ("moved", "renamed", "")
+    assert row["qualified_name"] == await _qualified(c1, path, renamed)
+    assert (result.quiet, result.flagged) == (1, 1)
+
+
+# each small definition above renamed to a name that shares none of its words past the
+# words both begin with
+UNRELATED = [
+    (path, text, name, new, kind, def_kind)
+    for (path, text, name, _, kind, def_kind), new in zip(
+        RENAMES, ["escrows", "Patron", "Courier", "SavedList", "Refund period"], strict=True
+    )
+]
+
+
+@pytest.mark.parametrize(("path", "text", "name", "renamed", "kind", "def_kind"), UNRELATED)
+async def test_a_small_definition_renamed_to_an_unrelated_name_reads_unresolved(
+    table: RefsTable,
+    repo: _Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    text: str,
+    name: str,
+    renamed: str,
+    kind: str,
+    def_kind: str,
+) -> None:
+    """Its text alone does not tell such a rename from a removal beside an addition: the
+    ref reads unresolved, which flags nothing."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_sql_statement_records", True)
+    c0 = repo.commit({path: text})
+    await _baselined(table, c0, path, name, kind=kind, def_kind=def_kind)
+    c1 = repo.commit({path: text.replace(name, renamed)})
+    row, result = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"], result.flagged) == ("unresolved", "", 0)
+
+
+async def test_a_markdown_section_reads_changed_with_its_text(
+    table: RefsTable, repo: _Repo
+) -> None:
+    """A section is what its text says: a sentence edited reads changed, with the lines
+    before and now; a reflow is quiet."""
+    runbook = RENAMES[-1][1]
+    c0 = repo.commit({"r.md": runbook})
+    await _baselined(table, c0, "r.md", "Refund window", kind="section", def_kind="leaf")
+    c1 = repo.commit({"r.md": runbook.replace("are accepted for", "are accepted\nfor")})
+    row, result = await _followed(table, c0, c1)
+    assert (row["shown_state"], result.quiet) == ("current", 1)
+    c2 = repo.commit({"r.md": runbook.replace("30 days", "14 days")})
+    row, result = await _followed(table, c1, c2)
+    assert (row["shown_state"], row["change_kind"], result.flagged) == ("changed", "members", 1)
+    assert (row["members_before"], row["members_now"]) == (
+        ["Refunds are accepted", "for 30 days."],
+        ["Refunds are accepted for 14 days."],
+    )
+
+
+async def test_a_graphql_reformat_is_quiet(table: RefsTable, repo: _Repo) -> None:
+    c0 = repo.commit({"s.graphql": WISHLIST_GRAPHQL})
+    await _baselined(table, c0, "s.graphql", "Wishlist", kind="struct", def_kind="container")
+    reformatted = WISHLIST_GRAPHQL.replace(": ", " : ").replace("[String!]", "[ String! ]")
+    c1 = repo.commit({"s.graphql": reformatted})
+    row, result = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"], result.quiet) == ("current", "", 1)
+
+
 async def test_a_class_moved_to_another_file_reads_current_at_its_new_path(
     table: RefsTable, repo: _Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -432,6 +599,66 @@ async def test_a_prints_version_bump_rehashes_without_a_flag(table: RefsTable, r
     )
     assert now["members_sig_hash"] == now["checked_members_sig_hash"] != ""
     assert (result.rehashed, result.flagged) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "name", "edit", "kind", "def_kind", "read", "settled"),
+    [
+        # a Go struct's field renamed: a change of its head, with no members listed
+        (
+            "b.go", DISPATCHER_GO, "Dispatcher", ("PausedAt", "PausedSince"), "struct",
+            "container", "signature",
+            ("changed", "changed", "members", ["PausedAt int64", "RenewsAt int64"],
+             ["PausedSince int64", "RenewsAt int64"]),
+        ),
+        # a SQL table renamed: a change of its columns
+        (
+            *RENAMES[0][:3], ("payment_holds", "card_holds"), "table", "leaf", "columns",
+            ("moved", "renamed", "", [], []),
+        ),
+        # a GraphQL type reformatted: a change of its members
+        (
+            "s.graphql", WISHLIST_GRAPHQL, "Wishlist", (": ", " : "), "struct", "container",
+            "members", ("fresh", "current", "", [], []),
+        ),
+    ],
+    ids=["go-field-rename", "sql-rename", "graphql-reformat"],
+)  # fmt: skip
+async def test_a_change_version_1_of_the_prints_read_settles_as_this_build_reads_it(
+    table: RefsTable,
+    repo: _Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    text: str,
+    name: str,
+    edit: tuple[str, str],
+    kind: str,
+    def_kind: str,
+    read: str,
+    settled: tuple[Any, ...],
+) -> None:
+    """Version 1 of the prints read each edit as a material change of the kind `read`.
+    `settle_owed` prints such a row again and settles it as this build reads the edit,
+    flagging nothing."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_sql_statement_records", True)
+    c0 = repo.commit({path: text})
+    await _baselined(table, c0, path, name, kind=kind, def_kind=def_kind)
+    c1 = repo.commit({path: text.replace(*edit)})
+    with monkeypatch.context() as v1:
+        # the row as version 1 wrote it
+        v1.setattr(OntologyRefs, "_material", staticmethod(lambda r, a, b: True))
+        v1.setattr(follow, "change_kind", lambda symbol_kind, a, b: read)
+        row, _ = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"]) == ("changed", read)
+    table.put(ref_row(row, prints_version=1))
+    result = RefsResult()
+    assert await settle_owed(OntologyRefs(ORG, CNS, c1, _files(), result), until=math.inf)
+    (now,) = table.live()
+    shown = ("state", "shown_state", "change_kind", "members_before", "members_now")
+    assert tuple(now[f] for f in shown) == settled
+    assert (now["prints_version"], result.rehashed, result.flagged) == (PRINTS_VERSION, 1, 0)
 
 
 _PRINT_KEYS = ("sig_hash", "doc_blind_hash", "own_hash", "members_sig_hash")

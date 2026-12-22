@@ -499,11 +499,25 @@ For each source, under its turn lease:
    is left.
 6. Write the counts, and clear or set `blocked`.
 
+Before the sources, the leg retracts the item links that a source
+`knowledge.source.remove` retired in the last day still holds: what a sync wave that
+raced the removal wrote when the removal's last retraction failed or was cut. It takes
+at most a tenth of the leg's time, so a backlog of sources never starves it. Only a
+source whose sync state carries the removal's mark is taken: any other retirement (with
+its namespace, for its owner, a disconnected account) is left alone. The marks cost one
+keyed read per org, counted against the tenth; those not done are taken oldest removal
+first, each under its turn lease, where the source's items are probed and, when any is
+held, retracted, cut at the end of that tenth. A cut lets the lease expire rather than
+releasing it. Once the source holds nothing its mark records the repair done, and later
+passes skip it; a busy lease, a cut retraction or a mark the tenth did not reach marks
+the pass behind ([links](links.md#writing-links)). After the sources, the leg settles
+the governance rows of removed sources.
+
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
-`sources` and `blocked`, with the catalogue leg's `tags_rewritten`, `tags_pending`,
-`cards_refreshed` and `cards_probed`, and the opt-out leg's `optout_namespaces` and
-`optout_rewritten`;
+`sources`, `blocked` and `retired_links`, with the catalogue leg's `tags_rewritten`,
+`tags_pending`, `cards_refreshed` and `cards_probed`, and the opt-out leg's
+`optout_namespaces` and `optout_rewritten`;
 the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).
