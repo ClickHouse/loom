@@ -64,6 +64,8 @@ def test_a_repeated_key_is_refused_by_its_path(tmp_path: Path, files: dict[str, 
         ({"ui": {}}, "unknown_key", "ui"),
         ({"platform": {"adapter": "nope"}}, "unknown_adapter", "platform.adapter"),
         ({"loom": {"consumer": "Not A Label"}}, "invalid_value", "loom.consumer"),
+        ({"loom": {"url": "https://bot:pw@loom.example.com"}}, "invalid_value", "loom.url"),
+        ({"loom": {"url": "https://loom.example.com/a@b"}}, "invalid_value", "loom.url"),
     ],
 )
 def test_a_wrong_value_is_refused_by_its_code_and_path(

@@ -72,7 +72,11 @@ A turn runs in two leased passes:
 
 Each replica runs up to `limits.inflight_per_replica` turns in each pass at once. After a
 retryable failure the next attempt waits the error's `retry_after_s`, else
-`5 × 2^(attempts − 1)` seconds, at most 60 seconds either way.
+`5 × 2^(attempts − 1)` seconds, at most 60 seconds either way. A Loom failure is
+retryable when the error is marked retryable, when no answer came or the stream ended
+before its end, and while the token file has held no token (`NO_TOKEN`). A refusal of
+the app's own credential before any request is not retried: like a 401, it settles the
+turn `failed` at once.
 
 ## Order
 

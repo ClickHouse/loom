@@ -20,7 +20,7 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 
 | Key                           | Default                      | Meaning                                                                                       |
 | ----------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------- |
-| `loom.url`                    | required                     | the Loom server                                                                               |
+| `loom.url`                    | required                     | the Loom server, an address without `user:password@`                                          |
 | `loom.org`                    | required                     | the org the app asks in                                                                       |
 | `loom.namespace`              | required                     | the home namespace answers read                                                               |
 | `loom.namespaces`             | `[]`                         | further namespaces, at most 100; checked at load, not sent                                    |

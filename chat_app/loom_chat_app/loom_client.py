@@ -102,8 +102,8 @@ class LoomFailure(Exception):
             run_id=text("run_id"),
             # Status 0: no answer came, or the stream ended before its end. The answer
             # may run once more; at the attempt limit the turn is dead-lettered. A
-            # refusal of the app's own credential before any request (`auth`) is not
-            # retried: another attempt sends the same credential.
+            # refusal of the app's own credential before any request (`auth`) settles
+            # the turn `failed` at once, as a 401 does, and never `dead`.
             retryable=e.retryable or (e.status == 0 and e.category != "auth"),
         )
 
@@ -149,8 +149,9 @@ class LoomClient:
 
     def _token_changed(self) -> str | None:
         """The token file's new bearer, when the file changed since it last held one.
-        An empty or missing file, as a rotation leaves it for a moment, holds none: the
-        agent keeps the token it has, and the file is read again at the next question."""
+        An empty or missing file, as a rotation leaves it for a moment, or one that is not
+        UTF-8, holds none: the agent keeps the token it has, and the file is read again
+        at the next question."""
         path = self._cfg.token_file
         if path is None:
             return None
@@ -160,7 +161,7 @@ class LoomClient:
             if seen == self._token_seen:
                 return None
             bearer = path.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return None
         if not bearer:
             return None
@@ -190,9 +191,10 @@ class LoomClient:
 
     async def answer(self, req: AskRequest) -> AsyncIterator[Final]:
         """The answer to `req`, once it ended. A cancelled caller closes the stream,
-        and Loom then releases the turn key."""
-        async with self._agent_now(req) as agent:
-            try:
+        and Loom then releases the turn key. Every SDK error, building the agent
+        included, is raised as a `LoomFailure`."""
+        try:
+            async with self._agent_now(req) as agent:
                 async for event in agent.assistant.stream(
                     req.question,
                     history=[dict(h) for h in req.history],
@@ -210,8 +212,8 @@ class LoomClient:
                                 done.outcome if done else "",
                             )
                         )
-            except LoomError as e:
-                raise LoomFailure.of(e, req) from e
+        except LoomError as e:
+            raise LoomFailure.of(e, req) from e
 
     async def close(self) -> None:
         if self._agent is not None:

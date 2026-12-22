@@ -18,6 +18,7 @@ from fake_loom import FakeLoom
 from loom.errors import AuthInvalid, BackendUnavailable, LoomError
 from loom_chat_app.config import LoomConfig
 from loom_chat_app.loom_client import Asker, AskRequest, Final, LoomClient, LoomFailure
+from pydantic import AnyHttpUrl
 
 
 def request(key: str) -> AskRequest:
@@ -122,11 +123,12 @@ async def test_an_agent_a_new_token_replaced_closes_after_its_last_stream(
     assert fake_loom.bearers == ["Bearer token-1", "Bearer token-2"]
 
 
-async def test_an_empty_or_missing_token_file_sends_no_other_credential(
-    fake_loom: FakeLoom, tmp_path: Path
+@pytest.mark.parametrize("unusable", [b"", b"\xff\xfe"], ids=["empty", "not-utf-8"])
+async def test_an_unusable_or_missing_token_file_sends_no_other_credential(
+    fake_loom: FakeLoom, tmp_path: Path, unusable: bytes
 ) -> None:
     token = tmp_path / "token"
-    token.write_text("")
+    token.write_bytes(unusable)
     client = LoomClient(loom_config(fake_loom, token_file=str(token)))
     try:
         with pytest.raises(LoomFailure) as refused:
@@ -135,13 +137,31 @@ async def test_an_empty_or_missing_token_file_sends_no_other_credential(
         assert fake_loom.requests == []
         rotate(token, "token-1")
         await answer(client, "turn-1")
-        token.write_text("")  # emptied mid-rotation: the token in hand is kept
+        token.write_bytes(unusable)  # mid-rotation: the token in hand is kept
         await answer(client, "turn-2")
         token.unlink()  # removed mid-rotation
         await answer(client, "turn-3")
     finally:
         await client.close()
     assert fake_loom.bearers == ["Bearer token-1"] * 3
+
+
+async def test_an_agent_the_sdk_refuses_to_build_fails_as_a_loom_failure(
+    fake_loom: FakeLoom, tmp_path: Path
+) -> None:
+    token = tmp_path / "token"
+    token.write_text("token-1")
+    cfg = loom_config(fake_loom, token_file=str(token))
+    # An address the loader refuses, set past it: the SDK refuses it with an `input` error.
+    url = AnyHttpUrl("https://bot:pw@loom.example.com")
+    client = LoomClient(cfg.model_copy(update={"url": url}))
+    try:
+        with pytest.raises(LoomFailure) as refused:
+            await answer(client, "turn-1")
+    finally:
+        await client.close()
+    cause = refused.value.__cause__
+    assert isinstance(cause, LoomError) and cause.category == "input"
 
 
 @pytest.mark.parametrize(

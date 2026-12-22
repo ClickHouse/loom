@@ -19,6 +19,7 @@ from pydantic import (
     Field,
     FilePath,
     ValidationError,
+    field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
@@ -71,6 +72,18 @@ class LoomConfig(_Strict):
     client_id: str = ""
     key_file: FilePath | None = None
     token_file: FilePath | None = None
+
+    @field_validator("url")
+    @classmethod
+    def _sendable(cls, url: AnyHttpUrl) -> AnyHttpUrl:
+        # The SDK sends nothing to an address that holds an `@`, as a `user:password@`
+        # does: refused here, it is a static error and not a failure of every turn.
+        if "@" in str(url):
+            raise PydanticCustomError(
+                "invalid_value",
+                "must be an address without user:password@; an @ in its path is written %40",
+            )
+        return url
 
     @model_validator(mode="after")
     def _one_credential(self) -> LoomConfig:

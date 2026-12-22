@@ -494,10 +494,10 @@ def resolve_credential(
     *,
     auth: StoredLogin | MachineLogin | None = None,
 ) -> Credential:
-    """The server and credential a call uses. A login passed as `auth` is the credential,
-    for the server `base_url`, else LOOM_BASE_URL, else localhost, names: no other key,
-    bot or session is looked up, and `auth` beside `api_key` or `profile`, or for another
-    server, raises `ValueError`. A `profile` named here is the `loom login`
+    """The server and credential a call uses. A login passed as `auth` is the only
+    credential, sent to `base_url`, else LOOM_BASE_URL, else localhost: no other key, bot
+    or session is looked up, and `auth` beside `api_key` or `profile`, or a login for
+    another server, raises `ValueError`. A `profile` named here is the `loom login`
     session to use, on the server it signed in to: a session stored under an address no
     request goes to is refused with the sign-in to run (`check_stored_address`), and a
     `base_url` given with a profile that holds a session is judged as the transport
