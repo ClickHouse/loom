@@ -623,9 +623,11 @@ pattern and refuses `scope` `org` or `global` with `OP_NOT_ON_MCP`: a pattern fo
 org or deployment is an administrator's. Every other op that declares the `org_admin` or
 `platform_admin` role, and every other op of the `org`, `person` and `instance` groups, is
 hidden unless an agent has a use for it (`tests/unit/test_mcp_org_admin_ops_hidden.py`).
-The rule reads the role an op declares: `erasure.request` declares `writer`, asks an org
-admin's reach in its handler for the erasure of a user or of a list of namespaces, and
-stays callable. A namespace-wide view can be hidden
+The rule reads the role an op declares: `erasure.request` declares `writer` and stays
+callable. It serves the `session` scope, one session's raw turns in one namespace, and
+refuses `scope_type` `user_id`, `namespace`, `namespace_list` or `speaker` with
+`OP_NOT_ON_MCP`: an erasure wider than a session is a person's, asked for on the dashboard
+or with `loom erasure`. A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
 `namespace.list_mine` callable (listed on `all` and `readonly`, through `loom_op` on
 every other toolset except `assistant`); `memory.extraction_status` (every batch queued
@@ -736,7 +738,7 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | `tracker`, `standard`                          |    16 |  23,695 |  23.7 |  5,923 |
 | `readonly`, `standard`                         |    47 |  53,172 |  53.2 | 13,293 |
 | `assistant`, `standard`                        |    35 |  53,385 |  53.4 | 13,346 |
-| `all`, `standard`                              |    80 | 113,757 | 113.8 | 28,439 |
+| `all`, `standard`                              |    80 | 113,816 | 113.8 | 28,454 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,423 bytes, `tasks` 14,165,

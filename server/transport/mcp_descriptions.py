@@ -419,11 +419,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: `source_uri`; `expected_revision` deletes only that live revision."
     ),
     "erasure.request": (
-        "Erase the rows about a user or namespace (the audit trail is kept). "
-        "DESTRUCTIVE — only call on an explicit, unambiguous request to erase "
-        "a user's or namespace's data. Deprecated for scope_type speaker: a later minor "
-        "release refuses that scope over MCP (its other scopes stay), and a person confirms "
-        "that erasure on the dashboard's Erasures tab or with `loom erasure speaker erase`."
+        "Erase one session's raw turns and queued extraction in one namespace (the audit "
+        "trail is kept; the memories extracted from it stay). DESTRUCTIVE — only call on an "
+        "explicit, unambiguous request to erase that session, with scope_type 'session' and "
+        'scope_value \'{"namespace": "<ns>", "session_id": "<id>"}\'. Any other scope_type (a '
+        "user, a namespace, a namespace list, a speaker) is refused here: an admin asks for "
+        "it outside the chat."
     ),
     "erasure.export": (
         "Export the rows about a user, a namespace or a list of namespaces, each section "

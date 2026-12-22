@@ -153,6 +153,7 @@ def test_an_op_a_refusal_sends_the_agent_to_is_on_mcp():
 _PERSON_VALUES: dict[str, dict[str, object]] = {
     "blacklist.add": {"scope": "org"},
     "collection.settings_set": {"attribution_opt_out_add": ["ana@example.com"]},
+    "erasure.request": {"scope_type": "user_id"},
     "knowledge.source.exclude": {"mode": "privacy"},
     "namespace.register": {"attribution_opt_out_remove": ["ana@example.com"]},
 }

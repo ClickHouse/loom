@@ -715,6 +715,18 @@ _PERSON_FIELD_INSTEAD = {
         "CLI). The same call without delete_documents is served: it retires the source and "
         f"keeps a namespace source's documents. {_NO_WORKAROUND}"
     ),
+    "scope_type": (
+        "A person asks for an erasure wider than one session, an org admin for a user id, "
+        "several namespaces or one person's words across several namespaces, and a "
+        "namespace's admin for that namespace or one person's words in it: in the dashboard "
+        "(Holds and erasures → Erasures → Erase data, for a namespace, a user id or a "
+        "person's words) or with `loom erasure request --user-id <id>`, `loom erasure "
+        "request --namespace <ns>` (repeated for several namespaces), or `loom erasure "
+        "speaker preview --namespace <ns> --email <email> --save <file>` then `loom erasure "
+        "speaker erase --preview-file <file>` (the SDK CLI). The same call with scope_type "
+        "session is served: it erases one session's raw turns in one namespace. "
+        f"{_NO_WORKAROUND}"
+    ),
 }
 
 

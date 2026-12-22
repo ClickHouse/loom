@@ -13975,6 +13975,18 @@ in ClickHouse as before.
      and `frontend/src/flows/TermDialog.test.tsx` check N's side; the mixed-version gate
      does not check this rule.
 
+626. **`erasure.request` over MCP serves a session scope** (no migration, no stored form;
+     wire change): N answers `OP_NOT_ON_MCP`, to `loom_op` and to the tool name, for an
+     `erasure.request` whose `scope_type` is `user_id`, `namespace`, `namespace_list` or
+     `speaker`, once the caller is authorized and before the handler runs; it serves
+     `scope_type` `session` as N-1 does. N-1 serves the four scopes over MCP by the
+     handler's own check until it is replaced, so a call is answered by the replica that
+     takes it, and one N refused is admitted when its retry lands on N-1. HTTP, the SDKs,
+     the CLI and the dashboard serve every scope on both builds. Nothing is stored and no
+     fleet gate holds the refusal, so a rollback leaves nothing behind.
+     `tests/unit/test_erasure_request_over_mcp.py` checks N's refusals; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

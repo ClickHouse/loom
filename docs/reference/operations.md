@@ -118,9 +118,9 @@ Each change below is announced in the release notes of a minor release before th
 it ([removing something](../operations/supported-versions.md#removing-something)), and is not made
 yet:
 
-| Operation         | Change                                                                                                                                                                                                                                                                      | Notice                                                                               |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `erasure.request` | The `speaker` scope is refused over MCP, takes `preview_id`, `mirrors` and `added_left_out`, ignores `preview_turns`, is confirmed only from a preview Loom still holds, erases more of what the preview lists, and `include_naming_decisions` covers every derived record. | [the speaker erasure request](../operations/upgrades.md#the-speaker-erasure-request) |
+| Operation         | Change                                                                                                                                                                                                                                                 | Notice                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `erasure.request` | The `speaker` scope takes `preview_id`, `mirrors` and `added_left_out`, ignores `preview_turns`, is confirmed only from a preview Loom still holds, erases more of what the preview lists, and `include_naming_decisions` covers every derived record. | [the speaker erasure request](../operations/upgrades.md#the-speaker-erasure-request) |
 
 ## How the table is generated
 
@@ -419,7 +419,7 @@ Fields for every `erasure` op: [operations/erasure.md](operations/erasure.md).
 | --- | --- | --- | --- | --- | --- |
 | [`erasure.export`](operations/erasure.md#erasureexport) | Export the rows about a user, a namespace or a list of namespaces, each section capped at `section_limit`. | admin | idempotent | yes | yes |
 | [`erasure.list`](operations/erasure.md#erasurelist) | Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view for an org admin, the namespace sagas of the caller's own namespaces otherwise. | viewer | read | no |  |
-| [`erasure.request`](operations/erasure.md#erasurerequest) | Erase the rows about a user or namespace (the audit trail is kept). | writer | idempotent | yes | yes |
+| [`erasure.request`](operations/erasure.md#erasurerequest) | Erase one scope's rows everywhere Loom keeps them (the audit trail is kept). | writer | idempotent | yes | yes |
 | [`erasure.speaker_preview`](operations/erasure.md#erasurespeaker_preview) | Preview one person's words and items across the sources of one or more namespaces: the meeting, chat and issue documents and turns that match, each upstream id matched with the step that found it, a… | writer | idempotent, no replay | no | yes |
 | [`erasure.status`](operations/erasure.md#erasurestatus) | Check the status of an in-flight erasure request (queued, running, completed, failed). | viewer | read | hidden |  |
 | [`erasure.suppressions_list`](operations/erasure.md#erasuresuppressions_list) | The words kept out after speaker erasures in one namespace: one entry per erased person, with counts and never an identifier. | admin | idempotent | no |  |

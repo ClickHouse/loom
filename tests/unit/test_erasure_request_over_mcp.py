@@ -1,0 +1,202 @@
+"""`erasure.request` over MCP serves one session's erasure. A call for a user id, a
+namespace, a namespace list or a speaker answers OP_NOT_ON_MCP before its handler runs,
+naming `scope_type` and where a person asks; HTTP serves every scope."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import server.transport.mcp_call as mcp_call
+from server.auth.jwt import AuthInfo
+from server.core.errors import NotFoundError
+from server.erasure.api.erasure import ErasureRequestInput
+from server.erasure.app import handlers
+from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import http as http_mod
+from server.transport import mcp_op
+from tests.unit import speaker_world
+from tests.unit.mcp_probe import serve_probe
+
+ORG = "acme"
+OP = OPERATIONS_BY_NAME["erasure.request"]
+# One valid request body per scope type, less its org and requester.
+SCOPES: dict[str, dict[str, str]] = {
+    "user_id": {"scope_value": "u-42"},
+    "namespace": {"scope_value": "team"},
+    "namespace_list": {"scope_value": json.dumps(["team", "other"])},
+    "speaker": {
+        "scope_value": json.dumps(speaker_world.request(namespaces=["team"])),
+        "preview_sha256": "0" * 64,
+    },
+    "session": {"scope_value": json.dumps({"namespace": "team", "session_id": "s1"})},
+}
+WIDE = sorted(set(SCOPES) - {"session"})
+
+
+def _body(scope_type: str) -> dict[str, str]:
+    return {"org": ORG, "scope_type": scope_type, "requester": "ops", **SCOPES[scope_type]}
+
+
+@dataclasses.dataclass
+class _World:
+    reached: list[ErasureRequestInput]  # the inputs the handler was called with
+    registered: list[ErasureRequestInput]  # the sagas the handler went on to register
+    tokens: dict[str, AuthInfo]
+
+    def mcp(self, scope_type: str, *, loom_op: bool, caller: str = "root") -> dict[str, Any]:
+        """One MCP call of `erasure.request`, by its tool name or through `loom_op`."""
+        params: dict[str, Any] = {"name": OP.mcp_tool_name, "arguments": _body(scope_type)}
+        if loom_op:
+            wrapped = {
+                "name": "loom_op",
+                "arguments": {"op": OP.name, "arguments": params["arguments"]},
+            }
+            req = {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": wrapped}
+            rewritten, early = mcp_op.route(req, toolset=None, auth=self.tokens[caller])
+            assert early is None, early
+            params = rewritten["params"]
+        out = asyncio.run(mcp_call._call_tool(1, params, auth=self.tokens[caller]))
+        result: dict[str, Any] = out["result"]
+        return result
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    """`erasure.request` on MCP with its own handler, called by a platform admin, whose
+    role alone admits every scope. The saga's registration, where the handler writes the
+    ledger row, records the request and stops the call there."""
+    tokens = serve_probe(monkeypatch)["tokens"]
+    tokens["root"] = AuthInfo(
+        subject="root",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    seen = _World(reached=[], registered=[], tokens=tokens)
+
+    async def handler(inp: ErasureRequestInput) -> Any:
+        seen.reached.append(inp)
+        return await handlers.handle_erasure_request(inp)
+
+    async def register(inp: ErasureRequestInput, **_k: Any) -> Any:
+        seen.registered.append(inp)
+        raise NotFoundError("the saga is registered here")
+
+    async def rolled_out() -> None:
+        return None
+
+    monkeypatch.setattr(handlers, "begin_erasure", register)
+    monkeypatch.setattr(handlers, "run_erasure_detached", register)
+    monkeypatch.setattr(handlers, "require_session_rollout", rolled_out)
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, OP.mcp_tool_name, dataclasses.replace(OP, handler=handler)
+    )
+    return seen
+
+
+@pytest.mark.parametrize("loom_op", [False, True], ids=["tool", "loom_op"])
+@pytest.mark.parametrize("scope_type", WIDE)
+def test_an_erasure_wider_than_a_session_is_refused_over_mcp_and_registers_nothing(
+    world: _World, scope_type: str, loom_op: bool
+) -> None:
+    """Fails when MCP runs `erasure.request` for a user id, a namespace, a namespace list
+    or a speaker, by its tool name or through `loom_op`: its handler is reached or a saga
+    is registered. Also when the refusal does not name `scope_type`, or when the session
+    erasure sent first on the same connection registers no saga."""
+    served = world.mcp("session", loom_op=loom_op)
+
+    assert served["structuredContent"]["code"] == "RESOURCE_NOT_FOUND"
+    assert [r.scope_type for r in world.registered] == ["session"]
+
+    refused = world.mcp(scope_type, loom_op=loom_op)
+
+    shown = refused["structuredContent"]
+    assert refused["isError"] is True
+    assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["scope_type"])
+    assert [r.scope_type for r in world.reached] == ["session"]
+    assert [r.scope_type for r in world.registered] == ["session"]
+
+
+@pytest.mark.parametrize("loom_op", [False, True], ids=["tool", "loom_op"])
+def test_a_session_erasure_reaches_its_handler_over_mcp(world: _World, loom_op: bool) -> None:
+    """Fails when MCP stops serving the erasure of one session's raw turns."""
+    world.mcp("session", loom_op=loom_op)
+
+    [reached] = world.reached
+    assert (reached.scope_type, reached.scope_value) == (
+        "session",
+        SCOPES["session"]["scope_value"],
+    )
+    assert world.registered == [reached]
+
+
+@pytest.mark.parametrize("scope_type", WIDE)
+def test_a_caller_the_role_gate_refuses_is_told_that_before_the_scope(
+    world: _World, scope_type: str
+) -> None:
+    """Fails when an unauthorized caller's wide erasure answers OP_NOT_ON_MCP: the role
+    gate answers first, as it does for a session scope."""
+    refused = world.mcp(scope_type, loom_op=False, caller="intruder")
+
+    assert refused["isError"] is True
+    assert refused["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert world.reached == []
+
+
+@pytest.mark.parametrize("scope_type", sorted(SCOPES))
+def test_every_scope_reaches_the_handler_over_http(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """Fails when HTTP, the route of the SDKs, the CLI and the dashboard, refuses a scope
+    as MCP does."""
+    serve_probe(monkeypatch)
+    reached: list[ErasureRequestInput] = []
+
+    async def handler(inp: ErasureRequestInput) -> Any:
+        reached.append(inp)
+        raise NotFoundError("the handler ran")
+
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [dataclasses.replace(OP, handler=handler)])
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+
+    answer = TestClient(app).post(
+        OP.http_path, json=_body(scope_type), headers={"Authorization": "Bearer alice"}
+    )
+
+    assert answer.status_code == 404, answer.text
+    assert [r.scope_type for r in reached] == [scope_type]
+
+
+@pytest.mark.parametrize("scope_type", WIDE)
+def test_the_refusal_says_who_asks_for_each_wide_scope_and_where(scope_type: str) -> None:
+    """Fails when the refusal's text, which names the field and not its value, leaves out
+    the dashboard place, the command of one of the four scopes, the scope MCP serves or
+    the closing line every refusal ends with."""
+    given = ErasureRequestInput.model_validate(_body(scope_type))
+
+    refused = mcp_call._person_field_refusal(1, OP, given, {}, "req-1")
+
+    assert refused is not None
+    instead = refused["result"]["structuredContent"]["instead"]
+    assert "Holds and erasures → Erasures → Erase data" in instead
+    for command in (
+        "`loom erasure request --user-id <id>`",
+        "`loom erasure request --namespace <ns>`",
+        "`loom erasure speaker preview --namespace <ns> --email <email> --save <file>`",
+        "`loom erasure speaker erase --preview-file <file>`",
+    ):
+        assert command in instead, command
+    assert "scope_type session is served" in instead
+    assert instead.endswith(mcp_op._NO_WORKAROUND)
+    session = ErasureRequestInput.model_validate(_body("session"))
+    assert mcp_call._person_field_refusal(1, OP, session, {}, "req-1") is None
