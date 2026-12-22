@@ -354,6 +354,12 @@ in ClickHouse as before.
     `APPLIED_FIELDS` names it, so the SDKs raise `NotAppliedError` rather than read the
     first ops again. N-1 cuts the catalogue over MCP with no `cut.next`. Nothing is
     stored.
+    `insights.query`'s `doc_sets` does not hold on an N-1 replica, which runs the
+    statement without the sets and names the field in `ignored_args`: a statement that
+    reads a set's `docs_<name>` table fails there as a read of an unknown table (422),
+    and an answer without `doc_sets` raises `NotAppliedError` in the SDKs. An N replica
+    whose probe has not yet found the form a set takes answers a call with `doc_sets`
+    `OVERLOADED` with a retry. A set lives for its one statement, so nothing is stored.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -13333,21 +13339,63 @@ in ClickHouse as before.
      mixed-version gate claims a turn on N, has N-1 answer its done commit `ok` with
      `contract` in `ignored_args`, and checks that N's next done commit stores it.
 
-607. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions`
+607. **A person erasure by upstream ids and mirrors** (`327_person_erasure_sources_gate.sql`,
+     no statement; `scopes.PERSON_SOURCES_MIGRATION`). N's `erasure.request` with a
+     `speaker` scope takes `identifiers.upstream_ids` and `mirrors` and accepts a
+     previewed passage its source removed since the preview; its saga writes the upstream
+     ids' hashes into the keep-out entries (`uid_sha256`), strips the code rows by the
+     person's code-host logins (`speaker.code_rows`), rewrites the copies of each mirror
+     it includes and purges the copies of a removed passage (the `erased` items). N-1
+     refuses both keys in a request with 422, reads neither in a stored scope, refuses a
+     removed passage as `preview_stale`, has no `speaker.code_rows` step, and ignores
+     `uid_sha256` and the `erased` and `already_removed` items. So a request that names an
+     upstream id or a mirror line, or whose confirmation accepts a removed passage,
+     answers 503 `OVERLOADED`, reason `rollout_incomplete`, until `machines.fleet_at` says
+     every live replica runs migration 327, erasing nothing and writing no hash; one by
+     emails, chat member ids and names alone, with no mirror line and no removed passage,
+     is stored with neither key and runs on N-1 as on N. `speaker.suppress` writes
+     `uid_sha256` only once every live replica runs migration 296, which 327 implies, and
+     fails the step, writing nothing, until then. A saga N-1 resumes runs N-1's own steps
+     and skips the completed ones, reading no step name it lacks: it fails closed on a
+     scope with either key, and N's `loom erasure-re-verify --resume` finishes it; it
+     finishes any other scope as its own. A rollback below 327 while a saga whose
+     confirmation accepted a removed passage runs lets N-1 finish it without purging that
+     passage's copies, and N-1's census counts none of them; after any rollback below
+     327, N-1's release runner looks for a held mirror copy's entry in the mirror, finds
+     none and ends its wait with the copy left: preview and erase the person again once
+     N serves alone. N's entries name the included mirrors in their decision reach, which
+     N-1 reads as namespace names, and N's ledger detail records the requester's kind of
+     view (`view`), which N's receipt words its scope sentence by and N-1 keeps as it
+     reads it. N-1's `erasure.status` and `erasure.list` read a scope with either key as
+     unreadable and show it to an org-wide admin only. A preview record
+     N-1 wrote holds no turn identity and no `by_turn`, so N reads a passage gone from its
+     document as changed and answers 409 `preview_stale`; N-1 ignores both keys of a
+     record N wrote. N's receipt fields are new optional fields of `erasure.status`, and
+     N's fence form of a speaker saga carries its mirror lines, which N-1's does not read.
+     Before a rollback below migration 296, no active entry may hold `uid_sha256`: a build
+     before it would sync the person's comments back
+     ([rollback check](../operations/upgrades.md#rolling-back-below-the-keep-out-of-upstream-ids)).
+     `tests/unit/test_speaker_prepare_refusals.py` checks the gate, and the mixed-version
+     gate checks that N refuses a request by an upstream id beside N-1 and writes no
+     entry, that N accepts it once N-1 stops and the entry holds `uid_sha256`, and that
+     N-1, started again beside it, lists it and the runbook's rollback check counts it
+     (`person_sources_wait_for_the_fleet`).
+
+608. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions`
      and the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `327_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `328_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `143_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against
      a `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 327,
+     replica, in every deployment sharing the database, has a schema version below 328,
      or no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 327 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 328 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. N's boot refuses stores a move recorded as
      moved (`server/core/moved_away.py`); a build before N does not read that record, so a
@@ -16630,6 +16678,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   a part that is printed and not judged beside a base build that reads no bot flags
   (`flagged_bots_wait_for_the_fleet`, rule 600; skipped where the base build has the
   gate);
+- while a base build without the person sources gate serves, this build refuses a
+  person erasure whose scope names an upstream id with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry, and writes no keep-out entry; once the base
+  build stops, this build accepts it and the entry holds the upstream id's hash, which the
+  base build, started again, lists and the runbook's rollback check counts
+  (`person_sources_wait_for_the_fleet`, rule 607; skipped where the base build has the
+  gate; the listing noted, not judged, where the base build runs no keep-out of upstream
+  ids);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

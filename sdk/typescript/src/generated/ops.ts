@@ -6597,6 +6597,18 @@ export interface SourceWithoutReader {
   kind: string;
 }
 
+export interface SpeakerReceiptId {
+  kind: string;
+  id_sha256: string;
+  step: string;
+}
+
+export interface SpeakerReceiptMirror {
+  code: string;
+  choice: "include" | "leave";
+  count?: number | null;
+}
+
 export interface ErasureStatusOutput {
   found: boolean;
   erasure_id: string;
@@ -6633,6 +6645,16 @@ export interface ErasureStatusOutput {
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
   deleted_documents_purged?: number | null;
+  copies_purged?: number | null;
+  already_removed?: number | null;
+  left_out?: number | null;
+  code_rows_stripped?: number | null;
+  matched_ids?: SpeakerReceiptId[] | null;
+  mirror_lines?: SpeakerReceiptMirror[] | null;
+  upstream_holders?: string[] | null;
+  held_outside?: string[] | null;
+  unattributed?: string | null;
+  scope_sentence?: string | null;
 }
 
 export interface ErasureSuppressionsListInput {
@@ -7397,6 +7419,22 @@ export interface InsightsCatalogOutput {
   max_rows_to_read: number;
 }
 
+export interface DocSetSpec {
+  query?: string | null;
+  match?: "any" | "all";
+  contains?: string | null;
+  /** With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
+  contains_whole?: boolean;
+  tags?: string[];
+  tags_every?: boolean;
+  uri_prefix?: string[];
+  sources?: string[];
+  kinds?: string[];
+  since?: string | null;
+  until?: string | null;
+  date?: "modified" | "created";
+}
+
 export interface InsightsQueryInput {
   reply_chars?: number | null;
   org: string;
@@ -7405,6 +7443,8 @@ export interface InsightsQueryInput {
   sql: string;
   /** Rows to return at most (default 100); the deployment's cap (LOOM_CH_ANALYSIS_MAX_RESULT_ROWS) wins when lower. */
   limit?: number;
+  /** Named document sets, each the documents the caller may read that its filters keep, which the statement reads as tables `docs_<name>` holding no text; at most `i */
+  doc_sets?: Record<string, DocSetSpec> | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -7413,12 +7453,39 @@ export interface AnalysisColumn {
   type: string;
 }
 
+export interface DocSetReport {
+  name: string;
+  documents?: number;
+  from_mirrors?: number;
+  form?: "external" | "parameter";
+  truncated?: boolean;
+  cut?: Cut | null;
+  resolve_ms?: number;
+}
+
+export interface Cut {
+  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
+  dropped?: number | null;
+  clipped?: number | null;
+  remaining?: number | null;
+  next?: NextCall | null;
+  next_live?: NextCall | null;
+}
+
+export interface NextCall {
+  op: string;
+  arguments?: Record<string, unknown>;
+}
+
 export interface InsightsQueryOutput {
   columns?: AnalysisColumn[];
   rows?: unknown[][];
   row_count?: number;
   truncated?: boolean;
   sql_digest?: string;
+  doc_sets?: DocSetReport[];
+  statement?: string;
+  coverage?: Coverage | null;
 }
 
 export interface InsightsSqlAccessInput {
@@ -7830,20 +7897,6 @@ export interface KnowledgeCatalogInput {
   lint?: boolean;
   cursor?: string | null;
   include_per_item?: boolean | "own" | null;
-}
-
-export interface Cut {
-  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
-  dropped?: number | null;
-  clipped?: number | null;
-  remaining?: number | null;
-  next?: NextCall | null;
-  next_live?: NextCall | null;
-}
-
-export interface NextCall {
-  op: string;
-  arguments?: Record<string, unknown>;
 }
 
 export interface CatalogCard {
@@ -25474,7 +25527,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "inbox.principals", group: "inbox", method: "principals", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "inbox.register", group: "inbox", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "insights.catalog", group: "insights", method: "catalog", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true },
-  { name: "insights.query", group: "insights", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
+  { name: "insights.query", group: "insights", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"doc_sets": "doc_sets"} },
   { name: "insights.sql_access", group: "insights", method: "sqlAccess", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "instance.absorb", group: "instance", method: "absorb", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, replays: false },
   { name: "instance.bundle.get_part", group: "instance", method: "bundleGetPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, replays: false },
