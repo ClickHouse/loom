@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.operations.base import CREDENTIAL
 
@@ -112,6 +112,9 @@ class OrgSsoGetInput(BaseModel):
 class OrgSsoDeleteInput(BaseModel):
     org: str = Field(description=_ORG)
     connection_id: str = Field(min_length=1, max_length=64, description=_ID)
+    # Not on the wire: the issuer and the client id of the connection the delete removed,
+    # for its audit row.
+    _removed: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 class OrgSsoDeleteOutput(BaseModel):

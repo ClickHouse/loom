@@ -10,6 +10,8 @@ the caller's own pending aliases is answered as a missing one.
 
 from __future__ import annotations
 
+from typing import Any
+
 from server.auth import alias_proof, alias_rows, aliases
 from server.auth.context import current_auth
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
@@ -25,7 +27,7 @@ from server.identity.api.models_aliases import (
 )
 from server.identity.app import me_callers
 from server.identity.app.org_admin import caller, one_org
-from server.observability import invocation
+from server.observability import audit, invocation
 
 _NOT_THE_PERSON = (
     "only the person confirms their alias, from their own sign-in session in the dashboard "
@@ -94,3 +96,16 @@ async def handle_confirm(input: AliasConfirmInput) -> AliasConfirmOutput:
         ticket=alias_proof.ticket(input.org, row.person, row.alias_id),
         expires_in_s=alias_proof.TICKET_TTL_S,
     )
+
+
+def add_audit_subject(input: AliasAddInput, response: Any) -> dict[str, Any]:
+    """What person.alias_add's audit row records: the person and the address as digests
+    (`audit.input_subject`: the audit log outlives an erasure, so it names neither in
+    clear) and `changed`, false when the person already held the alias."""
+    return {**audit.input_subject(input), "changed": audit.answered(response, "changed")}
+
+
+def remove_audit_subject(input: AliasRemoveInput, response: Any) -> dict[str, Any]:
+    """What person.alias_remove's audit row records: the person and the address as digests,
+    as the add's row does, and `removed`, false when the person held no such alias."""
+    return {**audit.input_subject(input), "removed": audit.answered(response, "removed")}

@@ -108,11 +108,13 @@ async def test_a_token_is_answered_once_stored_as_its_hash_and_revoked(tokens: _
     second = await org_scim.handle_issue(body)
     revoke = org_scim.handle_revoke
     one = OrgScimRevokeInput(org="acme", token_id=issued.token_id)
-    # The revoke's audit row names the id in clear, as the issue's does, so the two match.
+    # The revoke's audit row names the id in clear, as the issue's does, so the two match,
+    # and how many live tokens the call revoked: none for a repeat.
     assert OPERATIONS_BY_NAME["org.scim.revoke"].audit_subject is org_scim.revoke_audit_subject
-    assert org_scim.revoke_audit_subject(one, {"revoked": 1}) == audited
-    assert (await revoke(one)).revoked == 1
-    assert (await revoke(one)).revoked == 0
+    for revoked in (1, 0):
+        answer = (await revoke(one)).model_dump()
+        assert answer == {"revoked": revoked}
+        assert org_scim.revoke_audit_subject(one, answer) == {**audited, "revoked": revoked}
     assert tokens.rows[("acme", second.token_id)]
     # Another org's revoke reaches none of this org's tokens; an empty id revokes them all.
     assert (await revoke(OrgScimRevokeInput(org="beta"))).revoked == 0

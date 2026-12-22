@@ -26,7 +26,7 @@ from server.identity.api.models_org_issuers import (
     OrgIssuersSetInput,
 )
 from server.identity.app.org_admin import one_org, own_authority
-from server.observability.audit import input_subject
+from server.observability import audit
 from server.settings import settings
 
 
@@ -73,11 +73,42 @@ async def _require_enforced() -> None:
     await machines.require_fleet(get_client(), org_issuers.ISSUER_CONDITIONS_MIGRATION)
 
 
-def set_audit_subject(input: OrgIssuersSetInput, _response: Any) -> dict[str, Any]:
-    """What org.issuers.set's audit row records: the input as every op's is shaped, with
-    the names of its required claims and never their values."""
-    names = None if input.required_claims is None else sorted(input.required_claims)
-    return {**input_subject(input), "required_claims": names}
+def set_audit_subject(input: OrgIssuersSetInput, response: Any) -> dict[str, Any]:
+    """What org.issuers.set's audit row records: the issuer as the answer lists it, so its
+    key URL, audiences and switch as stored, sent or kept, in clear (`audit.named`: they are
+    configuration, no secret); `created`, false for a change of a stored issuer; and the
+    names of the required claims the call sent, never their values."""
+    sent = {
+        "issuer": input.issuer,
+        "jwks_url": input.jwks_url,
+        "audiences": input.audiences,
+        "enabled": input.enabled,
+    }
+    written = next(
+        (i for i in audit.answered(response, "issuers") or [] if i.get("issuer") == input.issuer),
+        sent,  # deleted again before the answer was read: what the call sent
+    )
+    subject = {
+        "org": input.org,
+        "issuer": audit.named(written.get("issuer")),
+        "jwks_url": audit.named(written.get("jwks_url")),
+        "audiences": audit.named_list(written.get("audiences")),
+        "enabled": written.get("enabled"),
+        "required_claims": None if input.required_claims is None else sorted(input.required_claims),
+    }
+    if (version := written.get("version")) is not None:
+        subject |= {"version": version, "created": version == 1}
+    return subject
+
+
+def delete_audit_subject(input: OrgIssuersDeleteInput, response: Any) -> dict[str, Any]:
+    """What org.issuers.delete's audit row records: the issuer, in clear, and whether one
+    was there to delete."""
+    return {
+        "org": input.org,
+        "issuer": audit.named(input.issuer),
+        "deleted": audit.answered(response, "deleted"),
+    }
 
 
 async def handle_set(input: OrgIssuersSetInput) -> OrgIssuersOutput:

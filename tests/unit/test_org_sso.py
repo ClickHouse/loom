@@ -76,6 +76,9 @@ class _Table:
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         self.statements.append(sql)
+        if sql == org_connections._DELETE:
+            gone = self.rows.pop(tuple(args), None)
+            return gone and {"issuer": gone["issuer"], "client_id": gone["client_id"]}
         org, cid, issuer, client_id, sealed, domains, jit, group, enabled = args
         row = {
             "org": org,
@@ -103,11 +106,6 @@ class _Table:
         self.rows[(org, cid)] = row
         return dict(row)
 
-    async def execute(self, sql: str, *args: Any) -> str:
-        self.statements.append(sql)
-        assert sql == org_connections._DELETE
-        return f"DELETE {1 if self.rows.pop(tuple(args), None) else 0}"
-
 
 def _refused(sqlstate: str, constraint: str) -> pg.PostgresRefusedError:
     """What `pg` raises for asyncpg's unique (23505) or check (23514) violation."""
@@ -123,7 +121,6 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", t.fetch)
     monkeypatch.setattr(pg, "fetchrow", t.fetchrow)
-    monkeypatch.setattr(pg, "execute", t.execute)
     monkeypatch.setattr(settings, "org_host_suffix", "loom.example")
     monkeypatch.setattr(settings, "oidc_issuer", "https://idp.deployment.example")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
@@ -427,7 +424,7 @@ async def test_the_audit_row_records_the_connection_as_written_never_its_secret(
     assert c["issuer"] == ISSUER
     subject = org_sso.set_audit_subject(made, out)
     # A create records the id it made and the defaults it took.
-    assert subject == {**c, "secret_changed": True}
+    assert subject == {**c, "secret_changed": True, "created": True}
     assert (subject["jit_role"], subject["enabled"], subject["email_domains"]) == (
         "writer",
         True,
@@ -438,10 +435,19 @@ async def test_the_audit_row_records_the_connection_as_written_never_its_secret(
     subject = org_sso.set_audit_subject(
         change, (await org_sso.handle_set(change)).model_dump(mode="json")
     )
-    kept = {**c, "enabled": False, "serving": False, "version": 2, "secret_changed": False}
-    assert subject == kept
+    kept = {**c, "enabled": False, "serving": False, "version": 2}
+    assert subject == {**kept, "secret_changed": False, "created": False}
     assert "s3cret" not in repr(subject)
     assert "s3cret" not in repr(_set())
+    # A delete records the issuer and the client id of the connection it removed, which
+    # its answer does not hold, and a repeat that it removed none.
+    delete = OPERATIONS_BY_NAME["org.sso.delete"].audit_subject
+    assert delete is org_sso.delete_audit_subject
+    named = {"org": "acme", "connection_id": c["connection_id"]}
+    for removed in ({"issuer": ISSUER, "client_id": "c", "deleted": True}, {"deleted": False}):
+        asked = OrgSsoDeleteInput(**named)
+        answer = (await org_sso.handle_delete(asked)).model_dump(mode="json")
+        assert delete(asked, answer) == named | removed
     for name in ("org.sso.set", "org.sso.get", "org.sso.delete"):
         assert "org" in OPERATIONS_BY_NAME[name].input_model.model_fields
 

@@ -28,6 +28,7 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetOutput,
 )
 from server.identity.app.org_admin import one_org, own_authority
+from server.observability import audit
 from server.settings import settings
 
 
@@ -135,19 +136,46 @@ async def handle_delete(input: OrgSsoDeleteInput) -> OrgSsoDeleteOutput:
     one_org(input.org)
     own_authority(input.org)
     _require_postgres()
+    input._removed = await org_connections.delete(input.org, input.connection_id)
     return OrgSsoDeleteOutput(
-        deleted=await org_connections.delete(input.org, input.connection_id),
+        deleted=input._removed is not None,
         takes_effect_within_s=settings.org_identity_cache_s,
     )
 
 
 def set_audit_subject(input: OrgSsoSetInput, output: Any) -> dict[str, Any]:
     """What org.sso.set's audit row records: the connection the answer names, as it lists
-    it, so the id a create made and each field's value, set, kept or defaulted; never the
-    secret, which no answer holds."""
-    connection_id = output["connection_id"]
+    it, so the id a create made and each field's value, set, kept or defaulted, with the
+    issuer and the client id in clear (`audit.named`); `created`, false for a change of a
+    stored connection; never the secret, which no answer holds."""
+    connection_id = audit.answered(output, "connection_id") or input.connection_id
     written = next(
-        (c for c in output["connections"] if c["connection_id"] == connection_id),
+        (
+            c
+            for c in audit.answered(output, "connections") or []
+            if c.get("connection_id") == connection_id
+        ),
         {"connection_id": connection_id},  # deleted again before the answer was read
     )
-    return {**written, "secret_changed": bool(input.client_secret)}
+    named = {f: audit.named(written[f]) for f in ("issuer", "client_id") if f in written}
+    return {
+        **written,
+        **named,
+        "secret_changed": bool(input.client_secret),
+        "created": not input.connection_id,
+    }
+
+
+def delete_audit_subject(input: OrgSsoDeleteInput, output: Any) -> dict[str, Any]:
+    """What org.sso.delete's audit row records: the connection named, whether one was
+    there, and the issuer and the client id of the one removed, in clear, which the answer
+    does not hold."""
+    subject = {
+        "org": input.org,
+        "connection_id": input.connection_id,
+        "deleted": audit.answered(output, "deleted"),
+    }
+    if input._removed is not None:
+        issuer, client_id = input._removed
+        subject |= {"issuer": audit.named(issuer), "client_id": audit.named(client_id)}
+    return subject

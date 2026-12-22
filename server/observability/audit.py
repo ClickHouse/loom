@@ -355,6 +355,38 @@ def digest(value: Any) -> dict[str, Any]:
     return {"sha256": sha256_value(value), "chars": size}
 
 
+# The most characters a subject keeps of one identifier it names in clear, and the most
+# entries of a list of them, so a row stays small whatever a stored value holds.
+# not a setting: it bounds one audit row, and no deployment gains from another value
+NAMED_CHARS = 256
+NAMED_ITEMS = 20
+
+
+def named(value: Any) -> Any:
+    """An identifier a subject names in clear because it is configuration and no secret (a
+    token issuer, a key URL, a client id, a mail domain): text as given up to `NAMED_CHARS`
+    characters, else its first ones ending in `…`. Any other value as given."""
+    if not isinstance(value, str) or len(value) <= NAMED_CHARS:
+        return value
+    return value[: NAMED_CHARS - 1] + "…"
+
+
+def named_list(values: Any) -> Any:
+    """A list of identifiers a subject names in clear: its first `NAMED_ITEMS` entries,
+    each as `named` keeps it, then `+N` for the N left out. Any other value as given."""
+    if not isinstance(values, list):
+        return values
+    more = len(values) - NAMED_ITEMS
+    return [named(v) for v in values[:NAMED_ITEMS]] + ([f"+{more}"] if more > 0 else [])
+
+
+def answered(response: Any, field: str) -> Any:
+    """`field` of an op's answer as the transport dumped it, for a subject that records
+    the call's outcome; None where the answer holds none, so a subject never raises on
+    one it cannot read."""
+    return response.get(field) if isinstance(response, dict) else None
+
+
 def _shape(model: type[BaseModel], dumped: dict[str, Any]) -> dict[str, Any]:
     fields = model.model_fields
     subject: dict[str, Any] = {}

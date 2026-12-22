@@ -252,7 +252,10 @@ _UPDATE = (
     "admin_group = coalesce($8, admin_group), enabled = coalesce($9, enabled), "
     f"version = version + 1 WHERE org = $1 AND connection_id = $2::uuid RETURNING {_COLUMNS}"
 )
-_DELETE = "DELETE FROM loom.org_oidc_connections WHERE org = $1 AND connection_id = $2::uuid"
+_DELETE = (
+    "DELETE FROM loom.org_oidc_connections WHERE org = $1 AND connection_id = $2::uuid "
+    "RETURNING issuer, client_id"
+)
 
 
 def _is_id(connection_id: str) -> bool:
@@ -320,12 +323,13 @@ async def write(
     return None if row is None else _connection(row)
 
 
-async def delete(org: str, connection_id: str) -> bool:
-    """Delete `org`'s connection `connection_id`; whether one was there."""
+async def delete(org: str, connection_id: str) -> tuple[str, str] | None:
+    """Delete `org`'s connection `connection_id`: the issuer and the client id of the one
+    deleted, which the op's audit row names, or None when none was there."""
     if not _is_id(connection_id):
-        return False
+        return None
     try:
-        done = await pg.execute(_DELETE, org, connection_id)
+        row = await pg.fetchrow(_DELETE, org, connection_id)
     finally:
         note_change(org)
-    return done.endswith(" 1")
+    return None if row is None else (str(row["issuer"]), str(row["client_id"]))
