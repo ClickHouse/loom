@@ -25,7 +25,7 @@ const probe = (...outcomes: string[]) => ({
 });
 
 function show(card: CatalogCard, summary: string[] = [], onEdit?: () => void) {
-  render(<CatalogueCard card={card} summary={summary} onEdit={onEdit} />);
+  render(<CatalogueCard card={card} summary={summary} org="acme" onApplied={() => {}} onEdit={onEdit} />);
   return screen.getByRole("region", { name: card.name });
 }
 
@@ -177,10 +177,17 @@ describe("CatalogueCard", () => {
     expect(within(viewer).queryByRole("list", { name: "Lint findings" })).toBeNull();
   });
 
-  // Fails when a card's mode advice shows no line, or a card without advice (an older
-  // server's, which sends no field) shows one.
+  // Fails when a card's mode advice shows no line, Apply shows on a move the server does
+  // not mark applicable (a viewer's) or not on one it does, or a card without advice (an
+  // older server's, which sends no field) shows one.
   it("shows each move of its mode advice, and none without advice", () => {
-    expect(show(RUNBOOKS)).toHaveTextContent("Move documents from rolling (28 days) to live:");
+    const admin = show(RUNBOOKS);
+    expect(admin).toHaveTextContent("Move documents from rolling (28 days) to live:");
+    expect(within(admin).getByRole("button", { name: "Apply" })).toBeInTheDocument();
+    cleanup();
+    const viewer = show(VIEWER.sources[0]);
+    expect(viewer).toHaveTextContent("Move documents from rolling (28 days) to live:");
+    expect(within(viewer).queryByRole("button", { name: "Apply" })).toBeNull();
     cleanup();
     expect(show({ ...RUNBOOKS, mode_advice: undefined })).not.toHaveTextContent(/^Move /m);
     cleanup();

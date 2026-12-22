@@ -2099,7 +2099,17 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   repository document sets and the pushed sets follow. A namespace admin's cards add
   the spend over 30 days, the upstream rate and the card's lint findings, and **Edit
   card…** on a source's card; the tab shows only what the answer carries, so a reader
-  sees what the API answers them. With no source it names
+  sees what the API answers them. A card with
+  [mode advice](../architecture/source-contract.md#mode-advice) shows it under
+  **Mode advice** to every reader: the window and when it was computed, then one row per
+  move with its data set, its rung now and the rung advised, and its reasons in words,
+  with their figures only on an admin's card. **Apply** shows on a move the server marks
+  applicable, which is a namespace admin's: it asks "Change `<data set>` from `<rung>` to
+  `<rung>`? This is audited." and sends the advised rung unchanged in one
+  `knowledge.source.update`, as the data set's mode, or, for a move to a rolling window
+  on a Drive source, as the source's window. The tab then reads again and the move is
+  gone. A refusal, or a server a release behind that ignores the field, shows as a
+  failure in the open step and changes nothing. With no source it names
   `knowledge.source.add`; past 20 pages of cards it says more exist and names
   `loom sources catalog`; a failed read shows the error with its request id, and a
   server without the catalogue has no Catalogue tab.
@@ -2134,7 +2144,10 @@ files a required regression suite holds) and **Jobs**, and in **Coverage** a Sla
 source's channels with **Read again…** and **Remove from this source**. **Access** also
 shows to a reader who may change an assigned source's **Excluded** list: the subject that
 assigned it and a platform administrator. A section a
-reader does not see is not drawn, and one with nothing in it yet says so.
+reader does not see is not drawn, and one with nothing in it yet says so. **Contract**
+reads the source's mode advice when the details open and shows the Catalogue's
+**Mode advice** panel, with **Apply**, when the card holds any; an applied move reads it
+again and refreshes the Sources list.
 
 **Edit card…**, at the end of the Overview's card for the place's administrator and on a
 source's card in the Catalogue, opens one dialog for every text field of the card: the
@@ -4095,12 +4108,13 @@ routes serve the dashboard; they are not an integration surface.
   dialog saves with it, and its **Apply to child collections** calls it once per child
   the person administers that lacks a rule ([document rules](#document-rules-and-protection)).
 - `knowledge.catalog`: the Document sources' **Catalogue** tab reads its pages, up to
-  20, each time the tab opens, at **Refresh** and when an Edit card dialog it opened
-  closes, with the viewer role on the namespace and, for a namespace admin, the card
-  lint. A source's details read its card's clocks and tier with it when they open, and
-  the Edit card dialog its items, both for that one source. A repository's **Markdown
-  files as documents** reads its document set's card when **Description and tags…**
-  opens.
+  20, each time the tab opens, at **Refresh**, when an Edit card dialog it opened
+  closes and after a move of a card's mode advice is applied, with the viewer role on
+  the namespace and, for a namespace admin, the card lint. A source's details read its
+  card's clocks and tier with it when they open, their **Contract** section its mode
+  advice, and the Edit card dialog its items, each for that one source. A repository's
+  **Markdown files as documents** reads its document set's card when **Description and
+  tags…** opens.
 - `knowledge.source.worker_capabilities`: the **What this server supports** panel reads
   it each time it opens, for the person's own worker account, and keeps no answer.
 - `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a

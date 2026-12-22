@@ -5,6 +5,7 @@ import type { CatalogCard, CatalogItem } from "../api/catalog";
 import { CardClocks, Word } from "../components/CardClocks";
 import { CardFindings } from "../components/CardFindings";
 import { ColumnValue } from "../components/ColumnValue";
+import { ModeAdvicePanel } from "../components/ModeAdvicePanel";
 import { Chip, MetaList, MetaRow, Panel, SectionHeading, TipTarget } from "../components/ui";
 import {
   cardHeadline,
@@ -15,7 +16,6 @@ import {
   hitAt1Line,
   ITEMS_SHOWN,
   MIRRORED_SPEND_NOTE,
-  moveLine,
   probeLines,
   summaryFor,
   wordLines,
@@ -72,18 +72,23 @@ function ItemRow({ item }: { item: CatalogItem }) {
  * archive and items, the summary lines that name it, its probe, how often its examples
  * find it first and its mode advice. The spend, rate and lint lines, and the advice's
  * figures, show only when the answer carries them, which is a namespace admin's; the card
- * computes none of them. `onEdit` (an admin's source card) opens its Edit card dialog.
+ * computes none of them. A move the server marks `applicable` has Apply, and `onApplied`
+ * runs once one is taken. `onEdit` (an admin's source card) opens its Edit card dialog.
  */
 export function CatalogueCard({
   card,
   summary,
+  org,
   level = 3,
+  onApplied,
   onEdit,
 }: {
   card: CatalogCard;
   /** The read's summary lines; the card shows those that name it. */
   summary: readonly string[];
+  org: string;
   level?: 3 | 4;
+  onApplied: () => void;
   onEdit?: () => void;
 }) {
   const id = useId();
@@ -207,10 +212,15 @@ export function CatalogueCard({
           </TipTarget>
         </p>
       )}
-      {/* Advice only: an admin applies a move with knowledge.source.update. */}
-      {card.mode_advice?.moves.map((move) => (
-        <p key={move.data_set}>{moveLine(move)}</p>
-      ))}
+      {card.mode_advice && (
+        <ModeAdvicePanel
+          advice={card.mode_advice}
+          kind={card.kind}
+          scope={{ org, namespace: card.namespace }}
+          name={card.name}
+          onApplied={onApplied}
+        />
+      )}
       {card.tags_pending && <p className="text-text-muted">{TAGS_PENDING}</p>}
       {(card.cost_30d || rate || findings.length > 0) && (
         <fieldset aria-label="Admin details" className="min-w-0 space-y-1 border-t border-border pt-2">

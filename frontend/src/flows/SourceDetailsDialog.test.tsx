@@ -14,6 +14,8 @@ import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import * as api from "../api/knowledgeSources";
+import { readSourceCard, type KnowledgeCatalogOutput } from "../api/catalog";
+import catalogFixture from "../api/catalog.fixture.json";
 import { getSuiteAt, readSuiteResults } from "../api/suiteResults";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ListTime } from "../components/ui/ListTime";
@@ -60,7 +62,7 @@ vi.mock("../api/suiteResults", () => ({ readSuiteResults: vi.fn(), getSuiteAt: v
 // The card's clocks and items (Overview.test.tsx and SourceCardDialog.test.tsx read them).
 vi.mock("../api/catalog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/catalog")>()),
-  readCardClocks: vi.fn(async () => null),
+  readSourceCard: vi.fn(async () => null),
   readSourceItems: vi.fn(async () => ({ items: [], cut: false })),
 }));
 
@@ -2207,5 +2209,62 @@ describe("the details' sections by role", () => {
     );
     expect(screen.getByRole("region", { name: "Access" })).toHaveTextContent("Who reads");
     expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when the Contract section reads more than the advice, shows none the card holds,
+  // or an applied move does not read the advice again and tell the list; or when a viewer's
+  // details, which have no Contract, read the advice.
+  it("an admin's Contract shows the card's mode advice, read again once a move is applied", async () => {
+    const admin: KnowledgeCatalogOutput = catalogFixture.admin;
+    const card = { ...admin.sources[0], name: "design-docs" };
+    // The first read of the advice holds the move; the read after Apply, none.
+    let advised = 0;
+    vi.mocked(readSourceCard).mockImplementation(async (_scope, _name, fields) => {
+      if (!fields.includes("mode_advice")) return null;
+      advised += 1;
+      return advised === 1 ? card : { ...card, mode_advice: null };
+    });
+    vi.mocked(api.updateKnowledgeSource)
+      .mockClear()
+      .mockResolvedValue({ name: "design-docs" } as api.KnowledgeSourceUpdateResult);
+    open(READER);
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(advised).toBe(0);
+    cleanup();
+
+    const onChanged = vi.fn();
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(DETAIL);
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="docs"
+        name="design-docs"
+        noun="namespace"
+        caller={ADMIN}
+        onChanged={onChanged}
+        onClose={() => {}}
+      />,
+    );
+    const user = userEvent.setup();
+    const contract = await screen.findByRole("region", { name: "Contract" });
+    const advice = await within(contract).findByRole("region", { name: "Mode advice" });
+    expect(advice).toHaveTextContent("Move documents from rolling (28 days) to live");
+    expect(readSourceCard).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "design-docs",
+      ["mode_advice"],
+      expect.anything(),
+    );
+    await user.click(within(advice).getByRole("button", { name: "Apply" }));
+    await user.click(within(advice).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(within(contract).queryByRole("region", { name: "Mode advice" })).toBeNull());
+    expect(advised).toBe(2);
+    expect(api.updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(
+      { org: "acme", namespace: "docs" },
+      "design-docs",
+      { modes: { documents: card.mode_advice?.moves[0].to } },
+    );
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    vi.mocked(readSourceCard).mockImplementation(async () => null);
   });
 });

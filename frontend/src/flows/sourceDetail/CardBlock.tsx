@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
-import { readCardClocks, type CatalogCard, type SourceCardSummary } from "../../api/catalog";
+import { readSourceCard, type CatalogCard, type SourceCardSummary } from "../../api/catalog";
 import { CardClocks, Word } from "../../components/CardClocks";
 import { Chip, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { AUTHORITY_WORDS, EDIT_CARD, TIER_WORDS, wordsOf } from "../../lib/catalogCard";
@@ -10,6 +10,9 @@ import { isOpAbsent } from "../../lib/opAbsent";
 
 export const CLOCKS_UNREAD = "Clocks could not be read.";
 export const CARD_NOT_READ = "The card could not be read.";
+
+// The card's parts the block shows: `mode` carries the tier.
+const CLOCK_FIELDS = ["clocks", "mode"] as const;
 
 type Clocks =
   | { kind: "loading" | "absent" }
@@ -44,7 +47,7 @@ export function CardBlock({
   useAbortableEffect(
     async (signal, live) => {
       try {
-        const read = await readCardClocks({ org, namespace }, name, { signal });
+        const read = await readSourceCard({ org, namespace }, name, CLOCK_FIELDS, { signal });
         if (live()) setClocks({ kind: "ready", card: read });
       } catch (e) {
         if (live()) setClocks(isOpAbsent(e) ? { kind: "absent" } : { kind: "error", error: e });
