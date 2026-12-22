@@ -574,6 +574,26 @@ def test_estimate_only_prints_the_estimate_alone_whatever_the_answer_holds(
     assert "bytes" not in out + err and "at most" not in out + err
 
 
+def test_a_promql_estimate_prints_its_points_per_series(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a PromQL call's estimate reads as rows, or a full run leaves it out."""
+    points = {"ceiling": 11000, "estimable": True, "points": 61}
+    wired(
+        ScriptedServer(
+            live_query=[
+                _answer(_call(columns=None, rows=None, row_count=0, estimate=points)),
+                _answer(_call(estimate=points)),
+            ]
+        )
+    )
+    line = "estimate: 61 points per series; refused above 11000 points per series"
+    assert _live(capsys, "query", ADDRESS, "--estimate-only")[:2] == (0, line + "\n")
+    code, out, _ = _live(capsys, "query", ADDRESS, "start=now-1h", "end=now", "step=60s")
+    assert code == 0 and out.splitlines()[0] == line
+    assert "rows" not in out.splitlines()[0]
+
+
 def test_a_refused_call_prints_the_servers_fix_and_exits_1(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -920,3 +940,23 @@ def test_mcp_refusals_name_real_subcommands() -> None:
 def test_the_command_is_in_both_command_lists() -> None:
     assert "live" in cli.COMMANDS and "live" in SDK_COMMANDS
     assert len(SDK_COMMANDS["live"]) <= 200
+
+
+def test_a_promql_change_prints_its_template_then_its_query_kind() -> None:
+    """The order the Live tab and the server share: the statement, then its query kind."""
+    change = {
+        "id": "rate",
+        "change": "changed",
+        "fields": ["params", "query", "promql"],
+        "before": {"promql": "up", "query": "range", "params": "a"},
+        "after": {"promql": 'up{a="b"}', "query": "instant", "params": "b"},
+    }
+    assert cli_live.diff_lines({"changes": [change]}) == [
+        "  rate: changed",
+        "    promql before:",
+        "      up",
+        "    promql after:",
+        '      up{a="b"}',
+        "    query: range -> instant",
+        "    params: a -> b",
+    ]

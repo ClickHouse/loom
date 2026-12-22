@@ -3398,6 +3398,9 @@ type MarkedWrong = wire.MarkedWrong
 // MatchKeySpec is a model used by Loom operations.
 type MatchKeySpec = wire.MatchKeySpec
 
+// Matcher is a model used by Loom operations.
+type Matcher = wire.Matcher
+
 // MemoriesWrittenLeft is a model used by Loom operations.
 type MemoriesWrittenLeft = wire.MemoriesWrittenLeft
 
@@ -4987,6 +4990,9 @@ type ProjectionFailureRetryRow = wire.ProjectionFailureRetryRow
 
 // ProjectionFailureRow is a model used by Loom operations.
 type ProjectionFailureRow = wire.ProjectionFailureRow
+
+// PromqlOptions is a model used by Loom operations.
+type PromqlOptions = wire.PromqlOptions
 
 // ProposalAdviceReason is a model used by Loom operations.
 type ProposalAdviceReason = wire.ProposalAdviceReason
