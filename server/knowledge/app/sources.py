@@ -2168,7 +2168,12 @@ async def _add_shared(
         # A Slack source's stored config is built after the probe: its window is the
         # one shape of it the gate reads.
         stored = {**config, "backfill_days": backfill} if kind == "slack" else config
-        await source_gates.require_fleet(source_gates.gate_of(kind, items, options, stored))
+        await source_gates.require_fleet(
+            max(
+                source_gates.gate_of(kind, items, options, stored),
+                source_gates.credential_gate(kind, input.credential),
+            )
+        )
         await _require_governance_fleet(controls, rules)
     card_sent = catalog_admin.card_fields_sent(input)
     card = (
@@ -2839,6 +2844,7 @@ async def _rotate(
     # A deployment that cannot store the credential says so before the probe.
     _require_sealable(input.credential)
     await _require_source_namespace(input.org, input.namespace)
+    await source_gates.require_fleet(source_gates.credential_gate(src.kind, input.credential))
     checked = source_probes.sample(src.items, src.kind)
     config = await probe_config(src)
     with _store_refusals():
