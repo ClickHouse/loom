@@ -11974,6 +11974,16 @@ export interface KnowledgeSourceExclusion {
   title?: string;
 }
 
+export interface KnowledgeSourceTeam {
+  id: string;
+  key?: string;
+  name?: string;
+  status?: string;
+  private?: boolean;
+  withheld?: number | null;
+  documents?: number | null;
+}
+
 export interface KnowledgeSourceFollow {
   include?: string[];
   exclude?: string[];
@@ -12129,6 +12139,8 @@ export interface KnowledgeSourceInspectOutput {
   assignment?: KnowledgeSourceAssignment | null;
   exclusions?: KnowledgeSourceExclusion[];
   channels?: KnowledgeSourceChannel[];
+  teams?: KnowledgeSourceTeam[];
+  teams_total?: number;
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
@@ -12244,6 +12256,8 @@ export interface KnowledgeSourceEntry {
   worker?: KnowledgeSourceWorker | null;
   excluded?: number;
   channels?: KnowledgeSourceChannel[];
+  teams?: KnowledgeSourceTeam[];
+  teams_total?: number;
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;

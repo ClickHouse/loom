@@ -520,7 +520,7 @@ class TurnResult:
     # (`_org_full`); None: no limit to hold back for.
     org_room: int | None | _Unread = _Unread.UNREAD
     # What legal holds cover where the source's documents live, read once a turn when a
-    # retirement first asks (`_turn_holds`); None: they could not be read.
+    # retirement first asks (`turn_holds`); None: they could not be read.
     holds: HeldSet | None | _Unread = _Unread.UNREAD
     # Why files were unconverted: reason -> count.
     reasons: dict[str, int] = field(default_factory=dict)
@@ -2543,7 +2543,7 @@ async def retire_absent(
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
         raise RuntimeError("retire_absent needs the turn's read of every copy")
-    held = await _turn_holds(src, turn)
+    held = await turn_holds(src, turn)
     if held is None:
         return
     namespace = home(src)[0]
@@ -2674,7 +2674,7 @@ async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnRes
         uri,
         document_removals.decided_for(src, "lookup"),
         run.pass_id,
-        await _turn_holds(src, turn),
+        await turn_holds(src, turn),
     )
     turn.removed += retired
     turn.deferred += deferred
@@ -3797,7 +3797,7 @@ async def _held_or_none(src: KnowledgeSource) -> HeldSet | None:
         return None
 
 
-async def _turn_holds(src: KnowledgeSource, turn: TurnResult) -> HeldSet | None:
+async def turn_holds(src: KnowledgeSource, turn: TurnResult) -> HeldSet | None:
     """The gate's held set in a gated turn, else `_held_or_none`, read once a turn."""
     if (gate := source_gate.current()) is not None:
         return gate.held
@@ -4868,6 +4868,7 @@ __all__ = [
     "stored_copies_with_room",
     "sync_file",
     "sync_item",
+    "turn_holds",
     "valid_stamp",
     "vendor_failure",
     "wait",

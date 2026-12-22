@@ -1784,6 +1784,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
 | `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read, and for a mirrored source, whose list is withheld. |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only, to a caller shown the items: each channel with its name, status, when reading started, its read floor, the oldest day Slack returned and the copies kept that Slack no longer returns, then each followed one; [] otherwise. |
+| `teams` | `list[KnowledgeSourceTeam]` | A tracker source of team or workspace items only, to a caller shown the items: each team, in name order, as far as the caller is shown it (a private team in full to a platform admin, by its name and counts of what is withheld to a… |
+| `teams_total` | `int` |  |
 | `backfill_days` | `int \| None` | Slack only, to a caller shown the items: how many days before each channel was added its threads are also read; None otherwise. |
 | `read_floor_days` | `int \| None` | Slack only, to a caller shown the items: the backfill window in days, or the source retention when shorter, which counts back from today, not from a channel's read_from; each channel's read_floor is the day it reads back to. |
 | `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |

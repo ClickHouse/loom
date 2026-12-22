@@ -274,6 +274,35 @@ export interface AccessRule {
 }
 
 /** One channel of a slack source, as list, inspect, a check and a probe answer it. */
+/** One team of a tracker source of team or workspace items, as its sync turns left it. */
+export interface KnowledgeSourceTeam {
+  id: string;
+  key: string;
+  name: string;
+  /** ok, private_withheld, not_visible or archived. */
+  status: string;
+  private: boolean;
+  /** A private team's issues left out at its last full listing; null before one. */
+  withheld?: number | null;
+  /** The copies the source holds of the team's issues; null to a caller shown its name alone. */
+  documents?: number | null;
+}
+
+const TEAM_STATUS_WORDS: Record<string, string> = {
+  ok: "Read",
+  archived: "Archived; its issues are still read",
+  private_withheld: "Private: its issues are left out",
+  not_visible: "Not visible to the key: its copies stay",
+};
+
+/** One team's line in a source's details: its status in words, then its counts. */
+export function teamLine(t: KnowledgeSourceTeam): string {
+  const parts = [TEAM_STATUS_WORDS[t.status] ?? t.status];
+  if (t.documents != null) parts.push(`${fmtInt(t.documents)} ${t.documents === 1 ? "copy" : "copies"}`);
+  if (t.withheld != null) parts.push(`${fmtInt(t.withheld)} ${t.withheld === 1 ? "issue" : "issues"} withheld`);
+  return parts.join("; ");
+}
+
 export interface KnowledgeSourceChannel {
   /** The channel's id (C…). */
   id: string;
@@ -546,13 +575,18 @@ export interface KnowledgeSource {
   /** What the source reads, one object per item with its `type`; absent from an older
    *  server. */
   items?: Record<string, unknown>[];
-  /** The file kinds a gdrive source reads; absent from an older server. */
+  /** The file kinds a gdrive source reads, or the data sets a tracker source's teams read
+   *  between them; absent from an older server. */
   include?: string[];
   /** A slack source's channels, its days of earlier threads and the notice to post in
    *  them; absent on any other source and from an older server. */
   channels?: KnowledgeSourceChannel[];
   /** A slack source's follow item; null without one, absent from an older server. */
   follow?: KnowledgeSourceFollow | null;
+  /** A tracker source's teams, in name order, as far as the caller is shown them, and how
+   *  many in all; absent on any other source. */
+  teams?: KnowledgeSourceTeam[];
+  teams_total?: number;
   backfill_days?: number | null;
   /** The backfill window in days, or the source retention when shorter, which counts back
    *  from today, not from a channel's `read_from`; each channel's `read_floor` is the day it
@@ -1430,6 +1464,8 @@ export const ITEM_LABELS: Record<string, string> = {
   page: "Page",
   database: "Database",
   project: "Project",
+  team: "Team",
+  workspace: "Whole workspace",
   channel: "Channel",
   name_contains: "name contains",
   kinds: "file types",
@@ -2453,7 +2489,7 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
   linear: {
     about:
-      "The documents of a project tracker's projects. Paste a read-only API key of an account that sees the projects; Loom checks the key and the projects before anything is stored.",
+      "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them; Loom checks the key, and the projects or teams, before anything is stored. A private team's issues are left out.",
     reads: "The key reads the projects",
     noCredential: "Paste the read-only API key.",
   },
@@ -2615,6 +2651,32 @@ export function addFileType(text: string, value: string): string {
   return typed ? `${typed}, ${type.pattern}` : type.pattern;
 }
 
+/** What a tracker source reads: its projects' documents, or teams or the whole workspace. */
+export const LINEAR_SCOPE_OPTIONS = [
+  { value: "projects", label: "Projects", hint: "The documents of each project named" },
+  { value: "teams", label: "Teams", hint: "The issues of each team named, and what it names beside them" },
+  { value: "workspace", label: "Whole workspace", hint: "Every team the key sees" },
+] as const;
+export type LinearScope = (typeof LINEAR_SCOPE_OPTIONS)[number]["value"];
+
+/** The data sets a tracker team or workspace item takes (the server's LINEAR_DATA_SETS),
+ *  with the words the form shows. Customer requests are offered on a restricted namespace
+ *  alone. */
+export const LINEAR_DATA_SETS = [
+  { value: "issues", label: "Issues and their comments" },
+  { value: "projects", label: "Projects" },
+  { value: "project_updates", label: "Project updates" },
+  { value: "documents", label: "Project documents" },
+  { value: "customer_requests", label: "Customer requests" },
+] as const;
+
+/** The data sets a team or workspace item reads unless its form says otherwise: the server's
+ *  LINEAR_DEFAULT_INCLUDE, every one but customer requests. */
+export const LINEAR_DEFAULT_INCLUDE = ["issues", "projects", "project_updates", "documents"] as const;
+
+/** A tracker source's team items, at most: the server's MAX_TEAMS. */
+export const MAX_TEAMS = 100;
+
 /** Each kind's id fields live side by side, so switching the kind keeps them; only the
  *  chosen kind's are sent, and the credential is cleared. `credentialMode` is the account:
  *  `worker` is a worker subject's connection, whose fields are an `AssignmentDraft` and
@@ -2632,6 +2694,12 @@ export interface SourceForm {
   fileTypes: string;
   /** linear: project ids (UUIDs). */
   projects: string;
+  /** linear, shared credential: what the source reads (projects, teams or the workspace). */
+  linearScope: LinearScope;
+  /** linear, teams: team keys (ENG) or team ids, one per line or comma-separated. */
+  teams: string;
+  /** linear, teams or workspace: the data sets each item reads, in LINEAR_DATA_SETS order. */
+  linearInclude: string[];
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
@@ -2675,6 +2743,87 @@ export interface SourceForm {
   followStore: boolean;
 }
 
+/** Whether the form adds a tracker source of team or workspace items: a shared one. */
+export function linearTeams(f: SourceForm): boolean {
+  return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
+}
+
+/** A tracker form's data sets with `set` ticked or unticked, in LINEAR_DATA_SETS order. */
+export function toggleLinearInclude(include: readonly string[], set: string): string[] {
+  const next = include.includes(set) ? include.filter((d) => d !== set) : [...include, set];
+  return LINEAR_DATA_SETS.map((o) => o.value).filter((v) => next.includes(v));
+}
+
+/** The team keys and ids typed: an id lower-cased, a key upper-cased, as the server stores
+ *  them; duplicates dropped. */
+export function teamRefs(text: string): string[] {
+  return pieces(text, ANY_SPACE, (p) => (PROJECT_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p.toUpperCase()));
+}
+
+/** The team or workspace items a tracker form sends, each with its data sets unless they
+ *  are the default ones. */
+export function linearItems(f: SourceForm): Record<string, unknown>[] {
+  const include =
+    f.linearInclude.join(",") === LINEAR_DEFAULT_INCLUDE.join(",") ? {} : { include: [...f.linearInclude] };
+  if (f.linearScope === "workspace") return [{ type: "workspace", ...include }];
+  return teamRefs(f.teams).map((ref) =>
+    PROJECT_ID_RE.test(ref) ? { type: "team", id: ref, ...include } : { type: "team", key: ref, ...include },
+  );
+}
+
+/** Whether a source's item is a tracker team or the workspace, whose data sets the edit
+ *  dialog changes in place. */
+export function isTrackerItem(item: Record<string, unknown>): boolean {
+  return item.type === "team" || item.type === "workspace";
+}
+
+/** A tracker item's data sets as the server reads them: its `include`, else the default. */
+export function trackerItemSets(item: Record<string, unknown>): string[] {
+  const raw = item.include;
+  return Array.isArray(raw) ? raw.filter((d): d is string => typeof d === "string") : [...LINEAR_DEFAULT_INCLUDE];
+}
+
+/** A tracker item's row in the edit dialog: the team's name and key as the source's teams
+ *  answer them, else the stored item without its data sets. */
+export function trackerItemText(item: Record<string, unknown>, teams: readonly KnowledgeSourceTeam[] = []): string {
+  if (item.type === "workspace") return "Whole workspace";
+  const team = teams.find((t) => t.id === item.id);
+  if (team) return `Team ${team.name} (${team.key})`;
+  const { include: _, ...rest } = item;
+  return sourceItemText(rest);
+}
+
+/** The tracker items whose data sets `sets` (by row) changes, as an update's `add_items`
+ *  sends them: each with its whole `include`, which replaces the held one. A row selected
+ *  for removal is left out, and so are customer requests on a place read as `standard`,
+ *  where the server refuses them; while the place is unread, a held set stays. */
+export function trackerSetChanges(
+  items: readonly Record<string, unknown>[],
+  sets: Readonly<Record<number, readonly string[]>>,
+  removed: readonly number[],
+  standard: boolean,
+): Record<string, unknown>[] {
+  return items.flatMap((item, index) => {
+    const next = sets[index];
+    if (!isTrackerItem(item) || removed.includes(index) || next === undefined) return [];
+    if (next.join(",") === trackerItemSets(item).join(",")) return [];
+    return [{ ...item, include: next.filter((d) => !standard || d !== "customer_requests") }];
+  });
+}
+
+function linearTeamProblems(f: SourceForm): string[] {
+  const problems: string[] = [];
+  if (f.linearScope === "teams") {
+    const refs = teamRefs(f.teams);
+    if (refs.length === 0) problems.push("Add at least one team.");
+    if (refs.length > MAX_TEAMS) problems.push(`At most ${MAX_TEAMS} teams.`);
+    const bad = refs.filter((r) => !PROJECT_ID_RE.test(r) && !TEAM_KEY_RE.test(r));
+    if (bad.length > 0) problems.push(`Not a team key or id: ${bad.join(", ")}.`);
+  }
+  if (f.linearInclude.length === 0) problems.push("Pick at least one data set.");
+  return problems;
+}
+
 export function emptySourceForm(): SourceForm {
   return {
     name: "",
@@ -2685,6 +2834,9 @@ export function emptySourceForm(): SourceForm {
     folders: "",
     fileTypes: DEFAULT_FILE_TYPES,
     projects: "",
+    linearScope: "projects",
+    teams: "",
+    linearInclude: [...LINEAR_DEFAULT_INCLUDE],
     pages: "",
     databases: "",
     meetings: "",
@@ -2715,6 +2867,7 @@ export function emptySourceForm(): SourceForm {
 const NAME_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 const FOLDER_ID_RE = /^[A-Za-z0-9_-]{10,128}$/;
 const PROJECT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const TEAM_KEY_RE = /^[A-Z0-9_-]{1,16}$/;
 const PAGE_ID_RE = /^[0-9a-f]{32}$/;
 const MEETING_ID_RE = /^[0-9]{9,12}$/;
 // Each kind takes 1 to 20 ids; a page store's pages and databases count together.
@@ -3005,6 +3158,7 @@ export function sourceLinkProblems(kind: string, links: string[]): string[] {
 
 function configProblems(f: SourceForm): string[] {
   if (f.kind === "slack") return slackProblems(f);
+  if (linearTeams(f)) return linearTeamProblems(f);
   if (f.inputMode === "links" && f.kind !== "recording") {
     const links = sourceLinks(f.links);
     const problems = links.length ? [] : ["Paste at least one content link."];
@@ -3114,6 +3268,7 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.links,
     f.folders,
     f.projects,
+    f.teams,
     f.pages,
     f.databases,
     f.meetings,
@@ -3178,12 +3333,14 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
     namespace,
     name: normalisedName(f.name),
     kind: f.kind,
-    ...(f.inputMode === "links" && f.kind !== "recording"
-      ? {
-          links: sourceLinks(f.links),
-          ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
-        }
-      : { config: sourceConfig(f) }),
+    ...(linearTeams(f)
+      ? { items: linearItems(f) }
+      : f.inputMode === "links" && f.kind !== "recording"
+        ? {
+            links: sourceLinks(f.links),
+            ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
+          }
+        : { config: sourceConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
       : // On is the server's default, so only off is sent; no repository is its default too.

@@ -473,6 +473,19 @@ async def test_an_irrelevant_verified_delivery_reads_and_writes_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(app.domain.ISSUE_TYPES))
+async def test_an_issue_delivery_requests_a_sync_of_a_source_that_reads_teams(
+    env: SimpleNamespace, kind: str
+) -> None:
+    # The deny-listed issue and comment types are what a source of team items writes.
+    env.src = dataclasses.replace(env.src, items=[{"type": "team", "id": "team-id"}])
+    await _active(env, "linear")
+    writes = len(env.writes)
+    await app.receive("org", "docs", "source-id", env.reg.generation, *_proven("linear", kind))
+    assert len(env.reads) == 1 and len(env.requests) == 1 and len(env.writes) == writes
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("provider", "kind"), _IRRELEVANT)
 async def test_an_irrelevant_verified_delivery_to_a_worker_source_is_refused(
     env: SimpleNamespace, provider: str, kind: str

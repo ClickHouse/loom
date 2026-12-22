@@ -50051,7 +50051,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "An item to read as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+               "help": "An item to read as TYPE[:VALUE], e.g. team:ENG or folder:<id>; repeatable",
                "metavar": "TYPE[:VALUE]"
               },
               {
@@ -50081,7 +50081,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), default docs, slides, pdf, pptx; repeatable",
+               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), default docs, slides, pdf, pptx; linear: the data sets of the team and workspace items given beside it (issues, projects, project_updates, documents, customer_requests), comma-separated; repeatable",
                "metavar": null
               },
               {
@@ -50671,7 +50671,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "An item to read as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+               "help": "An item to read as TYPE[:VALUE], e.g. team:ENG or folder:<id>; repeatable",
                "metavar": "TYPE[:VALUE]"
               },
               {
@@ -50701,7 +50701,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), replacing the stored file kinds; repeatable",
+               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), replacing the stored file kinds; linear: the data sets of the team and workspace items given beside it (issues, projects, project_updates, documents, customer_requests), comma-separated; repeatable",
                "metavar": null
               },
               {
@@ -50731,7 +50731,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "An item to remove as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+               "help": "An item to remove as TYPE[:VALUE], e.g. team:ENG or folder:<id>; repeatable",
                "metavar": "TYPE[:VALUE]"
               },
               {

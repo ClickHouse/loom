@@ -14961,6 +14961,26 @@ in ClickHouse as before.
      serves `insights.query` only once it opens the analyst secrets N sealed
      (`Scenario.analysis_across`).
 
+659. **A tracker source of teams** (`346_linear_issues_gate.sql`, no statement;
+     `LINEAR_ISSUES_MIGRATION`). N-1 knows no `team` or `workspace` item and no item
+     `include`. N adds or updates a `linear` source holding one only once
+     `machines.fleet_at` says every live process runs the gate migration (503
+     `OVERLOADED`, `retry_after_s` 30 until then), and stores such a source with the
+     legacy `kind` empty, since the id-list form holds projects alone, so a build without
+     items never reads it as projects. N-1 serves list and inspect without `teams`,
+     ignores the copies' `source_comment_count` key, and its `_write_state` keeps the
+     `linear_org`, `linear_teams`, `linear_streams` and `linear_sets` keys. Push relevance
+     is decided by the process that receives a delivery: an N-1 process that receives an
+     issue or comment delivery for a team source requests nothing, and the poll interval
+     syncs the change. N-1's release leg has no evaluator for a `linear` `channel_change`
+     record and leaves it deferred until N runs. Rolled back to N-1 with such sources
+     stored, N-1 runs its project turn on them: it lists no project, looks each issue up
+     as a project document, finds none, and retires the source's copies with restorable
+     records; a full sync on N writes them again. Turn source syncing off
+     (`LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED=false`) for the span of such a rollback to keep
+     them. `tests/unit/test_linear_teams_add.py` checks the gate; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -108,6 +108,7 @@ EVALUATOR_MODULES: tuple[str, ...] = (
     "server.knowledge.app.slack_release",
     "server.knowledge.app.source_governance",
     "server.knowledge.app.rolling_release",
+    "server.knowledge.app.tracker_release",
 )
 _loaded: set[str] = set()
 # The orgs whose deletion has passed its Postgres batches, handed in by the composition

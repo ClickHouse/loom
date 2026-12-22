@@ -1194,7 +1194,7 @@ def _no_author_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[Speaker
             "suggests, to search them.",
         )
         for s in ctx.sources_in(ns).served
-        if (spec := source_kinds.spec(s.kind)) is not None and spec.authors_unkeyed
+        if source_kinds.authors_unkeyed(s)
     ]
 
 

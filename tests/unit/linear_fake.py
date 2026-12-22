@@ -1,0 +1,226 @@
+"""A project tracker's GraphQL API for the team and workspace turn's tests: teams, issues
+with their comments, and the other data sets, answered from memory through a mock
+transport. Every team, issue, comment and node is made up by the test that adds it."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+import httpx
+import pytest
+
+from server.clients import linear
+
+ORG_ID = "9a8b7c6d-0000-4000-8000-000000000000"
+_OP = re.compile(r"query\s+(\w+)")
+# The connection each data set's queries read.
+_ROOTS = {
+    "projects": "projects",
+    "projectUpdates": "project_updates",
+    "documents": "documents",
+    "customerNeeds": "customer_requests",
+}
+
+
+def at(minute: int) -> str:
+    """A stamp `minute` minutes into the first day of 2026, as the tracker writes them."""
+    return f"2026-01-01T{minute // 60:02d}:{minute % 60:02d}:00.000Z"
+
+
+def uid(n: int) -> str:
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
+def _not_found() -> httpx.Response:
+    error = {"message": "Entity not found", "extensions": {"type": "invalid input"}}
+    return httpx.Response(400, json={"errors": [error], "data": None})
+
+
+class FakeTracker:
+    """The tracker as the API answers it, as many nodes to a page as a request asks."""
+
+    def __init__(self) -> None:
+        self.teams: dict[str, dict[str, Any]] = {}
+        self.issues: dict[str, dict[str, Any]] = {}
+        self.comments: dict[str, list[dict[str, Any]]] = {}  # issue id -> its comments
+        self.sets: dict[str, dict[str, dict[str, Any]]] = {d: {} for d in _ROOTS.values()}
+        self.requests: list[dict[str, Any]] = []
+        # Answers that override the fake's, by operation name: a response or a callable.
+        self.answers: dict[str, Any] = {}
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> FakeTracker:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
+        monkeypatch.setattr(linear, "get_client", lambda: client)
+        return self
+
+    # What a test adds.
+    def team(self, n: int, key: str, *, visibility: str = "public", archived: bool = False) -> str:
+        team_id = uid(9000 + n)
+        self.teams[team_id] = {
+            "id": team_id,
+            "key": key,
+            "name": f"Team {key}",
+            "visibility": visibility,
+            "archivedAt": at(1) if archived else None,
+        }
+        return team_id
+
+    def issue(self, n: int, team_id: str, *, updated: int, **kw: Any) -> str:
+        issue_id = uid(n)
+        team = self.teams[team_id]
+        self.issues[issue_id] = {
+            "id": issue_id,
+            "identifier": f"{team['key']}-{n}",
+            "title": kw.pop("title", f"Issue {n}"),
+            "description": kw.pop("description", f"What issue {n} is about."),
+            "priorityLabel": "High",
+            "url": f"https://tracker.example.com/acme/issue/{team['key']}-{n}",
+            "createdAt": at(0),
+            "updatedAt": at(updated),
+            "archivedAt": None,
+            "trashed": False,
+            "team": {k: team[k] for k in ("id", "key", "name", "visibility")},
+            "state": {"name": "In Progress", "type": "started"},
+            "project": None,
+            "creator": {"id": uid(500 + n), "displayName": f"Person {n}", "app": False},
+            "botActor": None,
+            "assignee": None,
+            "labels": {"nodes": [{"name": "bug"}]},
+            **kw,
+        }
+        self.comments.setdefault(issue_id, [])
+        return issue_id
+
+    def comment(self, issue_n: int, n: int, *, updated: int, body: str = "") -> None:
+        self.comments[uid(issue_n)].append(
+            {
+                "id": uid(7000 + n),
+                "body": body or f"Comment {n}.",
+                "url": f"https://tracker.example.com/acme/comment/{n}",
+                "createdAt": at(updated),
+                "updatedAt": at(updated),
+                "archivedAt": None,
+                "user": {"id": uid(600 + n), "displayName": f"Commenter {n}", "app": False},
+                "botActor": None,
+            }
+        )
+
+    def node(self, data_set: str, n: int, *, updated: int, **kw: Any) -> str:
+        node_id = uid(8000 + n)
+        self.sets[data_set][node_id] = {
+            "id": node_id,
+            "name": f"Node {n}",
+            "title": f"Node {n}",
+            "body": f"What node {n} says.",
+            "url": f"https://tracker.example.com/acme/{data_set}/{n}",
+            "createdAt": at(0),
+            "updatedAt": at(updated),
+            "archivedAt": None,
+            **kw,
+        }
+        return node_id
+
+    def ops(self, name: str) -> list[dict[str, Any]]:
+        return [r["variables"] for r in self.requests if r["op"] == name]
+
+    # The API.
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        found = _OP.search(body["query"])
+        op = found[1] if found else "Organization"
+        variables = body.get("variables") or {}
+        self.requests.append({"op": op, "variables": variables})
+        if op in self.answers:
+            answer = self.answers[op]
+            return answer(request) if callable(answer) else answer
+        if op == "Organization":
+            return self._data({"organization": {"id": ORG_ID}})
+        if op == "Teams":
+            ids = ((variables.get("filter") or {}).get("id") or {}).get("in")
+            teams = [t for i, t in self.teams.items() if ids is None or i in ids]
+            return self._page("teams", teams, variables)
+        if op == "TeamsByKey":
+            teams = [t for t in self.teams.values() if t["key"] in variables["keys"]]
+            return self._data({"teams": {"nodes": teams}})
+        if op == "IssueStream":
+            issues = [
+                i for i in self.issues.values() if self._issue_matches(i, variables["filter"])
+            ]
+            return self._page("issues", self._newest(issues), variables)
+        if op == "CommentStream":
+            return self._page("comments", self._comment_nodes(variables["filter"]), variables)
+        if op == "IssueComments":
+            if variables["id"] not in self.issues:
+                return _not_found()
+            comments = self.comments.get(variables["id"], [])
+            page = self._page("comments", comments, variables)
+            return self._data({"issue": json.loads(page.content)["data"]})
+        if op == "IssueIds":
+            issues = [i for i in self.issues.values() if i["team"]["id"] == variables["team"]]
+            return self._page("issues", issues, variables)
+        if op == "IssueState":
+            issue = self.issues.get(variables["id"])
+            return _not_found() if issue is None else self._data({"issue": issue})
+        if op in ("SetStream", "SetIds"):
+            root = re.match(r"\s*(\w+)\(", body["query"].split("{", 1)[1])
+            data_set = _ROOTS[root[1]] if root else ""
+            nodes = [n for n in self.sets[data_set].values() if _since_matches(n, variables)]
+            return self._page(root[1] if root else "", self._newest(nodes), variables)
+        if op == "SetState":
+            for data_set in self.sets.values():
+                if variables["id"] in data_set:
+                    one = body["query"].split("{", 2)[1].split("(", 1)[0].strip()
+                    return self._data({one: data_set[variables["id"]]})
+            return _not_found()
+        if op == "Document":
+            node = self.sets["documents"].get(variables["id"])
+            if node is None:
+                return _not_found()
+            return self._data({"document": {**node, "content": f"# {node['title']}\n\nBody."}})
+        return httpx.Response(400)
+
+    def _issue_matches(self, issue: dict[str, Any], filter: dict[str, Any]) -> bool:
+        if ids := (filter.get("id") or {}).get("in"):
+            return issue["id"] in ids
+        teams = ((filter.get("team") or {}).get("id") or {}).get("in")
+        if teams is not None and issue["team"]["id"] not in teams:
+            return False
+        return _since_matches(issue, {"filter": filter})
+
+    def _comment_nodes(self, filter: dict[str, Any]) -> list[dict[str, Any]]:
+        teams = (((filter.get("issue") or {}).get("team") or {}).get("id") or {}).get("in")
+        since = ((filter.get("updatedAt") or {}).get("gt")) or ""
+        nodes = [
+            {**c, "issue": {"id": issue_id, "team": {"id": self.issues[issue_id]["team"]["id"]}}}
+            for issue_id, comments in self.comments.items()
+            for c in comments
+            if issue_id in self.issues
+            and (teams is None or self.issues[issue_id]["team"]["id"] in teams)
+            and c["updatedAt"] > since
+        ]
+        return self._newest(nodes)
+
+    @staticmethod
+    def _newest(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return sorted(nodes, key=lambda n: n["updatedAt"], reverse=True)
+
+    def _page(self, root: str, nodes: list[dict[str, Any]], variables: dict[str, Any]) -> Any:
+        start = int(variables.get("after") or 0)
+        size = int(variables.get("first") or linear.PAGE_SIZE)
+        more = start + size < len(nodes)
+        info = {"hasNextPage": more, "endCursor": str(start + size) if more else None}
+        return self._data({root: {"nodes": nodes[start : start + size], "pageInfo": info}})
+
+    @staticmethod
+    def _data(data: dict[str, Any]) -> httpx.Response:
+        return httpx.Response(200, json={"data": data})
+
+
+def _since_matches(node: dict[str, Any], variables: dict[str, Any]) -> bool:
+    filter = variables.get("filter") or {}
+    if ids := (filter.get("id") or {}).get("in"):
+        return node["id"] in ids
+    since = ((filter.get("updatedAt") or {}).get("gt")) or ""
+    return node["updatedAt"] > since

@@ -220,6 +220,8 @@ class _World:
                 "access_json": d.get("access_json", ""),
                 "searchable": "1" if d.get("chunks", True) else "",
                 "derived_at": d["metadata"].get("derived_at", ""),
+                "source_container": d["metadata"].get("source_container", ""),
+                "comment_count": str(d["metadata"].get("source_comment_count", 0)),
             }
             for uri, d in sorted(self.docs.items())
             if d["actor"] == SYNC_WORKER_ACTOR

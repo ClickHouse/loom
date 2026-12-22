@@ -2550,9 +2550,11 @@ async def source_revisions(
     """Each live document the sync wrote under `tag` (`domain.home`): its address, the
     store's file id it came from, the revision stamp of the ingested copy, and for a kind
     that keeps them (else "") when the copy was read (`read_at`), the exact hash of what
-    was written (`text_sha256`) and the archive import job that wrote it (`import_job`).
-    A tag filter over the namespace's key prefix like `source_documents`, read in pages
-    of addresses (`_revisions`), so no document is left out.
+    was written (`text_sha256`) and the archive import job that wrote it (`import_job`),
+    and for a tracker copy its team or data set (`source_container`) and an issue's
+    comment count (`comment_count`). A tag filter over the namespace's key prefix like
+    `source_documents`, read in pages of addresses (`_revisions`), so no document is left
+    out.
 
     With `searchable_only`, only a document whose chunks are live counts: a write cut
     between its document row and its chunks leaves a version nobody can search, and
@@ -2763,6 +2765,9 @@ async def _copy_rows(
         "JSONExtractString(metadata, 'source_import_job') AS import_job, "
         # When a rolling source's copy was derived; '' for any other copy.
         "JSONExtractString(metadata, 'derived_at') AS derived_at, "
+        # A tracker copy's team or data set, and an issue's comments (a JSON number).
+        "JSONExtractString(metadata, 'source_container') AS source_container, "
+        "toString(JSONExtractInt(metadata, 'source_comment_count')) AS comment_count, "
         f"{access}{checks} FROM loom.documents FINAL {_TAGGED_COPIES} AND {where} "
         "ORDER BY source_uri",
         params=params,
@@ -2806,6 +2811,8 @@ async def _with_liveness(
             "listing_sha256": str(r.get("listing_sha256") or ""),
             "import_job": str(r.get("import_job") or ""),
             "derived_at": str(r.get("derived_at") or ""),
+            "source_container": str(r.get("source_container") or ""),
+            "comment_count": str(r.get("comment_count") or "0"),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }
