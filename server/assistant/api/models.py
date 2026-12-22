@@ -37,8 +37,8 @@ class AskOptions(BaseModel):
         default=None,
         ge=1,
         description=(
-            "About how many characters the answer should be: a hint the model is told, never "
-            "a cut. Counted in characters, not bytes; none by default."
+            "About how many characters (not bytes) the answer should be, a hint the model is "
+            "told and never a cut; none by default."
         ),
     )
 

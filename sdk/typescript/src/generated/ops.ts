@@ -93,7 +93,7 @@ export interface AssistantAskInput {
   question: string;
   /** Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom stores none. */
   history?: AssistantMessage[];
-  /** About how many characters the answer should be: a hint the model is told, never a cut. Counted in characters, not bytes; none by default. */
+  /** About how many characters (not bytes) the answer should be, a hint the model is told and never a cut; none by default. */
   answer_chars?: number | null;
   include_per_item?: boolean | "own" | null;
 }

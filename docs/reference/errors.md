@@ -136,10 +136,13 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   [assistant design](../architecture/assistant.md#failures-and-next-steps) lists them. A
   replica of the previous release answers without these three fields, so a client maps a
   missing `outcome` by `code`. An answer option whose value the assistant refuses, such
-  as `answer_chars: 0` on `assistant.ask` or in the chat body's `loom` object, or a `loom`
-  that is not an object, is a `VALIDATION_FAILED` with `detail.reason` `option_invalid`
-  and outcome `misconfigured`, its message naming the option. A `loom` key the build does
-  not read is named in the answer's `ignored_args` instead.
+  as `answer_chars: 0` on `assistant.ask` or in the chat body's `loom` object, is a
+  `VALIDATION_FAILED` with `detail.reason` `option_invalid` and outcome `misconfigured`,
+  its message naming the option. So is a `loom` that is not an object, and `loom` keys
+  the build does not read that cannot all be listed: one is not valid UTF-8, or together
+  they pass the bound of [unknown fields](./http-api.md#unknown-and-removed-fields). The
+  refusal of such keys names none of them and asks to remove or shorten them. Any other
+  `loom` key the build does not read is named in the answer's `ignored_args` instead.
 - A validation failure lists its first 20 errors in `detail.errors`, in the order the
   validation found them. An error holds `type`, `loc` (the path of the field), `msg` and,
   where the check has parameters, `ctx` with those that are a text, a number or a

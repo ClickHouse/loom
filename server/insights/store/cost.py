@@ -78,8 +78,7 @@ CACHE_SELECT = _cache_select("mirror_marked = 0")
 # The prompt tokens a row's model calls read from, and wrote to, a provider's cache: the
 # sum over its `cost_by_model` entries, so a row of one op with several models counts each
 # entry once. A row without entries reads 0. Not the response cache's columns above. Read
-# as the two subcolumns, not the whole entries: on a scan without the response-cache
-# columns that is about half the extra bytes and CPU.
+# as the two UInt64 subcolumns, so a scan does not read every element of each entry.
 PROMPT_CACHE_SELECT: Final = (
     "sum(arraySum(cost_by_model.cache_read)) AS cache_read_tokens, "
     "sum(arraySum(cost_by_model.cache_write)) AS cache_write_tokens"

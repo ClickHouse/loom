@@ -23,9 +23,12 @@ The answer's options are one model, `AskOptions` (`server/assistant/api/models.p
 object. `answer_chars` asks for about that many characters: the question ends with
 "Write about N characters.", after the cached prefix, with N at most
 `assistant_max_output_chars`. It is a hint the model is told, never a cut. A `loom` value
-that is not an object, or an option value the model refuses, is refused before anything
-is spent (`option_invalid`, below). A `loom` key this build does not read is named as
-`loom.<key>` in the answer's `ignored_args`, on `loom.done` and on the whole response.
+that is not an object, an option value the model refuses, or `loom` keys this build does
+not read that cannot all be listed (one is not valid UTF-8, or together they pass the
+bound on listed names, as the op transport refuses such argument names) is refused before
+anything is spent (`option_invalid`, below). Any other `loom` key this build does not read
+is named as `loom.<key>` in the answer's `ignored_args`, on `loom.done` and on the whole
+response.
 
 A stream may open with `{"mirrored": true}`, then interleaves `loom.step` (live answers
 only), `loom.context`, `loom.tool`, `loom.model` and the text's chunks, then sends

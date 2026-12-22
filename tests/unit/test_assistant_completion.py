@@ -369,6 +369,8 @@ def test_a_refused_option_is_the_callers_422_before_the_model_is_called(
     detail = r.json()["detail"]
     assert r.status_code == 422 and detail["code"] == "VALIDATION_FAILED"
     assert (detail["reason"], detail["outcome"]) == ("option_invalid", "misconfigured")
+    # The message names what to fix: the option, the `loom` object or its unread keys.
+    assert "loom" in detail["message"]
     assert detail["retryable"] is False
     assert scripted == [] and runtime._running == {}
     (row,) = rows

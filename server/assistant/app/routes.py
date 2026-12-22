@@ -342,7 +342,7 @@ async def _body(request: Request) -> dict[str, Any]:
 # (`arg_check.unlisted_names_refusal`), before anything is spent.
 _UNLISTED_OPTIONS = (
     "the loom options hold keys this build does not read that are not valid UTF-8 or too "
-    "long to list; nothing ran"
+    "long to list; remove or shorten them. Nothing ran"
 )
 
 
