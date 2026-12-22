@@ -407,11 +407,12 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
   `configuration` in the [errors reference](../../reference/errors.md#error-codes), such
   as `GATEWAY_REQUIRED` or `EGRESS_REFUSED` on the vector leg's embedding, or the
   embedding provider's refusal of the deployment's key (401) or model (404), which is
-  `PROVIDER_REFUSED`. Its `leg_status` gives the reason `configuration` (the endpoint
-  hold above keeps `model_endpoint_insecure`) with the error code in its message, and
-  the weekly refit stops at the first such replay with the status `held` and stores
-  nothing. The provider's 403 is not one of them: a proxy in front of the provider can
-  answer one text's content with a 403.
+  `PROVIDER_REFUSED`. The leg's row in `leg_status` gives the reason `configuration` (the
+  endpoint hold above keeps `model_endpoint_insecure`) with the error code in its
+  message, and the weekly refit stops at the first such replay with the status `held`
+  and stores nothing. A provider's 403 reads `unavailable`: it is not retried and the
+  refit replays on, since a proxy in front of the provider can answer one text's content
+  with a 403.
 - **A template answers `not_provided` for what a source lacks.** A `tracker.answer`
   template answers `not_provided`, never `empty`, naming each input it decides on that
   the source lacks or fills with a default, such as the file list `prs_touching` reads. A
