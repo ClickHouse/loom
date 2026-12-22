@@ -6673,7 +6673,7 @@ in ClickHouse as before.
      (rule 402), `table_copied:signing_keys`, which copies every signing key, retirement and
      the root's record into Postgres and deletes the copied rows from ClickHouse,
      `table_copied:audit_keys`, which copies every audit key into Postgres and deletes the
-     copied rows from ClickHouse (rule 652), `heads_copied:working_memory`, which copies
+     copied rows from ClickHouse (rule 653), `heads_copied:working_memory`, which copies
      the live working-memory blocks and keeps the ClickHouse table (rule 410),
      `queue_carried:code_scip_batches`, which carries the
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
@@ -14698,7 +14698,7 @@ in ClickHouse as before.
      that a base build names the field, over HTTP and the MCP fetch tool
      (`fetch_fresh_across`).
 
-652. **Stored values sealed under the sealing root** (`344_audit_keys.sql`, a new table;
+653. **Stored values sealed under the sealing root** (`344_audit_keys.sql`, a new table;
      `secrets_at_rest.SEALING_MIGRATION`): N opens a stored credential, signing key or
      audit key under `LOOM_SEALING_SECRET` (or the root the key manager unwraps from
      `LOOM_SEALING_KMS_KEY`), `LOOM_SEALING_SECRET_PREVIOUS`, `LOOM_JWT_SECRET` and
@@ -14874,7 +14874,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   as `LOOM_SEALING_SECRET` seals under it, and one holding it as
   `LOOM_SEALING_SECRET_PREVIOUS` alone opens that value and still seals under the signing
   root. Each is a process of its build with its server's environment, which reads the
-  fleet from ClickHouse as a server does (`sealed_values_across`, rule 652; the part
+  fleet from ClickHouse as a server does (`sealed_values_across`, rule 653; the part
   while the base build serves is skipped where the base build has the sealing
   migration);
 - a report filed through this build that cites a schema check's result is served by
