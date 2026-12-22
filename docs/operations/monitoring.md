@@ -158,9 +158,9 @@ line naming the cause, with the fix of `problem:fake_embedder`,
 the environment's where no configuration saved in Settings → Models & keys serves, and the
 saved configuration's where one does: the doctor opens it with its sealing roots, as a
 server does, and grades its embedder with the keys it holds and then the environment's.
-Where none of them opens it, the key manager not unwrapping the sealing root among the
-reasons, or the doctor cannot read which serves, whatever the environment's embedder, the
-line is a `WARN` saying search by meaning is not checked.
+Where none of them opens it, a sealing root the doctor does not hold (not unwrapped, or
+refused) among the reasons, or the doctor cannot read which serves, whatever the
+environment's embedder, the line is a `WARN` saying search by meaning is not checked.
 While the gateway check refuses the saved configuration, the line in `ops.health` and in
 the doctor names that hold (`model_configuration_refused`), with that problem's fix,
 whatever the embedder. While a server holds the saved configuration sealed, without the

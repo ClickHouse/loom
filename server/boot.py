@@ -2272,8 +2272,8 @@ async def load_model_configuration() -> None:
     """Install the model configuration that serves (`load_active_configuration`), then
     refuse an embedder that cannot embed with it (`require_embedder`). The server's
     lifespan and the workers child run it through `open_sealed_values`, before they take or
-    follow the workers lease; a configuration sealed under a root the key manager has not
-    unwrapped holds model work instead of raising (`hold_sealed`)."""
+    follow the workers lease; a configuration sealed under a root this process does not
+    hold holds model work instead of raising (`hold_sealed`)."""
     from server.insights.app.provider_runtime import load_active_configuration
 
     await load_active_configuration(hold_sealed=True)

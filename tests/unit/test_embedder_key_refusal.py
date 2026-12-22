@@ -651,8 +651,8 @@ async def test_a_saved_configuration_the_secret_does_not_open_refuses_as_its_loa
 async def test_a_configuration_sealed_under_a_root_not_unwrapped_holds_model_work_unchecked(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, refusal: str
 ) -> None:
-    """A committed configuration sealed under a sealing root the key manager has not
-    unwrapped: the check before enrolling asks the key manager first, then leaves the
+    """A committed configuration sealed under a sealing root the process does not hold:
+    the check before enrolling asks the key manager first, then leaves the
     decision to the load, which holds model work, and `require_embedder` lets the process
     start while it is held, though neither the environment's embedder nor that
     configuration's has its key. Each warning says why the root is not held: a refused

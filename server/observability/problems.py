@@ -339,7 +339,7 @@ def _saved_serves(state: HealthState) -> str:
     why a configuration saved in Settings → Models & keys replaces them: it serves
     (False), naming its embedder where the doctor opened it, or may (None), as the doctor
     grades the environment's settings and the server boots on the saved ones, or as a
-    server holds the committed one sealed until the key manager unwraps its root
+    server holds the committed one sealed under a root it does not hold
     (`provider_runtime.sealed_configuration_unread`). Whether the saved embedder embeds is
     graded on its own line (`_saved_embedder_problem`)."""
     if state.models_served is False:

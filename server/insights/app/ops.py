@@ -530,9 +530,10 @@ def _meaning_gap(
     """The `session_search` line's detail and repair for no search by meaning, graded on
     the embedder that serves, with the fix of the problem that names the cause; None when
     it embeds by meaning. A server's model work held, by the gateway check's refusal or
-    until the key manager unwraps the sealing root (`held_sealed`), is the cause whatever
-    the embedder. Unread (`models_served` None), the line is not checked whatever the
-    settings read here embed, as a saved configuration may replace them."""
+    while the committed configuration is sealed under a sealing root it does not hold
+    (`held_sealed`), is the cause whatever the embedder. Unread (`models_served` None),
+    the line is not checked whatever the settings read here embed, as a saved
+    configuration may replace them."""
     from server.embedding.embedder import saved_embedder_gap
     from server.observability.problems import MODEL_CONFIGURATION_REFUSED_FIX
 
