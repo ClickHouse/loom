@@ -94,21 +94,16 @@ The diagnostic holds ClickHouse reachability and worker and embedder configurati
 
 The [source contribution lab](.devcontainer/source/README.md) provides a local
 development container and bounded public-fork checks for a first reproduction.
+For a local checkout, install [uv](https://docs.astral.sh/uv/getting-started/installation/)
+and run the following commands.
 
 ```bash
 git clone https://github.com/ClickHouse/loom.git
 cd loom
 
-# Build deps first: `lemmagen3` (the `[lemma]` extra, pulled in by `[dev]`) has
-# no wheel and compiles against Python.h. A plain `pip install -e .` (the
-# `loom up` path in the quickstart) needs neither.
-#   Debian/Ubuntu:  sudo apt-get install -y build-essential python3-dev
-#   macOS:          xcode-select --install   (Python.h ships with python.org / Homebrew Python)
-
-# Python env (Python 3.12+)
-python3 -m venv .venv
+# Install the Python test dependencies pinned in uv.lock.
+uv sync --locked --python 3.12 --extra dev --extra code
 . .venv/bin/activate
-pip install -e ".[dev]"
 ```
 
 Documentation checks and unit tests need only this environment. No database, running
