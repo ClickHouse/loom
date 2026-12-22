@@ -1204,25 +1204,9 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     # default included: its statement reads no vector and its page is in date order. A
     # source filter that selects nothing reads nothing at all.
     recent = input.order == "recent"
-
-    async def query_vector() -> list[float]:
-        if recent or nothing or request.query_vec:
-            return list(request.query_vec)
-        return await embed_query(embedder, input.query)
-
-    async def rewritten() -> rewrite_leg.Rewrite:
-        if request.rewrite is not None:
-            return request.rewrite
-        # A source filter that selects nothing reads nothing: no model is asked either,
-        # and the answer names no rewrite served otherwise.
-        return rewrite_leg.NOT_ASKED if nothing else await rewrite_leg.resolve(input)
-
-    # The rewrite's model call runs beside the query's embedding, not after it, and an
-    # embedding that fails the search cancels it.
-    reads: tuple[Coroutine[Any, Any, Any], ...] = (query_vector(), rewritten())
-    query_vec: list[float]
-    rewrite: rewrite_leg.Rewrite
-    query_vec, rewrite = await gather_or_cancel(*reads)
+    query_vec, rewrite = await _vector_and_rewrite(
+        request, embedder, recent=recent, nothing=nothing
+    )
     # Read once: every pass of the search fuses by it, and its preferences weigh by it.
     fusion = read_fusion(input.lexical_weight)
     # Decided once: the legs fetch rows for them, the render applies them and `applied`
@@ -1317,6 +1301,35 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         held=degradations.hold(noted),
         rewrite=rewrite,
     )
+
+
+async def _vector_and_rewrite(
+    request: SearchRequest, embedder: Embedder, *, recent: bool, nothing: bool
+) -> tuple[list[float], rewrite_leg.Rewrite]:
+    """The query's vector and its rewrite, each the request's own when it carries one. A
+    search ordered by date (`recent`) or whose source filter selects nothing (`nothing`)
+    embeds nothing."""
+    input = request.input
+
+    async def query_vector() -> list[float]:
+        if recent or nothing or request.query_vec:
+            return list(request.query_vec)
+        return await embed_query(embedder, input.query)
+
+    async def rewritten() -> rewrite_leg.Rewrite:
+        if request.rewrite is not None:
+            return request.rewrite
+        # A source filter that selects nothing reads nothing: no model is asked either,
+        # and the answer names no rewrite served otherwise.
+        return rewrite_leg.NOT_ASKED if nothing else await rewrite_leg.resolve(input)
+
+    # The rewrite's model call runs beside the query's embedding, not after it, and an
+    # embedding that fails the search cancels it.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (query_vector(), rewritten())
+    query_vec: list[float]
+    rewrite: rewrite_leg.Rewrite
+    query_vec, rewrite = await gather_or_cancel(*reads)
+    return query_vec, rewrite
 
 
 async def _attempt(

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,6 +17,7 @@ from server.memory.domain import proposal_policy as pp
 from server.memory.domain import proposal_triage as triage
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.principals import principal
 from tests.unit.proposal_caller import decide_as_caller, own_namespace
 from tests.unit.proposal_history import no_text_history
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
@@ -126,7 +126,7 @@ def bench(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Bench:
         return ["t"]
 
     monkeypatch.setattr(
-        context, "current_auth", lambda: SimpleNamespace(subject="t", is_service_account=False)
+        context, "current_auth", lambda: principal(subject="t", service_account=False)
     )
     monkeypatch.setattr(authz.CachedGate, "admits", admits)
     monkeypatch.setattr(aliases, "read_aliases", no_alias)
@@ -860,7 +860,6 @@ class _Rule:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from server.auth import context
         from server.memory.app import review_routes
-        from tests.unit.principals import principal
 
         self.on = False
         self.fails = False

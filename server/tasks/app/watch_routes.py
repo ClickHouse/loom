@@ -125,7 +125,7 @@ async def _bearer_auth(request: Request) -> Any:
     and None (no principal, every scope check answers yes) otherwise."""
     from server.auth.bearer import missing_bearer, verify_bearer_header
 
-    auth = await verify_bearer_header(request.headers.get("Authorization"))
+    auth = await verify_bearer_header(request.headers.get("Authorization"), serves_delegation=True)
     if auth is None and settings.auth_actually_required():
         raise missing_bearer()
     return auth

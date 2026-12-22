@@ -461,6 +461,11 @@ def knowledge_input(
     under the same filters."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 
+    # A search by date runs no literal passes: pass on only a `literal` the request sent,
+    # so neither `applied` nor the cursor digest carries the default.
+    literal = (
+        input.literal if order == "relevance" or "literal" in input.model_fields_set else "off"
+    )
     return KnowledgeSearchInput(
         org=input.org,
         namespace=input.namespace,
@@ -478,7 +483,7 @@ def knowledge_input(
         contains_whole=input.contains_whole,
         match=input.match,
         uri_prefix=list(input.uri_prefix),
-        literal=input.literal,
+        literal=literal,
         sources=list(input.sources),
         kinds=list(input.kinds),
         date=input.date,

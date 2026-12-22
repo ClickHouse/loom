@@ -110,8 +110,8 @@ class SearchInput(ReplyChars, PerItemInput):
     )
     # auto: identifier-shaped words of the query (ids, symbols, file names, quoted text)
     # also run as whole-identifier passes over the documents, and their hits rank first;
-    # off: no such passes. Default off.
-    literal: LiteralPass = Field(default="off", json_schema_extra=MCP_HIDDEN)
+    # off: no such passes. Default auto.
+    literal: LiteralPass = Field(default="auto", json_schema_extra=MCP_HIDDEN)
     # Knowledge hits under this similarity are left out and counted in
     # `coverage.trimmed.below_floor`; 0 turns the floor off. A literal match is never left
     # out, nor under `literal: "auto"` a match by words or by key. Unset = the
@@ -578,10 +578,11 @@ class SearchOutput(BaseModel):
     # reader block, without the hits the calibration flagged below its threshold
     # (unless every hit is flagged).
     memory: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
-    # The `knowledge.search` result plus the scoped repository's documents, hits below
-    # the knowledge similarity floor (`min_similarity`) dropped and counted in
-    # `below_floor_dropped` (absent when none was), a literal match never among them.
-    # Its coverage is the answer's `knowledge` leg.
+    # The `knowledge.search` result plus the scoped repository's documents, less the hits
+    # under the similarity floor (`min_similarity`), which keeps a literal match and, under
+    # the default `literal: "auto"`, a match by words or by key. The hits it left out are
+    # counted in `below_floor_dropped`, absent when none was. Its coverage is the answer's
+    # `knowledge` leg.
     knowledge: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # Profile sections whose label or text matches the query words, then by meaning.
     profile: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
