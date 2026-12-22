@@ -590,7 +590,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # leaves `embedding`, which the worker finishes for a registry entry and a rerun
         # of the full backfill settles for a configured one.
         embedding = not sample and await enter_embedding(
-            repo, org, ns, configured=cfg.source == "config", first=first_watermark
+            repo, org, ns, configured=cfg.source == "config"
         )
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
         await repo.set_state(org, ns, HEAD_KEY, "")

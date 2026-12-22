@@ -46,14 +46,18 @@ def test_a_queued_entry_with_vectors_missing_goes_to_embedding(
     assert store.state[STAGE_KEY] == "embedding"
 
 
-def test_a_worker_s_first_index_the_first_watermark_ends_moves_on(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+@pytest.mark.parametrize("watermark", ["", "e" * 40])
+def test_a_full_run_moves_a_worker_s_indexing_stage_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, watermark: str
 ) -> None:
-    """Only the worker's first index writes `indexing`, and no slice runs once a watermark
-    is written, so the run settles the stage even with no pin or cursor beside it (one an
-    older build's worker left)."""
+    """Only the worker's first index writes `indexing`, which the run's watermark ends:
+    the run settles it with no pin or cursor beside it (one an older build's worker left),
+    and also beside a watermark, where a slice planned before it landed wrote the stage
+    afterwards and no later pass moves it on."""
     store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
     store.state[STAGE_KEY] = "indexing"
+    if watermark:
+        store.state["git_head"] = watermark
     _coverage(store, embeddable=10, embedded=10)
     assert _backfill() == 0
     assert store.state["git_head"] == "f" * 40
