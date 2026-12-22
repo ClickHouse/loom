@@ -485,6 +485,22 @@ async def test_copied_items_over_mcp_each_fit_the_room_they_held_with_their_fenc
         assert units.reply_chars({"fresh": sent["fresh"]}) <= fresh_reads.FRESH_CHARS
 
 
+async def test_a_copied_document_s_fenced_fresh_answer_fills_its_room(
+    world: dict[str, Any],
+) -> None:
+    """Fails when the title of a copied document's fresh answer, fenced as MCP sends it, is
+    cut past `FRESH_CHARS` or short of the room it was given: a CJK character takes 6."""
+    world["source_class"] = "imported"
+    world["answers"][LONG] = _changed(title="計画の改訂" * 200)
+    out = await _get(_one(LONG, fresh=True, reply_chars=50_000), 50_000, fenced=True)
+    assert out.fresh is not None and out.fresh.title
+    sent, _ = fence_untrusted(
+        {"source_class": "imported", "fresh": out.fresh.model_dump(mode="json")}, "0" * 8
+    )
+    taken = units.reply_chars({"fresh": sent["fresh"]})
+    assert fresh_reads.FRESH_CHARS - 6 < taken <= fresh_reads.FRESH_CHARS
+
+
 @pytest.mark.parametrize("budget", [None, 50_000])
 async def test_the_source_reads_of_several_documents_start_at_once(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, budget: int | None

@@ -181,7 +181,7 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 # frontmatter properties, and a memory's value. Not a locator's keys (`line_start`,
 # `authors`), which Loom names.
 UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
-# The fenced fields fenced exactly as written, their links kept: a repository path, a
+# The fields fenced exactly as written, their links kept: a repository path, a
 # file a memory matched, an uploaded file's name and a fresh read's permalink name the file
 # a writer changes or the page a reader opens, and with a link written as text they would
 # name another.

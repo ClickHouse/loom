@@ -152,9 +152,7 @@ def _within_room(result: Fresh, *, fenced: bool) -> Fresh:
     # A one-character title measures the field's key and, when fenced, its fence.
     room = FRESH_CHARS - _taken(result.model_copy(update={"title": "x"}), fenced) + 1
     cut = title[: fitting_end(title, 0, len(title), room)] if room > 0 else ""
-    served = result.model_copy(update={"title": cut or None})
-    # A link the fence writes as text can lengthen a title by a character or two.
-    return served if _taken(served, fenced) <= FRESH_CHARS else result
+    return result.model_copy(update={"title": cut or None})
 
 
 def _taken(result: Fresh, fenced: bool) -> int:
