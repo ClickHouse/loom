@@ -391,4 +391,4 @@ def test_the_body_sent_is_the_ops_input_and_the_call_ledger_keeps_no_credential(
     for op, model in ((ADD, LiveSourceAddInput), (ROTATE, LiveSourceRotateInput)):
         [body] = server.sent(op)
         assert model.model_validate(body).credential == CANARY
-        assert CANARY not in json.dumps(project_args(body))
+        assert CANARY not in json.dumps(project_args(body, None))

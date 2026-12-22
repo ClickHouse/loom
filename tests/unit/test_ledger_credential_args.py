@@ -112,10 +112,14 @@ def test_the_row_of_a_call_is_the_same_whatever_its_credential(
 
 # A credential sent under a name the op's input does not declare: to an op that takes one
 # under another name, and to an op that takes none under a name that marks a credential.
+# Under `value` a row holds the digest of a text argument and under `label` an argument as
+# it was sent.
 _OTHER_NAMES: list[tuple[str, str, dict[str, Any]]] = [
     ("live.source.add", "password", {"org": "acme", "namespace": "team", "name": "db"}),
     ("knowledge.source.add", "bot_token", {"org": "acme", "namespace": "team", "name": "eng"}),
     ("tracker.source.rotate", "pasword", {"org": "acme", "name": "ci", "user": "reader"}),
+    ("tracker.source.rotate", "value", {"org": "acme", "name": "ci", "user": "reader"}),
+    ("live.source.rotate", "label", {"org": "acme", "namespace": "team", "name": "db"}),
     ("tracker.source.inspect", "pass", {"org": "acme", "name": "ci"}),
     ("knowledge.source.update", "credential", {"org": "acme", "namespace": "team", "name": "eng"}),
     ("knowledge.source.update", "apiKey", {"org": "acme", "namespace": "team", "name": "eng"}),
@@ -151,6 +155,23 @@ def test_an_argument_that_is_no_credential_stays_in_the_map(
     assert stored("live.source.add", {**rest, "consumer": "sdk"})["consumer"] == "sdk"
     red, blue = (stored("knowledge.source.update", {**rest, "colour": c}) for c in ("red", "blue"))
     assert red["_sha256"] != blue["_sha256"]
+
+
+def test_the_row_of_a_search_keeps_the_entries_of_the_arguments_its_input_declares(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]],
+) -> None:
+    """Fails when the row of an op that takes no credential, built through its input
+    model, loses the entry of an argument the model declares (the digest of a text, an
+    identifier, the count of a list), or when its digest leaves an argument out."""
+    sent = {"query": "deploy", "snippet_chars": 200, "format": "table", "fields": ["title", "uri"]}
+    row = stored("search.query", {"org": "acme", "namespace": "team", **sent})
+    assert {key: row.get(key) for key in sent} == {
+        "query": text_digest("deploy"),
+        "snippet_chars": "200",
+        "format": "table",
+        "fields": "2",
+    }
+    assert row["_sha256"] == project_args(sent, None)["_sha256"]
 
 
 @pytest.mark.parametrize(("op_name", "field", "rest"), _CALLS, ids=_CALL_IDS)
@@ -312,19 +333,36 @@ def test_a_credential_in_a_model_the_input_holds_is_left_out(
     assert projected("reader", SHORT)["_sha256"] != projected("admin", SHORT)["_sha256"]
 
 
-def test_a_body_of_another_shape_than_the_model_is_projected() -> None:
-    """The projection takes what a refused call sent: a value where the model holds an
-    object, a body that is no object, and no model. Fails when a credential beside such
-    values stays in the map."""
+# What a call the input refuses can send where it holds a model: the credential in place
+# of the object, of an item, of a root model's list and of the mapping, and a mapping
+# sent one level short, whose values are read where objects are.
+_NO_OBJECT: dict[str, Callable[[str], dict[str, Any]]] = {
+    "in place of the object": lambda secret: {"login": secret},
+    "in place of an item": lambda secret: {"logins": [1, None, secret, {"password": secret}]},
+    "in place of a root model's list": lambda secret: {"rooted": secret},
+    "in place of the mapping": lambda secret: {"by_host": [secret]},
+    "a mapping one level short": lambda secret: {"by_host": {"user": "u", "password": secret}},
+}
 
-    def odd(secret: str) -> dict[str, Any]:
-        logins = [1, None, "x", {"password": secret}]
-        return {"name": "x", "login": "no-object", "logins": logins, "by_host": ["x"]}
 
-    assert project_args(odd(SHORT), _Nested) == project_args(odd(LONG), _Nested)
-    assert set(project_args(odd(SHORT), _Nested)) == {"_sha256", "name"}
+@pytest.mark.parametrize("sent", _NO_OBJECT.values(), ids=list(_NO_OBJECT))
+def test_a_value_that_is_no_object_where_the_input_holds_a_model_is_left_out(
+    sent: Callable[[str], dict[str, Any]],
+) -> None:
+    """The row of a refused call is built from what it sent. Fails when the map changes
+    with a value sent where the input holds a model that carries a credential: the value
+    can be the credential."""
+    short, longer = (
+        project_args({"name": "x", **sent(secret)}, _Nested) for secret in (SHORT, LONG)
+    )
+    assert short == longer and set(short) == {"_sha256", "name"}
+
+
+def test_a_body_that_is_no_object_and_a_call_of_no_op_are_projected() -> None:
+    """Fails when a body that is no object is projected to anything, or when the body of
+    a name no op has, which no input model reads, is not projected."""
     assert project_args("no-object", _Nested) == {}
-    assert project_args({"name": "x"}, None) == project_args({"name": "x"})
+    assert set(project_args({"name": "x"}, None)) == {"_sha256", "name"}
 
 
 def _fails(*_args: Any, **_kwargs: Any) -> Any:

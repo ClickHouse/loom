@@ -51,11 +51,10 @@ def alias_keys(alias: Any) -> Iterator[str]:
 @cache  # by the model class: its fields are fixed once it is defined
 def _fields(
     model: type[BaseModel],
-) -> tuple[frozenset[str], frozenset[str] | None, tuple[tuple[str, int, type[BaseModel]], ...]]:
+) -> tuple[frozenset[str], frozenset[str], tuple[tuple[str, int, type[BaseModel]], ...]]:
     """Of `model`: the keys of its fields marked as carrying a credential, the keys of its
-    other fields (None for a model that keeps the keys it does not declare), and each
-    model another field holds, as (key, mappings on the way, model). A field is read
-    under its name and under each key an alias of it reads."""
+    other fields, and each model another field holds, as (key, mappings on the way,
+    model). A field is read under its name and under each key an alias of it reads."""
     marked: set[str] = set()
     others: set[str] = set()
     held: list[tuple[str, int, type[BaseModel]]] = []
@@ -67,8 +66,7 @@ def _fields(
             continue
         others |= keys
         held += [(key, maps, sub) for maps, sub in _held(info.annotation) for key in keys]
-    keeps_any = model.model_config.get("extra") == "allow"
-    return frozenset(marked), None if keeps_any else frozenset(others - marked), tuple(held)
+    return frozenset(marked), frozenset(others - marked), tuple(held)
 
 
 @cache  # by the model class
@@ -97,21 +95,22 @@ def without_credentials(
     the way to such a field do not declare: a credential sent under another name than the
     field's is left out too. `keep` names keys of `value` itself that stay though `model`
     declares none of them. A list or tuple is read item by item and `maps` mappings value
-    by value; a value of another shape than the model's is returned as it is, and so is
-    any value when `model` carries no credential."""
+    by value. A value that is no object where one is read is left out, None in its place:
+    a call the model refuses can send the credential itself there. Any value is returned
+    as it is when `model` carries no credential."""
     if not carries_credential(model):
         return value
     if isinstance(value, list | tuple):
         return [without_credentials(model, item, maps) for item in value]
     if not isinstance(value, dict):
-        return value
+        return None
     if maps:
         return {key: without_credentials(model, item, maps - 1) for key, item in value.items()}
     marked, others, held = _fields(model)
     kept = {
         key: item
         for key, item in value.items()
-        if key not in marked and (others is None or key in others or key in keep)
+        if key not in marked and (key in others or key in keep)
     }
     for key, below, sub in held:
         if key in kept:

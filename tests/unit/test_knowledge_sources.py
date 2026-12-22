@@ -1925,7 +1925,7 @@ def test_the_call_ledger_keeps_no_credential() -> None:
     from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, project_args
 
     assert "credential" not in IDENTIFIER_KEYS | TEXT_KEYS
-    args = project_args(_add().model_dump())
+    args = project_args(_add().model_dump(), None)
     assert "credential" not in args and SECRET not in json.dumps(args)
 
 

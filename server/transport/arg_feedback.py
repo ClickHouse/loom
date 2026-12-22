@@ -267,8 +267,9 @@ def masked(model: type[BaseModel] | None, value: Any, *, as_sent: bool = False) 
     """`value` as an example shows it: in every object, at any depth, `…` in place of a
     non-empty string, array or object under a name that marks a credential
     (`audit.marks_credential`). A field `model` declares as a Literal or Enum keeps its
-    value, which names a mode; an object in an array is read with no model. A missing array argument
-    under such a name reads the plain `…`, not the one-item array that is its template.
+    value, which names a mode; an object in an array is read with no model. A missing
+    array argument under such a name reads the plain `…`, not the one-item array that is
+    its template.
     A repository reference is shown as the op reads it, without the user info of a URL
     (`_as_read`): under a field of `model`, of a model nested in it, or of the model a
     list's items are declared with. In those places a non-empty string, array or object

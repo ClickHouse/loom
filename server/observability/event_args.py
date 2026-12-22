@@ -683,6 +683,11 @@ def text_digest(value: Any) -> str:
     return _text(value) or ""
 
 
+# The mark `redact_args` adds to the arguments of a call addressed at a restricted
+# namespace.
+_RESTRICTED = "_restricted"
+
+
 def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> dict[str, Any] | None:
     """The request arguments with every text-class value removed when the
     addressed namespace is restricted; unchanged otherwise. Identifiers
@@ -703,11 +708,8 @@ def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> di
     return out
 
 
-# The mark `redact_args` adds to the arguments of a call addressed at a restricted
-# namespace.
-_RESTRICTED = "_restricted"
 # The keys a call carries whatever its op declares: its identity, the keys the transports
-# read, and the mark above.
+# read, and the mark `redact_args` adds.
 _ANY_OP_KEYS = IDENTITY_KEYS | TRANSPORT_KEYS | {_RESTRICTED}
 
 
@@ -732,13 +734,13 @@ def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, A
     }
 
 
-def project_args(raw: Any, model: type[BaseModel] | None = None) -> dict[str, str]:
+def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
     """Return the bounded `args` map for one request's arguments.
 
     Accepts anything (a dict body, a pydantic model already dumped, or
     garbage) and always returns a plain `dict[str, str]`. `model` is the input
-    model of the op called: what `read_args` leaves out of its arguments is
-    left out before anything is digested or rendered.
+    model of the op called, None for a name no op has: what `read_args` leaves
+    out of its arguments is left out before anything is digested or rendered.
     """
     if not isinstance(raw, dict) or not raw:
         return {}
