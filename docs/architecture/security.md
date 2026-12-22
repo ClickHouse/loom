@@ -4385,23 +4385,21 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   (`require_real_signing_secret`). `loom doctor` and `/v1/health` flag it elsewhere
   (`dev_jwt_secret`).
 - **Stored tokens.** Private-repository tokens, tracker-source passwords, document-source
-  credentials (`loom.knowledge_sources.credential_enc` and `secret_enc`) and provider
-  keys are encrypted at rest with a key derived from `LOOM_JWT_SECRET` and a
-  per-purpose salt (`seal` and `unseal` in `server/core/secrets_at_rest.py`), as are
-  the signing keys in `loom.signing_keys`. A rotation keeps them usable when the old
-  secret is set as `LOOM_JWT_SECRET_PREVIOUS` and `loom secrets reseal` is run; a changed
-  secret without that makes them undecryptable: re-enter each credential where an
-  operation takes one (a repository entry is removed and added again) and re-mint
-  tokens. A removed repository's
-  `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
-  tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
-  writes it empty. A mapping or an audience change (`tracker.source.set_mapping`,
-  `tracker.source.set_audience`) writes the sealed password its row held, sealed again
-  under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it. One that neither
-  secret opens stays in the row as it is, through an audience change too, and opens again
-  under the secret that sealed it. While it does not open, Loom builds no client for the
-  source: a process that holds none answers its namespaces as unavailable, and
-  `tracker.source.inspect` by name, `tracker.source.check` and
+  credentials (`loom.knowledge_sources.credential_enc` and `secret_enc`), provider keys,
+  the signing keys in `loom.signing_keys` and the audit key are sealed at rest under a
+  root secret, with a Fernet key derived from the root and a per-purpose salt (`seal` and
+  `unseal` in `server/core/secrets_at_rest.py`), so one purpose's value never opens as
+  another's. The roots are in [the sealing root](#the-sealing-root) below. A value no root
+  opens is entered again where an operation takes one (a repository entry is removed and
+  added again). A removed repository's `loom.code_repos` row keeps no token:
+  `code.repo.remove` writes it empty. A removed tracker source's `loom.qa_sources` row
+  keeps no password: `tracker.source.remove` writes it empty. A mapping or an audience
+  change (`tracker.source.set_mapping`, `tracker.source.set_audience`) writes the sealed
+  password its row held, sealed again under the current seal root when another root opens
+  it. One that no root opens stays in the row as it is, through an audience change too,
+  and opens again under the root that sealed it. While it does not open, Loom builds no
+  client for the source: a process that holds none answers its namespaces as unavailable,
+  and `tracker.source.inspect` by name, `tracker.source.check` and
   `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
   `tracker.source.rotate` enters the credential again. A sign-in session's refresh
   token from the identity provider is sealed the same way. When it does not open, the
@@ -4434,16 +4432,111 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   of `TransportOptions.headers` live in a private field beside the key, and `redactHeaders`
   is called only for a line that is written.
 
+### The sealing root
+
+Two roots seal stored values: the sealing root, `LOOM_SEALING_SECRET` or the root an
+external key manager unwraps from `LOOM_SEALING_KMS_KEY`, and the signing root,
+`LOOM_JWT_SECRET`, which also signs tokens. A value opens under either, or under the root
+each replaced (`LOOM_SEALING_SECRET_PREVIOUS`, `LOOM_JWT_SECRET_PREVIOUS`) while a reseal
+moves values off it. A new value is sealed under the sealing root once one is configured
+and every live replica runs the build that opens it (`machines.fleet_at` of
+`secrets_at_rest.SEALING_MIGRATION`, read again every `LOOM_JWT_KEYRING_REFRESH_SECONDS`,
+`server/auth/sealing.py`), else under the signing root. So once a sealing root is set and
+`loom secrets reseal` has run, a leaked signing root opens no stored value, and replacing
+`LOOM_JWT_SECRET` leaves every stored value opening. A handle a caller holds and hands back
+(a sign-in cookie, a page cursor, a signup link) is no stored value: it is sealed under the
+signing root alone (`seal_handle`, `open_sealed`), so it never waits for the key manager
+and opens on every replica while they roll a sealing root.
+
+- **Key manager.** `LOOM_SEALING_KMS_COMMAND` is a JSON array, the argv of a command that
+  reads the wrapped `LOOM_SEALING_KMS_KEY` on stdin and writes the root (at least 32
+  bytes) on stdout. Each process runs it once at boot, a `loom` command before it opens
+  the saved model configuration, with a 30 s timeout, and after a failure again on a
+  backoff of 30 s up to 10 minutes, one run at a time; its output is never logged, and it
+  runs without the process's `LOOM_*` variables and model provider keys. While it has not
+  answered, every seal or unseal that needs the root answers 503 `BACKEND_UNAVAILABLE`
+  (`reason: "sealing_unavailable"`), a document source's turn ends
+  `credential_unavailable`, and `/v1/health` raises `sealing_root` (error). Tokens and
+  every other read keep serving. A process that starts meanwhile serves: a saved model
+  configuration sealed under the root holds model work (503, retried) until it opens; the
+  signing keyring, the tracker sources and the repositories load the values under it
+  unopened. A write that would carry such a value forward (a tracker source's audience
+  or mapping, a repository's new branch) and a read or probe of such a tracker source
+  answer 503, which the source's breaker does not count. No clone, fetch or forge read of
+  such a repository runs: the PR history pass skips it with a note, and a `loom code`
+  command that would clone, fetch or read its forge exits 2. An RS256 signing
+  key whose private half waits for the root verifies from its public half; a token of an
+  HS256 key answers 503 `AUTH_UNAVAILABLE` with `Retry-After: 30`. Each is read again
+  once the key manager answers. An SSO sign-in that keeps the identity provider's refresh
+  token answers 503 before it exchanges the provider's code, and so do a session's and a
+  connected account's refresh before the provider rotates theirs; a sign-in that meets
+  the outage after the exchange revokes the token at the provider. A value is never
+  sealed under the signing root instead.
+- **Readiness.** The `sealing_root` check is a startup gate. It refuses both
+  `LOOM_SEALING_SECRET` and `LOOM_SEALING_KMS_KEY` set, a key without its command, a
+  `LOOM_SEALING_SECRET` shorter than 32 bytes, and a sealing root, current or previous,
+  equal to `LOOM_JWT_SECRET` or `LOOM_JWT_SECRET_PREVIOUS`. `LOOM_SEALING_SECRET_PREVIOUS`
+  set alone passes: it opens and never seals, which is how a new root reaches every
+  replica before any replica seals under it ([upgrades](../operations/upgrades.md)). A
+  root the key manager unwraps after the gate passed and that equals a signing root is
+  refused too, and `/v1/health` raises `sealing_root` (error) naming the clash.
+- **Reseal.** `loom secrets reseal` computes the seal target as the server does and seals
+  again under it every stored value another root opens, keeping each value's creation
+  time. A row its scan reads under the target takes no lease and is not read again, so a
+  reseal with nothing to move, such as the chart's hook on an upgrade that changes no
+  root, reads each registry once. Before its scan it waits only while a process may still
+  seal under a root it moves values off: two heartbeats while `LOOM_JWT_SECRET_PREVIOUS`
+  is set, and, for the sealing root, two keyring refresh intervals from when the fleet
+  gate opened, at most a live window after the last beat of a build that cannot open it.
+  `--to-sealing-root` asserts that the target is the sealing root. `--check` exits 1
+  while a value, or a sign-in in flight, opens only under another root: whether a previous
+  root may be removed. `--check-open` exits 1 while a stored value opens under neither
+  sealing root, writing nothing, and under the Postgres authority while the upgrade's copy
+  of a table it reads there has not passed. Under the Postgres authority the sessions'
+  refresh grants are not resealed and lapse 30 days after their token was issued; both
+  checks read them and count those under another root. Exit 2 is a refusal to start (a
+  sealing configuration readiness refuses, the key manager, the fleet gate, a missing
+  root), also when the saved model configuration the command opens first
+  waits for the key manager, and exit 3 a pending model change; nothing was written in either.
+  A tracker feed's token is in its team's record database, which neither the reseal nor
+  `loom doctor` reads: each of these says so in one line, and a `loom tracker-feed sync`
+  of the repository seals it again.
+- **Health and doctor.** `/v1/health` warns `sealing_root` while auth is on and no sealing
+  root is set. `loom doctor`'s `sealing_root` line fails on a refused configuration or a
+  key manager that did not answer, warns while no root is set or values remain under an
+  older root (it counts them by root) or under none (to enter again), and passes
+  otherwise. A value no root opens counts `loom.secrets.unseal_failed{purpose}`.
+
+### Audit key
+
+The deployment's audit key is an Ed25519 key in `loom.audit_keys` (Postgres's table of
+the same name under its authority) that signs audit notes in the signed-note format: the
+text, a blank line, then one `— loom.audit <base64(key hash, signature)>` line per signer,
+the key hash being the first 4 bytes of SHA-256 over `loom.audit`, a newline, the byte
+0x01 and the public key (`server/core/audit_keys.py`). So a note verifies with the public
+key alone, and `verify_note` answers True only when at least one line is by a given key
+and every such line verifies: an unsigned or stripped note is False. The private part is
+sealed (purpose `audit_key`) and moves with every reseal, which deletes the key's earlier
+versions; the public part is in the clear. The credential upkeep worker makes the first
+key, and `loom secrets rotate --audit-key` makes the next, which signs from two keyring
+refresh intervals on, so every process reads it before any note carries it. A compromised
+sealing root needs this rotation too. A retired key keeps its private part for a day, so
+it can co-sign the note that records its rotation, then the worker blanks it; its public
+part stays, so every earlier note still verifies. `credentials.list` lists the key not
+retired (kind `audit_key`, owned by the deployment), the active one or, after a rotation,
+the one waiting to sign, without its private part; a retired key is not listed.
+
 ### Credential inventory
 
 Every column holding a sealed value is one entry of `server/core/sealed_columns.py`:
 `STORED` for ClickHouse and `STORED_PG` for Postgres under its authority. `loom secrets
 reseal` walks the registry, and a removed repository's or tracker source's row
-(`clear_retired`) is written empty there. Each entry that holds a credential names its
-kind and its owning scope: a namespace, the org, or the deployment. An entry's `in_force`
-filter (a signing key not retired, the committed model configuration) names the rows
-whose value serves now: the inventory and its hourly count read those alone, and the
-reseal reads every row.
+(`clear_retired`) is written empty there, whichever root opens it. One under the current
+seal root or none is counted apart, as a removed row to clear, and `--check` fails only on
+one another root opens; `--check-open` and the doctor do not count it. Each entry that holds a credential names its kind and its owning
+scope: a namespace, the org, or the deployment. An entry's `in_force` filter (a signing
+key not retired, the committed model configuration) names the rows whose value serves
+now: the inventory and its hourly count read those alone, and the reseal reads every row.
 
 `credentials.list` ([Credential inventory](../features/credentials.md)) reads each entry
 keyset-paged by its key, beside the sources synced through a sync-worker profile, the

@@ -1817,6 +1817,11 @@ class BackendUnavailableError(LoomServerError):
     still land), and `reason: "bot_not_told"` when it was recorded but no code could be
     signed for the bot. A resend finds the link spent: ask the bot for a new link, whose
     approval records or renews the consent.
+    Any op that opens or seals a stored credential answers it with `reason:
+    "sealing_unavailable"` and a 30 s wait while its process's key manager has not
+    unwrapped the sealing root (LOOM_SEALING_KMS_KEY): resend once it answers. A signer of
+    audit notes answers it with `reason: "audit_key_unavailable"` and a 5 s wait while no
+    audit key is active or its private part does not open there.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

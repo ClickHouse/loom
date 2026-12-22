@@ -282,6 +282,15 @@ describe("syncBadge", () => {
     expect(statusBadge("failed")).toEqual(syncBadge({ ...BLANK_SYNC, status: "failed" }));
   });
 
+  it("reads a turn that could not open the credential while the key manager is down as waiting, never the code", () => {
+    const waiting = sync({ status: "credential_unavailable", error: "the sealing root is not available" });
+    expect(syncBadge(waiting)).toEqual({
+      text: "Waiting to sync",
+      tone: "warn",
+      tip: "The deployment's key manager has not answered, so Loom could not open the source's credential and read nothing; the next pass tries again.",
+    });
+  });
+
   it("no text of the error decides the badge", () => {
     for (const error of ["pass bound reached", "listing: incomplete search", "listing: an item listed nothing"]) {
       expect(syncBadge(sync({ status: "ok", error }))).toEqual({

@@ -34,7 +34,7 @@ from server.core.sealed_columns import (
     CredentialKind,
     SealedColumn,
 )
-from server.core.secrets_at_rest import Root, RootKeys, root_keys, sealed_root
+from server.core.secrets_at_rest import Root, RootKeys, root_keys, sealed_root, sealing_state
 from server.identity.api.models_credentials import (
     CredentialEntry,
     CredentialHolder,
@@ -198,12 +198,16 @@ class _Roots:
         self._keys: dict[str, RootKeys] = {}
 
     def of(self, sealed: _Sealed | None) -> Root | None:
+        """The root `sealed` opens under; None for no value, and for one no held root opens
+        while the key manager has not unwrapped the sealing root, which may hold it: an
+        outage must not read as a credential to enter again."""
         if sealed is None:
             return None
         keys = self._keys.get(sealed.purpose)
         if keys is None:
             keys = self._keys[sealed.purpose] = root_keys(sealed.purpose)
-        return sealed_root(sealed.purpose, sealed.value, keys)
+        root = sealed_root(sealed.purpose, sealed.value, keys)
+        return None if root == "none" and sealing_state()[0] == "unavailable" else root
 
 
 # A row as read, with the value its root is told from; the value is None for a row Loom

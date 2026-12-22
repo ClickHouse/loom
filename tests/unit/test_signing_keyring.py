@@ -473,6 +473,79 @@ def test_a_pem_root_signs_rs256_as_default(
         verify_token(token)
 
 
+def test_with_the_key_manager_down_an_rs256_key_verifies_and_an_hs256_one_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process that read the keyring before the key manager unwrapped the sealing root the
+    keys are sealed under: an RS256 kid verifies from its public half, an HS256 kid's token
+    answers 503 to be retried (never a 401), and the read after the unwrap opens both."""
+    from server.auth.jwt import AuthUnavailable
+    from server.core import secrets_at_rest
+
+    pem, public = _rsa()
+    at = _now() - timedelta(minutes=5)
+    monkeypatch.setattr(settings, "sealing_secret", "q" * 40)
+    secrets_at_rest.set_seal_target(True)
+    rows = [
+        _row("hs", at=at),
+        {
+            "kid": "rs",
+            "algorithm": "RS256",
+            "sealed_key": seal("signing_key", pem),
+            "public_pem": public,
+            "activate_at": at,
+            "retired": False,
+        },
+    ]
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped")
+    monkeypatch.setattr(settings, "sealing_kms_command", '["false"]')
+    claims = {"sub": "s", "iss": settings.jwt_issuer, "aud": settings.jwt_audience, "iat": 1}
+    rs_token = pyjwt.encode(claims, pem, algorithm="RS256", headers={"kid": "rs"})
+    hs_token = pyjwt.encode(claims, "s" * 40, algorithm="HS256", headers={"kid": "hs"})
+    try:
+        _load(rows)
+        assert keyring.status()["unsealable"] == ["hs", "rs"]
+        assert verify_token(rs_token).subject == "s"
+        assert keyring.public_keys() == {"rs": public}
+        with pytest.raises(AuthUnavailable) as waited:
+            verify_token(hs_token)
+        assert waited.value.retry_after_s == 30
+        secrets_at_rest.set_sealing_root("q" * 40)
+        _load(rows)
+        assert keyring.status()["unsealable"] == []
+        assert verify_token(hs_token).subject == "s"
+        assert keyring.signing_key().kid == "rs"
+    finally:
+        secrets_at_rest._reset_for_tests()
+
+
+def test_an_rs256_key_no_root_opens_neither_verifies_nor_is_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a key that waits for the key manager verifies from its public half: one sealed
+    under a root this process does not hold is refused and left out of the JWKS."""
+    pem, public = _rsa()
+    at = _now() - timedelta(minutes=5)
+    monkeypatch.setattr(settings, "jwt_secret", "o" * 40)
+    row = {
+        "kid": "rs",
+        "algorithm": "RS256",
+        "sealed_key": seal("signing_key", pem),
+        "public_pem": public,
+        "activate_at": at,
+        "retired": False,
+    }
+    monkeypatch.setattr(settings, "jwt_secret", "r" * 40)
+    claims = {"sub": "s", "iss": settings.jwt_issuer, "aud": settings.jwt_audience, "iat": 1}
+    token = pyjwt.encode(claims, pem, algorithm="RS256", headers={"kid": "rs"})
+    _load([row])
+    assert keyring.status()["unsealable"] == ["rs"]
+    assert keyring.public_keys() == {}
+    with pytest.raises(TokenError):
+        verify_token(token)
+
+
 def test_a_gateway_default_key_still_verifies_beside_the_root_rs256_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
