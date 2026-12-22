@@ -313,18 +313,48 @@ def test_a_budget_shape_left_noted_fails_the_test(
 
 
 _WIRING_TESTS = """
+import pytest
+
 from server import wiring
 from server.core import ch, pg, pg_mirrors
+
+HELD = "loom.held_mirror"
+
+
+async def _held_rows(keys):
+    return []
+
+
+async def _held_guard(sql, table, extra):
+    return extra
+
+
+def _held_only():
+    return pg_mirrors.tables() == [HELD] and [
+        g for g in ch._STATEMENT_GUARDS if g in (_held_guard, pg_mirrors.guard)
+    ] == [_held_guard]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _wiring_held_for_the_module():
+    # Registered before the guard's own setup for each test, so a guard that empties the
+    # registry rather than putting back what was there drops them; checked at the end.
+    pg_mirrors.register(pg_mirrors.Mirror(HELD, ("subject",), _held_rows))
+    ch.add_statement_guard(_held_guard)
+    yield
+    assert _held_only()
+    pg_mirrors.unregister(HELD)
+    ch._STATEMENT_GUARDS.remove(_held_guard)
 
 
 def test_a_command_wired_in_postgres_mode(monkeypatch):
     monkeypatch.setattr(pg, "enabled", lambda: True)
     wiring.wire()
-    assert pg_mirrors.tables() and pg_mirrors.guard in ch._STATEMENT_GUARDS
+    assert "loom.namespaces" in pg_mirrors.tables() and pg_mirrors.guard in ch._STATEMENT_GUARDS
 
 
 def test_the_next_test_finds_the_wiring_as_it_was():
-    assert pg_mirrors.tables() == [] and pg_mirrors.guard not in ch._STATEMENT_GUARDS
+    assert _held_only()
 """
 
 
