@@ -152,7 +152,8 @@
               }
             }
           ],
-          "qualification": null
+          "qualification": null,
+          "qualify_requested_at": null
         },
         "items": [
           {
@@ -356,7 +357,8 @@
               }
             }
           ],
-          "qualification": null
+          "qualification": null,
+          "qualify_requested_at": null
         },
         "items": [],
         "pending_notice": [],
@@ -574,8 +576,10 @@
           "qualification": {
             "stage": "live",
             "api_version": "v2",
-            "ran_at": "2026-12-01T09:30:00Z"
-          }
+            "ran_at": "2026-12-01T09:30:00Z",
+            "requalify": true
+          },
+          "qualify_requested_at": "2026-12-01T09:30:00Z"
         },
         "items": [
           {
@@ -810,7 +814,8 @@
               }
             }
           ],
-          "qualification": null
+          "qualification": null,
+          "qualify_requested_at": null
         },
         "items": [
           {

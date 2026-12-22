@@ -245,7 +245,7 @@ later report keeps `requalify`, adding any word it lost too, until one proves ev
 word, which clears it; a report of another digest owes nothing. A source read
 namespace-wide owes no `document_permissions`, even after a probe failed it while the
 source was mirrored: no probe judges a copy read namespace-wide, so no run could clear
-it. `capabilities_for` reads the newest report, so a lost word is unproven at once and
+it. `qualified` reads the newest report, so a lost word is unproven at once and
 the mode it held drops with it. A change logs `source requalify failed` with the words
 at warning, and `source requalify passed` at info once it clears.
 

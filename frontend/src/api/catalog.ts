@@ -99,6 +99,8 @@ export interface QualificationView {
   stage: string;
   api_version: string;
   ran_at: string;
+  /** Whether a run lost a word an earlier run proved under the same spec. */
+  requalify: boolean;
 }
 
 /** A source's contract: its words, bounds, terms and each data set's mode. */
@@ -112,6 +114,8 @@ export interface ContractView {
   credential_mode: string;
   data_sets: DataSetView[];
   qualification: QualificationView | null;
+  /** When a namespace admin asked for a qualification no turn has reported on yet. */
+  qualify_requested_at: string | null;
 }
 
 export interface CatalogItem {

@@ -219,7 +219,7 @@ def test_a_lost_word_drops_the_computed_rung_at_once() -> None:
     data_set = DataSet(DEFAULT_DATA_SET, frozenset(index))
 
     def rung(detail: dict[str, Any]) -> str:
-        caps = conformance.capabilities_for(src, detail, admin=True)
+        caps, _ = conformance.qualified(src, detail)
         computed = modes.mode(
             caps, data_set, Terms("allowed"), None, team_namespace=False, permissioned=False
         ).computed

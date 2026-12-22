@@ -39,6 +39,7 @@ function contract(rung: string | RungView, sets = 1): ContractView {
     credential_mode: "service",
     data_sets: Array.from({ length: sets }, (_, i) => ({ name: `set${i}`, mode })),
     qualification: null,
+    qualify_requested_at: null,
   };
 }
 const text = (s: KnowledgeSource) => Object.fromEntries(sourceColumns(s).map((c) => [c.key, c.text]));
