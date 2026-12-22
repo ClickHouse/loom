@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -27,7 +29,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import crawl_sources, item_links_write, source_push, sources
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import REMOVAL_MARK, KnowledgeSource, removal_mark
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.source_retirements import Retirement
 
@@ -154,6 +156,21 @@ async def test_remove_checks_the_operator_before_and_under_the_lease_and_clears_
     assert not retired.active and retired.pending_delete
     assert (retired.crawl_options, retired.approval_enc, retired.registrant_subject) == ({}, "", "")
     assert (retired.credential_enc, retired.secret_enc) == ("", "")
+
+
+@pytest.mark.asyncio
+async def test_a_removal_marks_the_retired_source_for_the_link_repair(
+    world: dict[str, list[Any]], removal: list[str]
+) -> None:
+    """Only a removal writes the mark the governance pass's link repair reads, naming the
+    source it retired and when, once that source's row is retired."""
+    await sources.handle_knowledge_source_remove(_REMOVE)
+    (mark,) = [change[REMOVAL_MARK] for change in world["state"] if REMOVAL_MARK in change]
+    assert mark["source_id"] == _SOURCE.source_id
+    read = removal_mark(json.dumps({REMOVAL_MARK: mark}), _SOURCE.source_id)
+    assert read is not None and abs((datetime.now(UTC) - read.at).total_seconds()) < 60
+    assert not read.done  # the repair has yet to find the source holding nothing
+    assert removal_mark(json.dumps({REMOVAL_MARK: mark}), "another source") is None
 
 
 @pytest.mark.asyncio

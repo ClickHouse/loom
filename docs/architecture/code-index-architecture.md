@@ -909,6 +909,90 @@ Python compiler conversion keeps callable and class descriptors distinct from
 parameters, type parameters and fields. Call edges require a containing function
 span; a reference at module or class scope does not belong to the preceding function.
 
+## An index shipped by another instance
+
+An entry whose `indexer` is `external` takes its index from another Loom instance, which
+holds the repository as an entry it indexes itself. This deployment stores what that
+instance ships (`code.paths_ingest`, `server/code/domain/index/path_snapshot.py`) and
+merges it into its own tables; it starts no git and parses no file for the entry. A
+shipment is a header (the commit, the commit a delta follows or `complete`, the indexer's
+extractor stamps and row-shaping settings, the entry's shape) and a body of JSON lines: a
+path snapshot holds one path's live rows, each with its own `indexed_commit`, and names no
+org, namespace, version, embedding label or vector.
+
+`code_paths_apply` (`server/code/workers/paths_apply.py`,
+`server/code/app/index/paths_apply.py`) merges each path snapshot through the key-diffs
+`ingest_file` writes through, in snapshot mode: the records stand in for a parse, and a row
+written from a record keeps that record's `indexed_commit`.
+
+| Table                                 | Key                                                     | A live row is kept when                    |
+| ------------------------------------- | ------------------------------------------------------- | ------------------------------------------ |
+| `code_chunks`, under the served label | `chunk_id`                                              | its span, kind, doc lines and commit agree |
+| `code_symbols`, tier `treesitter`     | `(qualified_name, symbol_id)`                           | every shipped column agrees                |
+| `code_edges`, tier `treesitter`       | `(edge_kind, from_symbol_id, to_symbol_id, path, line)` | every shipped column agrees                |
+| `code_call_sites_unresolved`          | `(callee_name, path, line, from_symbol_id)`             | every shipped column agrees                |
+| `code_caller_guards`                  | `(from_symbol_id, path)`                                | its arrays and its commit agree            |
+| `code_test_facets`                    | `(facet_kind, name, ordinal)`                           | its line, confidence and commit agree      |
+| `code_contract_facets`                | `(facet_kind, name, ordinal)`                           | its line, confidence and commit agree      |
+| `code_files`                          | `path`                                                  | every shipped column equals the live row's |
+
+A row the snapshot holds and the entry lacks is written, and a live row it lacks is
+tombstoned. A deleted path, and every live path a complete snapshot's list of live paths
+lacks, is retired in all eight tables. A chunk that only moved keeps this deployment's row
+and vector with the shipped span, kind, doc lines and commit; a chunk the entry lacks is
+embedded here. A batch applied twice writes nothing the second time.
+
+Every path that has a live row in any of the eight tables has a live file row: the file
+row is the first row of a path the apply writes and the last one it retires, each in an
+insert that lands apart from the round's other rows. A complete snapshot reads the paths it
+has still to retire from the live file rows, so whatever a round that fails has written,
+the next pass or the next complete snapshot finds.
+
+What a batch is checked against is its header and the entry's state, never the build or
+the extractor of the process that applies it, so two processes of any builds decide a
+batch alike. The header must be in a format this build reads and fit the entry's shape. A
+delta applies only on the commit it follows, while no other shipment is half applied, and
+at the extractor stamps (combined, per stage and per language family) and the row-shaping
+settings the entry records, with no heal of this deployment's recorded over them. A
+complete snapshot applies at any head and any stamps and, at its end, records its
+header's stamps and settings as the entry's, whole: `index_shipment_stamps` holds the
+stage and language maps and `index_shipment_settings` the settings, each as canonical
+JSON, and a delta is compared with these rows. A stage or language family one build
+knows and another does not is thus recorded and compared alike by both. The entry's rows
+are therefore never of two extractors, and an external entry's stages count as converged
+on its recorded stamps whatever the running ones are. Stage convergence,
+`code.index_status` and `code.paths_status` take them from `index_shipment_stamps` while
+the combined stamp is the one the apply wrote (last, its detail marked `shipment`).
+Otherwise, before a complete snapshot has recorded that row, or after a pass of this
+deployment recorded its own stamps while the entry was local, the first two take the
+per-stage and per-family rows, and `code.paths_status` returns no maps: no delta applies
+then, so a sender ships a complete snapshot. Only constructor coverage, which needs the
+running parser's constructor edges, compares with the running stamps; `code.index_status`
+names the stages and families that differ.
+
+An apply leaves two marks. Before it reads any part, the batch takes a cursor, after
+which it takes no part, so every pass reads the same bytes. Right before its first write
+to the index, `index_shipment_unfinished` names the batch: the entry answers
+`shipment_unfinished` and takes no other delta until the batch, or a complete snapshot,
+reaches its end ([freshness](../features/code-index/freshness.md#an-index-another-loom-instance-ships)).
+At its end the apply writes, in order, the stamps and settings (a complete snapshot),
+`clone_head`, `index_shipment`, `index_shipment_chain`, `git_head`, an empty
+`index_shipment_unfinished`, the table counts and coverage, `history_until` and the
+`ingest` tier's record; the shipment row comes before the head, so a pass cut between the
+two finishes the batch instead of refusing it.
+
+ClickHouse-only, the leader runs the worker and applies a namespace's batches under the
+lease `code_paths_apply:<org>/<namespace>`. Under the Postgres authority a batch is a
+`code_paths` job ([storage layout](storage-layout.md#jobs)): every workers pod runs the
+worker and claims the due jobs of its shard group's namespaces (`shards.claim_scope`), the
+namespace as the serial key, and each ClickHouse write goes under the job's lease, renewed
+for it, so an erasure's fence waits for the last insert. The apply reads each part by the
+hash its job recorded. A run that stops without settling its batch, at the budget, at a
+wait or 30 seconds before the pass's deadline would cancel it, hands the job back at its
+cursor, and a hand-back does not count toward the three runs a batch may stop in. The
+operations, refusals and alert are in
+[the operations](../operations/code-index-operations.md#the-apply-of-a-shipped-index).
+
 ## The extractor stamp
 
 Content-addressed chunks and hashed symbol ids key on the input, not on the code that
@@ -2560,29 +2644,32 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 - With `LOOM_CODE_GIT_PROXY_URL` set, git reaches a network remote through that proxy
   or not at all, and the proxy's password is in the environment of that git process only.
 - Loom starts no git for an entry another Loom instance indexes (`indexer: "external"`).
+- A shipped index never says which org or namespace it is for: every row it becomes is the
+  entry's, and it is written through the same key-diffs as an ingested one.
 
 ## Source entry points
 
-| Path                                                                                                                               | What                                                                                          |
-| ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `server/code/app/index/ingest_pass.py`, `repo_documents.py`                                                                        | The fast-tier pass and its documents step.                                                    |
-| `server/code/app/index/ingest.py`                                                                                                  | `ingest_file`, the per-file stages.                                                           |
-| `server/code/app/index/ingest_parse.py`, `ingest_chunks.py`, `ingest_edges.py`, `ingest_resolve.py`, `ingest_reconcile.py`         | `parse_for_ingest` and `_PARSERS`, chunks, edges, edge-resolution reads, the key-diff writes. |
-| `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                         | Languages.                                                                                    |
-| `server/code/domain/extract/chunker.py`, `edges_treesitter.py`, `call_guards.py`; `server/code/app/index/dependents.py`            | Chunks and edges.                                                                             |
-| `server/code/domain/extract/extractor_stamp.py`                                                                                    | The stamp.                                                                                    |
-| `server/code/app/index/reconcile.py`, `commit_coverage.py`, `scip_delta.py`; `server/code/domain/index/compiler_tiers.py`          | Drift, coverage, tiers.                                                                       |
-| `server/code/workers/scip_*.py`, `scripts/scip_harness/`                                                                           | Compiler tier.                                                                                |
-| `server/code/workers/embed_recovery.py`, `summary.py`, `graph_stats.py`, `pr_history.py`, `backport_gaps.py`, `coverage_notify.py` | Background workers.                                                                           |
-| `server/code/domain/index/repos.py`; `server/code/app/index/repo_registry.py`, `registry.py`, `retire.py`, `gitrepo.py`            | Entries, mirrors, namespaces.                                                                 |
-| `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                    | Repository jobs and how they reach the network.                                               |
-| `server/code/app/search/`, `server/code/store/index/`                                                                              | Reads and writes.                                                                             |
-| `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
-| `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                    | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
-| `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                              | Scope bundles.                                                                                |
-| `server/code/domain/dir_scope.py`                                                                                                  | The `prefix` normalizer that scope bundles and module diagrams share.                         |
-| `server/code/app/rename/`, `server/code/domain/rename/`                                                                            | Rename plans.                                                                                 |
-| `server/code/domain/declaration.py`, `definitions.py`, `symbol_prints.py`                                                          | Definition prints.                                                                            |
+| Path                                                                                                                                         | What                                                                                          |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `server/code/app/index/ingest_pass.py`, `repo_documents.py`                                                                                  | The fast-tier pass and its documents step.                                                    |
+| `server/code/app/index/ingest.py`                                                                                                            | `ingest_file`, the per-file stages.                                                           |
+| `server/code/app/index/ingest_parse.py`, `ingest_chunks.py`, `ingest_edges.py`, `ingest_resolve.py`, `ingest_reconcile.py`                   | `parse_for_ingest` and `_PARSERS`, chunks, edges, edge-resolution reads, the key-diff writes. |
+| `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                                   | Languages.                                                                                    |
+| `server/code/domain/extract/chunker.py`, `edges_treesitter.py`, `call_guards.py`; `server/code/app/index/dependents.py`                      | Chunks and edges.                                                                             |
+| `server/code/domain/extract/extractor_stamp.py`                                                                                              | The stamp.                                                                                    |
+| `server/code/domain/index/path_snapshot.py`; `server/code/app/paths_ingest.py`, `index/paths_apply.py`; `server/code/workers/paths_apply.py` | An index shipped by another instance: the format, the two operations, the apply.              |
+| `server/code/app/index/reconcile.py`, `commit_coverage.py`, `scip_delta.py`; `server/code/domain/index/compiler_tiers.py`                    | Drift, coverage, tiers.                                                                       |
+| `server/code/workers/scip_*.py`, `scripts/scip_harness/`                                                                                     | Compiler tier.                                                                                |
+| `server/code/workers/embed_recovery.py`, `summary.py`, `graph_stats.py`, `pr_history.py`, `backport_gaps.py`, `coverage_notify.py`           | Background workers.                                                                           |
+| `server/code/domain/index/repos.py`; `server/code/app/index/repo_registry.py`, `registry.py`, `retire.py`, `gitrepo.py`                      | Entries, mirrors, namespaces.                                                                 |
+| `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                              | Repository jobs and how they reach the network.                                               |
+| `server/code/app/search/`, `server/code/store/index/`                                                                                        | Reads and writes.                                                                             |
+| `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                               | Per-commit caches, the head-stable build, the graph stamp.                                    |
+| `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                              | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
+| `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                                        | Scope bundles.                                                                                |
+| `server/code/domain/dir_scope.py`                                                                                                            | The `prefix` normalizer that scope bundles and module diagrams share.                         |
+| `server/code/app/rename/`, `server/code/domain/rename/`                                                                                      | Rename plans.                                                                                 |
+| `server/code/domain/declaration.py`, `definitions.py`, `symbol_prints.py`                                                                    | Definition prints.                                                                            |
 
 ## Related
 

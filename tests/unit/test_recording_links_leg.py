@@ -206,6 +206,7 @@ def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
                 "optout_reaction": "",
                 "secret_policy": "",
                 "secret_allow_patterns": [],
+                "exclude_authors": ["answer_app"],
                 "version": 1,
             }
         }

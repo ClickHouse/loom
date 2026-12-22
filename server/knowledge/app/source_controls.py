@@ -60,6 +60,7 @@ from server.knowledge.domain.legal_holds import (
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
+    AUTHORED_KINDS,
     CHANGE_CAUSES,
     CHANGE_STATES,
     CHANGES_WINDOW,
@@ -519,6 +520,7 @@ class GovernanceView:
     store_check: StoreCheck | None = None  # a recording source's, for an admin only
     secret_policy: str = ""  # '' for the deployment default, and when unreadable
     secret_allow_pattern_count: int = 0
+    exclude_authors: list[str] | None = None  # a chat source's, for an admin only
 
     def fields(self) -> dict[str, Any]:
         """The entry fields list and inspect set."""
@@ -539,6 +541,7 @@ class GovernanceView:
             "store_check": self.store_check,
             "secret_policy": self.secret_policy,
             "secret_allow_pattern_count": self.secret_allow_pattern_count,
+            "exclude_authors": self.exclude_authors,
         }
 
 
@@ -697,6 +700,9 @@ def _view(
         store_check=check_view,
         secret_policy=controls.secret_policy,
         secret_allow_pattern_count=len(controls.secret_allow_patterns),
+        exclude_authors=(
+            list(controls.exclude_authors) if admin and src.kind in AUTHORED_KINDS else None
+        ),
     )
 
 

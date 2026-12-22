@@ -710,11 +710,10 @@ _PATHS: dict[str, PathRule] = {
             "them, and the refresh marker of a namespace whose index holds no other row, at "
             "each index refresh: a tombstone hides its card from every reader, a marker holds "
             "a time and whether its refresh finished, and a line a restore brings back for a "
-            "card that is gone gets a new tombstone at the next refresh; run by the governance "
-            "worker's pass and by the refresh that `knowledge.source.add`, "
-            "`knowledge.source.remove` and a `knowledge.source.update` that changes a card's "
-            "`description`, `item_descriptions`, `modes`, `lag_bounds` or `terms` start "
-            "beside their op"
+            "card that is gone gets a new tombstone at the next refresh; also run beside "
+            "`knowledge.source.add`, `knowledge.source.remove` and a `knowledge.source.update` "
+            "that changes a card's `description`, `item_descriptions`, `modes`, `lag_bounds` "
+            "or `terms`, in the index refresh each starts"
         ),
     ),
     "knowledge.gaps_off": PathRule(

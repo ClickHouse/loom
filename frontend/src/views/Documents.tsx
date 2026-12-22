@@ -1938,6 +1938,8 @@ export function Documents() {
   const pastPanel = !!then || !!pastDoc;
   // The open marks of the document as it is now, each above its section in the text.
   const previewMarks = (!pastPanel && previewDoc?.found && previewDoc.stale_sections) || [];
+  // Where the document as it is now came from and who wrote it, "" when the read states none.
+  const previewProvenance = !pastPanel && previewDoc?.found ? provenanceLine(previewDoc) : "";
   // A document with no stored file shows its text where the file would be, once it is read.
   const textInPlace = !previewLoading && !!previewEntry && !previewEntry.has_blob;
   // A linked mark's callout, once the document's text shows it.
@@ -3423,6 +3425,7 @@ export function Documents() {
               onChoose={(visible) => void chooseHidden(visible)}
             />
           )}
+          {previewProvenance && <p className="mt-2 text-xs text-text-muted">{previewProvenance}</p>}
           {previewDoc?.found && !pastPanel && !!previewDoc.bidi_controls && (
             <p className="mt-2 text-xs text-text-muted">{bidiLine(previewDoc.bidi_controls)}</p>
           )}
@@ -3616,6 +3619,34 @@ export function Documents() {
       )}
     </PageContainer>,
   );
+}
+
+const SOURCE_CLASS_LABELS: Record<string, string> = {
+  imported: "Imported",
+  external: "Fetched",
+  extracted: "Extracted",
+  derived: "Derived",
+  observed: "Observed",
+};
+const AUTHOR_KIND_LABELS: Record<string, string> = {
+  person: "written by a person",
+  bot: "written by a bot",
+  agent: "written by an agent",
+};
+
+/** Where a document's text came from, who wrote it and how its writer knows it, as one
+ *  line: "Imported · written by a bot · reported". "" when the read states none of them;
+ *  text written directly (`asserted`) names no class. */
+export function provenanceLine(
+  doc: Pick<KnowledgeDocument, "source_class" | "author_kind" | "evidence_class">,
+): string {
+  return [
+    SOURCE_CLASS_LABELS[doc.source_class ?? ""],
+    AUTHOR_KIND_LABELS[doc.author_kind ?? ""],
+    doc.evidence_class || undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** The note under a document whose text holds bidirectional controls. */
