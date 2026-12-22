@@ -22,9 +22,10 @@ namespace:
 
 The public principal reads a collection its grant names and none of its children. A
 repository branch that takes its trunk's readers is read by an audience that reads the
-trunk. Under a narrowed reach (an audience that is not the reading person) a read also
-leaves out personal collections, rows of one user, mirrored documents and live reads of a
-connected account.
+trunk. Under a narrowed reach (an audience that is not the person read as, or any
+audience of a trusted caller acting for a person by attribution) a read also leaves out
+personal collections, rows of one user, mirrored documents and live reads of a connected
+account.
 
 Nothing outside a request binds a reach, so a worker never narrows.
 """
@@ -126,10 +127,11 @@ class Reach:
     """Whom a request reads as, and for whom: `mode` `own` for a caller reading for
     itself, `delegated` for a bot holding a person's delegation token, `strict` or
     `attribution` for a trusted bot acting for a person; `bot` the bot's subject, `person`
-    the person read as (by login handle once a person audience is compared with it): the
-    token's own person or a delegation's, and nobody for a trusted caller acting for a
-    person, whose read is not that person's own, so every audience narrows it; `reader`
-    the person mirrored documents are read as."""
+    the person read as or for (by login handle once a person audience is compared with
+    it): the token's own person, a delegation's or the one a trusted bot acts for;
+    `reader` the person mirrored documents are read as; `recorded` whether the ledger
+    records the audience: once every live process runs `AUDIENCE_MIGRATION` (`state`),
+    whose user erasure takes a person audience under any of the person's spellings."""
 
     org: str
     mode: Mode = "own"
@@ -138,14 +140,17 @@ class Reach:
     audience: Audience = SELF
     delegation_id: str = ""
     reader: str = ""
+    recorded: bool = False
 
     @property
     def narrowed(self) -> bool:
         """Whether the audience cuts what the caller reads: any audience but the caller
-        alone or the reading person."""
+        alone or the person read as. A trusted bot acting for a person by attribution
+        reads under its own token's roles, not as that person, so every audience narrows
+        it; a strict one reads within the person's live grants, as a delegation does."""
         if self.audience.kind == "self":
             return False
-        return not (
+        return self.mode == "attribution" or not (
             self.audience.kind == "user" and self.person and self.audience.name == self.person
         )
 
@@ -192,15 +197,13 @@ def parse_audience(text: str) -> Audience:
     raise _unresolved()
 
 
-def _is_person(subject: str, auth: AuthInfo) -> bool:
-    """Whether the request reads as the person `subject`, so an audience naming them
-    narrows nothing: their own token or a delegation's, never a trusted caller acting for
-    them, which reads under its own token's roles."""
-    return (
-        not auth.is_service_account
-        and not auth.impersonated_by
-        and not subject.startswith((SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES))
-    )
+def _person(auth: AuthInfo) -> str:
+    """The person the request reads as or for: the subject of a person's own token, of a
+    delegation's, or the one a trusted bot acts for, whose token, a service account's or
+    not, is the bot's own; '' for a service account or a grant principal."""
+    if auth.subject.startswith((SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)):
+        return ""
+    return auth.subject if auth.impersonated_by or not auth.is_service_account else ""
 
 
 def _base(auth: AuthInfo | None, org: str) -> Reach:
@@ -220,7 +223,7 @@ def _base(auth: AuthInfo | None, org: str) -> Reach:
         org=org,
         mode=mode,
         bot=bot,
-        person=auth.subject if _is_person(auth.subject, auth) else "",
+        person=_person(auth),
         delegation_id=auth.delegation_id,
         reader=reader_subject(auth),
     )
@@ -301,7 +304,7 @@ async def _resolved(base: Reach, audience: Audience) -> Reach:
         record_read_audience("unreadable")
         log.warning("audience membership unreadable: %s", type(e).__name__)
         raise _unresolved(_NO_GROUP if audience.kind == "group" else _NO_PERSON) from e
-    return dataclasses.replace(base, audience=audience)
+    return dataclasses.replace(base, audience=audience, recorded=await state() == "enforced")
 
 
 @dataclass(slots=True)

@@ -367,23 +367,19 @@ DRAFT_PERSON = (
 )
 # A document naming the user in one of `PERSON_COLUMNS`, under any of their spellings.
 DOCUMENT_PERSON = "(" + " OR ".join(names_user(c) for c in PERSON_COLUMNS) + ")"
+# The audience principal `user:<s>` of each of the user's spellings (`spellings`, as for
+# `MISS_ASKER`).
+_USER_AUDIENCES = f"arrayMap(s -> concat('{USER}', s), {{spellings:Array(String)}})"
 # A receipt naming the user: as the end user the read ran as, the token's subject, the
 # person the read was made for, or a `user:` member of its audience, under any of the
-# user's spellings (`spellings`, as for `MISS_ASKER`). The columns keep the case the token
-# gave them, so each is lower-cased, and each term compares the lower-cased value with
-# `IN`: the form the `*_lc_bloom_idx` indexes on those expressions serve.
+# user's spellings. The columns keep the case the token gave them, so each is
+# lower-cased, and each term compares the lower-cased value with `IN`: the form the
+# `*_lc_bloom_idx` indexes on those expressions serve.
 RECEIPT_READER = (
     "(lowerUTF8(user_id) IN {spellings:Array(String)}"
     " OR lowerUTF8(actor) IN {spellings:Array(String)}"
     " OR lowerUTF8(person) IN {spellings:Array(String)}"
-    " OR hasAny(arrayMap(a -> lowerUTF8(a), audience),"
-    f" arrayMap(s -> concat('{USER}', s), {{spellings:Array(String)}})))"
-)
-# A ledger row whose answer reached the user: its `audience` is `user:<s>` for one of the
-# user's spellings (`spellings`, as for `RECEIPT_READER`). A read records a person
-# audience under their login handle, whichever spelling the request sent.
-EVENT_AUDIENCE_USER = (
-    f"has(arrayMap(s -> concat('{USER}', s), {{spellings:Array(String)}}), lowerUTF8(audience))"
+    f" OR hasAny(arrayMap(a -> lowerUTF8(a), audience), {_USER_AUDIENCES}))"
 )
 # What a census counts of them: the reads stamped up to the second the erasure was
 # recorded in (`mutations.recorded_at`). That second counts: `ts` holds whole seconds, and
@@ -392,6 +388,10 @@ EVENT_AUDIENCE_USER = (
 # erasure's to delete, so a re-verify of the completed erasure runs the step up to that
 # second.
 RECEIPT_READER_UP_TO = f"({RECEIPT_READER} AND ts <= {{recorded_at:DateTime}})"
+# A ledger row whose answer reached the user: its `audience` is `user:<s>` for one of the
+# user's spellings. A read records a person audience under their login handle,
+# whichever spelling the request sent.
+EVENT_AUDIENCE_USER = f"has({_USER_AUDIENCES}, lowerUTF8(audience))"
 
 
 def _other_principal(column: str) -> str:

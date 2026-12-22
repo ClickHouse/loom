@@ -25,8 +25,10 @@ bot's delegation token that reads as them by their consent
 A token pinned to one user's rows (`read_user_id`), an end-user token among them, is
 refused 403 `audience_user_rows` under an audience that narrows the read. An end-user
 token's subject is no person of the org, so every audience narrows it. A trusted caller
-acting for a person (`X-Loom-On-Behalf-Of`) reads under its own token's roles, not as
-that person, so every audience narrows it too, `user:<the person>` included.
+acting for a person (`X-Loom-On-Behalf-Of`) by attribution reads under its own token's
+roles, not as that person, so every audience narrows it too, `user:<the person>`
+included. One registered `acting_for: strict` reads only what that person may read, so
+`user:<the person>` narrows nothing, as for a delegation token.
 
 ## 2. Send every read of the request with the audience
 
@@ -62,8 +64,9 @@ read as complete, and its summary names nothing the audience may not read.
 
 The answer echoes the audience it was served for (`audience`): the spelling sent,
 lower-cased and stripped, so `group:Support` answers `group:support`. Compare it with
-what was sent case-insensitively. The request ledger records a person audience under
-the person's login handle (`user:alice`), never the address sent.
+what was sent case-insensitively. Once `ops.capabilities.audience` reads `enforced`, the
+request ledger records the audience, a person under their login handle (`user:alice`),
+never the address sent.
 
 ## 3. Bind the agent's tools to the request
 

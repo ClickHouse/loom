@@ -244,7 +244,8 @@ recall an MCP `initialize` runs writes none ([MCP](../../reference/mcp.md)).
 digits, `_`, `.`, `:` and `-`; a malformed id reads `''` and the call goes on. The worker
 row of a pass a request runs or starts carries that request's ids, also when the pass ends
 after the request has returned. `bot` and `audience` name the bot a call ran as and the
-principal its answer reached, `''` when unrecorded.
+principal its answer reached (a person by login handle), `''` when unrecorded; the
+audience is recorded once `ops.capabilities.audience` reads `enforced`.
 `cost_by_model` books each model's share of `upstream_cost_usd`
 ([cost accounting](../../architecture/llm-architecture.md#cost-accounting)).
 `unpriced_calls`, and each entry's `unpriced`, count the calls whose model has no price

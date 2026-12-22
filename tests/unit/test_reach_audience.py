@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, reach, sharing
+from server.auth import aliases, machines, reach, sharing
 from server.core import grant_cache
 from server.core.errors import AudienceRequestError, AuthInsufficientError, ValidationError
 from server.core.grant_cache import GrantMap
@@ -68,21 +68,29 @@ def test_the_wire_names_the_resolved_principal_and_the_echo_the_spelling() -> No
     assert reach.Audience("public", sent="public").principals() == (PUBLIC,)
 
 
+_ALICE = reach.Audience("user", name="alice", sent="user:alice")
+
+
 @pytest.mark.parametrize(
-    ("audience", "person", "narrowed"),
+    ("audience", "person", "mode", "narrowed"),
     [
-        (reach.SELF, "alice", False),
-        (reach.Audience("user", name="alice", sent="user:alice"), "alice", False),
-        (reach.Audience("user", name="bob", sent="user:bob"), "alice", True),
-        (reach.Audience("user", name="alice", sent="user:alice"), "", True),
-        (reach.Audience("group", name="g", sent="group:g"), "alice", True),
-        (reach.Audience("everyone", sent="everyone"), "alice", True),
+        (reach.SELF, "alice", "own", False),
+        (_ALICE, "alice", "own", False),
+        (_ALICE, "alice", "delegated", False),
+        (_ALICE, "alice", "strict", False),
+        (_ALICE, "alice", "attribution", True),
+        (reach.SELF, "alice", "attribution", False),
+        (reach.Audience("user", name="bob", sent="user:bob"), "alice", "own", True),
+        (_ALICE, "", "own", True),
+        (reach.Audience("group", name="g", sent="group:g"), "alice", "own", True),
+        (reach.Audience("everyone", sent="everyone"), "alice", "own", True),
     ],
 )
-def test_only_an_audience_other_than_the_reading_person_narrows(
-    audience: reach.Audience, person: str, narrowed: bool
+def test_only_an_audience_other_than_the_person_read_as_narrows(
+    audience: reach.Audience, person: str, mode: reach.Mode, narrowed: bool
 ) -> None:
-    assert reach.Reach(org=ORG, person=person, audience=audience).narrowed is narrowed
+    resolved = reach.Reach(org=ORG, mode=mode, person=person, audience=audience)
+    assert resolved.narrowed is narrowed
 
 
 class _Directory:
@@ -189,7 +197,7 @@ def test_an_inheriting_branch_is_read_with_its_trunk(org: dict[str, Any]) -> Non
 
 @pytest.fixture
 def members(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    state: dict[str, Any] = {"groups": {"group:g"}, "owners": {"bob": "bob"}}
+    state: dict[str, Any] = {"groups": {"group:g"}, "owners": {"bob": "bob"}, "fleet": True}
 
     async def _groups(o: str) -> set[str]:
         if isinstance(state["groups"], Exception):
@@ -202,9 +210,14 @@ def members(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def _canonical(o: str, subject: str) -> str:
         return subject.split("@")[0]
 
+    async def _fleet(migration: int) -> bool:
+        assert migration == reach.AUDIENCE_MIGRATION
+        return bool(state["fleet"])
+
     monkeypatch.setattr(sharing, "groups_with_members", _groups)
     monkeypatch.setattr(aliases, "verified_owner", _owner)
     monkeypatch.setattr(aliases, "canonical_subject", _canonical)
+    monkeypatch.setattr(machines, "fleet_at_cached", _fleet)
     return state
 
 
@@ -251,18 +264,20 @@ def test_a_person_audience_names_the_login_handle(members: dict[str, Any]) -> No
         _resolve("user:nobody")
 
 
-def test_only_a_request_that_reads_as_the_person_is_not_narrowed_by_them(
-    members: dict[str, Any],
+@pytest.mark.parametrize("service_account", [True, False])
+def test_only_a_request_that_reads_within_the_person_is_not_narrowed_by_them(
+    members: dict[str, Any], service_account: bool
 ) -> None:
-    """A delegation reads as its person, so `user:<them>` narrows nothing. A trusted
-    caller acting for them, strict or not and whatever its token, reads under its own
-    token's roles, so their audience narrows it as any other does."""
+    """A delegation and a strict trusted caller acting for a person read within that
+    person's live grants, so `user:<them>` narrows neither. A trusted caller acting for
+    them by attribution reads under its own token's roles, so their audience narrows it
+    as any other does. Each names the person, whatever the bot's token."""
     from server.auth.bot_flags import BotFlags
 
     person = {"subject": "bob@example.com", "service_account": False}
     delegated = _resolve("user:bob", act="sa:helper", **person)
     assert (delegated.mode, delegated.person, delegated.narrowed) == ("delegated", "bob", False)
-    for flags, service_account in [(BotFlags(), True), (BotFlags(acting_for="strict"), False)]:
+    for flags, narrowed in [(BotFlags(acting_for="strict"), False), (BotFlags(), True)]:
         acting = _resolve(
             "user:bob",
             subject="bob@example.com",
@@ -270,8 +285,32 @@ def test_only_a_request_that_reads_as_the_person_is_not_narrowed_by_them(
             impersonated_by="sa:gateway",
             bot_flags=flags,
         )
-        assert acting.mode == flags.acting_for and acting.bot == "sa:gateway"
-        assert acting.person == "" and acting.narrowed
+        assert (acting.mode, acting.bot, acting.person) == (flags.acting_for, "sa:gateway", "bob")
+        assert acting.narrowed is narrowed
+        assert _resolve(
+            "group:g",
+            subject="bob@example.com",
+            service_account=service_account,
+            impersonated_by="sa:gateway",
+            bot_flags=flags,
+        ).narrowed
+
+
+def test_the_ledger_records_an_audience_once_every_process_reads_it(
+    members: dict[str, Any],
+) -> None:
+    """A user erasure of an earlier build matches a person audience under the one
+    spelling it is given, so a reach records its audience only once the fleet runs the
+    audience gate."""
+    from server.observability import ledger
+
+    for fleet in (False, True):
+        members["fleet"] = fleet
+        resolved = _resolve("user:bob", subject="ann", service_account=False, act="sa:helper")
+        assert resolved.recorded is fleet
+        with reach.bound(resolved):
+            turn = ledger.turn_identity()
+        assert (turn.bot, turn.audience) == ("sa:helper", "user:bob" if fleet else "")
 
 
 def test_an_op_that_answers_no_content_reads_for_the_caller(members: dict[str, Any]) -> None:
@@ -281,7 +320,7 @@ def test_an_op_that_answers_no_content_reads_for_the_caller(members: dict[str, A
 
 @pytest.mark.parametrize("audience", ["group:g", "group:nobody", "user:bob", "user:nobody"])
 def test_a_token_of_another_org_learns_nothing_of_its_groups_or_people(
-    monkeypatch: pytest.MonkeyPatch, audience: str
+    monkeypatch: pytest.MonkeyPatch, members: dict[str, Any], audience: str
 ) -> None:
     """The op gate reads no group or person of an org the token may not act in: it
     reads for the caller alone, whether the name exists there or not, and the

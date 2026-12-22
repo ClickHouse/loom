@@ -231,11 +231,12 @@ A request names the audience in the op's `audience` field or, over HTTP, the
 then every content read of the token is answered for it. The value is lower-cased; a
 person is matched by a verified address or handle. An audience only narrows: what the
 audience reads and the caller does not stays refused. An audience that is the reading
-person (a person's own token, or a delegation's) narrows nothing. A trusted caller
-acting for a person reads under its own token's roles, not as that person, so every
-audience narrows it, the person's own included. A person is counted with at most
-`LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` groups; past it no group of theirs
-counts.
+person narrows nothing: a person's own token, a delegation's, or a trusted caller acting
+for the person with `acting_for: strict`, which reads only what that person may read. A
+trusted caller acting for a person by attribution reads under its own token's roles, not
+as that person, so every audience narrows it, the person's own included. A person is
+counted with at most `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` groups; past it no
+group of theirs counts.
 
 Under any other audience a read also leaves out:
 
