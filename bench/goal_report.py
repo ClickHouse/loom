@@ -152,6 +152,7 @@ BASELINE_ARMS: Final = (A0, A5)  # the per-system arms B is compared with: no Lo
 ADDRESSABLE_ARMS: Final = ("b_snippet", "b_rank", "b_fanout")  # the levers the share reads
 TABLE_ARM: Final = "b_table"
 DECISION_FIELDS_ARM: Final = "b_decision_fields"  # B without the decision fields on hits
+NOT_MEASURED: Final = "not measured: "  # how a cell, or a proof's note, says why it has no number
 BATCHED_TAG: Final = "batched_queries"  # the plan's tag of an arm that batches its queries
 IDENTITY_SKIPS: Final = ("skipped:identity", "skipped:owner")  # live legs skipped for identity
 
@@ -646,13 +647,16 @@ def _unscored(
     m: Manifest, cohort: str, arm: str, view: _Arm | None, *, ablation: bool = False
 ) -> dict[str, Any] | None:
     """Why an arm's numbers may not print, or None: nothing of an arm whose proof failed
-    is printed, nor the score of an ablation whose guard refused too many questions."""
+    is printed, nor the score of an ablation whose guard refused too many questions or
+    whose proof notes that its lever never acted."""
     proof = m.proofs.get((cohort, arm))
     if proof is not None and not proof.proved:
         return {"no_score": "proof failed"}
     if ablation and proof is not None and not _interpretable(proof):
-        if proof.guard_refused_share is None:  # a lever its proof could not measure
-            return {"no_score": "; ".join(proof.notes)}
+        # A lever the arm never pulled: its proof notes why its numbers are not measured.
+        unseen = [n.removeprefix(NOT_MEASURED) for n in proof.notes if n.startswith(NOT_MEASURED)]
+        if unseen:
+            return _not_measured("; ".join(unseen))
         return {"not_interpretable": proof.guard_refused_share}
     if view is None:
         return _not_measured(f"{arm} did not run")
@@ -1002,8 +1006,8 @@ def _verdict_cohort(c: Mapping[str, Any]) -> bool:
 def _decision_fields(m: Manifest) -> dict[str, Any] | None:
     """B against the arm without the decision fields on hits, on tokens per question over
     the general cohort: the plan's cohorts outside its goal cohorts where both arms
-    scored. By the cutover guard's rule, the fields raise tokens unless the upper bound
-    of B over the arm is below 1. None for a baseline or a plan that runs no such arm."""
+    scored. The fields raise tokens only when the lower bound of B over the arm is above
+    1. None for a baseline or a plan that runs no such arm."""
     plan = m.plan
     if plan is None or m.step.kind == "baseline" or DECISION_FIELDS_ARM not in plan.arms:
         return None
@@ -1026,8 +1030,8 @@ def _decision_fields(m: Manifest) -> dict[str, Any] | None:
         return _arm(rows, [m.proofs[c, name] for c in general], pooled=True)
 
     cell = _log_ratio(_pairs(arm(DECISION_FIELDS_ARM), arm(B), _tokens), "zero_tokens")
-    if "ub" in cell:
-        cell["raises_tokens"] = cell["ub"] >= 1
+    if "lb" in cell:
+        cell["raises_tokens"] = cell["lb"] > 1
     return {"cohorts": general, **cell}
 
 
@@ -1144,7 +1148,8 @@ def _modelled(m: Manifest, cohorts: Sequence[Mapping[str, Any]]) -> list[str]:
             for key, cell in pair.items():
                 if isinstance(cell, dict) and cell.get("basis") == "modelled":
                     shown = {k: v for k, v in cell.items() if k != "basis"}
-                    out.append(f"{NAMES[key]}, {c['cohort']}, B vs {base.upper()}: {_cell(shown)}")
+                    name = _cohort_name(c["cohort"])
+                    out.append(f"{NAMES[key]}, {name}, B vs {base.upper()}: {_cell(shown)}")
     return out
 
 
@@ -1948,7 +1953,7 @@ def _cell(cell: Mapping[str, Any] | None, unit: str = "", digits: int = 2) -> st
     if "no_score" in cell:
         return f"no score: {cell['no_score']}"
     if "not_measured" in cell:
-        return f"not measured: {cell['not_measured']}{_left_out(cell)}"
+        return f"{NOT_MEASURED}{cell['not_measured']}{_left_out(cell)}"
     if "not_interpretable" in cell:
         return f"not interpretable (guard refused {_pct(cell['not_interpretable'])})"
     if "cannot_split" in cell:

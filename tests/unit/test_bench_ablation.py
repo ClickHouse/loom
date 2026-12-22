@@ -12,23 +12,26 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 import httpx
 import pytest
+from pydantic import BaseModel
 
 from bench import read_surface as rs
 from bench.ablation_proofs import NO_DECISION_FIELDS, NO_VECTOR_LEGS, prove_lever
 from bench.agent_arms import (
     ABLATIONS,
     DECISION_PEOPLE_FIELDS,
+    DECISION_ROWS,
     SNIPPET_PAGES_MAX,
     McpDispatcher,
     McpSession,
     definition_sha256,
     fanout_off_listing,
+    strip_decision_people,
 )
 from bench.agent_loop import LoopLimits, LoopResult, ToolCall, ToolOutcome, run_loop
 from bench.goal_records import (
@@ -43,9 +46,10 @@ from bench.goal_records import (
     read_jsonl,
     write_jsonl,
 )
+from server.memory.api.models_trust import DecisionTrustOut
 from server.observability.event_args import project_args, project_result
 from server.observability.ledger import PRIVATE_MEASURES
-from server.operations.registry import retains_no_payload
+from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 from server.transport.mcp_op import op_of
 from server.transport.reply_shaping import tabulate_items
 from tests.unit.test_bench_read_surface_run import (
@@ -587,24 +591,36 @@ NOTE = {"memory_key": "note:freeze", "memory_type": "semantic", "content_excerpt
 CARD = {"name": "release-notes", "kind": "source", "owner": "namespace"}
 
 
+# A decision row as a decision read serves it: no `memory_type`.
+ROW = {k: v for k, v in DECISION.items() if k != "memory_type"}
+
+
 def _decisions(tool: str, args: dict[str, Any]) -> dict[str, Any]:
-    """A search answer with a decision hit beside other hits, and a precedent read whose
-    rows are decisions with no `memory_type`, each read anew as a session parses it."""
-    if tool == "loom_op":
-        row = {k: v for k, v in DECISION.items() if k != "memory_type"}
-        answer: dict[str, Any] = {"precedents": [row], "embedding_model": "model-e"}
-    else:
+    """A search answer with a decision hit beside other hits, a chain walk from a decision
+    seed (the call that sends `seed`) and a precedent read, each read anew as a session
+    parses it."""
+    answer: dict[str, Any]
+    if tool != "loom_op":
         answer = {
             "memory": {"results": [DECISION, NOTE]},
             "catalog": {"results": [CARD]},
             "coverage": {"complete": True, "legs": []},
         }
+    elif "seed" in args:
+        node = {"key": ROW["memory_key"], "hop": 0, "kind": "decision"}
+        answer = {"seed": args["seed"], "seed_decision": ROW, "nodes": [node], "edges": []}
+    else:
+        answer = {"precedents": [ROW], "embedding_model": "model-e"}
     return cast(dict[str, Any], json.loads(json.dumps(answer)))
 
 
 PRECEDENTS: tuple[str, dict[str, Any]] = (
     "loom_op",
     {"op": "decision.precedents", "arguments": {"query": "release freeze"}},
+)
+CHAIN: tuple[str, dict[str, Any]] = (
+    "loom_op",
+    {"op": "memory.chain", "arguments": {"seed": ROW["memory_key"]}},
 )
 
 
@@ -623,12 +639,57 @@ def test_the_decision_fields_arm_removes_each_decision_hits_people_fields() -> N
     outcome = _call(dispatcher, *PRECEDENTS, call_id="toolu_2")
     assert outcome.op == "decision.precedents" and outcome.trace["fields_removed"] == len(PEOPLE)
     assert not PEOPLE.keys() & json.loads(str(outcome.text))["precedents"][0].keys()
+    outcome = _call(dispatcher, *CHAIN, call_id="toolu_3")
+    assert outcome.op == "memory.chain" and outcome.trace["fields_removed"] == len(PEOPLE)
+    seed = json.loads(str(outcome.text))["seed_decision"]
+    assert seed == {k: v for k, v in ROW.items() if k not in PEOPLE}
+
+
+@pytest.mark.parametrize(
+    ("op", "reply", "removed"),
+    [
+        ("decision.review_queue", {"rows": [ROW, ROW], "total": 2}, 2),
+        ("run.get", {"found": True, "decisions": [ROW]}, 1),
+        ("code.why", {"prs": [], "runs": [{"decisions": [ROW]}, {"presence_only": True}]}, 1),
+        ("code.catch_up", {"groups": [{"prs": [{"runs": [{"decisions": [ROW]}]}]}]}, 1),
+        # A list under the same name in another op's reply holds no decision row.
+        ("source.list", {"rows": [ROW]}, 0),
+    ],
+    ids=["review-queue", "run-get", "code-why", "catch-up", "other-op"],
+)
+def test_the_arm_finds_the_decision_rows_each_decision_read_serves(
+    op: str, reply: dict[str, Any], removed: int
+) -> None:
+    reply = json.loads(json.dumps(reply))
+    assert strip_decision_people(op, reply) == removed * len(PEOPLE)
+    served = json.dumps(reply)
+    assert [f for f in PEOPLE if f'"{f}"' in served] == ([] if removed else list(PEOPLE))
+    assert served.count('"speaker": "Alex Doe"') == served.count('"memory_key"')
+
+
+def _models(annotation: Any) -> Iterator[type[BaseModel]]:
+    """The models a field's annotation names, outermost first."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        yield annotation
+    for arg in get_args(annotation):
+        yield from _models(arg)
+
+
+@pytest.mark.parametrize("op", sorted(DECISION_ROWS))
+def test_each_decision_row_path_ends_at_the_ops_decision_rows(op: str) -> None:
+    for path in DECISION_ROWS[op]:
+        model = OPERATIONS_BY_NAME[op].output_model
+        for step in path.split("."):
+            model = next(_models(model.model_fields[step].annotation))
+        assert issubclass(model, DecisionTrustOut), (op, path, model)
 
 
 @pytest.mark.parametrize("arm", [None, *(a for a in ABLATIONS if a != "b_decision_fields")])
 def test_no_other_arm_removes_a_decision_field(arm: str | None) -> None:
     dispatcher = _dispatcher(arm, Server(_decisions))
-    for n, (tool, args) in enumerate([("loom_search", {"query": "release freeze"}), PRECEDENTS]):
+    for n, (tool, args) in enumerate(
+        [("loom_search", {"query": "release freeze"}), PRECEDENTS, CHAIN]
+    ):
         outcome = _call(dispatcher, tool, args, f"toolu_{n}")
         assert "fields_removed" not in outcome.trace
         assert str(outcome.text).count('"owner_address"') == 1

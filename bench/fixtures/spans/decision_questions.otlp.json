@@ -278,7 +278,38 @@
       },
       {
        "traceId": "f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5",
+       "spanId": "0000000000000045",
+       "name": "invoke_agent agent-a",
+       "kind": 1,
+       "startTimeUnixNano": "1772528408500000000",
+       "endTimeUnixNano": "1772528409500000000",
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "q-attribute"
+         }
+        },
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "invoke_agent"
+         }
+        },
+        {
+         "key": "app.question",
+         "value": {
+          "stringValue": "When did the retention window change?"
+         }
+        }
+       ],
+       "events": [],
+       "status": {}
+      },
+      {
+       "traceId": "f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5",
        "spanId": "0000000000000046",
+       "parentSpanId": "0000000000000045",
        "name": "chat claude-sonnet-5-5",
        "kind": 1,
        "startTimeUnixNano": "1772528409000000000",
@@ -317,7 +348,7 @@
         {
          "key": "app.question",
          "value": {
-          "stringValue": "When did the retention window change?"
+          "stringValue": "Continue the summary."
          }
         },
         {

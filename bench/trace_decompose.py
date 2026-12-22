@@ -190,7 +190,8 @@ Bad = Callable[[str, str], SetupError]
 @dataclass(frozen=True, slots=True)
 class CohortRule:
     """A question takes the first rule whose tests all hold: the attribute test on any of
-    its spans, and the pattern test on the text of its first generation span."""
+    its spans, and the pattern test on the first user message of its first generation
+    span, or on `text_attribute` of its earliest span that carries it."""
 
     name: str
     attribute: str = ""  # '' = no attribute test
@@ -210,7 +211,7 @@ class CohortRule:
             return str(value) == self.equals
         return str(value).startswith(self.prefix or "")
 
-    def asks(self, text: str | None) -> bool:
+    def pattern_holds(self, text: str | None) -> bool:
         """The pattern test on a question's text; None, a question with no text, fails it."""
         if self.question_pattern is None:
             return True
@@ -604,8 +605,22 @@ class QuestionInfo:
     held_back: bool = False
     prompt_versions: dict[str, list[int]] = field(default_factory=dict)  # [first, last]
     matched: int = 0  # bit i: a span passed cohort rule i's attribute test
-    asked: int = 0  # bit i: the first generation span passed rule i's pattern test
-    asked_at: int | None = None  # the start of that span; None before a generation span
+    # rule index -> (the start of the span whose text rule i's pattern test read, whether
+    # it held); a rule with a pattern and no entry read no text
+    pattern_tests: dict[int, tuple[int, bool]] = field(default_factory=dict)
+
+    def holds(self, i: int, rule: CohortRule) -> bool:
+        """Whether cohort rule `i`'s tests all hold on the question."""
+        if not self.matched >> i & 1:
+            return False
+        tested = self.pattern_tests.get(i)
+        return rule.question_pattern is None or (tested is not None and tested[1])
+
+    def reads_earlier(self, i: int, start_ns: int) -> bool:
+        """Whether a span starting at `start_ns` comes before the one whose text cohort
+        rule `i`'s pattern test read: the earliest span with the text decides."""
+        tested = self.pattern_tests.get(i)
+        return tested is None or start_ns < tested[0]
 
 
 @dataclass(slots=True)
@@ -953,6 +968,9 @@ class _SpanReader:
         for i, rule in enumerate(self.spec.cohorts):
             if rule.matches(span.attrs):
                 seen.matched |= 1 << i
+            said = span.attrs.get(rule.text_attribute) if rule.text_attribute else None
+            if said is not None and seen.reads_earlier(i, span.start_ns):
+                seen.pattern_tests[i] = (span.start_ns, rule.pattern_holds(_content_text(said)))
         seen.held_back |= bool(self.holdback) and _truthy(span.attrs.get(self.holdback))
         version_key = self.spec.prompt_version_attribute
         if version_key and span.attrs.get(version_key) is not None:
@@ -976,7 +994,7 @@ class _SpanReader:
             if items and self.counts:
                 self.counts.count("definitions", definitions_hash, model, blob)
         messages, system_texts, first_user = self._read_messages(span.trace_id, attrs, span.events)
-        self._ask(span, own, first_user)
+        self._match_question_text(span, own, first_user)
         if (raw := self._get(attrs, "system")) is not None:
             system_texts = [_content_text(_json_value(raw))]
         system_tokens = system_hash = None
@@ -1035,21 +1053,18 @@ class _SpanReader:
                 messages.append(self._message(trace, part_role, text, call_id, name))
         return tuple(messages), system, first_user
 
-    def _ask(self, span: _Span, own: str, first_user: str | None) -> None:
-        """Keeps on the question which cohort rules' pattern tests its earliest generation
-        span passes, and nothing of the text: a rule reads its `text_attribute`, else the
-        first user message."""
+    def _match_question_text(self, span: _Span, own: str, first_user: str | None) -> None:
+        """Keeps on the question whether its earliest generation span's first user message
+        passes each pattern rule without a `text_attribute` (`_note` reads those), and
+        nothing of the text."""
         seen = self._seen[(span.trace_id, own)]
-        if seen.asked_at is not None and seen.asked_at <= span.start_ns:
-            return
-        seen.asked_at, seen.asked = span.start_ns, 0
         for i, rule in enumerate(self.spec.cohorts):
-            text = first_user
-            if rule.text_attribute:
-                value = span.attrs.get(rule.text_attribute)
-                text = None if value is None else _content_text(value)
-            if rule.asks(text):
-                seen.asked |= 1 << i
+            if (
+                rule.question_pattern is not None
+                and not rule.text_attribute
+                and seen.reads_earlier(i, span.start_ns)
+            ):
+                seen.pattern_tests[i] = (span.start_ns, rule.pattern_holds(first_user))
 
     def _message(self, trace: str, role: str, text: str, call_id: str, name: str) -> Message:
         digest = _sha256(f"{role}\0{call_id}\0{text}")
@@ -1127,16 +1142,15 @@ class _SpanReader:
             )
             info.held_back |= seen.held_back
             info.matched |= seen.matched
-            if seen.asked_at is not None and (
-                info.asked_at is None or seen.asked_at < info.asked_at
-            ):
-                info.asked, info.asked_at = seen.asked, seen.asked_at
+            for i, tested in seen.pattern_tests.items():
+                if info.reads_earlier(i, tested[0]):
+                    info.pattern_tests[i] = tested
             for version, (first, last) in seen.prompt_versions.items():
                 _widen(info.prompt_versions, version, first, last)
         for info in questions.values():
-            both = info.matched & info.asked
-            # The lowest bit both tests set is the first rule in the file that holds.
-            info.cohort = rules[(both & -both).bit_length() - 1].name if both else UNASSIGNED
+            info.cohort = next(
+                (r.name for i, r in enumerate(rules) if info.holds(i, r)), UNASSIGNED
+            )
             info.trace_ids = sorted(set(info.trace_ids))
         with_calls = {c.question for c in self.calls}
         return SpanSet(

@@ -159,15 +159,18 @@ and counting it would add a call, or the run's whole usage, a second time.
 
 **Decision questions.** A rule's `question_pattern` is matched, ignoring case, against the
 first user message of the question's first generation call: its `gen_ai.input.messages`,
-else its `gen_ai.user.message` events, or the span attribute the rule's `text_attribute`
-names. The text is read while the span is parsed, and only whether each rule matched is
-kept. A question whose first generation call has no user message never matches a pattern.
-The shipped pattern (`DECISION_QUESTION_PATTERN` in `bench/trace_decompose.py`) finds
-questions about what was decided, who owns or decided something, and when or how it
-changed; `bench/fixtures/spans/cohorts_decisions.json` puts them in the
-`decision_questions` cohort, ahead of the general cohort. The measured-goal report prints
-that cohort as "decision questions", and a plan that names it a goal cohort gets its cost
-and time verdicts.
+else its `gen_ai.user.message` events. A rule with `text_attribute` reads that span
+attribute instead, from the question's earliest span that carries it, of any kind. The
+text is read while the span is parsed, and only whether each rule matched is kept. A
+question whose first generation call has no user message, or none of whose spans carries
+the rule's `text_attribute`, never matches a pattern. The shipped pattern
+(`DECISION_QUESTION_PATTERN` in `bench/trace_decompose.py`) finds questions about what
+was decided, who owns or decided something, and when or how it changed. The example
+cohort file `bench/fixtures/spans/cohorts_decisions.json` puts them in the
+`decision_questions` cohort, ahead of a general cohort whose rule matches the fixture's
+`service.name`: a deployment's file names its own attribute there, or its other questions
+are reported under `unassigned`. The measured-goal report prints that cohort as "decision
+questions", and a plan that names it a goal cohort gets its cost and time verdicts.
 
 **Tokens per question.** Each generation call's input splits, in prompt order, into tool
 definitions, the system prompt, the history messages and the tool results; whatever input
@@ -832,14 +835,14 @@ when:
 - the arm's rule fails on a successful row;
 - no Loom call of the arm reached the server, as when every trial is a broken run.
 
-| Arm                 | Every row shows                                                                                                                                                                                                                                                             |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `b_rank`            | `search_mode` `lexical` on each call of an op that takes it. Where the build records vector legs (`out_vector_legs`), each one is skipped and every row that read documents records them; where no row does, the proof notes it                                             |
-| `b_table`           | `format` `table` on each search, and `out_format` `table` on each live query, or empty when no call returned rows                                                                                                                                                           |
-| `b_evidence`        | `fields` holding the names the runner sent for the op                                                                                                                                                                                                                       |
-| `b_snippet`         | For each record read whole: one runner call and one row per page, page spans that run on from 0 without a gap (`out_char_start`, `out_char_end`), a last page that is `out_complete` at the record's `out_body_total`, and as many characters read                          |
-| `b_fanout`          | No live leg in a search's `out_coverage_legs` other than a skipped one and no list the ledger cut (`+N`), no `live_sources` on a document search, at most one call per live query (`out_calls`), and each trial's listing hash the plan's                                   |
-| `b_decision_fields` | Nothing beyond `b`'s checks: the server sees no change. The arm's numbers are read only when a forwarded call removed a field (`fields_removed` on its trace); with none, the proof notes `not measured: no decision hit carried the fields` and the report prints no score |
+| Arm                 | Every row shows                                                                                                                                                                                                                                                                                 |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `b_rank`            | `search_mode` `lexical` on each call of an op that takes it. Where the build records vector legs (`out_vector_legs`), each one is skipped and every row that read documents records them; where no row does, the proof notes it                                                                 |
+| `b_table`           | `format` `table` on each search, and `out_format` `table` on each live query, or empty when no call returned rows                                                                                                                                                                               |
+| `b_evidence`        | `fields` holding the names the runner sent for the op                                                                                                                                                                                                                                           |
+| `b_snippet`         | For each record read whole: one runner call and one row per page, page spans that run on from 0 without a gap (`out_char_start`, `out_char_end`), a last page that is `out_complete` at the record's `out_body_total`, and as many characters read                                              |
+| `b_fanout`          | No live leg in a search's `out_coverage_legs` other than a skipped one and no list the ledger cut (`+N`), no `live_sources` on a document search, at most one call per live query (`out_calls`), and each trial's listing hash the plan's                                                       |
+| `b_decision_fields` | Nothing beyond `b`'s checks: the server sees no change. The arm's numbers are read only when a forwarded call removed a field (`fields_removed` on its trace); with none, the proof notes `not measured: no decision hit carried the fields`, and the report prints that note as the arm's cell |
 
 `b_fanout`'s guard answers a search that sets `live`, a document search that names
 `live_sources`, or a live query of more than one call, with a refusal that names the
@@ -920,17 +923,19 @@ judge in both arms shows none of the three, so it leaves both broken shares.
 
 Every figure carries its basis: measured, estimated or modelled. A modelled figure prints
 under "Modelled, not results" and never as a result. An arm whose proof failed prints no
-number, and an ablation whose guard refused more than 5% of its questions prints "not
-interpretable".
+number, an ablation whose guard refused more than 5% of its questions prints "not
+interpretable", and one whose proof notes that its lever never acted prints "not
+measured" with that note.
 
-**The held-back comparison.** After a cutover, a guarded main cohort that can split its
-traffic keeps a randomized share of its conversations or runs on A0. The comparison heads
-the cohort's section, before the replay's measures. B against the held-back A0 arm is
-the ratio of the arms' unit means, on each unit's token cost (a cost-weighted mean of
-tokens per question) and on its time to answer. The two arms hold different units, so
-nothing pairs them: each resample draws each arm's units from that arm alone. Drawing
-from the pooled units would mix the arms and estimate no ratio. An arm under 30 units
-prints its mean and gives no bound, and the guard then reads the replay's bounds alone.
+**The held-back comparison.** After a cutover, a guarded main or goal cohort that can
+split its traffic keeps a randomized share of its conversations or runs on A0. The
+comparison heads the cohort's section, before the replay's measures. B against the
+held-back A0 arm is the ratio of the arms' unit means, on each unit's token cost (a
+cost-weighted mean of tokens per question) and on its time to answer. The two arms hold
+different units, so nothing pairs them: each resample draws each arm's units from that
+arm alone. Drawing from the pooled units would mix the arms and estimate no ratio. An
+arm under 30 units prints its mean and gives no bound, and the guard then reads the
+replay's bounds alone.
 
 **The cutover guard.** B's upper bounds against A0 on tokens per question and on time to
 answer, from the replay and, when the held-back comparison gates, from it too. The guard
@@ -947,10 +952,10 @@ It is not measured unless all three arms ran, proved and are interpretable.
 
 **Decision fields on hits.** When the plan runs `b_decision_fields`, the report compares
 B with it on tokens per question over the general cohort: the plan's cohorts outside its
-goal cohorts where both arms proved and are interpretable, pooled. By the cutover guard's
-rule, the fields raise tokens unless the upper bound of B over the arm is below 1, and
-then the report prints "Decision fields on hits raise tokens per question on the general
-cohort."
+goal cohorts where both arms proved and are interpretable, pooled. Only when the lower
+bound of B over the arm is above 1 does the report print "Decision fields on hits raise
+tokens per question on the general cohort."; otherwise it prints the interval alone and
+claims no effect.
 
 **Verdict sentences.** Each gated guarded main or goal cohort gets the first cost sentence
 that applies and one time sentence; upper bounds decide, and a point estimate decides

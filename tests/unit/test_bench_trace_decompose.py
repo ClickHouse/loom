@@ -649,18 +649,29 @@ def test_a_text_attribute_reads_the_question_from_that_attribute_alone(tmp_path:
     spec["cohorts"][0]["text_attribute"] = "app.question"
     cohorts = _write(tmp_path, "cohorts.json", spec)
     _, _, records = run(tmp_path, "decision_questions.otlp.json", cohorts=cohorts)
+    # Read from the question's earliest span that carries it, its agent span here, and
+    # not from its later generation span's.
     assert records["q-attribute"]["cohort"] == td.DECISION_QUESTIONS
-    # A span without the attribute never matches, whatever its messages ask.
+    # A question none of whose spans carries the attribute never matches, whatever its
+    # messages ask.
     assert records["q-owner"]["cohort"] == "general"
 
 
-def test_a_rule_needs_both_its_attribute_and_its_pattern_to_hold(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("service", "owner", "incident"),
+    [("agent-b", "general", "general"), ("agent-a", td.DECISION_QUESTIONS, "general")],
+    ids=["attribute-fails", "attribute-holds"],
+)
+def test_a_rule_needs_both_its_attribute_and_its_pattern_to_hold(
+    tmp_path: Path, service: str, owner: str, incident: str
+) -> None:
     spec = json.loads(DECISIONS.read_text())
-    spec["cohorts"][0].update(attribute="service.name", equals="agent-b")
+    spec["cohorts"][0].update(attribute="service.name", equals=service)
     _, _, records = run(
         tmp_path, "decision_questions.otlp.json", cohorts=_write(tmp_path, "c", spec)
     )
-    assert {r["cohort"] for r in records.values()} == {"general"}
+    # q-owner's pattern holds and q-incident's does not.
+    assert (records["q-owner"]["cohort"], records["q-incident"]["cohort"]) == (owner, incident)
 
 
 def test_no_question_text_outlives_the_parse(tmp_path: Path) -> None:

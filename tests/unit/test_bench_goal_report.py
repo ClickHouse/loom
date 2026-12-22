@@ -544,15 +544,20 @@ def test_a_goal_cohort_under_30_units_is_reported_not_gated_with_a_notice(
     assert r.err == f"notice cohort_small [{DECISIONS}]: 20 units, below 30: reported, not gated\n"
 
 
-@pytest.mark.parametrize(("stripped_tokens", "raises"), [(0.7, True), (0.8, False)])
-def test_decision_fields_raise_tokens_unless_the_upper_bound_of_b_over_the_arm_is_below_1(
+@pytest.mark.parametrize(
+    ("stripped_tokens", "raises"),
+    [(0.7, True), (0.75, False), (0.8, False)],
+    # At the same cost the interval holds 1, so no effect is claimed either way.
+    ids=["fields-cost-more", "same-cost", "arm-costs-more"],
+)
+def test_decision_fields_raise_tokens_only_when_the_lower_bound_of_b_over_the_arm_is_above_1(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], stripped_tokens: float, raises: bool
 ) -> None:
     r = run(tmp_path, goal_world(stripped_tokens=stripped_tokens), capsys)
     cell = r.report["decision_fields"]
     # The general cohort leaves the goal cohort out.
     assert cell["cohorts"] == ["cohort-a"] and cell["n"] == 309
-    assert cell["raises_tokens"] is raises and (cell["ub"] >= 1) is raises
+    assert cell["raises_tokens"] is raises and (cell["lb"] > 1) is raises
     line = f"B vs {STRIPPED}, tokens per question on the general cohort (cohort-a): "
     assert "\n## Decision fields on hits\n" in r.md and line in r.md
     sentence = "Decision fields on hits raise tokens per question on the general cohort."
@@ -570,11 +575,12 @@ def test_decision_fields_no_hit_carried_are_not_measured(
     w = goal_world()
     w.set_proof("cohort-a", STRIPPED, interpretable=False, notes=(NO_DECISION_FIELDS,))
     r = run(tmp_path, w, capsys)
-    assert r.cohort("cohort-a")["attribution"][STRIPPED] == {"no_score": NO_DECISION_FIELDS}
+    unseen = NO_DECISION_FIELDS.removeprefix(gr.NOT_MEASURED)
+    assert r.cohort("cohort-a")["attribution"][STRIPPED] == {"not_measured": unseen}
     assert r.report["decision_fields"] == {
         "not_measured": f"no cohort outside the goal cohorts where B and {STRIPPED} scored"
     }
-    assert f"no score: {NO_DECISION_FIELDS}" in r.md
+    assert NO_DECISION_FIELDS in r.md and f"no score: {NO_DECISION_FIELDS}" not in r.md
     assert "on hits raise" not in r.md
     assert gr.compute(manifest_of(tmp_path, gw.world()))["decision_fields"] is None
 

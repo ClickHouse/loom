@@ -40,7 +40,7 @@ import signal
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -842,19 +842,30 @@ DECISION_PEOPLE_FIELDS: Final = (
     "due",
     "due_basis",
 )
-# The reply list of a decision read whose every row is a decision, by op.
-DECISION_ROWS: Final[Mapping[str, str]] = {"decision.precedents": "precedents"}
+# Where a reply serves decision rows, which carry no `memory_type`, by op: dotted paths,
+# each step into a list read item by item.
+DECISION_ROWS: Final[Mapping[str, tuple[str, ...]]] = {
+    "decision.precedents": ("precedents",),
+    "decision.review_queue": ("rows",),
+    "memory.chain": ("seed_decision",),
+    "run.get": ("decisions",),
+    "code.why": ("runs.decisions",),
+    "code.review_brief": ("runs.decisions",),
+    "code.catch_up": ("groups.prs.runs.decisions",),
+}
 
 
-def strip_decision_people(op_name: str, structured: Mapping[str, Any]) -> int:
+def strip_decision_people(op_name: str, structured: dict[str, Any]) -> int:
     """Removes every `DECISION_PEOPLE_FIELDS` name from each decision hit of a reply, in
     place, and returns how many it removed. A decision hit is an object at any depth
-    whose `memory_type` is `decision`, or a row of a decision read's list
+    whose `memory_type` is `decision`, or a decision row where the op serves one
     (`DECISION_ROWS`); any other object, a hit's quote and origin included, stays."""
     hits = [o for o in _objects(structured) if o.get("memory_type") == "decision"]
-    rows = structured.get(DECISION_ROWS[op_name]) if op_name in DECISION_ROWS else None
-    if isinstance(rows, list):
-        hits += [r for r in rows if isinstance(r, dict)]
+    for path in DECISION_ROWS.get(op_name, ()):
+        level = [structured]
+        for step in path.split("."):
+            level = list(_dicts(o.get(step) for o in level))
+        hits += level
     removed = 0
     for hit in hits:
         for name in DECISION_PEOPLE_FIELDS:
@@ -862,6 +873,15 @@ def strip_decision_people(op_name: str, structured: Mapping[str, Any]) -> int:
                 del hit[name]
                 removed += 1
     return removed
+
+
+def _dicts(values: Iterable[Any]) -> Iterator[dict[str, Any]]:
+    """The objects among `values`, a list read item by item."""
+    for value in values:
+        if isinstance(value, dict):
+            yield value
+        elif isinstance(value, list):
+            yield from (item for item in value if isinstance(item, dict))
 
 
 def _objects(value: Any) -> Iterator[dict[str, Any]]:

@@ -31,7 +31,7 @@ from bench.goal_records import (
     ledger_count,
     row_lacks,
 )
-from bench.goal_report import RULES
+from bench.goal_report import NOT_MEASURED, RULES
 
 # The read surface's searches: `format` shapes their hits and live legs fan them out.
 SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
@@ -39,7 +39,7 @@ SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
 # notes, the fifth field the reason the leg was skipped, `-` for a leg that ran.
 VECTOR_LEGS: Final = "out_vector_legs"
 NO_VECTOR_LEGS: Final = "vector legs not recorded by this build"
-NO_DECISION_FIELDS: Final = "not measured: no decision hit carried the fields"
+NO_DECISION_FIELDS: Final = f"{NOT_MEASURED}no decision hit carried the fields"
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
