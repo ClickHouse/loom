@@ -6,7 +6,7 @@ and its wiring through the factory (server/embedding/embedder.py):
   - provider selection: local vs openai via LOOM_EMBEDDING_MODEL and
     the additive LOOM_EMBEDDING_PROVIDER override;
   - the default path still resolves to OpenAI (no default change);
-  - the local model-alias → (HF id, dim) resolution;
+  - the local model-alias → (fastembed name, dim) resolution;
   - the embedder returns an L2-normalized vector of the expected dim
     WITHOUT any network call, exercised against a stub `fastembed`
     (the real package is not a hard dependency and need not be
