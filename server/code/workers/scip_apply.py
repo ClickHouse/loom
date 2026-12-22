@@ -279,7 +279,10 @@ def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
     against the tier its producer names and the commit its record names, before the
     apply writes a row (`PartsOfAnotherCommit`). Either may spell the commit by a prefix of
     the other: the delta's commit is then the longer, which the watermark moves to and
-    whose ancestry decides whether the batch is late."""
+    whose ancestry decides whether the batch is late. The parts' commit is a commit id by
+    the rule the record's is (`_git_sha`), or the watermark would hold a value no build
+    can take as its base."""
+    from server.code.api.models_common import _git_sha
     from server.code.app.index.scip_delta import UPLOAD_DELTA_VERSIONS, ScipDelta
 
     payload = "".join(str(p["payload"]) for p in parts)
@@ -296,7 +299,12 @@ def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
         raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
     if delta.delta_version not in UPLOAD_DELTA_VERSIONS:
         raise ValidationError(f"unsupported delta_version {delta.delta_version}")
-    named = delta.commit.strip().lower()  # the record's is as `_git_sha` wrote it
+    try:
+        named = _git_sha(delta.commit)
+    except ValueError as e:
+        raise ValidationError(
+            "the batch's parts name a commit that is not 7..64 hex characters"
+        ) from e
     if not commit:  # its move would clear the watermark
         raise ValidationError(
             f"the batch names no commit_sha; its parts are a delta of {named[:12] or 'none'}"
