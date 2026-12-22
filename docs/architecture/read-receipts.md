@@ -1845,9 +1845,10 @@ receipt removed, altered or moved across windows after its window closed is a br
   sequentially consistent: on SharedMergeTree and a single server it sees the insert it
   follows, while a self-hosted ReplicatedMergeTree replica may not have fetched the
   markers yet ([read-your-writes](clickhouse.md#read-your-writes)). So a month's insert
-  and check run up to three times, a second and then two seconds apart: a later run marks
-  a receipt an async insert landed after the insert before it, and finds the markers on
-  such a replica. A failed insert, a count above zero after the month's last run, or a
+  and check run up to three times, a second and then two seconds apart. A later insert
+  writes only the receipts whose markers it does not find, so it marks a receipt an async
+  insert landed after the insert before it without writing the month's markers again, and
+  its check finds the markers on such a replica. A failed insert, a count above zero after the month's last run, or a
   ledger that names no start for the receipt stream fails the step before the delete. Only
   receipts from the receipt stream's start (migration 345's apply time, bound as a value)
   are marked. The verifier deletes a marker once the `expired` marker covers its window;

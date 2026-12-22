@@ -29,6 +29,7 @@ from tests.unit.clickhouse_local import KeptCH, ddl, migration
 T0 = datetime(2026, 12, 1, 10, 0, 0)
 H = 3600
 APPLIED = T0 - timedelta(minutes=30)  # the chain's migration was applied then
+MARKING = T0 + timedelta(hours=2)  # a month's first marker insert begins then
 
 needs_ch = pytest.mark.skipif(
     clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed"
@@ -37,7 +38,10 @@ needs_ch = pytest.mark.skipif(
 
 @pytest.fixture(autouse=True)
 def _no_wait_between_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No pause between a month's attempts, and the check bound after every receipt the
+    cases write but those a reader writes later (`_landing`), whatever the clock says."""
     monkeypatch.setattr(removal_markers, "MARK_RETRY_S", 0.0)
+    monkeypatch.setattr(removal_markers, "_now", lambda: MARKING)
 
 
 def test_the_receipt_tables_are_named_alike_everywhere() -> None:
@@ -154,10 +158,14 @@ def test_a_receipt_left_unmarked_stops_the_delete() -> None:
 
 def test_a_check_that_finds_the_markers_on_a_later_attempt_lets_the_delete_run() -> None:
     """A check that misses the month's markers once, as a replica that had not fetched
-    their part would, writes them again, finds them, and the step goes on to delete."""
+    their part would, writes those it found missing, finds them, and the step goes on to
+    delete."""
     ch = _Recorder(unmarked=(2, 0))
     assert asyncio.run(ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch)) == 2
-    assert ch.commands[:2] == [_inserts(ch)[0]] * 2 and len(_inserts(ch)) == 5
+    first, again = ch.commands[:2]
+    assert [first, again] == _inserts(ch)[:2] and len(_inserts(ch)) == 5
+    # the retry is the month's insert cut to the receipts no marker names
+    assert " NOT IN " not in first and again.startswith(f"{first} AND ") and " NOT IN " in again
     assert any(c.startswith("DELETE FROM loom.read_receipts ") for c in ch.commands)
 
 
@@ -331,33 +339,33 @@ async def test_a_readers_erasure_marks_only_their_receipts(tmp_path: Path) -> No
 async def test_a_receipt_no_marker_names_stays_until_a_run_marks_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The check reads the receipts and the markers themselves: an insert that writes one
-    marker of its month's two leaves both receipts in place, and the step run again writes
-    the month's markers once more, the duplicate beside them, and deletes both."""
+    """The check reads the receipts and the markers themselves: inserts that never write
+    one receipt's marker leave both receipts in place after the month's last attempt, and
+    the retries write no second marker of the other. The step run again writes the month's
+    markers once more, a duplicate beside the one there, and deletes both."""
     ch = _kept(tmp_path)
     await ch.insert("loom.read_receipts", [_receipt(5), _receipt(6)])
     execute = ch.execute
 
-    async def _one_marker(sql: str, params: Any = None, **kw: Any) -> int:
+    async def _all_but_one(sql: str, params: Any = None, **kw: Any) -> int:
         if sql.startswith(f"INSERT INTO {chain.MARKERS}"):
-            sql += " ORDER BY ts LIMIT 1"
+            sql += " AND item_key != 'k6'"
         return await execute(sql, params, **kw)
 
-    monkeypatch.setattr(ch, "execute", _one_marker)
+    monkeypatch.setattr(ch, "execute", _all_but_one)
     with pytest.raises(removal_markers.MarkersShort, match="in 202612: 1$"):
         await ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch)
     left = await ch.query_all("SELECT count() AS n FROM loom.read_receipts")
-    attempts = removal_markers.MARK_ATTEMPTS
-    assert left == [{"n": 2}] and len(await _markers(ch)) == attempts
+    assert left == [{"n": 2}] and len(await _markers(ch)) == 1
     monkeypatch.setattr(ch, "execute", execute)
     assert await ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch) == 2
     marks = await _markers(ch)
-    assert len(marks) == attempts + 2 and len({m["record_hash"] for m in marks}) == 2
+    assert len(marks) == 3 and len({m["record_hash"] for m in marks}) == 2
 
 
 def _landing(ch: KeptCH, minutes: int, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """A receipt of the scope stamped `minutes` past T0 lands just after the first marker
-    insert, while the month's first insert began an hour past T0; the inserts it sends."""
+    """A receipt of the scope stamped `minutes` past T0 lands just after the month's first
+    marker insert, which began at `MARKING`; the inserts the step sends."""
     execute = ch.execute
     sent: list[str] = []
 
@@ -369,7 +377,6 @@ def _landing(ch: KeptCH, minutes: int, monkeypatch: pytest.MonkeyPatch) -> list[
                 await ch.insert("loom.read_receipts", [_receipt(minutes)])
         return written
 
-    monkeypatch.setattr(removal_markers, "_now", lambda: T0 + timedelta(hours=1))
     monkeypatch.setattr(ch, "execute", _then_one_more)
     return sent
 
@@ -384,7 +391,7 @@ async def test_a_receipt_stamped_after_the_months_first_insert_lets_the_step_fin
     so the check leaves it, and the step deletes every receipt after one attempt."""
     ch = _kept(tmp_path)
     await ch.insert("loom.read_receipts", [_receipt(5), _receipt(6)])
-    sent = _landing(ch, 120, monkeypatch)
+    sent = _landing(ch, 150, monkeypatch)
     assert await ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch) == 2
     assert len(sent) == 1 and len(await _markers(ch)) == 2
     assert await ch.query_all("SELECT count() AS n FROM loom.read_receipts") == [{"n": 0}]
@@ -396,14 +403,14 @@ async def test_a_receipt_landing_after_the_months_insert_is_marked_by_the_next_a
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A receipt stamped before the month's first insert that an async insert lands after
-    it is unmarked at the first check; the next attempt marks it beside the duplicates of
-    the others, and the step deletes all three."""
+    it is unmarked at the first check; the next attempt marks it alone, and the step
+    deletes all three."""
     ch = _kept(tmp_path)
     await ch.insert("loom.read_receipts", [_receipt(5), _receipt(6)])
     sent = _landing(ch, 30, monkeypatch)
     assert await ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch) == 2
     marks = await _markers(ch)
-    assert len(sent) == 2 and len(marks) == 5 and len({m["record_hash"] for m in marks}) == 3
+    assert len(sent) == 2 and len({m["record_hash"] for m in marks}) == len(marks) == 3
     assert await ch.query_all("SELECT count() AS n FROM loom.read_receipts") == [{"n": 0}]
 
 
