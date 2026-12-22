@@ -603,7 +603,7 @@ describe("the add form", () => {
       "Loom can't read .zip files from Drive.",
     ]);
     expect(sourceFormProblems({ ...ok, inputMode: "links", links: "https://example.com/f", fileTypes: "*" })).toEqual([
-      "Loom can't read * from Drive: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+      "* is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
     ]);
   });
 
@@ -864,13 +864,16 @@ describe("the file types field", () => {
     expect(fileTypesProblem("*.gdoc, *.zip")).toBe("Loom can't read .zip files from Drive.");
     expect(fileTypesProblem("*.zip *.exe")).toBe("Loom can't read .zip and .exe files from Drive.");
     expect(fileTypesProblem("*")).toBe(
-      "Loom can't read * from Drive: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+      "* is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
     );
     expect(fileTypesProblem("report.pdf")).toBe(
-      "Loom can't read report.pdf from Drive: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+      "report.pdf is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    );
+    expect(fileTypesProblem("report.pdf *")).toBe(
+      "report.pdf and * are not file types: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
     );
     expect(fileTypesProblem("**/*.pdf *.zip")).toBe(
-      "Loom can't read **/*.pdf from Drive: name each file type, such as *.pdf, not a file name, a path or a wildcard. Loom can't read .zip files from Drive.",
+      "**/*.pdf is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard. Loom can't read .zip files from Drive.",
     );
     expect(fileTypesProblem("")).toBe(NO_FILE_TYPE);
     expect(fileTypesProblem(" ,, ")).toBe("Name at least one file type.");
@@ -896,6 +899,8 @@ describe("the file types field", () => {
   it("adds a type's pattern at the end once, and starts a new source at the server's defaults", () => {
     expect(addFileType("*.pdf", "docs")).toBe("*.pdf, *.gdoc");
     expect(addFileType("*.pdf, ", "md")).toBe("*.pdf, *.md");
+    expect(addFileType("*.pdf;", "docs")).toBe("*.pdf, *.gdoc");
+    expect(addFileType("*.pdf; ", "docs")).toBe("*.pdf, *.gdoc");
     expect(addFileType("*.pdf *.pptx", "csv")).toBe("*.pdf *.pptx, *.csv");
     expect(addFileType("", "sheets")).toBe("*.gsheet");
     expect(addFileType(".PDF", "pdf")).toBe(".PDF");

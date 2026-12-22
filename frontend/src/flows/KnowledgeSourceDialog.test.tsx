@@ -274,7 +274,7 @@ describe("AddSourceDialog", () => {
     const supported = "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv or *.html.";
     expect(field).toHaveAttribute("aria-invalid", "true");
     expect(field).toHaveAccessibleDescription(
-      `Separate them with commas or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet. Loom can't read .zip files from Drive. ${supported}`,
+      `Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet. Loom can't read .zip files from Drive. ${supported}`,
     );
     expect(check).toBeDisabled();
     // The list under the form names the refusal once, without the types the field lists.
@@ -285,7 +285,7 @@ describe("AddSourceDialog", () => {
     fireEvent.change(field, { target: { value: "**/*.pdf" } });
     expect(field).toHaveAccessibleDescription(
       expect.stringContaining(
-        `Loom can't read **/*.pdf from Drive: name each file type, such as *.pdf, not a file name, a path or a wildcard. ${supported}`,
+        `**/*.pdf is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard. ${supported}`,
       ),
     );
     expect(check).toBeDisabled();

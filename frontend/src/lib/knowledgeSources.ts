@@ -2464,7 +2464,7 @@ export function fileTypesProblem(text: string): string {
   const problems: string[] = [];
   if (notTypes.length)
     problems.push(
-      `Loom can't read ${andList(notTypes)} from Drive: name each file type, such as *.pdf, not a file name, a path or a wildcard.`,
+      `${andList(notTypes)} ${notTypes.length > 1 ? "are not file types" : "is not a file type"}: name each file type, such as *.pdf, not a file name, a path or a wildcard.`,
     );
   if (unknown.length) problems.push(`Loom can't read ${andList(unknown)} files from Drive.`);
   if (problems.length) return problems.join(" ");
@@ -2476,7 +2476,7 @@ export function fileTypesProblem(text: string): string {
 export function addFileType(text: string, value: string): string {
   const type = FILE_TYPES.find((t) => t.value === value);
   if (!type || parseFileTypes(text).include.includes(value)) return text;
-  const typed = text.trim().replace(/,$/, "").trimEnd();
+  const typed = text.trim().replace(/[,;]$/, "").trimEnd();
   return typed ? `${typed}, ${type.pattern}` : type.pattern;
 }
 
@@ -2492,8 +2492,8 @@ export interface SourceForm {
   links: string;
   /** gdrive: folder ids or folder links, one per line or comma-separated. */
   folders: string;
-  /** gdrive: the file types to pull as typed, patterns separated by commas or spaces
-   *  (`parseFileTypes`). */
+  /** gdrive: the file types to pull as typed, patterns separated by commas, semicolons or
+   *  spaces (`parseFileTypes`). */
   fileTypes: string;
   /** linear: project ids (UUIDs). */
   projects: string;

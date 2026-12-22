@@ -59,7 +59,7 @@ export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]
  *  field, and the action that puts the defaults back. */
 const FILE_TYPES_LABEL = "File types to pull";
 const FILE_TYPES_HELP =
-  "Separate them with commas or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet.";
+  "Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet.";
 const FILE_TYPES_EXAMPLE = "*.pdf, *.gdoc";
 const USE_DEFAULT_FILE_TYPES = "Use the default file types";
 
