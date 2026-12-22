@@ -144,18 +144,29 @@ each turn; it reads none of the service's configuration. The service names its r
 connection to the upstream (`ref`: lower-case letters, digits and `-`), and claims with
 the same reader and digest: a claim is offered only the sources whose reader and digest
 it lists. The digest is any SHA-256, in lower-case hex, that the service pins, such as
-the hash of its crawl configuration. Keep the digest while the service reads the same
-thing: assigning a held source another digest is a revision, accepted only once a
-qualification turn of the revision proved it
-([revisions](../architecture/source-contract.md#revisions)). The service keeps listing
-the assigned digest in its claims beside the new one, since a claim that lists only the
-new digest is answered `none`; a namespace administrator asks for the qualification with
-`knowledge.source.sync_now`, `qualify` and the new `profile_digest`; and the service
-claims with `features: ["qualify_revision"]` and runs that turn itself. A service that
-runs no qualification turns can never have a new digest approved. `listed` names one
-container the service lists on each pass, here the site's root, and `selected` names 1
-to 1,000 documents; every reader of the namespace sees these ids. A source keeps at most 2,000
-documents unless `--max-documents` says otherwise.
+the hash of its crawl configuration. `listed` names one container the service lists
+on each pass, here the site's root, and `selected` names 1 to 1,000 documents; every
+reader of the namespace sees these ids. A source keeps at most 2,000 documents unless
+`--max-documents` says otherwise.
+
+Keep the digest while the service reads the same thing. Assigning a held source another
+digest is a revision, accepted only once a qualification turn of the revision proved it
+([revisions](../architecture/source-contract.md#revisions)), and a service that runs no
+qualification turns can never have a new digest approved. To move to a new digest:
+
+1. The service lists both digests in each claim, the assigned one beside the new one,
+   with `features: ["qualify_revision"]`. A claim that lists only the new digest is
+   answered `none`.
+2. A namespace administrator asks for the qualification with `knowledge.source.sync_now`,
+   `qualify: true` and the new `profile_digest`.
+3. On the claim whose `source.qualify.revision` is true, which names the new digest as
+   `source.profile_digest`, the service lists nothing and puts no document but the
+   access probe the claim names; any other put is refused with 422 `revision_turn`. Its
+   last commit says `done` and carries a `qualification` report of the new digest at
+   `stage: live`, each capability word once, and the revision's contract as
+   `revision_contract`.
+4. The administrator assigns the source again with the new `--profile-digest`, the
+   other fields unchanged.
 
 **Claim a turn.** The service sends each operation as `POST /v1/<op>` with its own
 token, so for these calls `LOOM_API_KEY` holds the service account's token, not the
@@ -215,9 +226,8 @@ a source assigned with `--access mirrored`, each put also carries `access`: the
 The copy is then read only by the readers its list admits, while `checked_at` is within
 the source's `permission_lag_bound_s`. A group admits nobody: a source synced by worker
 turns reads no group's members (`groups_not_expanded`), so name each reader by email or
-domain. A
-put without `access` on a mirrored source answers `access_missing` and stores nothing,
-and a put with it on any other source is refused with 422
+domain. A put without `access` on a mirrored source answers `access_missing` and stores
+nothing, and a put with it on any other source is refused with 422
 ([access lists on worker uploads](../architecture/access-lists.md)).
 
 **List what Loom holds.** `knowledge.source.worker.stored` answers a page of the
@@ -251,8 +261,10 @@ so a retry is safe. The last commit says `done`, and one whose turn failed names
 `error`. After `rate_limited`, `upstream_unavailable`, `timeout`, `protocol` or
 `internal`, Loom retries the source with a wait that doubles at each failure, six hours
 at most. After `reconnect_required`, `tool_not_allowed`, `server_off`,
-`mapping_changed` or `upstream_disabled` (sent with `disabled_action`, once the claim's
-`server_features` lists it), no turn starts until a person acts on the source.
+`mapping_changed` or `upstream_disabled` (the upstream's admin turned its API off; an
+optional `disabled_action` says what that admin does to turn it back on), no turn starts
+until a person acts on the source. A service sends `upstream_disabled` only once a claim
+answer's `server_features` lists it.
 `access_revoked` retires every copy of the source, and no turn starts until the source
 is assigned again
 ([turn errors](../architecture/document-sources.md#a-worker-subjects-turn)).
@@ -264,11 +276,11 @@ answered `full: true`, of a `listed` source, from a commit that says
 `listing: complete` with `counts.listed` above zero and no `error`. It is evidence only
 when this turn read the listing from its start: a turn that resumed a full listing
 from a checkpoint names only part of it, so it sends no `absent` and no
-`absence_checked`: it would name as absent every copy the earlier turns listed, and its
-`absence_checked` would clear a held retirement.
-At the end of a full listing read whole in the turn, the service names each copy the
-listing did not contain, at most 40 a commit
-(`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS`), and its last commit sends
+`absence_checked`. An `absent` from such a turn would name every copy the earlier turns
+listed, and its `absence_checked` would clear a held retirement. At the end of a full
+listing read whole in the turn, the service names each copy the listing did not
+contain, at most 40 a commit (`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS`), and
+its last commit sends
 `absence_checked`, which says that it compared every copy:
 
 ```json
