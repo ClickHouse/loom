@@ -30,6 +30,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.invisible_chars import escape_invisible
 from server.core.secrets_at_rest import open_sealed, seal, unseal
 from server.knowledge.api.models_held import (
     HELD_CURSOR_CHARS,
@@ -91,6 +92,7 @@ async def handle_knowledge_source_held(
         await screening.require_open()
         page = await _list(src, input.cursor)
         await discussion_hits.attach_discussion(src.org, page.items, include_turns=False)
+        await _mask_discussion(page.items)
         return page
     # An older build's purge of a document's older versions deletes a decision below its
     # floor, so none is stored while one serves.
@@ -209,6 +211,32 @@ async def _listable(
         item._cited = _preview_span(home, item, head, r)
         out.append(((uri, str(r["match_hmac"])), item))
     return out
+
+
+async def _mask_discussion(items: Sequence[HeldItemOut]) -> None:
+    """Turn labels and topics come from the map, outside the masked preview."""
+    texts: set[str] = set()
+    for item in items:
+        if hit := item.discussion:
+            texts.update((hit.title, hit.topic, *hit.speakers, hit.recording_link or ""))
+            for turn in hit.turns:
+                texts.update((turn.speaker, turn.permalink))
+    if not texts:
+        return
+    values = list(texts)
+    masked = await screening.masked_all(values)
+    safe = {raw: escape_invisible(text) for raw, text in zip(values, masked, strict=True)}
+    for item in items:
+        if hit := item.discussion:
+            item.title = hit.title = safe[hit.title]
+            hit.topic = safe[hit.topic]
+            hit.speakers = [safe[name] for name in hit.speakers]
+            if hit.recording_link and safe[hit.recording_link] != hit.recording_link:
+                hit.recording_link = None
+            for turn in hit.turns:
+                turn.speaker = safe[turn.speaker]
+                if safe[turn.permalink] != turn.permalink:
+                    turn.permalink = ""
 
 
 def _preview_span(

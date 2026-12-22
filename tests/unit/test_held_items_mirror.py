@@ -7,6 +7,7 @@ unknown id does; a check that cannot run refuses and writes nothing."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,7 +18,7 @@ from server.knowledge.api.models_held import KnowledgeSourceHeldInput
 from server.knowledge.app import held_items as app
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.transcripts import Entry, recording_turn_map
-from tests.unit.held_items_world import MIRROR, URI, World, mirrored, row
+from tests.unit.held_items_world import MIRROR, URI, VALUE, World, mirrored, row
 
 OTHER = "kb://acme/board.md"
 
@@ -107,6 +108,40 @@ async def test_a_preview_names_only_the_turns_in_its_live_admitted_window(
     assert item.discussion.recording_link is None
     assert item.preview == "masked"
     assert "_cited" not in item.model_dump()
+
+
+async def test_a_held_preview_masks_values_in_the_turn_map_too(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, turn_map = recording_turn_map(
+        [Entry(0, 1, VALUE, "held")],
+        recording_start=None,
+        item_time=None,
+        topic=f"Planning {VALUE}",
+        recording_link=f"https://example.com/{VALUE}",
+    )
+    turn = replace(turn_map.turns[0], permalink=f"https://example.com/messages/{VALUE}")
+    turn_map = replace(turn_map, turns=(turn,))
+    world.labels = {
+        URI: {
+            "revision": 2,
+            "title": f"Notes {VALUE}",
+            "metadata": '{"ingested_format":"transcript"}',
+        }
+    }
+    world.pages = [[row(first_start=0)]]
+
+    async def maps(org: str, keys: Any) -> Any:
+        return {(MIRROR, URI, 2): turn_map}
+
+    monkeypatch.setattr(app.discussion_hits.discussion_turns, "turn_maps_many", maps)
+    page = await call()
+    assert VALUE not in page.model_dump_json()
+    discussion = page.items[0].discussion
+    assert discussion.topic.startswith("Planning ")
+    assert discussion.speakers == [discussion.turns[0].speaker]
+    assert discussion.recording_link is None
+    assert discussion.turns[0].permalink == ""
 
 
 async def test_a_release_reads_the_item_in_the_mirror(world: World) -> None:
