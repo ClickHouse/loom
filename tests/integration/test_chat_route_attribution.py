@@ -120,6 +120,7 @@ def _gateway(base_url: str, mint: Callable[..., str], org: str) -> str:
         pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
     return token
 
+
 def test_a_trusted_caller_acting_as_itself_files_the_person_where_the_listing_reads(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:

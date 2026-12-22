@@ -309,7 +309,13 @@ def test_whoami_describes_a_strict_bots_call_for_a_person(
     assert (body["act"], body["acting_for_mode"]) == ("sa:chat", "strict")
     # The bearer's own roles, and nothing read of the person's.
     assert body["roles"] == [] and body["ns_roles"] == {"a": "viewer", "r": "writer"}
-    assert set(body) == _WHOAMI_KEYS | {"flags", "ceiling", "ns_roles", "holds_own_grant"}
+    assert set(body) == _WHOAMI_KEYS | {
+        "flags",
+        "ceiling",
+        "ns_roles",
+        "holds_own_grant",
+        "acted_for_active",
+    }
     assert body["ceiling"] == [
         {"namespace": "a", "role": "viewer"},
         {"namespace": "r", "role": "writer"},
