@@ -44,7 +44,8 @@ AUTHORED_KINDS = frozenset({"slack"})
 DISCUSSION_TYPES = frozenset({"meeting_transcript", "slack_thread", "slack_channel_day"})
 ALL_DISCUSSIONS = frozenset({"recording", "slack"})  # every item of these is a discussion
 NO_TRANSCRIPTS = frozenset({"notion", "linear"})  # retention there names `all` explicitly
-FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack"})  # retire on evidence anyway
+# The kinds that retire a copy on the store's evidence whatever `follow_store` says.
+FOLLOWS_ALWAYS = frozenset({"gdrive", "github", "notion", "linear", "slack"})
 # The kinds whose turn feeds every listed item to the gate before its fetch.
 RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack"})
 # The kinds whose turn applies `optout_reaction`.
@@ -66,6 +67,7 @@ KIND_NAMES = {
     "notion": "Notion",
     "linear": "Linear",
     "recording": "Zoom",
+    "github": "GitHub",
 }
 
 RETENTION_UNREADABLE = "retention_unreadable"

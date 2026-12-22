@@ -3959,9 +3959,88 @@ Rejected: reading a private channel into a namespace that is not restricted, sin
 grant of the namespace would read it; a members list kept from the last turn on a failed
 read, since a member who left would keep reading.
 
+## A GitHub source
+
+A `github` source reads the issues of the repositories it names, through one
+installation of a GitHub App that the deployment's operator creates and installs:
+
+- **The installation.** The credential is the App's id (or client id), the installation's
+  id and the App's private key, as JSON (`kinds.github.parse_credential`; no refusal
+  echoes a value). Each turn and each probe mints an installation token with no body,
+  so the token holds every permission of the installation
+  (`github_issues.installation`). An installation that holds any permission other than a
+  read is refused, naming each one, and so is one without `issues: read` and
+  `metadata: read`: a source never holds a credential that could write. The add, check
+  and rotate probe answer `CREDENTIAL_REFUSED` with reason `permission_refused` and
+  `permissions`; a turn fails `credential_invalid`.
+- **Items.** A `repository` item names `owner` and `name`; its `id` is the two
+  lower-cased as `<owner>/<name>`, and a sent `id` must name the same repository in any
+  case, so `--item repository:o/r` names one. Its ignore lists (`ignore_labels`,
+  `ignore_issue_authors`, `ignore_comment_authors`; at most 50 entries of at most 256
+  characters each) are stored lower-cased, since GitHub compares labels and logins
+  without case. An issue with an ignored label or author is not written, and an ignored
+  commenter's comments are left out of the issue's copy. A change of a list changes every
+  issue's revision (`kinds.github.revision`: `updated_at`, then `#` and the first 8 hex
+  of the lists' SHA-256), so each issue is written again at its next listing. The probe
+  checks every repository: one the installation lists, or one outside it that GitHub
+  answers public. Any other refuses the call `SOURCE_UNREACHABLE` with reason
+  `repository_unreadable`, naming each repository in `repositories`.
+- **Documents.** Each issue, pull requests left out, is one `issue_thread` document at
+  `github://<owner>/<repo>/issues/<number>`, titled `#<number> <title>` and linked to the
+  issue's page, with its comments as turns (`kinds.issues.compose_issue`). Its
+  `source_created_at` is the issue's own `created_at` and its revision its
+  `updated_at`, to the second. Its tags are `repository:<owner>/<repo>`,
+  `state:<open|closed>` and `label:<name>` for each label, beside the managed
+  `created:` and `author:` tags; `author_tags` covers issue threads while it is unset.
+  Comments are read only for an issue whose listing counts some, newest first in pages
+  of 100, until the bodies read reach the document's byte bound or after 50 pages;
+  the ones not read are counted as cut. An issue's revision is its `updated_at`, so an
+  edit that does not move it, as a comment's own edit may not, reaches the copy at the
+  issue's next change.
+- **People.** Each author and commenter is a participant keyed by GitHub's numeric user
+  id (`store_kind: github`; the turn map's `uid:github:<id>` speaker key), with a bot or
+  App account marked non-human. Every write goes through `native_write.write_native`,
+  which runs the speaker suppression, so a person's erasure finds their comments and
+  its keep-out leaves them out of every later write
+  ([speaker erasure](speaker-erasure.md)).
+- **The listing.** Each repository is listed by `updated_at`, oldest first, from its
+  stamp (`since`, which GitHub reads inclusively), following each page's `Link` next URL,
+  which must stay on the API host and the listing's path. After each page whose issues
+  were all handled, the stamp moves to that page's newest `updated_at` less
+  `source_sync.STAMP_SKEW_S`, never past the listing's start less the same margin and
+  never backward, so a turn the pass's bound cuts resumes at the last whole page. A
+  turn goes through the repositories from where the last one stopped (`github_next`).
+  An unchanged issue costs no request beyond its page.
+- **Per-repository state.** The sync state's `github_repositories` holds, by
+  repository, its id, status (`ok` or `rate_limited` here), reason, the end of a rate
+  limit's pause, the start of its last listing that reached its end (`listed_at`, which
+  `synced_at` reads for each copy), its stamp and its stored copies; keys this build
+  does not write are kept. List and inspect serve it as the sync block's
+  `repositories`. A turn logs one line per repository with its counts and status, never
+  a title or a body.
+- **Rate limits.** Each request draws from the upstream budget by class (`rest`,
+  `graphql`, `token`) before it is sent. A 403 or 429 that GitHub marks as a rate limit
+  (no requests left, or `retry-after`), or a GraphQL `RATE_LIMITED` error, is observed as
+  a 429 with `retry-after`, so the budget pauses, and ends the turn `rate_limited`.
+- **Private repositories.** A private repository's audience is its collaborators, which
+  a namespace's readers are not, so it is read only on a person's statement that they
+  are its intended audience: the person-only kind option
+  `private_repositories_attested`. An add or update whose probe finds a private
+  repository, without one stored or sent, is refused `BAD_CONFIG` with reason
+  `private_not_attested`, naming each in `repositories`; a dry run answers each
+  repository's `private` instead. The source stores when it was given and the SHA-256 of
+  the private repositories it covered (`kinds.github.attested_sha256`, over each one's
+  id and name), the add's audit row holds the same hash, and an entry answers the option
+  as `true`. MCP refuses the option and names the dashboard and the CLI. A turn reads a
+  private repository only while the source holds the attestation.
+
+The code plane's own GitHub items (`loom.code_gh_items`) are unaffected: the two read
+the same API for different planes and share no table.
+
 ## Native kinds
 
-Each kind Loom reads itself (`gdrive`, `linear`, `notion`, `recording`, `slack`)
+Each kind Loom reads itself (`gdrive`, `github`, `linear`, `notion`, `recording`,
+`slack`)
 declares a spec, `KindSpec` in `server/knowledge/domain/kinds/`, one module per kind,
 gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
 
@@ -3970,7 +4049,7 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
 - its options (`OptionSpec`: the key, its default, its parser, whether only a person may
   send it, the migration that admits it and how an entry answers it);
 - the document item types `author_tags` covers while it is unset, which is none for
-  every kind;
+  every kind but `github`, whose issue threads it covers;
 - its terms ceiling (`source_contract.Terms`: every copy, or copies for a bounded number
   of days, which `modes.terms_ceiling` reads as a rung);
 - its capability words ([source contract](source-contract.md)), each `Y`, `P`, `N` or
@@ -3982,10 +4061,12 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
   bound; none for `recording`), and the deletion and permission bounds it declares
   (no permission bound where copies are shown to the whole namespace);
 - the typed origin locator of a document (`document_id`): `{file_id}`, `{page_id}`,
-  `{id}`, `{instance_id, meeting_id}` or `{team, channel, thread_ts | day}`;
+  `{id}`, `{instance_id, meeting_id}`, `{team, channel, thread_ts | day}` or
+  `{owner, repo, number}`;
 - when a copy was last confirmed current (`synced_at`): for `slack`, the channel's last
   recent listing for an item that listing reads again, else the channel's last finished
-  walk; for every other kind, the end of the source's last turn that completed without
+  walk; for `github`, the start of the repository's last listing that reached its end;
+  for every other kind, the end of the source's last turn that completed without
   an error (`last_complete_at` in the sync state's detail).
 
 **What a write stamps.** `source_sync.write_document` stamps `source_created_at`,
@@ -4068,6 +4149,7 @@ the built-in table `source_rules.STAGE`:
 | `gdrive`    | not taken | not taken   | write        | not taken              |
 | `notion`    | not taken | not taken   | write        | not taken              |
 | `linear`    | not taken | not taken   | write        | not taken              |
+| `github`    | not taken | not taken   | not taken    | not taken              |
 
 A rule checked at the listing keeps an item out before its fetch, as every other rule
 does. One checked at write is decided in `source_sync.write_document`, after the fetch
@@ -4455,6 +4537,10 @@ statements and census keys against these, and its tests pin each one:
   clock keeps running. The status `credential_revoked` needs no gate: an older build
   counts it as failing, shows its default badge, and counts the turn as failed rather
   than refused.
+- **A GitHub source waits for N everywhere.** `add` and `update` of a `github` source
+  answer 503 `OVERLOADED` until every live process runs `345_github_source_gate.sql`
+  (`GITHUB_SOURCE_MIGRATION`, rule 656 of [rolling upgrades](rolling-upgrades.md)): an
+  older build lists a kind it does not know and would drop its items on an update.
 - **New Drive file kinds and comments wait for N everywhere.** An `add` or `update` that
   names `sheets`, `xlsx`, `md`, `txt`, `csv` or `html`, or sends `include_comments`,
   answers 503 `OVERLOADED` until every live process runs `291_gdrive_formats_gate.sql`
@@ -4653,6 +4739,9 @@ The redirect URI to register with each store is
 - `server/knowledge/app/source_access.py`: the permission check and the mirror legs.
 - `server/knowledge/app/connection_routes.py`: the browser consent routes.
 - `server/clients/gdrive.py`, `notion.py`, `linear.py`, `recording.py`: the stores.
+- `server/clients/github_issues.py`, `server/knowledge/app/source_sync_github.py` and
+  `server/knowledge/domain/kinds/github.py`: a GitHub source's client, turn and kind.
+- `server/knowledge/app/native_write.py`: the write a native kind's document takes.
 - `server/clients/connected_oauth.py` (`OAuthClient`): fixed-provider consent, code
   exchange, refresh, account metadata and revocation requests. Calls share the caller's
   deadline, cap response bodies, refuse redirects and never retry. The caller consumes

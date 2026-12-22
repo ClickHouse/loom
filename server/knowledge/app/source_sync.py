@@ -311,7 +311,7 @@ _PICTURES_CHECKED = "pictures_checked"
 _CHECKS_AT_ONCE = 10  # not a setting: a bound on one turn's requests at once
 # How far behind the listing's start the stamp stays: a file the store stamps just
 # before the listing but indexes just after it is listed again next turn.
-_STAMP_SKEW_S = 60.0  # not a setting: a margin on the store's own indexing delay
+STAMP_SKEW_S = 60.0  # not a setting: a margin on the store's own indexing delay
 # How long before the pass's deadline a document's model reads stop, so its writes,
 # their audit rows and the turn's state write finish inside the pass.
 _MINE_MARGIN_S = 30.0  # not a setting: time for the writes after the last read
@@ -1821,6 +1821,10 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
         # `_syncable` keeps such a source out; reaching here is a bug, never a folder turn.
         raise ValueError(f"this build does not sync a {src.access} {src.kind!r} source")
     kind = src.kind
+    if kind == "github":
+        from server.knowledge.app import source_sync_github
+
+        return source_sync_github.turn
     if kind == "linear":
         from server.knowledge.app import source_sync_linear
 
@@ -2433,7 +2437,7 @@ def capped(newest: str, listed_at: datetime) -> str:
     listed again rather than skipped by the next incremental turn."""
     if not newest:
         return ""
-    cap = listed_at - timedelta(seconds=_STAMP_SKEW_S)
+    cap = listed_at - timedelta(seconds=STAMP_SKEW_S)
     try:
         seen = datetime.fromisoformat(newest)
     except ValueError:
@@ -3637,7 +3641,8 @@ async def write_document(
     `item_type`, each stamped when known (`source_fields.stamped`); a chat item's
     `channel_name`) at `uri` in the source's home (`domain.home`) with
     `knowledge.upsert`, as the sync worker: tagged `source-kind:design_doc`,
-    `source:<name>`, in a mirror `source-id:<id>`, and the managed tags of its card and
+    `source:<name>`, in a mirror `source-id:<id>`, its kind's own tags (`kind_tags`), and
+    the managed tags of its card and
     facets (`card_tags.stamp`: a served source's `repo:<id>` among them), class
     `imported`, with the source's kind and name, the item's id and revision and the
     conversion in its metadata, and the permission list its turn read (`unread` outside a
@@ -3673,6 +3678,7 @@ async def write_document(
     tags = ["source-kind:design_doc", source_tag(src.name)]
     if not served(src):
         tags.append(tag)  # its `source-id:<id>`
+    tags.extend(kind_tags)
     # A rolling source's copy says so, and when it was derived: its window counts from then.
     window = rolling.rolling_of(src)
     metadata: dict[str, Any] = {
@@ -4816,6 +4822,7 @@ async def _write_mined(
 __all__ = [
     "CHECKS_HELD_REASON",
     "REQUEST_WORKER",
+    "STAMP_SKEW_S",
     "WORKER",
     "NoPromptTurn",
     "Pass",

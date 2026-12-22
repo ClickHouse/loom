@@ -702,6 +702,45 @@ _DISCOVER_ORG_WIDE = (
 )
 
 
+class KnowledgeSourceRepository(BaseModel):
+    """One repository of a github source, as a probe found it."""
+
+    # owner/name, lower-cased.
+    repository: str
+    # GitHub's id of the repository.
+    id: int = 0
+    # A private repository's issues are read only once a person attests that the
+    # namespace's readers are its intended audience.
+    private: bool = False
+    # Whether the source's installation lists it; a public repository outside it is read
+    # too.
+    installed: bool = False
+
+
+class KnowledgeSourceRepositoryState(BaseModel):
+    """One repository of a github source, as its sync passes left it. Ids, times and
+    counts only."""
+
+    # owner/name, lower-cased.
+    repository: str
+    # ok: its last listing reached its end; no_access: it could not be read (`reason`);
+    # withdrawn_pending: the installation no longer lists it, until a listing confirms
+    # it; rate_limited: GitHub limited the requests until `reset_at`; '' before a pass
+    # read it.
+    status: Literal["ok", "no_access", "withdrawn_pending", "rate_limited", ""] = ""
+    # Why it is not `ok`, as a code; '' for `ok`.
+    reason: str = ""
+    # With `rate_limited`: when the budget lets its next request out, ISO UTC; else ''.
+    reset_at: str = ""
+    # When its last listing that reached its end started, ISO UTC: every change made
+    # before it is in its copies. '' before one.
+    last_synced_at: str = ""
+    # Where its next listing starts: changes from this time on, ISO UTC.
+    stamp: str = ""
+    # Its issues the source stores.
+    documents: int = 0
+
+
 class KnowledgeSourceProbe(BaseModel):
     """What a probe that succeeded found; a probe that fails refuses the call."""
 
@@ -710,7 +749,8 @@ class KnowledgeSourceProbe(BaseModel):
     # (recording; for a recording source read by scope, the meetings of the newest month
     # of the first person it reads, never the whole scope: `users` says how many people it
     # reads); each project's first page (linear); the listed pages and the first 100 pages
-    # of each of up to three databases (notion); slack: 0 (a probe reads no message).
+    # of each of up to three databases (notion); the first repository's first page of
+    # issues (github); slack: 0 (a probe reads no message).
     documents: int = 0
     # True when more documents match than were listed, so `documents` is a lower bound.
     more: bool = False
@@ -718,7 +758,8 @@ class KnowledgeSourceProbe(BaseModel):
     # channels are in `channels`.
     sample: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Items the probe checked: every item of the probed set while there are at most 20,
-    # else the 20 given or added last; every channel of a slack source.
+    # else the 20 given or added last; every channel of a slack source and every
+    # repository of a github source.
     checked: int = 0
     # True when the probed items were more than the 20 checked.
     sampled: bool = False
@@ -735,6 +776,9 @@ class KnowledgeSourceProbe(BaseModel):
     # Recording source read by scope: the people whose meetings it reads, exclusions
     # removed; null otherwise.
     users: int | None = None
+    # github only: every repository item checked, with whether it is private and
+    # whether the installation lists it; [] for other kinds.
+    repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
 
 
 class KnowledgeSourceFollow(BaseModel):
@@ -1216,6 +1260,11 @@ class KnowledgeSourceSync(BaseModel):
         "`checks_held` does not list included. 0 when none is held, and for a source "
         "whose copies are in a mirror.",
     )
+    repositories: list[KnowledgeSourceRepositoryState] = Field(
+        default_factory=list,
+        description="github only: each repository item as the sync passes left it, by name. "
+        "Empty for other kinds and before the first pass.",
+    )
     held_now: int | None = Field(
         default=None,
         description="How many credential-shaped values the source's documents hold aside "
@@ -1496,8 +1545,8 @@ class KnowledgeSourcePrivateAccess(ClosedModel):
 class KnowledgeSourceKindOptions(ClosedModel):
     """Options of a shared source of a native kind.
 
-    The native kinds are `gdrive`, `linear`, `notion`, `recording` and `slack`. Each null
-    keeps the stored value on update and takes the kind's default on add."""
+    The native kinds are `gdrive`, `github`, `linear`, `notion`, `recording` and `slack`.
+    Each null keeps the stored value on update and takes the kind's default on add."""
 
     author_tags: bool | None = Field(
         default=None,
@@ -1538,6 +1587,15 @@ class KnowledgeSourceKindOptions(ClosedModel):
         description="slack, add only: a person states that the namespace's readers are the "
         "private channels' intended audience; required for private_channels access "
         "namespace; refused over MCP (a person gives it).",
+    )
+    private_repositories_attested: bool | None = Field(
+        default=None,
+        description="github: a person states that the namespace's readers are the intended "
+        "audience of the source's private repositories, which are read only with it; "
+        "required on add, and on an update that adds one, when the probe finds a private "
+        "repository. Stored with when it was given and the hash of the private "
+        "repositories it covers; answered true once given. Refused over MCP (a person "
+        "gives it).",
     )
 
 
@@ -1929,7 +1987,9 @@ class KnowledgeSourceAddInput(PerItemInput):
     credential: str = Field(
         "",
         description="The source's read-only credential (gdrive: a service account's JSON key, "
-        "with the folders shared to the account read-only; linear: a read-only API key of an "
+        "with the folders shared to the account read-only; github: a GitHub App's "
+        "{app_id, installation_id, private_key}, its installation reading issues and "
+        "metadata and nothing more; linear: a read-only API key of an "
         "account that sees the projects; notion: an integration token with read content "
         "access, the pages and databases shared to it; recording: a server-to-server app's "
         "{account_id, client_id, client_secret} with read-only "
@@ -2747,14 +2807,15 @@ class KnowledgeSourceCheckOutput(BaseModel):
     # (recording; for a recording source read by scope, the meetings of the newest month
     # of the first person it reads, never the whole scope: `users` says how many people it
     # reads); each project's first page (linear); the listed pages and the first 100 pages
-    # of each of up to three databases (notion).
+    # of each of up to three databases (notion); the first repository's first page of
+    # issues (github).
     documents: int = 0
     # True when more documents match than were listed, so `documents` is a lower bound.
     more: bool = False
     # Up to five document titles, most recently changed first.
     sample: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Items the probe checked: every item while there are at most 20, else the 20
-    # added last.
+    # added last; every repository of a github source.
     checked: int = 0
     # True when the source holds more items than were checked.
     sampled: bool = False
@@ -2777,6 +2838,9 @@ class KnowledgeSourceCheckOutput(BaseModel):
     # Recording source read by scope: the people whose meetings it reads, exclusions
     # removed; null otherwise.
     users: int | None = None
+    # github only: every repository item, with whether it is private and whether the
+    # installation lists it; [] for other kinds.
+    repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
 
 
 class KnowledgeSourceRotateInput(PerItemInput):

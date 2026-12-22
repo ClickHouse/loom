@@ -11327,6 +11327,8 @@ export interface KnowledgeSourceKindOptions {
   private_channels?: KnowledgeSourcePrivateAccess | null;
   /** slack, add only: a person states that the namespace's readers are the private channels' intended audience; required for private_channels access namespace; refus */
   audience_attested?: boolean | null;
+  /** github: a person states that the namespace's readers are the intended audience of the source's private repositories, which are read only with it; required on ad */
+  private_repositories_attested?: boolean | null;
 }
 
 export interface KnowledgeSourcePrivateAccess {
@@ -11386,7 +11388,7 @@ export interface KnowledgeSourceAddInput {
   credential_mode?: "shared" | "connected" | "crawl";
   /** Crawl only: delegation identity and explicit people or groups; default none. */
   crawl_options?: KnowledgeSourceCrawlOptions | null;
-  /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an acc */
+  /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; github: a GitHub App's {app_id, insta */
   credential?: string;
   /** Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. Default true, and false f */
   mine_decisions?: boolean;
@@ -11444,6 +11446,7 @@ export interface KnowledgeSourceProbe {
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
   users?: number | null;
+  repositories?: KnowledgeSourceRepository[];
 }
 
 export interface KnowledgeSourceChannel {
@@ -11458,6 +11461,13 @@ export interface KnowledgeSourceChannel {
   followed_since?: string;
   pending_since?: string;
   confirmed_at?: string;
+}
+
+export interface KnowledgeSourceRepository {
+  repository: string;
+  id?: number;
+  private?: boolean;
+  installed?: boolean;
 }
 
 export interface KnowledgeSourceAccessRule {
@@ -11520,6 +11530,7 @@ export interface KnowledgeSourceCheckOutput {
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
   users?: number | null;
+  repositories?: KnowledgeSourceRepository[];
 }
 
 export interface KnowledgeSourceExcludeInput {
@@ -11827,6 +11838,8 @@ export interface KnowledgeSourceSync {
   checks_held?: DocumentChecksHeld[];
   /** How many files a required regression suite holds, the ones `checks_held` does not list included. 0 when none is held, and for a source whose copies are in a mir */
   checks_held_total?: number;
+  /** github only: each repository item as the sync passes left it, by name. Empty for other kinds and before the first pass. */
+  repositories?: KnowledgeSourceRepositoryState[];
   /** How many credential-shaped values the source's documents hold aside (`hold` secret policy), counted to 201: `knowledge.source.held` lists them. `knowledge.sourc */
   held_now?: number | null;
   /** The dependency the source's sync waits for while it does not answer; null when none is held. */
@@ -11860,6 +11873,16 @@ export interface KnowledgeSourceSyncFields {
   redactions?: Record<string, number>;
   /** Documents not sent: their record does not have the shape the profile needs, so none of it left the worker. */
   refused?: number;
+}
+
+export interface KnowledgeSourceRepositoryState {
+  repository: string;
+  status?: "ok" | "no_access" | "withdrawn_pending" | "rate_limited" | "";
+  reason?: string;
+  reset_at?: string;
+  last_synced_at?: string;
+  stamp?: string;
+  documents?: number;
 }
 
 export interface DependencyHoldOut {

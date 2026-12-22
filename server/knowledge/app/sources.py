@@ -107,6 +107,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceRateBudget,
     KnowledgeSourceRemoveInput,
     KnowledgeSourceRemoveOutput,
+    KnowledgeSourceRepository,
     KnowledgeSourceRotateInput,
     KnowledgeSourceRotateOutput,
     KnowledgeSourceSync,
@@ -161,6 +162,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.kinds import github
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_source import (
@@ -569,7 +571,72 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
         participants=found.participants,
         missing_scope=found.missing_scope,
         users=found.users,
+        repositories=[KnowledgeSourceRepository(**r) for r in found.repositories],
     )
+
+
+def _private(probe: KnowledgeSourceProbe) -> list[KnowledgeSourceRepository]:
+    """The private repositories a github probe found."""
+    return [r for r in probe.repositories if r.private]
+
+
+def _attested(
+    options: dict[str, Any], private: Sequence[KnowledgeSourceRepository]
+) -> dict[str, Any]:
+    """A github source's kind `options`, an attestation given in this call completed with
+    the SHA-256 of the private repositories it covers. BAD_CONFIG (reason
+    private_not_attested) naming each of `private` when the options hold no attestation."""
+    key = github.PRIVATE_REPOSITORIES_ATTESTED.key
+    if not github.attested(options):
+        if private:
+            names = [r.repository for r in private]
+            raise BadConfigError(
+                "private repositories need a person's attestation that this namespace's "
+                "readers are their intended audience: " + ", ".join(names),
+                reason="private_not_attested",
+                repositories=names,
+            )
+        return options
+    given = options[key]
+    if "sha256" in given:
+        return options  # given earlier, with what it covered then
+    covered = github.attested_sha256((r.id, r.repository) for r in private)
+    return {**options, key: {**given, "sha256": covered}}
+
+
+def _options_probed(
+    input: KnowledgeSourceAddInput, kind: str, options: dict[str, Any], probe: KnowledgeSourceProbe
+) -> dict[str, Any]:
+    """A new source's kind options once its probe answered: a github source's attestation
+    completed with what it covers, or the add refused while a private repository needs
+    one. A dry run is answered either way, with each repository's `private`, so the
+    attestation can be asked."""
+    if kind != "github" or input.dry_run:
+        return options
+    return _attested(options, _private(probe))
+
+
+async def _attested_update(
+    src: KnowledgeSource,
+    sent: Mapping[str, Any],
+    options: dict[str, Any],
+    plan: _UpdatePlan | None,
+) -> dict[str, Any]:
+    """The attestation a github source's update stores, as `{key: value}`; {} when it
+    stores none. One given in this call covers the private repositories the source holds
+    after the update, all of which are probed for it. Without one, an added repository the
+    probe finds private needs one stored."""
+    key = github.PRIVATE_REPOSITORIES_ATTESTED.key
+    if key not in sent:
+        _attested(src.kind_options, _private(plan.probe) if plan is not None else [])
+        return {}
+    items = (
+        _updated(src, plan.added, plan.removed, plan.include).source.items
+        if plan is not None
+        else src.items
+    )
+    probe, _ = await _probe_items(src.kind, items, src.config, _stored_credential(src))
+    return {key: _attested(options, _private(probe))[key]}
 
 
 async def place_refusal(org: str, namespace: str) -> ValidationError | None:
@@ -2080,7 +2147,7 @@ async def _add_shared(
         items=items,
         mine_decisions=mine,
         repo=repo,
-        kind_options=options,
+        kind_options=_options_probed(input, kind, options, probe),
         rate_budget=budget,
         discover_org_wide=bool(input.discover_org_wide),
         created_by=acting_subject(),
@@ -2620,6 +2687,7 @@ async def _check_by_mode(
         participants=answer.participants,
         missing_scope=answer.missing_scope,
         users=answer.users,
+        repositories=answer.repositories,
     )
 
 
@@ -2857,6 +2925,8 @@ async def _update(
         if src.kind not in domain.ITEM_FIELDS:
             raise ValidationError(f"a {src.kind} source has no items", code="BAD_KIND")
         plan = await _update_plan(src, input)
+    completed = await _attested_update(src, sent, options, plan) if src.kind == "github" else {}
+    options |= completed
     links = await _recording_links_asked(src, input)
     if (
         plan is None
@@ -2868,7 +2938,14 @@ async def _update(
     ):
         return KnowledgeSourceUpdateOutput(name=src.name, **_registration_answer(src, links.value))
     updated, change = await _commit_update(
-        src, input, plan, repo, links, sent, config.config if config is not None else None
+        src,
+        input,
+        plan,
+        repo,
+        links,
+        sent,
+        config.config if config is not None else None,
+        completed,
     )
     if window := mode_advice.applied_window(src, updated):
         await mode_advice.clear(updated, window)  # a rolling source's window is its mode
@@ -3234,11 +3311,13 @@ async def _commit_update(
     links: _LinksAsked,
     sent: Mapping[str, Any],
     config: dict[str, Any] | None = None,
+    completed: Mapping[str, Any] | None = None,
 ) -> tuple[KnowledgeSource, _Change]:
     """Write an update under the namespace's sources lease, to the source as it is now:
     its items as `plan` changes them, a recording source's `config` when given, and its
-    switches, the `sent` kind options among them. Returns the source as written and the
-    items added and removed."""
+    switches, the `sent` kind options among them, each one the handler `completed` after
+    its probe as completed (an attestation with the hash of what it covers). Returns the
+    source as written and the items added and removed."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -3277,7 +3356,7 @@ async def _commit_update(
         if sent:
             # Set on the options as they are now, as a switch is.
             options = kinds.parse_kind_options(fresh.kind, sent, prior=fresh.kind_options)
-            updated = dataclasses.replace(updated, kind_options=options)
+            updated = dataclasses.replace(updated, kind_options=options | dict(completed or {}))
         if config is not None:
             updated = dataclasses.replace(updated, config=config)
         # The probe can name an added folder as a drive the source already holds. A changed
@@ -4903,6 +4982,17 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         if input.kind_options is not None and input.kind_options.audience_attested:
             # Which statement the person attested, by its hash; the row's time is when.
             subject["audience_attestation"] = {"sha256": sha256_text(AUDIENCE_ATTESTATION)}
+    if (
+        response["kind"] == "github"
+        and input.kind_options is not None
+        and input.kind_options.private_repositories_attested
+    ):
+        # Which private repositories the person attested, by the hash the source stores;
+        # the row's time is when. Never a repository's name.
+        private = [r for r in response["probe"]["repositories"] if r["private"]]
+        subject["private_repositories_attestation"] = {
+            "sha256": github.attested_sha256((r["id"], r["repository"]) for r in private)
+        }
     return subject
 
 

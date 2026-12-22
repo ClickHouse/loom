@@ -1,0 +1,396 @@
+"""`server.clients.github_issues`: the installation-wide token and its read-only rule, the
+installation's repositories, a repository's issue pages and an issue's comments; each
+request drawn from the upstream budget before it is sent and observed after, a rate limit
+told apart from a refusal, and no redirect or foreign next link followed. Every request
+goes through `tests.unit.github_issues_fake.FakeGitHub`, inside the unit suite's draw
+scope (`draw_scope`)."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import replace
+from typing import Any
+
+import httpx
+import pytest
+
+from server.clients import github_feed, github_issues, upstream_draw
+from server.core import gcra, upstream_budget
+from server.core.upstream_budget import BudgetKey
+from tests.unit.github_issues_fake import APP_ID, INSTALLATION, TOKEN, FakeGitHub, at, pem
+from tests.unit.upstream_budget_fake import FakeBudgets
+
+REPO = "acme/api"
+KEY = BudgetKey("acme", "source:test", "test", "rest")
+
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
+
+@pytest.fixture(scope="module")
+def key() -> tuple[str, Any]:
+    return pem()
+
+
+@pytest.fixture
+def fake(key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
+    found = FakeGitHub(key[1]).install(monkeypatch)
+    found.repo(REPO)
+    return found
+
+
+@pytest.fixture
+def app(key: tuple[str, Any]) -> github_feed.Application:
+    return github_feed.Application(APP_ID, INSTALLATION, key[0])
+
+
+def _inst() -> github_issues.Installation:
+    return github_issues.Installation(TOKEN, INSTALLATION, APP_ID, READ)
+
+
+READ = {"issues": "read", "metadata": "read"}
+
+
+async def test_the_token_is_minted_for_the_whole_installation_with_its_permissions(
+    fake: FakeGitHub, app: github_feed.Application
+) -> None:
+    inst = await github_issues.installation(app)
+    assert inst.token == TOKEN and dict(inst.permissions) == READ
+    [request] = fake.requests
+    assert request.url.host == "api.github.com"
+    assert request.url.path == f"/app/installations/{INSTALLATION}/access_tokens"
+    # No body: a token asked for some repositories would hide the others' permissions.
+    assert request.content == b""
+    assert TOKEN not in repr(inst)
+
+
+async def test_every_permission_beyond_read_is_refused_by_name(
+    fake: FakeGitHub, app: github_feed.Application
+) -> None:
+    fake.permissions = {**READ, "issues": "write", "contents": "write", "pull_requests": "read"}
+    with pytest.raises(github_issues.PermissionRefused) as refused:
+        await github_issues.installation(app)
+    assert refused.value.names == ("contents:write", "issues:write")
+
+
+@pytest.mark.parametrize(
+    ("permissions", "missing"),
+    [
+        ({"metadata": "read"}, ("issues:read",)),
+        ({"issues": "read"}, ("metadata:read",)),
+        ({}, ("issues:read", "metadata:read")),
+    ],
+)
+async def test_a_missing_read_of_issues_or_metadata_is_refused(
+    fake: FakeGitHub,
+    app: github_feed.Application,
+    permissions: dict[str, str],
+    missing: tuple[str, ...],
+) -> None:
+    fake.permissions = permissions
+    with pytest.raises(github_issues.MissingPermission) as refused:
+        await github_issues.installation(app)
+    assert refused.value.names == missing
+
+
+async def test_a_key_that_cannot_sign_or_that_github_refuses_is_a_refused_credential(
+    fake: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    with pytest.raises(github_issues.CredentialRefused) as refused:
+        await github_issues.installation(github_feed.Application(APP_ID, INSTALLATION, "x"))
+    assert "x" not in str(refused.value).split(": ", 1)[1]
+    assert fake.requests == []
+    other, _ = pem()
+    with pytest.raises(github_issues.CredentialRefused):
+        await github_issues.installation(github_feed.Application(APP_ID, INSTALLATION, other))
+
+
+async def test_the_installation_s_repositories_are_read_page_by_page(fake: FakeGitHub) -> None:
+    fake.repo_page_size = 2
+    for n in range(4):
+        fake.repo(f"acme/r{n}", private=n == 1)
+    fake.repo("acme/elsewhere", installed=False)
+    found, complete = await github_issues.installed_repositories(_inst())
+    assert complete
+    assert [(r.full_name, r.private) for r in found] == [
+        ("acme/api", False),
+        ("acme/r0", False),
+        ("acme/r1", True),
+        ("acme/r2", False),
+        ("acme/r3", False),
+    ]
+    assert len(fake.requests) == 3
+
+
+async def test_a_failed_page_leaves_the_list_incomplete_and_a_rate_limit_raises(
+    fake: FakeGitHub,
+) -> None:
+    fake.repo_page_size = 1
+    fake.repo("acme/web")
+    fake.queue(
+        "/installation/repositories",
+        httpx.Response(
+            200,
+            json=_one("acme/api"),
+            headers={
+                "link": '<https://api.github.com/installation/repositories?page=2>; rel="next"'
+            },
+        ),
+    )
+    fake.queue("/installation/repositories", httpx.Response(502))
+    found, complete = await github_issues.installed_repositories(_inst())
+    assert [r.full_name for r in found] == ["acme/api"] and not complete
+    fake.queue("/installation/repositories", _limited())
+    with pytest.raises(github_issues.RateLimited):
+        await github_issues.installed_repositories(_inst())
+
+
+def _one(name: str) -> dict[str, Any]:
+    return {"repositories": [{"id": 1, "full_name": name, "private": False}]}
+
+
+def _limited(**headers: str) -> httpx.Response:
+    reset = str(int(time.time()) + 120)
+    return httpx.Response(
+        403,
+        json={"message": "API rate limit exceeded"},
+        headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset, **headers},
+    )
+
+
+async def test_a_listing_drops_pull_requests_and_follows_cursor_next_links(
+    fake: FakeGitHub,
+) -> None:
+    for n in range(1, 1051):
+        fake.issue(REPO, n, updated=n)
+    fake.issue(REPO, 1051, updated=1051, pull_request=True)
+    listed: list[int] = []
+    url, pages = "", 0
+    while True:
+        page = await github_issues.issue_page(_inst(), REPO, since="", url=url)
+        listed += [i["number"] for i in page.issues]
+        pages += 1
+        if not page.next_url:
+            break
+        url = page.next_url
+    assert listed == list(range(1, 1051)) and pages == 11
+    # The last page's pull request is not listed, but its change time is the page's latest.
+    assert page.newest == at(1051)
+    first = fake.requests[0].url.params
+    assert (first["state"], first["sort"], first["direction"], first["per_page"]) == (
+        "all",
+        "updated",
+        "asc",
+        "100",
+    )
+    assert "since" not in first
+    # The next links name the repository by its id and carry an opaque cursor.
+    assert fake.requests[1].url.path == "/repositories/1000/issues"
+
+
+async def test_a_listing_from_a_stamp_asks_since_it(fake: FakeGitHub) -> None:
+    fake.issue(REPO, 1, updated=1)
+    fake.issue(REPO, 2, updated=5)
+    page = await github_issues.issue_page(_inst(), REPO, since="2026-01-01T00:05:00.000Z")
+    assert [i["number"] for i in page.issues] == [2]
+    assert fake.requests[0].url.params["since"] == "2026-01-01T00:05:00.000Z"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.example.com/repos/acme/api/issues?page=2",
+        "http://api.github.com/repos/acme/api/issues?page=2",
+        "https://api.github.com:8443/repos/acme/api/issues?page=2",
+        "https://api.github.com/repos/acme/api/pulls?page=2",
+        "https://api.github.com/user/repos?page=2",
+    ],
+)
+async def test_a_next_link_outside_the_listing_is_refused_and_never_sent(
+    fake: FakeGitHub, url: str
+) -> None:
+    fake.queue(
+        f"/repos/{REPO}/issues",
+        httpx.Response(200, json=[], headers={"link": f'<{url}>; rel="next"'}),
+    )
+    with pytest.raises(github_issues.VendorError, match="next link outside the listing"):
+        await github_issues.issue_page(_inst(), REPO, since="")
+    with pytest.raises(github_issues.VendorError, match="next link outside the listing"):
+        await github_issues.issue_page(_inst(), REPO, since="", url=url)
+    assert len(fake.requests) == 1
+
+
+async def test_a_redirect_is_never_followed_and_carries_its_address(fake: FakeGitHub) -> None:
+    fake.queue(
+        f"/repos/{REPO}",
+        httpx.Response(301, headers={"location": "/repositories/42"}),
+    )
+    with pytest.raises(github_issues.Redirected) as moved:
+        await github_issues.repository(_inst(), REPO)
+    assert moved.value.location == "https://api.github.com/repositories/42"
+    assert "repositories/42" not in str(moved.value)
+    assert len(fake.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        (401, github_issues.CredentialRefused),
+        (404, github_issues.NotFound),
+        (410, github_issues.VendorError),
+        (403, github_issues.VendorError),
+        (500, github_issues.VendorError),
+    ],
+)
+async def test_each_refusal_is_its_error_with_the_status_only(
+    fake: FakeGitHub, status: int, error: type[Exception]
+) -> None:
+    fake.queue(f"/repos/{REPO}/issues", httpx.Response(status, json={"message": "secret body"}))
+    with pytest.raises(error) as refused:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert not isinstance(refused.value, github_issues.RateLimited)
+    assert str(refused.value) == f"github issues: http_{status}"
+    assert refused.value.status == status  # type: ignore[attr-defined]
+
+
+async def test_a_private_repository_outside_the_installation_is_not_found(
+    fake: FakeGitHub,
+) -> None:
+    fake.repo("acme/secret", private=True, installed=False)
+    fake.repo("acme/open", installed=False)
+    with pytest.raises(github_issues.NotFound):
+        await github_issues.repository(_inst(), "acme/secret")
+    found = await github_issues.repository(_inst(), "Acme/Open")
+    assert (found.full_name, found.private) == ("acme/open", False)
+
+
+async def test_comments_are_read_newest_first_until_the_byte_bound(fake: FakeGitHub) -> None:
+    fake.issue(REPO, 1, updated=1)
+    for n in range(250):
+        fake.comment(REPO, 1, body=f"{n:03d}" + "x" * 97, minute=n)
+    nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=1_000_000)
+    assert total == 250 and [n["body"][:3] for n in nodes] == [f"{n:03d}" for n in range(250)]
+    assert fake.graphql_numbers() == [1, 1, 1]
+    fake.requests.clear()
+    # Each page holds 10,000 bytes of bodies: the bound is reached after the second.
+    nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=15_000)
+    assert total == 250 and len(nodes) == 200
+    assert nodes[0]["body"][:3] == "050" and nodes[-1]["body"][:3] == "249"
+    assert len(fake.requests) == 2
+    first = fake.requests[0]
+    assert first.method == "POST" and first.url.path == "/graphql"
+
+
+async def test_a_comment_query_error_is_a_vendor_error_or_a_rate_limit(fake: FakeGitHub) -> None:
+    fake.queue("/graphql", httpx.Response(200, json={"errors": [{"type": "INTERNAL"}]}))
+    with pytest.raises(github_issues.VendorError, match="graphql_error"):
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+    fake.queue("/graphql", httpx.Response(200, json={"errors": [{"type": "RATE_LIMITED"}]}))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+    assert limited.value.retry_after_s == github_issues.DEFAULT_RETRY_AFTER_S
+    with pytest.raises(github_issues.NotFound):
+        await github_issues.comments(_inst(), REPO, 99, max_bytes=100)
+
+
+# -- the upstream budget ---------------------------------------------------------------------
+
+Events = list[tuple[Any, ...]]
+
+
+@pytest.fixture
+def events(monkeypatch: pytest.MonkeyPatch) -> Events:
+    """Each draw (its method class), each report (whether it was a throttle, and its wait)
+    and each send, in order."""
+    seen: Events = []
+    acquire, report = upstream_budget.acquire, upstream_budget.report
+
+    async def drawn(key, n, cls, *, principal, declared=None, within_s=None):  # type: ignore[no-untyped-def]
+        seen.append(("draw", key.method_class))
+        return await acquire(key, n, cls, principal=principal, declared=declared)
+
+    async def reported(key, obs, *, declared=None):  # type: ignore[no-untyped-def]
+        seen.append(("report", obs.throttled, obs.retry_after_s))
+        await report(key, obs, declared=declared)
+
+    monkeypatch.setattr(upstream_budget, "acquire", drawn)
+    monkeypatch.setattr(upstream_budget, "report", reported)
+    return seen
+
+
+@pytest.fixture
+def sent(fake: FakeGitHub, events: Events) -> FakeGitHub:
+    real = fake.answer
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        events.append(("send", request.url.path))
+        return real(request)
+
+    fake.answer = answer  # type: ignore[method-assign]
+    return fake
+
+
+async def test_every_request_draws_its_class_before_it_is_sent(
+    sent: FakeGitHub, events: Events, app: github_feed.Application
+) -> None:
+    sent.issue(REPO, 1, updated=1)
+    sent.comment(REPO, 1, body="one")
+    inst = await github_issues.installation(app)
+    await github_issues.installed_repositories(inst)
+    await github_issues.issue_page(inst, REPO, since="")
+    await github_issues.comments(inst, REPO, 1, max_bytes=100)
+    # A draw the budget refused is drawn again once its wait is over: once here.
+    drawn_then_sent = [
+        e for i, e in enumerate(events) if e[0] == "send" or (e[0] == "draw" and e != events[i - 1])
+    ]
+    assert drawn_then_sent == [
+        ("draw", "token"),
+        ("send", f"/app/installations/{INSTALLATION}/access_tokens"),
+        ("draw", "rest"),
+        ("send", "/installation/repositories"),
+        ("draw", "rest"),
+        ("send", f"/repos/{REPO}/issues"),
+        ("draw", "graphql"),
+        ("send", "/graphql"),
+    ]
+    assert github_issues.METHOD_CLASSES == {"token", "rest", "graphql"}
+
+
+async def test_a_rate_limit_naming_only_its_reset_is_observed_as_a_429_with_its_wait(
+    fake: FakeGitHub, events: Events, upstream_budgets: FakeBudgets
+) -> None:
+    fake.queue(f"/repos/{REPO}/issues", _limited())
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    # A primary limit is a rate limit, never a refusal of the repository.
+    assert 110 <= limited.value.retry_after_s <= 120
+    [report] = [e for e in events if e[0] == "report"]
+    assert report[1] is True and 110 <= report[2] <= 120
+    assert upstream_budgets.paused(KEY) is not None
+
+
+async def test_a_retry_after_names_the_wait(fake: FakeGitHub) -> None:
+    fake.queue("/graphql", httpx.Response(403, headers={"retry-after": "30"}))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+    assert limited.value.retry_after_s == 30
+
+
+async def test_a_budget_refusal_is_a_rate_limit_and_sends_nothing(
+    fake: FakeGitHub, draw_scope: upstream_draw.DrawScope, upstream_budgets: FakeBudgets
+) -> None:
+    draw_scope.max_wait_s = 1.0
+    upstream_budgets.rows[KEY] = replace(gcra.EMPTY, paused_until=upstream_budgets.now + 120)
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert limited.value.retry_after_s == pytest.approx(120, abs=1)
+    assert isinstance(limited.value.__cause__, upstream_draw.BudgetDenied)
+    assert fake.requests == []
+
+
+async def test_a_budget_store_that_does_not_answer_sends_nothing(
+    fake: FakeGitHub, upstream_budgets: FakeBudgets
+) -> None:
+    upstream_budgets.down = True
+    with pytest.raises(upstream_budget.Unavailable):
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert fake.requests == []

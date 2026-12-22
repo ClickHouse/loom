@@ -639,7 +639,13 @@ the speaker request's emails, chat member ids and names alone.
   kinds whose builders set it (`Participant.upstream_id`). An entry matches the key's
   hash, and the participant's turns are removed as for an email match (basis `uid`,
   between `email` and `slack_id`). The kind is stored with the participant in
-  `loom.discussion_turns`.
+  `loom.discussion_turns`. A `github` source's issue maps set `github` with GitHub's
+  numeric user id for the issue's author and each commenter (`uid:github:<id>`), so a
+  request that gives the person's id as `github:<numeric id>` matches their issues and
+  comments; the change history below keys the same kind by login. Every write of a
+  `github` document goes through `native_write.write_native`, which runs the speaker
+  suppression first, so a kept-out commenter's comments are left out of every later
+  write and a kept-out author leaves no `source_author` or `author:` tag.
 - **The content test** (`server/erasure/domain/keep_out.py`). A form is an email, a login
   and its `@` mention, a chat member id's mention, raw mention and display names, a
   numeric account id's raw mention, or a name of up to five words; each is stored as

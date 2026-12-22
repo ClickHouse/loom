@@ -1,0 +1,308 @@
+"""The sync turn of a `github` source (server/knowledge/app/source_sync_github.py) over the
+in-memory registry and document store of test_knowledge_source_sync and the GitHub API of
+`tests.unit.github_issues_fake`: what a turn lists, fetches and writes, where each
+repository's listing resumes, and what it records of each repository. Every repository,
+issue and comment is made up here."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+from datetime import timedelta
+from typing import Any
+
+import httpx
+import pytest
+
+from server.core.datetimes import parse_iso_aware
+from server.core.secrets_at_rest import seal
+from server.knowledge.app import source_sync
+from server.knowledge.domain import kinds
+from server.knowledge.domain.kinds import github
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.settings import settings
+from tests.unit.github_issues_fake import FakeGitHub, at, credential, pem
+from tests.unit.test_knowledge_source_sync import _detail, _source, _World
+from tests.unit.test_knowledge_source_sync import world as world  # the fixture
+from tests.unit.upstream_budget_fake import FakeBudgets
+
+API, WEB = "acme/api", "acme/web"
+
+
+def _item(full_name: str, **kw: Any) -> dict[str, Any]:
+    owner, name = full_name.split("/")
+    return {"type": "repository", "id": full_name, "owner": owner, "name": name, **kw}
+
+
+@pytest.fixture(scope="module")
+def key() -> tuple[str, Any]:
+    return pem()
+
+
+def _github(key: str, **kw: Any) -> KnowledgeSource:
+    fields = {
+        "kind": "github",
+        "config": {},
+        "items": [_item(API), _item(WEB)],
+        "credential_enc": seal("knowledge_sources.credential", credential(key)),
+        **kw,
+    }
+    return dataclasses.replace(_source(), **fields)
+
+
+@pytest.fixture
+def hub(world: _World, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
+    fake = FakeGitHub(key[1]).install(monkeypatch)
+    fake.repo(API)
+    fake.repo(WEB)
+    world.sources = [_github(key[0])]
+    return fake
+
+
+def _sync(**kw: Any) -> source_sync.PassResult:
+    return asyncio.run(source_sync.run_sync(**kw))
+
+
+def _repositories(world: _World) -> dict[str, Any]:
+    return _detail(world)["github_repositories"]
+
+
+def _upserted(world: _World) -> dict[str, Any]:
+    return {inp.source_uri: inp for inp, _ in world.upserts}
+
+
+def test_a_turn_writes_every_issue_of_each_repository_and_no_pull_request(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(API, 1, updated=10, created=5, labels=("bug",), state="closed")
+    hub.comment(API, 1, body="Seen on the main branch too.", minute=7)
+    hub.issue(API, 2, updated=11, pull_request=True)
+    hub.issue(WEB, 3, updated=12, login="dependabot[bot]", user_id=900)
+    result = _sync()
+    assert result.changed == 2 and result.failed == 0
+    written = _upserted(world)
+    assert set(written) == {"github://acme/api/issues/1", "github://acme/web/issues/3"}
+    inp = written["github://acme/api/issues/1"]
+    assert world.upserts[0][1] == SYNC_WORKER_ACTOR and inp.source_class == "imported"
+    assert inp.title == "#1 Issue 1"
+    assert inp.source_link == "https://github.com/acme/api/issues/1"
+    assert "Seen on the main branch too." in inp.content
+    # The base tags, the issue's own and the managed ones (author, creation month, repo).
+    assert inp.tags == [
+        "source-kind:design_doc",
+        "source:decks",
+        "repository:acme/api",
+        "state:closed",
+        "label:bug",
+        "author:ana",
+        "created:2026-01",
+        "repo:abc",
+    ]
+    meta = inp.metadata
+    assert meta["source_kind"] == "github" and meta["ingested_from"] == "acme/api#1"
+    assert meta["source_revision"] == at(10) and meta["ingested_format"] == "markdown"
+    assert meta["source_created_at"] == "2026-01-01T00:05:00+00:00"
+    assert (meta["source_author"], meta["source_item_type"]) == ("ana", "issue_thread")
+    assert meta["source_status"] == "current"
+    # The comment's author is keyed by user id, so the person erasure finds them.
+    turn_map = world.turn_maps["github://acme/api/issues/1"]
+    assert {"uid:github:501", "uid:github:502"} <= set(turn_map.speaker_keys())
+    states = _repositories(world)
+    assert states[API]["status"] == "ok" and states[API]["documents"] == 1
+    assert states[WEB]["documents"] == 1 and states[API]["repo_id"] == 1000
+
+
+def test_a_changed_issue_is_written_again_and_an_unchanged_one_is_not_fetched(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(API, 1, updated=10)
+    hub.comment(API, 1, body="First.")
+    hub.issue(API, 2, updated=11)
+    hub.comment(API, 2, body="Second.")
+    _sync()
+    hub.requests.clear()
+    world.upserts.clear()
+    hub.comment(API, 2, body="Third.")
+    hub.issue(API, 2, updated=20)
+    result = _sync()
+    assert result.changed == 1
+    assert list(_upserted(world)) == ["github://acme/api/issues/2"]
+    assert "Third." in world.upserts[0][0].content
+    # The listing starts from the stamp, a minute before the last change it saw.
+    listing = next(r for r in hub.requests if r.url.path == f"/repos/{API}/issues")
+    assert listing.url.params["since"] == "2026-01-01T00:10:00.000Z"
+    assert hub.graphql_numbers() == [2]
+
+
+def test_an_issue_without_comments_sends_no_comment_query(
+    world: _World, hub: FakeGitHub, upstream_budgets: FakeBudgets
+) -> None:
+    hub.issue(API, 1, updated=10)
+    _sync()
+    assert "github://acme/api/issues/1" in _upserted(world)
+    assert hub.graphql_numbers() == []
+    assert not [k for k in upstream_budgets.rows if k.method_class == "graphql"]
+
+
+def test_the_stamp_follows_each_whole_page_and_a_cut_turn_resumes_from_it(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    for n in range(1, 1051):
+        hub.issue(API, n, updated=n)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    _sync()
+    assert len(world.upserts) == 400
+    # The fifth page's first issue met the pass bound: the stamp is the fourth page's.
+    state = _repositories(world)[API]
+    assert state["stamp"] == "2026-01-01T06:39:00.000Z"  # at(400) less a minute
+    assert "listed_at" not in state
+    hub.requests.clear()
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2000)
+    _sync()
+    assert len(world.upserts) == 1050
+    first = next(r for r in hub.requests if r.url.path == f"/repos/{API}/issues")
+    assert first.url.params["since"] == "2026-01-01T06:39:00.000Z"
+    state = _repositories(world)[API]
+    newest = parse_iso_aware(at(1050))
+    assert newest is not None
+    assert state["stamp"] == source_sync.stamp_of(newest - timedelta(seconds=60))
+    assert state["status"] == "ok" and state["documents"] == 1050
+
+
+def test_author_tags_follow_the_option_and_the_author_is_stamped_either_way(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(API, 1, updated=10)
+    _sync()
+    assert "author:ana" in world.upserts[0][0].tags
+    world.upserts.clear()
+    off = {kinds.AUTHOR_TAGS.key: False}
+    world.sources = [dataclasses.replace(world.sources[0], kind_options=off)]
+    hub.issue(API, 1, updated=30)
+    _sync()
+    [(inp, _)] = world.upserts
+    assert not any(t.startswith("author:") for t in inp.tags)
+    assert inp.metadata["source_author"] == "ana"
+    assert "repository:acme/api" in inp.tags
+
+
+def test_a_repository_s_listing_time_moves_on_a_turn_that_changes_nothing(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(API, 1, updated=10)
+    _sync()
+    first = _repositories(world)[API]["listed_at"]
+    _sync()
+    second = _repositories(world)[API]["listed_at"]
+    assert second >= first
+    found = github.synced_at(_detail(world), github.address(API, 1))
+    assert found is not None and found.isoformat() == second
+
+
+def test_a_private_repository_is_read_only_once_attested(world: _World, hub: FakeGitHub) -> None:
+    hub.repo("acme/secret", private=True)
+    hub.issue("acme/secret", 1, updated=10)
+    hub.issue(API, 2, updated=10)
+    src = world.sources[0]
+    world.sources = [dataclasses.replace(src, items=[*src.items, _item("acme/secret")])]
+    _sync()
+    assert set(_upserted(world)) == {"github://acme/api/issues/2"}
+    assert "stamp" not in _repositories(world)["acme/secret"]
+    attested = {
+        "private_repositories_attested": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}
+    }
+    world.sources = [dataclasses.replace(world.sources[0], kind_options=attested)]
+    _sync()
+    assert "github://acme/secret/issues/1" in _upserted(world)
+
+
+def test_a_public_repository_outside_the_installation_is_read(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.repo("acme/open", installed=False)
+    hub.issue("acme/open", 4, updated=10)
+    hub.repo("acme/hidden", private=True, installed=False)
+    src = world.sources[0]
+    items = [*src.items, _item("acme/open"), _item("acme/hidden")]
+    world.sources = [dataclasses.replace(src, items=items)]
+    result = _sync()
+    assert "github://acme/open/issues/4" in _upserted(world)
+    assert result.failed == 0
+
+
+def test_a_repository_s_state_keeps_keys_this_build_does_not_write(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(API, 1, updated=10)
+    _sync()
+    detail = _detail(world)
+    detail["github_repositories"][API]["later_key"] = {"kept": True}
+    world.states["decks"]["detail"] = source_sync.json.dumps(detail)
+    _sync()
+    assert _repositories(world)[API]["later_key"] == {"kept": True}
+
+
+def test_a_rate_limit_ends_the_turn_and_names_when_the_repository_reads_again(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(API, 1, updated=10)
+    hub.queue(
+        f"/repos/{API}/issues",
+        httpx.Response(403, headers={"x-ratelimit-remaining": "0", "retry-after": "120"}),
+    )
+    _sync()
+    detail = _detail(world)
+    assert detail["status"] == "rate_limited"
+    state = detail["github_repositories"][API]
+    assert state["status"] == "rate_limited" and state["reset_at"]
+    assert "stamp" not in state
+    # Nothing more was asked of GitHub after the limit.
+    assert hub.paths()[-1] == f"/repos/{API}/issues"
+    assert world.upserts == []
+
+
+def test_an_installation_that_could_write_fails_the_turn_naming_the_permission(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.permissions = {"issues": "write", "metadata": "read"}
+    hub.issue(API, 1, updated=10)
+    _sync()
+    detail = _detail(world)
+    assert detail["status"] == "credential_invalid"
+    assert detail["error"] == "write permission: issues:write"
+    assert world.upserts == []
+
+
+def test_a_credential_that_is_no_app_credential_fails_closed(
+    world: _World, hub: FakeGitHub
+) -> None:
+    sealed = seal("knowledge_sources.credential", "not an app credential")
+    world.sources = [dataclasses.replace(world.sources[0], credential_enc=sealed)]
+    _sync()
+    assert _detail(world)["status"] == "credential_invalid"
+    assert hub.requests == []
+
+
+def test_a_failed_listing_keeps_that_repository_s_stamp_and_reads_the_others(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(API, 1, updated=10)
+    hub.issue(WEB, 2, updated=10)
+    hub.queue(f"/repos/{API}/issues", httpx.Response(502))
+    _sync()
+    assert set(_upserted(world)) == {"github://acme/web/issues/2"}
+    states = _repositories(world)
+    assert "stamp" not in states[API] and states[WEB]["status"] == "ok"
+    assert _detail(world)["status"] == "failed"
+
+
+def test_the_sync_block_shows_each_repository(world: _World, hub: FakeGitHub) -> None:
+    from server.knowledge.domain import sources as domain
+
+    hub.issue(API, 1, updated=10)
+    _sync()
+    shown = domain.sync_of(world.states["decks"]["detail"])["repositories"]
+    assert [r["repository"] for r in shown] == [API, WEB]
+    assert shown[0]["status"] == "ok" and shown[0]["documents"] == 1
+    assert shown[0]["stamp"] == "2026-01-01T00:09:00.000Z"

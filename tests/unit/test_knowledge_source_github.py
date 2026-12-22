@@ -1,0 +1,306 @@
+"""A `github` source through the source ops: its repository items, the gate, the probe of
+the App's installation, the attestation private repositories need, and what list answers,
+over the in-memory registry of the source ops' tests and the GitHub API of
+`tests.unit.github_issues_fake`. Every repository is made up here."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pydantic
+import pytest
+
+from server.core.errors import BadConfigError, LoomServerError, OverloadedError
+from server.knowledge.api import ops_sources
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceAddInput,
+    KnowledgeSourceCheckInput,
+    KnowledgeSourceInspectInput,
+    KnowledgeSourceListInput,
+    KnowledgeSourceUpdateInput,
+)
+from server.knowledge.app import sources as app
+from server.knowledge.domain import sources as domain
+from server.knowledge.domain.kinds import github
+from server.transport import mcp_op
+from tests.unit.github_issues_fake import FakeGitHub, credential, pem
+from tests.unit.test_knowledge_source_slack import _World
+from tests.unit.test_knowledge_source_slack import world as world  # the fixture
+from tests.unit.test_knowledge_sources import NS, ORG
+from tests.unit.test_knowledge_sources import fake as fake  # the fixture
+
+API, WEB, SECRET = "acme/api", "acme/web", "acme/secret"
+ATTESTED = {"private_repositories_attested": True}
+
+
+@pytest.fixture(scope="module")
+def key() -> tuple[str, Any]:
+    return pem()
+
+
+@pytest.fixture
+def hub(world: _World, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
+    """Two public repositories and a private one, all in the installation; every build
+    runs the migration before the github gate's."""
+    api = FakeGitHub(key[1]).install(monkeypatch)
+    api.repo(API)
+    api.repo(WEB)
+    api.repo(SECRET, private=True)
+    api.issue(API, 1, updated=10, title="Login fails")
+    world.fleet["runs"] = domain.GITHUB_SOURCE_MIGRATION - 1
+    return api
+
+
+def _repo(full_name: str, **kw: Any) -> dict[str, Any]:
+    owner, name = full_name.split("/")
+    return {"type": "repository", "owner": owner, "name": name, **kw}
+
+
+def _add(key: tuple[str, Any], *names: str, **kw: Any) -> KnowledgeSourceAddInput:
+    body: dict[str, Any] = {
+        "org": ORG,
+        "namespace": NS,
+        "name": "issues",
+        "kind": "github",
+        "items": [_repo(n) for n in names or (API,)],
+        "credential": credential(key[0]),
+    }
+    return KnowledgeSourceAddInput(**(body | kw))
+
+
+def _update(**kw: Any) -> KnowledgeSourceUpdateInput:
+    return KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="issues", **kw)
+
+
+def _refusal(call: Any) -> dict[str, Any]:
+    with pytest.raises(LoomServerError) as e:
+        asyncio.run(call)
+    return e.value.to_detail()
+
+
+def _stored(world: _World) -> Any:
+    return world.store.rows[(ORG, NS, "issues")]
+
+
+def test_an_add_waits_for_every_build_that_knows_the_kind(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    world.fleet["ready"] = False
+    with pytest.raises(OverloadedError) as e:
+        asyncio.run(app.handle_knowledge_source_add(_add(key)))
+    assert e.value.to_detail()["reason"] == "rollout_incomplete"
+    assert domain.GITHUB_SOURCE_MIGRATION in world.fleet["asked"]
+    assert world.store.rows == {}
+
+
+def test_an_add_stores_each_repository_and_answers_what_the_probe_found(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    items = [_repo("Acme/API", ignore_labels=[" Wontfix", "wontfix"]), _repo(WEB)]
+    out = asyncio.run(app.handle_knowledge_source_add(_add(key, items=items)))
+    assert [r.model_dump() for r in out.probe.repositories] == [
+        {"repository": API, "id": 1000, "private": False, "installed": True},
+        {"repository": WEB, "id": 1001, "private": False, "installed": True},
+    ]
+    assert out.probe.sample == ["#1 Login fails"] and out.probe.checked == 2
+    src = _stored(world)
+    assert src.items == [
+        {
+            "type": "repository",
+            "id": API,
+            "owner": "Acme",
+            "name": "API",
+            "ignore_labels": ["wontfix"],
+        },
+        {"type": "repository", "id": WEB, "owner": "acme", "name": "web"},
+    ]
+    assert src.config == {} and "private_repositories_attested" not in src.kind_options
+    # Author tags default to on for an issue thread, the option itself unset.
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    entry = listed.sources[0]
+    assert entry.kind_options is not None and entry.kind_options.author_tags is None
+    assert entry.author_tag_types == ["issue_thread"]
+
+
+def test_a_public_repository_outside_the_installation_is_read(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    hub.repo("other/lib", installed=False)
+    out = asyncio.run(app.handle_knowledge_source_add(_add(key, API, "other/lib")))
+    assert [(r.repository, r.installed) for r in out.probe.repositories] == [
+        (API, True),
+        ("other/lib", False),
+    ]
+
+
+def test_a_private_repository_needs_a_person_s_attestation(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    refused = _refusal(app.handle_knowledge_source_add(_add(key, API, SECRET)))
+    assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", "private_not_attested")
+    assert refused["repositories"] == [SECRET] and SECRET in refused["message"]
+    assert world.store.rows == {}
+    # A dry run answers which repositories are private, so the person can be asked.
+    dry = asyncio.run(app.handle_knowledge_source_add(_add(key, API, SECRET, dry_run=True)))
+    assert [(r.repository, r.private) for r in dry.probe.repositories] == [
+        (API, False),
+        (SECRET, True),
+    ]
+    # Sent outside `kind_options`, it is no attestation.
+    refused = _refusal(
+        app.handle_knowledge_source_add(
+            _add(key, API, SECRET, private_repositories_attested=True)  # type: ignore[arg-type]
+        )
+    )
+    assert refused["reason"] == "private_not_attested"
+
+
+def test_an_attestation_stores_when_and_what_it_covers(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    sent = _add(key, API, SECRET, kind_options=ATTESTED)
+    out = asyncio.run(app.handle_knowledge_source_add(sent))
+    stored = _stored(world).kind_options["private_repositories_attested"]
+    covered = github.attested_sha256([(1002, SECRET)])
+    assert set(stored) == {"at", "sha256"} and stored["sha256"] == covered
+    subject = app.source_add_audit_subject(sent, out.model_dump())
+    assert subject["private_repositories_attestation"] == {"sha256": covered}
+    assert "acme" not in str(subject["private_repositories_attestation"])
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    inspected = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="issues")
+        )
+    )
+    for entry in (listed.sources[0], inspected):
+        assert entry.kind_options is not None
+        assert entry.kind_options.private_repositories_attested is True
+
+
+def test_an_update_that_adds_a_private_repository_needs_the_attestation(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add(key)))
+    refused = _refusal(app.handle_knowledge_source_update(_update(add_items=[_repo(SECRET)])))
+    assert (refused["reason"], refused["repositories"]) == ("private_not_attested", [SECRET])
+    assert [i["id"] for i in _stored(world).items] == [API]
+    # A public repository needs none.
+    asyncio.run(app.handle_knowledge_source_update(_update(add_items=[_repo(WEB)])))
+    assert [i["id"] for i in _stored(world).items] == [API, WEB]
+    asyncio.run(
+        app.handle_knowledge_source_update(
+            _update(add_items=[_repo(SECRET)], kind_options=ATTESTED)
+        )
+    )
+    src = _stored(world)
+    assert [i["id"] for i in src.items] == [API, WEB, SECRET]
+    stored = src.kind_options["private_repositories_attested"]
+    assert stored["sha256"] == github.attested_sha256([(1002, SECRET)])
+    # Once stored, a later private repository is covered by it.
+    hub.repo("acme/vault", private=True)
+    asyncio.run(app.handle_knowledge_source_update(_update(add_items=[_repo("acme/vault")])))
+    assert _stored(world).items[-1]["id"] == "acme/vault"
+
+
+@pytest.mark.parametrize(
+    ("item", "said"),
+    [
+        (_repo("-acme/api"), "owner and name of a GitHub repository"),
+        ({"type": "repository", "id": "acme"}, "owner and name of a GitHub repository"),
+        ({"type": "repository", "owner": "acme"}, "owner and name of a GitHub repository"),
+        (_repo(API, id="acme/web"), "is not acme/api"),
+        (_repo(API, ignore_labels=[f"l{n}" for n in range(51)]), "at most 50 entries"),
+        (_repo(API, ignore_issue_authors=["a" * 257]), "1 to 256 characters"),
+        (_repo(API, ignore_comment_authors=[" "]), "1 to 256 characters"),
+        (_repo(API, ignore_labels="bug"), "at most 50 entries"),
+        (_repo(API, description="the API"), "description"),
+    ],
+)
+def test_a_repository_item_that_is_not_one_is_refused_before_any_request(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], item: dict[str, Any], said: str
+) -> None:
+    with pytest.raises(BadConfigError, match=said):
+        asyncio.run(app.handle_knowledge_source_add(_add(key, items=[item])))
+    assert hub.requests == [] and world.store.rows == {}
+
+
+def test_a_repository_s_id_is_its_owner_and_name_without_case(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    items = [{"type": "repository", "id": "ACME/API", "owner": "ACME", "name": "API"}]
+    items.append({"type": "repository", "id": "Acme/Web"})
+    asyncio.run(app.handle_knowledge_source_add(_add(key, items=items)))
+    assert _stored(world).items == [
+        {"type": "repository", "id": API, "owner": "ACME", "name": "API"},
+        {"type": "repository", "id": WEB, "owner": "Acme", "name": "Web"},
+    ]
+
+
+def test_more_than_the_most_items_is_refused() -> None:
+    items = [_repo(f"acme/r{n}") for n in range(domain.MAX_ITEMS + 1)]
+    with pytest.raises(pydantic.ValidationError):
+        KnowledgeSourceAddInput(org=ORG, namespace=NS, name="issues", kind="github", items=items)
+
+
+def test_an_installation_that_could_write_is_refused_naming_each_permission(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    hub.permissions |= {"issues": "write", "contents": "write"}
+    refused = _refusal(app.handle_knowledge_source_add(_add(key)))
+    assert (refused["code"], refused["reason"]) == ("CREDENTIAL_REFUSED", "permission_refused")
+    assert refused["permissions"] == ["contents:write", "issues:write"]
+    assert "read-only access to issues and metadata" in refused["message"]
+    assert world.store.rows == {}
+
+
+def test_a_credential_that_is_not_an_app_s_is_refused_before_any_request(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    refused = _refusal(app.handle_knowledge_source_add(_add(key, credential="ghp_not-an-app")))
+    assert (refused["code"], refused["reason"]) == ("CREDENTIAL_REFUSED", "credential_form")
+    assert "ghp_not-an-app" not in str(refused)
+    assert hub.requests == [] and world.store.rows == {}
+
+
+def test_a_repository_the_installation_cannot_read_is_named(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    hub.repo("other/hidden", private=True, installed=False)
+    refused = _refusal(app.handle_knowledge_source_add(_add(key, API, "other/hidden", "x/y")))
+    assert (refused["code"], refused["reason"]) == ("SOURCE_UNREACHABLE", "repository_unreadable")
+    assert refused["repositories"] == ["other/hidden", "x/y"]
+    assert world.store.rows == {}
+
+
+def test_check_answers_each_repository(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add(key, API, WEB)))
+    out = asyncio.run(
+        app.handle_knowledge_source_check(
+            KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="issues")
+        )
+    )
+    assert out.reachable and [r.repository for r in out.repositories] == [API, WEB]
+
+
+def test_mcp_refuses_the_attestation_and_names_the_dashboard_and_the_cli(
+    key: tuple[str, Any],
+) -> None:
+    add, update = ops_sources.knowledge_source_add, ops_sources.knowledge_source_update
+    assert add.person_fields is not None and update.person_fields is not None
+    attested = _add(key, kind_options=ATTESTED)
+    assert add.person_fields(attested) == ("private_repositories_attested",)
+    assert add.person_fields(_add(key, kind_options=ATTESTED, dry_run=True)) == ()
+    assert add.person_fields(_add(key)) == ()
+    assert update.person_fields(_update(kind_options=ATTESTED)) == (
+        "private_repositories_attested",
+    )
+    instead = mcp_op._PERSON_FIELD_INSTEAD["private_repositories_attested"]
+    assert "--namespace <ns> --name <source> --private-repositories-attested" in instead
+    assert "dashboard" in instead
