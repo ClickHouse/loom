@@ -979,7 +979,7 @@ Test-time learning from memory: the nearest memories tagged as examples (default
 | `query` | `str` | required | The input to classify; the example memories nearest to it are retrieved. |
 | `k` | `int` | `8` | At most this many labelled examples feed the vote and the block, 1-50. |
 | `example_tag` | `str` | `'example'` | Only memories carrying this tag are examples. |
-| `label_prefix` | `str` | `'label:'` | The label rides as a second tag: "<label_prefix><label>". |
+| `label_prefix` | `str` | `'label:'` | The label rides as a second tag: "&lt;label_prefix>&lt;label>". |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'this'` | `this` searches `namespace`; `all_mine` also the caller's own namespaces (up to the fan-out cap), but labels are read from `namespace` only. |
 | `min_margin` | `float` | `0.0` | Below this normalised top-vote margin the prediction is reported but `abstain` is set, so a caller can fall back to its own reasoning. |
 | `max_block_chars` | `int` | `6000` | Character budget of `few_shot_block`; the nearest example is always included. |
@@ -1217,7 +1217,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `path` | `str` | required | The file's path from the repository's root ("src/Storages/MergeTreeData.cpp"); a path with no directory is the root's file of that name. |
-| `tags` | `list[str]` | *(computed)* | Optional tag filter (any-of), e.g. the "repo:<id>" tags the coding plugins send for a checkout with a remote. |
+| `tags` | `list[str]` | *(computed)* | Optional tag filter (any-of), e.g. the "repo:&lt;id>" tags the coding plugins send for a checkout with a remote. |
 | `top_k` | `int` | `8` | At most this many rows, across every namespace read but the taken-up ones. |
 | `token_budget` | `int` | `300` | Cap on the rendered block's rows other than decisions and constraints, which print whole outside it; the hook injects `rendered` verbatim. |
 | `include_conflicted` | `bool` | `True` | Conflicted rows are still live facts a reader should see; duplicates, superseded and rejected rows are not. |
@@ -1322,7 +1322,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `actor` | `str` | Who wrote the live version (`human:<subject>` / `process:<subject>`) and how the content entered memory (asserted \| extracted \| observed \| derived \| imported \| external). |
 | `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; '' when not found. |
 | `evidence_class` | `str` | How the writer knows the fact: firsthand \| reported \| inferred; left out when the writer stated none. |
-| `source_trace` | `str` | The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none. |
+| `source_trace` | `str` | The writer's provenance pointer, e.g. "conversation:&lt;thread_id>"; '' when none. |
 | `source_resource_id` | `str` | The resource the fact was lifted from (memory.provenance cites it); '' when none. |
 | `agent` | `str` | Writer agent of the resolved row. |
 | `user_id` | `str` | The resolved row's user and session: a write back to this row (restore, verify) names them, since a key repeats across users and sessions. |
@@ -1646,7 +1646,7 @@ Plan the rules from Loom for one instruction file of a repository.
 | `namespaces` | `list[str]` | *(computed)* | 1–4 namespaces to read rules from. |
 | `optional_namespaces` | `list[str]` | *(computed)* | Namespaces read after `namespaces` while fewer than 4 are listed, and skipped when the token may not read them (the plugin sends the checkout's code namespace here). |
 | `include_taken_up` | `bool` | `True` | Also read the memory namespaces the caller took up, after the others, while fewer than 4 are listed. |
-| `repo` | `str` | required | The repository: its "repo:<10 hex>" tag, or a remote URL the tag is computed from. |
+| `repo` | `str` | required | The repository: its "repo:&lt;10 hex>" tag, or a remote URL the tag is computed from. |
 | `files` | `list[InstructionFile]` | *(computed)* | The repository's instruction files the client loads at session start, the target among them when it exists. |
 | `target_path` | `str` | `''` | The file to edit: one of `files[].path`, or a file that does not exist yet (the plan creates it). "" chooses: AGENTS.md or CLAUDE.md, as the client loads them. |
 | `client` | `str` | `''` | The client the file is for: "claude-code", "codex" or another; it decides which sent files count as loaded at session start. |
@@ -1658,7 +1658,7 @@ Plan the rules from Loom for one instruction file of a repository.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `repo` | `str` | The repository as "repo:<10 hex>". |
+| `repo` | `str` | The repository as "repo:&lt;10 hex>". |
 | `target_path` | `str` | The file the edit is for. |
 | `base_sha256` | `str` | sha256 of the target's text as received; "" for a file that does not exist yet. |
 | `edits` | `list[InstructionEdit]` | The edit as line edits of the received text. |
@@ -1686,7 +1686,7 @@ Record which memories a repository's instruction files carry at one default-bran
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `repo` | `str` | required | The repository: its "repo:<10 hex>" tag, or a remote URL the tag is computed from. |
+| `repo` | `str` | required | The repository: its "repo:&lt;10 hex>" tag, or a remote URL the tag is computed from. |
 | `repo_name` | `str` | `''` | The repository's "owner/name", shown beside a memory's refs; '' keeps the stored one. |
 | `commit` | `str` | `''` | The default-branch commit the markers were read at; '' when `markers` is empty. |
 | `committed_at` | `int` | `0` | The commit's time, in epoch seconds; with `commit`. |
@@ -1832,7 +1832,7 @@ List memory keys under this identity, optionally filtered.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `prefix` | `str \| None` | `None` | Only keys that start with this string; None or '' = every key. |
 | `memory_type` | `str \| None` | `None` | Only rows of this memory type; None = every type. |
-| `source_trace` | `str \| None` | `None` | Exact-match on source_trace — e.g. "conversation:<thread_id>" to list the memories a given conversation produced. |
+| `source_trace` | `str \| None` | `None` | Exact-match on source_trace — e.g. "conversation:&lt;thread_id>" to list the memories a given conversation produced. |
 | `limit` | `int` | `100` | At most this many entries; `truncated` says when more exist. |
 | `offset` | `int` | `0` | Page offset for paginated browsing (recency sort). |
 | `count_only` | `bool` | `False` | The two counts (`total`, `today`) and the namespace version, no rows — for a caller that shows a number (the Setup page's namespace total). |
@@ -1850,7 +1850,7 @@ List memory keys under this identity, optionally filtered.
 | `tags` | `list[str]` | *(computed)* | Only rows carrying any one of these tags, in any case; empty = no tag filter. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
 | `contains` | `str \| None` | `None` | Only rows whose value or key holds this text, any case (a high row by its key only) — the keyword filter of a browse page's search box, which must find every row that names a word (a ranked search returns its top k and misses the rest). |
-| `marker` | `str` | `''` | Only the memory whose id starts with this marker's 12 hex digits ("loom:<12>.<8>", the marker an instruction-file line or a rules PR carries), in this namespace. |
+| `marker` | `str` | `''` | Only the memory whose id starts with this marker's 12 hex digits ("loom:&lt;12>.&lt;8>", the marker an instruction-file line or a rules PR carries), in this namespace. |
 | `instruction_state` | `Literal['', 'present', 'declined']` | `''` | Only memories a repository's instruction file carries (`present`, a kept line included) or whose line a review declined (`declined`, an undone decline left out). '' = no filter. |
 | `applies` | `Literal['', 'session', 'branch', 'person', 'ended']` | `''` | Only memories kept for one session, one branch or one person (`fact_scope`), or the session and branch memories that `ended` (the session idled, the branch merged). '' = no filter. |
 | `pinned_only` | `bool` | `False` | Only pinned rows. |
@@ -2645,7 +2645,7 @@ Search the namespace's memories.
 | `taken_up_results` | `list[_MemorySearchHit]` | `namespace_scope: taken_up` only: up to three hits of the namespaces the caller took up, highest similarity first, each with its `namespace` and `author`. |
 | `coverage` | `Coverage \| None` | What the answer covers and may leave out: the memory leg, partly searched with the readable namespaces a limit left unread, and one sentence. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
-| `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: <step>] (type) excerpt")… |
+| `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: &lt;step>] (type) excerpt")… |
 | `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`, holding, when the block fences copied text, the sentence that says what its data markers mean before the abstention rule that ends them; empty… |
 | `bodies_returned` | `int` | Whole values the unit step of bodies "unit" and "source" served, where under "source" a hit counted here can then be served its passage instead. |
 | `bodies_elided` | `int` | Hits the unit step of bodies "unit" and "source" marked body_truncated, past `body_budget_tokens` or with no body read and a clip as long as the write-time clip, where under "source" a hit counted here can still be served a passage whole. |
