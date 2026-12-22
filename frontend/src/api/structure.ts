@@ -244,6 +244,42 @@ export interface OntologyRef {
   confirmed_note: string;
 }
 
+/** An entity kind's match key (`server/memory/domain/entity_kinds.py::MatchKeySpec`). */
+export interface EntityMatchKey {
+  name: string;
+  /** An email-like contact identifier, stored as a person key; a person kind's only. */
+  contact: boolean;
+}
+
+/** An entity kind's identity spec, on an entity type
+ *  (`server/memory/domain/entity_kinds.py::EntitySpec`): patterns and field names, never a
+ *  value. */
+export interface EntitySpec {
+  /** The RE2 pattern every key of the kind matches in full. */
+  key_pattern: string;
+  /** The record fields that hold display names. */
+  names: string[];
+  /** The verified keys records are joined by; each value is stored as a keyed hash. */
+  match_keys: EntityMatchKey[];
+  /** The attributes a tie between records is broken by. */
+  context: string[];
+  /** The other attributes that identify a record; nothing else is stored. */
+  identity_attributes: string[];
+  tie_rule: { context: string | null; window_s: number };
+  /** The lowest name score a suggestion is made at, 0.5 to 1. */
+  suggest_min_score: number;
+  /** The kind's records are people. */
+  person: boolean;
+}
+
+/** One refusal of a spec, as a 422 lists them in `refusals`: `field` is the spec's path
+ *  (`entity.key_pattern`, `entity.match_keys[0]`, …). */
+export interface EntitySpecRefusal {
+  field: string;
+  reason: string;
+  message: string;
+}
+
 export interface OntologyEntry extends Partial<RelationFields> {
   kind: OntologyKind;
   name: string;
@@ -283,6 +319,30 @@ export interface OntologyEntry extends Partial<RelationFields> {
   /** One of those refs is in a repository the caller cannot read: a confirm by them is
    *  refused. */
   stale_hidden?: boolean;
+  /** Agents are told this term when its name or code comes up. Unset from a server that
+   *  does not deliver terms, which reads as not delivered. */
+  delivered?: boolean;
+  /** An entity type's entity kind spec; null or unset when it has none, and unset from a
+   *  server that predates entity kinds. */
+  entity?: EntitySpec | null;
+}
+
+/** Whether agents are told the namespace's terms, from a list of every accepted term
+ *  (`server/identity/api/models_namespace_catalog.py::VocabularyDelivery`). */
+export interface VocabularyDelivery {
+  /** False when delivery is off on this server (`vocabulary_section_tokens` is 0). */
+  enabled: boolean;
+  /** The accepted terms with usage notes or code refs. */
+  deliverable: number;
+  /** How many of those are past the delivery limit and not delivered. */
+  capped: number;
+}
+
+/** The team vocabulary as Structure lists it: every term, and the namespace's delivery,
+ *  null from a server that does not deliver terms. */
+export interface OntologyList {
+  entries: OntologyEntry[];
+  delivery: VocabularyDelivery | null;
 }
 
 /** An entry with the vocabulary fields a server before them leaves out, at their defaults,
@@ -313,23 +373,29 @@ function marked(r: { entries: OntologyEntry[]; degraded?: string[] }): OntologyE
 }
 
 /** Every term at every status, seed relations included, in the server's order (kind, then
- *  name): the view filters by status. */
-export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<OntologyEntry[]> {
-  const r = await post<{ entries: OntologyEntry[]; degraded?: string[] }>(
+ *  name), and whether agents are told them: the view filters by status. */
+export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<OntologyList> {
+  const r = await post<{ entries: OntologyEntry[]; degraded?: string[]; delivery?: VocabularyDelivery | null }>(
     "/v1/namespace.list_ontology",
     { ...scope(id), status: null },
     opts.signal,
   );
-  return marked(r);
+  return { entries: marked(r), delivery: r.delivery ?? null };
 }
 
-/** The terms of every status and kind whose name or alias the server folds as one of
- *  `names` (case, `-`, `_`, spaces, CamelCase and plurals). A server that ignores `names`
- *  would answer every term: that answer throws NotAppliedError instead. */
+/** The namespace's stored terms of every status and kind whose name or alias the server
+ *  folds as one of `names` (case, `-`, `_`, spaces, CamelCase and plurals). A seed relation
+ *  the namespace never stored is left out: a register's fold check compares a new name with
+ *  stored terms only, so an entity type `Block` registers beside the seed `blocks`. Both
+ *  compare a term's aliases as the list serves them: a stored relation that follows the seed
+ *  has the seed's, so `RelatedTo` is refused once `references` is stored. (A new
+ *  relation's own spelling check, which does compare the seed, runs in TermDialog from the
+ *  page's list.) A server that ignores `names` would answer every term: that answer throws
+ *  NotAppliedError instead. */
 export async function listOntologyNames(id: Scope, names: string[], opts: RequestOpts = {}): Promise<OntologyEntry[]> {
   const r = await post<{ entries: OntologyEntry[]; degraded?: string[]; ignored_args?: string[] }>(
     "/v1/namespace.list_ontology",
-    { ...scope(id), status: null, names },
+    { ...scope(id), status: null, origin: "namespace", names },
     opts.signal,
   );
   return marked(requireApplied("namespace.list_ontology", r, ["names"]));
@@ -344,6 +410,8 @@ export interface TermChanges extends Partial<RelationFields> {
   /** The whole list: a kept ref in its `code_refs_declared` form, a new one as typed. */
   code_refs?: string[];
   transitive?: boolean;
+  /** An entity type's entity kind spec; null clears it. Left out, the stored spec stays. */
+  entity?: EntitySpec | null;
 }
 
 /** The term a save is of: the stored one, or the kind and name of a new one. */
@@ -361,6 +429,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   from_types: docsText("ui.structure.relation_from_types"),
   to_types: docsText("ui.structure.relation_to_types"),
   attributes: docsText("ui.structure.relation_attributes"),
+  entity: docsText("ui.structure.entity_kind"),
 };
 
 /** POST /v1/namespace.register_ontology. The register replaces a term's description,
@@ -438,10 +507,132 @@ export async function confirmOntology(
   }
 }
 
+// ===== Delivery to agents =====
+
+/** One term a try delivers (`_TriedEntry`): how it matched (`name`, `alias:<alias>`, or
+ *  `file` for a term whose code refs point at the file), its line and the line's tokens. */
+export interface TriedTerm {
+  id: string;
+  name: string;
+  why: string;
+  line: string;
+  tokens: number;
+}
+
+/** A term the prompt names but does not deliver (`_SkippedEntry`). With `common_word_guard`,
+ *  `why` is the key the guard held (`name` or `alias:<alias>`) and `code_only` says that no
+ *  name or alias of the term matches plain prose. */
+export interface SkippedTerm {
+  id: string;
+  name: string;
+  reason: string;
+  why: string;
+  code_only: boolean;
+}
+
+/** The line of one term as an edit would leave it; `why` says why agents would not be told
+ *  it when `delivered` is false. */
+export interface TryPreview {
+  line: string;
+  tokens: number;
+  /** `count`: the refs do not fit the budget and the line gives their number. */
+  code: "full" | "count" | "none";
+  file_line: string;
+  file_tokens: number;
+  delivered: boolean;
+  why: string;
+  /** The name and every alias are each one common word: only code names the term. */
+  code_only: boolean;
+  /** The sent refs as the server resolved them. */
+  code_refs: string[];
+  code_refs_declared: string[];
+}
+
+/** What `namespace.try_ontology` answers. */
+export interface TryAnswer {
+  matched: TriedTerm[];
+  skipped: SkippedTerm[];
+  /** The exact block an agent reads after the prompt, "" for none. */
+  text: string;
+  tokens: number;
+  /** What opening the file then adds, apart from the prompt's block. */
+  file_matched: TriedTerm[];
+  file_text: string;
+  file_tokens: number;
+  /** False when delivery is off on this server. */
+  enabled: boolean;
+  /** How many terms the namespace delivers; 0 when none. */
+  entries: number;
+  capped: number;
+  /** The tokens a prompt's block may use. */
+  budget_tokens: number;
+  preview?: TryPreview | null;
+}
+
+/** POST /v1/namespace.try_ontology: what agents would be told for `prompt`, as the first
+ *  prompt of a session, and what opening `filePath` in `repo` (a `repo:<id>`) then adds. */
+export async function tryOntology(
+  id: Scope,
+  { prompt, filePath, repo }: { prompt: string; filePath: string; repo: string },
+  opts: RequestOpts = {},
+): Promise<TryAnswer> {
+  return post("/v1/namespace.try_ontology", { ...scope(id), prompt, file_path: filePath, repo }, opts.signal);
+}
+
+/** The fields of a term that make its line, as an edit leaves them; a field left out keeps
+ *  the stored value. */
+export interface TryTerm {
+  kind: OntologyKind;
+  name: string;
+  status: OntologyStatus;
+  description: string;
+  usage_notes?: string;
+  /** The whole list, as a save sends it: a kept ref in its id form, a new one as typed. */
+  code_refs?: string[];
+  transitive?: boolean;
+  aliases?: string[];
+}
+
+/** POST /v1/namespace.try_ontology with `entry`: the line agents would read for a term as
+ *  an edit leaves it, its refs checked as a save checks them, and nothing saved. */
+export async function previewOntologyEntry(
+  id: Scope,
+  entry: TryTerm,
+  opts: RequestOpts = {},
+): Promise<{ preview: TryPreview; budget_tokens: number }> {
+  const r = await post<TryAnswer>("/v1/namespace.try_ontology", { ...scope(id), entry }, opts.signal);
+  return { preview: r.preview as TryPreview, budget_tokens: r.budget_tokens };
+}
+
 // ===== Code ref suggestions =====
 
 /** How many suggestions a code ref field offers at a step. */
 const REF_SUGGESTIONS = 20;
+/** The declaration kinds the symbol step suggests: the types a term most often names, the
+ *  functions and constants around them, and the SQL and data-model objects (`query` is a
+ *  sqlc named query). `code.outline`'s default leaves out interface, enum, type alias, trait
+ *  and record, and the op takes at most 16 kinds, so the default's build, test and migration
+ *  kinds (job, target, stage, fixture, statement, changeset) give way here: a ref to one is
+ *  still typed in full. A union is left out too: only the GraphQL and FlatBuffers extractors
+ *  record one. */
+const REF_SYMBOL_KINDS = [
+  "class",
+  "struct",
+  "interface",
+  "enum",
+  "type",
+  "trait",
+  "record",
+  "function",
+  "method",
+  "const",
+  "module",
+  "table",
+  "view",
+  "query",
+  "model",
+  "macro",
+];
 
 /** The indexed paths of a code namespace under `prefix`. */
 export async function refFiles(
@@ -458,8 +649,9 @@ export async function refFiles(
   return r.files.map((f) => f.path);
 }
 
-/** The qualified names a file of a code namespace defines, each once, in source order:
- *  the outline lists each overload, and a ref names them all with one symbol. */
+/** The qualified names of `REF_SYMBOL_KINDS` a file of a code namespace defines, each once,
+ *  in source order: the outline lists each overload, and a ref names them all with one
+ *  symbol. */
 export async function refSymbols(
   org: string,
   namespace: string,
@@ -468,7 +660,7 @@ export async function refSymbols(
 ): Promise<string[]> {
   const r = await post<{ entries: { qualified_name: string }[] }>(
     "/v1/code.outline",
-    { org, namespace, path },
+    { org, namespace, path, kinds: REF_SYMBOL_KINDS },
     opts.signal,
   );
   return [...new Set(r.entries.map((e) => e.qualified_name))];

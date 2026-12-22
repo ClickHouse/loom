@@ -3480,6 +3480,27 @@ def test_a_turn_qualifies_until_its_report_is_stored(
     assert len(counted) == len(source_contract.WORDS)
 
 
+def test_a_done_commit_stores_the_contract_its_spec_declares(world: _World) -> None:
+    """Fails when a claim does not offer `contract_declared`, when a commit that does not
+    end the turn stores a contract, or when a done commit's contract is not stored for
+    the assigned digest beside what the state already held."""
+    world.assign()
+    answer = _claim()
+    assert conformance.CONTRACT_DECLARED in answer.server_features
+    declared = {"data_sets": [{"name": "pages", "words": ["listing"]}], "credential_mode": "obo"}
+    _commit(answer.claim, contract=declared)
+    assert conformance.CONTRACT_KEY not in world.detail()
+    _done(answer.claim, 2, contract=declared, qualification=_qualification())
+    stored = world.detail()[conformance.CONTRACT_KEY]
+    assert stored["digest"] == DIGEST
+    assert stored["contract"]["data_sets"] == [{"name": "pages", "words": ["listing"]}]
+    assert conformance.REPORT_KEY in world.detail()
+    # A done commit without one keeps the contract stored.
+    world.tick(3600 * 24 * 3)
+    _done(_claim().claim)
+    assert world.detail()[conformance.CONTRACT_KEY] == stored
+
+
 def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World) -> None:
     """Fails when a report with more results than words, a word twice, a reason that is
     no code, an unknown key or a digest that is no SHA-256 is admitted, or when the

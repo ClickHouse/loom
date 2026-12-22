@@ -102,7 +102,7 @@ async def _rerank(mp: pytest.MonkeyPatch) -> Any:
     hit = SimpleNamespace(
         _context="", _stored_at=None, namespace="", source_uri="u", content="text", similarity=0.5
     )
-    return await ks._rerank("http://rerank", "q", [hit, hit], 2)  # type: ignore[list-item]
+    return await ks._rerank("http://rerank", "q", [hit, hit], 2, org="o")  # type: ignore[list-item]
 
 
 async def _spans(mp: pytest.MonkeyPatch) -> Any:
@@ -148,7 +148,7 @@ async def _repo_docs_scope(mp: pytest.MonkeyPatch) -> Any:
 
     calls: list[str] = []
 
-    async def _resolve(inp: Any) -> Any:
+    async def _resolve(inp: Any, *, scope: Any = None) -> Any:
         calls.append(inp.namespace)
         if len(calls) > 1:
             raise RuntimeError("scope unreadable")

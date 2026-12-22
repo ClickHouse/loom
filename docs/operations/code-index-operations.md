@@ -2398,6 +2398,13 @@ words, name the proxy and the status it answered (`the operator's git proxy
 (LOOM_CODE_GIT_PROXY_URL) refused the connection (407)`). A `407` means the proxy did
 not take the identity or the token, any other answer is the proxy's own rule for them.
 
+**The outbound host check.** Under `outbound_hosts_mode` `report` or `enforce` a git job
+asks the [outbound host check](../architecture/security.md#outbound-hosts) for the
+proxy's host as well as its remote's. The proxy's host is listed as every endpoint
+setting's host is; with `outbound_hosts_implicit` false it needs an entry of its own in
+`outbound_hosts_allowlist`, and under `enforce` a job without one is refused before git
+starts, as kind `egress` on the tier.
+
 **What does not use it.** A compiler tier's dependency download (the TypeScript package
 install, the Go tier's `go mod download`) runs repository code, so it gets neither the
 proxy nor its password and connects as before. Loom's HTTP clients (the GitHub API for
@@ -2518,7 +2525,12 @@ namespace, as for the first index.
 
 A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
 registry row records the namespace it was added from (`base_namespace`), which is its
-`embed_reuse_from`. A branch whose row records no base namespace embeds every chunk.
+`embed_reuse_from`. The first index of the branch takes its vectors from the indexed
+sibling of the same repository whose files differ least from the branch's head (one on this
+worker, no stricter than the branch), and from the namespace it was added from when that
+cannot be told or two are as near. A vector is reused only for the same text under the same
+model, so the source changes the cost of the first index and never its rows. A branch whose
+row records no base namespace and has no such sibling embeds every chunk.
 
 ## Repairs
 
@@ -2915,7 +2927,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 595). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 611). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -3176,7 +3188,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 595). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 611). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds. A batch that publishes while a native pass builds keeps the watermark, so

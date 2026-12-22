@@ -4,11 +4,14 @@ A request path keeps small per-process answers (a person's spellings, a namespac
 rules, a mirror's lag) for seconds to minutes so a burst of calls reads once. Each is
 a `TtlCache`: an entry lives `ttl_s` after it is stored (a `put` may name its own
 TTL, e.g. a shorter one for a failed read; a cache whose TTL is a setting takes a
-callable that reads it at each `put`; `math.inf` never expires), and past `maxsize`
-entries the least recently used one is dropped, so no cache grows without bound and
-none empties itself when full. A cache of values whose size a repository chooses (a
+callable that reads it at each `put`; `math.inf`, for a cache that holds no content,
+never expires, and an entry that expires lives `ENTRY_LIFE_MAX_S` at most), and past
+`maxsize` entries the least recently used one is dropped, so no cache grows without bound
+and none empties itself when full. A cache of values whose size a repository chooses (a
 file's text) also takes `weigh` and `maxweight`: past `maxweight` in total, the least
-recently used entries are dropped too.
+recently used entries are dropped too. A pure function's results by its arguments, where
+a request or a stored row carries them, are a `memo`: `functools.lru_cache`, emptied
+once its entries could be `ENTRY_LIFE_MAX_S` old.
 
 Each cache has a `name`, unique in the code. `process_cache_entries` (a setting, read
 when the cache is built) may replace its `maxsize`, unless the cap is a setting of its
@@ -30,13 +33,14 @@ unit suite starts each test from cold caches.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
 import time
 from collections import OrderedDict
-from collections.abc import Callable
-from typing import Any, overload
+from collections.abc import Callable, Hashable
+from typing import Any, cast, overload
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +52,19 @@ MISS: Any = object()
 # eviction, unless its cache or its put names `fresh_s`.
 # not a setting: it defines what loom.cache.evictions counts, alike on every deployment
 RECENT_USE_S = 3600.0
+
+# The longest an entry that expires lives, whatever TTL its cache or its put names: `put`
+# keeps none longer, and a `memo` answers from none older. It holds in every process,
+# whichever caches the process has built, so an erasure receipt bounds by it when no server
+# cache holds an erased row any more: a cache that never expires and a `functools` memo
+# hold no content, a memo of what a request or a stored row carries (a name, a file's
+# text) is a `memo`, and a cache that could keep its entries for as long as they stay
+# right (a commit's facts, a query's entities) takes this TTL. It is the longest TTL of a
+# cache in server/ (`auth.suspended_refresh`, a refresh token's life);
+# tests/unit/test_ttl_cache.py checks every cache and memo against it, and names the one
+# memo of content the code index's stamp keeps as it is.
+# not a setting: an erasure receipt's bound, alike on every deployment
+ENTRY_LIFE_MAX_S = 30 * 86400.0
 
 # Every name a `TtlCache` in server/ is built with, so a `process_cache_entries` entry
 # for a cache whose module is not imported yet is still known. The census in
@@ -159,6 +176,7 @@ CACHE_NAMES = frozenset(
         "egress.refusals",
         "embedding.vectors",
         "identity.autoregistered",
+        "identity.entity_kind_namespaces",
         "identity.history_rules",
         "identity.link_suggestions",
         "identity.namespace_rows",
@@ -196,6 +214,8 @@ CACHE_NAMES = frozenset(
         "knowledge.query_history_breakers",
         "knowledge.repo_docs",
         "knowledge.screen_fleet",
+        "knowledge.slack_member_directories",
+        "knowledge.slack_member_identities",
         "knowledge.slack_people",
         "knowledge.unread_rate_budgets",
         "knowledge.worker_screen_policy",
@@ -206,6 +226,7 @@ CACHE_NAMES = frozenset(
         "live.registration_rows",
         "live.results",
         "live.spec_reads",
+        "live.spec_tables",
         "llm.gateway_held",
         "llm.identity",
         "llm.posture_logged",
@@ -420,9 +441,10 @@ class TtlCache[K, V]:
         started: float | None = None,
         generation: int | None = None,
     ) -> None:
-        """Store `value` for `ttl_s` seconds (the cache's TTL by default), counted from
-        `started` when given: the `time.monotonic()` taken before the read the value comes
-        from, so a slow read is not kept past its TTL, and one slower than it not at all.
+        """Store `value` for `ttl_s` seconds (the cache's TTL by default; a finite one at
+        most `ENTRY_LIFE_MAX_S`), counted from `started` when given: the
+        `time.monotonic()` taken before the read the value comes from, so a slow read is
+        not kept past its TTL, and one slower than it not at all.
         Nothing is stored when `generation`, the cache's `generation` taken before that read,
         is no longer current: a drop while the read ran may have invalidated what it saw.
         Expired or voided entries at the least recently used end leave first, then the bound
@@ -431,6 +453,8 @@ class TtlCache[K, V]:
             return
         now = time.monotonic()
         life = self.ttl_s if ttl_s is None else float(ttl_s)
+        if ENTRY_LIFE_MAX_S < life < math.inf:
+            life = ENTRY_LIFE_MAX_S
         if started is not None:
             life -= now - started
             if life <= 0:
@@ -511,13 +535,40 @@ def evictions() -> list[tuple[str, int]]:
     return sorted(totals.items())
 
 
+def memo[F: Callable[..., Any]](maxsize: int) -> Callable[[F], F]:
+    """`functools.lru_cache(maxsize)` for a pure function whose arguments a request or a
+    stored row carries (a name, a file's text), emptied at its first call
+    `ENTRY_LIFE_MAX_S` or more after it was last emptied, so no entry answers past that
+    bound. Thread-safe as `lru_cache` is, for a parse run in a thread; a hit reads the
+    clock once more."""
+
+    def wrap(fn: F) -> F:
+        cached = functools.lru_cache(maxsize=maxsize)(fn)
+        emptied_at = time.monotonic()
+
+        @functools.wraps(fn)
+        def call(*args: Hashable, **kwargs: Hashable) -> Any:
+            nonlocal emptied_at
+            now = time.monotonic()
+            if now - emptied_at >= ENTRY_LIFE_MAX_S:
+                emptied_at = now
+                cached.cache_clear()
+            return cached(*args, **kwargs)
+
+        return cast(F, call)
+
+    return wrap
+
+
 __all__ = [
     "CACHE_NAMES",
+    "ENTRY_LIFE_MAX_S",
     "MISS",
     "OWN_SETTING_CAPS",
     "RECENT_USE_S",
     "TtlCache",
     "clear_all",
     "evictions",
+    "memo",
     "parse_entries",
 ]

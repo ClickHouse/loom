@@ -25,7 +25,7 @@ async def _both(stores: Stores) -> tuple[tuple[str, int | None], tuple[str, int]
     coverage = sync_health.health_rows([src], states, {}, NOW)[src.source_id]
     stores.newest = None
     stores.written.clear()
-    await catalog_stats.refresh(src, now=NOW)
+    await catalog_stats.refresh(src)
     content = stores.clocks()["clocks"]["content"]
     return (coverage.state, coverage.lag_bound_s), (content["state"], content["bound_s"])
 

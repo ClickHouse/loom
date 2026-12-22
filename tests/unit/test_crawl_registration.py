@@ -12,8 +12,9 @@ import pytest
 
 from server.auth import authz
 from server.auth import source_registration as registration
+from server.auth.bot_flags import NO_FLAGS, BotFlags
 from server.auth.context import current_auth
-from server.auth.jwt import AuthInfo, verify_token
+from server.auth.jwt import AuthInfo, AuthorizationClaims, verify_token
 from server.core.secrets_at_rest import seal, unseal
 from server.operations.base import Role
 from server.settings import settings
@@ -202,6 +203,53 @@ async def test_unknown_retained_claim_restrictions_refuse_instead_of_being_ignor
     frame = json.loads(unseal(registration.PURPOSE, original))
     target = frame["claims"]["signing_authority"] if nested else frame["claims"]
     target["future_restriction"] = {"deny": True}
+    encoded = seal(registration.PURPOSE, json.dumps(frame))
+    with pytest.raises(registration.Refused):
+        registration.load(encoded, _SCOPE, registrant=registrant)
+
+
+async def test_an_approval_holds_the_claims_a_build_without_bot_flags_seals_and_reads(
+    world: Any,
+    key_view: list[str],
+) -> None:
+    """Fails when an approval carries a claim a build without bot flags refuses, or when
+    one such a build sealed, which holds no `bot_flags`, does not load and validate here:
+    every crawl of a source registered on the other build would stop."""
+    state, _http = world
+    _auth, registrant, encoded, _raw = await _approval(state)
+    frame = json.loads(unseal(registration.PURPOSE, encoded))
+    every = {field.name for field in dataclasses.fields(AuthorizationClaims)}
+    assert set(frame["claims"]) == every - {"bot_flags", "ceiling_bound"}
+    approval = registration.load(encoded, _SCOPE, registrant=registrant)
+    assert approval.claims.bot_flags == NO_FLAGS
+    await approval.validate()
+
+
+@pytest.mark.parametrize(
+    ("claim", "value", "sealed"),
+    [
+        ("bot_flags", BotFlags(grants_only=True), {"grants_only": True}),
+        ("ceiling_bound", True, True),
+    ],
+)
+async def test_a_flagged_bot_seals_no_approval_and_a_sealed_flag_is_refused(
+    world: Any,
+    key_view: list[str],
+    claim: str,
+    value: Any,
+    sealed: Any,
+) -> None:
+    """Fails when a bot's flags, or a ceiling-bound call's bound, are left out of an
+    approval it seals, which would judge it wider than its token, or when a frame that
+    carries them loads, which a build without flags refuses."""
+    state, _http = world
+    state.grant = Role.ADMIN
+    flagged = dataclasses.replace(verify_token(_token()), **{claim: value})
+    with acting_as(flagged), pytest.raises(registration.Refused):
+        await registration.capture(flagged, _SCOPE)
+    _auth, registrant, original, _raw = await _approval(state)
+    frame = json.loads(unseal(registration.PURPOSE, original))
+    frame["claims"][claim] = sealed
     encoded = seal(registration.PURPOSE, json.dumps(frame))
     with pytest.raises(registration.Refused):
         registration.load(encoded, _SCOPE, registrant=registrant)

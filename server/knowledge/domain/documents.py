@@ -1,11 +1,37 @@
-"""Document values the knowledge handlers and the download route share."""
+"""Document values the knowledge handlers and the download route share, and the live
+limits a search request is held to."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
-# The most hits one knowledge.search returns; readers that widen a search stay within it.
-MAX_SEARCH_TOP_K = 100  # not a setting: a wire bound on knowledge.search
+from server.core.errors import LimitExceededError
+from server.settings import settings
+
+# The most hits a search request may name: the maximum of `search_top_k_max`, which bounds
+# each call at run time, so every build accepts the same requests.
+SEARCH_TOP_K_WIRE_MAX = 500  # not a setting: the wire bound of the search ops' top_k
+
+
+def check_search_limits(
+    *, top_k: int, sources: Sequence[str], kinds: Sequence[str], exclude: Sequence[str] = ()
+) -> None:
+    """Refuse a search request past the live settings that bound it: a `top_k` past
+    `search_top_k_max`, more `sources` or `kinds` than `search_sources_max`, or more
+    `exclude` refs than `search_exclude_max`, each refusal naming its setting."""
+    if top_k > (cap := settings.search_top_k_max):
+        raise LimitExceededError(field="top_k", setting="search_top_k_max", limit=cap, sent=top_k)
+    cap = settings.search_sources_max
+    for field, sent in (("sources", sources), ("kinds", kinds)):
+        if len(sent) > cap:
+            raise LimitExceededError(
+                field=field, setting="search_sources_max", limit=cap, sent=len(sent)
+            )
+    if len(exclude) > (cap := settings.search_exclude_max):
+        raise LimitExceededError(
+            field="exclude", setting="search_exclude_max", limit=cap, sent=len(exclude)
+        )
 
 
 def text_download_filename(title: str, source_uri: str) -> str:

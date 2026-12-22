@@ -98,10 +98,14 @@ vi.mock("../api/structure", async (importOriginal) => {
       updated_by: "a",
       updated_at: null,
     })),
-    listOntology: vi.fn(async () => [
-      term("relation_verb", "works_at", { status: "pending", description: "employer", cardinality: "one" }),
-    ]),
+    listOntology: vi.fn(async () => ({
+      entries: [term("relation_verb", "works_at", { status: "pending", description: "employer", cardinality: "one" })],
+      delivery: null,
+    })),
     listOntologyNames: vi.fn(async () => []),
+    // The term dialog's line stays in flight: the page's tests read the dialog's fields.
+    previewOntologyEntry: vi.fn(() => new Promise(() => {})),
+    tryOntology: vi.fn(),
     registerOntologyTerm: vi.fn(async () => ({ registered: true })),
     confirmOntology: vi.fn(),
     listCategories: vi.fn(async () => [{ category_id: "c1", name: "Billing", description: "", item_count: 4 }]),
@@ -110,6 +114,8 @@ vi.mock("../api/structure", async (importOriginal) => {
 });
 
 const scope = { org: "acme", namespace: "team" };
+/** A list answer of `entries`, from a server that says nothing of delivery. */
+const vocabulary = (...entries: OntologyEntry[]) => ({ entries, delivery: null });
 function signIn(role: MyNamespaceEntry["role"]) {
   const whoami: WhoAmI = { authenticated: true, subject: "a@x", org: "acme", roles: ["writer"], namespaces: ["team"] };
   useStore.setState({
@@ -255,7 +261,7 @@ describe("StructureTab", () => {
     // Once per render below: the other tests read the listed rows.
     for (let i = 0; i < 2; i++) {
       vi.mocked(api.listRecordSchemas).mockResolvedValueOnce({ schemas: [] });
-      vi.mocked(api.listOntology).mockResolvedValueOnce([]);
+      vi.mocked(api.listOntology).mockResolvedValueOnce(vocabulary());
       vi.mocked(api.listCategories).mockResolvedValueOnce([]);
     }
     signIn("admin");
@@ -726,7 +732,7 @@ describe("StructureTab", () => {
 });
 
 describe("StructureTab team vocabulary", () => {
-  const listed = (...entries: OntologyEntry[]) => vi.mocked(api.listOntology).mockResolvedValue(entries);
+  const listed = (...entries: OntologyEntry[]) => vi.mocked(api.listOntology).mockResolvedValue(vocabulary(...entries));
   // A list a test sets stays for every read of that test, and goes back to the one term after it.
   beforeEach(() =>
     listed(term("relation_verb", "works_at", { status: "pending", description: "employer", cardinality: "one" })),
@@ -747,6 +753,97 @@ describe("StructureTab team vocabulary", () => {
     const help = screen.getByText(/Definitions \(Review queue › Definitions\)/);
     expect(help).not.toHaveTextContent("applies_to");
     expect(await screen.findByText("1 term")).toBeInTheDocument();
+  });
+
+  it("marks the terms agents are told, and offers Try a prompt under the list", async () => {
+    listed(
+      term("entity_type", "Customer", { usage_notes: "Revenue is in cents.", delivered: true }),
+      term("relation_verb", "works_at", { status: "pending", delivered: false }),
+    );
+    signIn("viewer");
+    render(<StructureTab />);
+    expect(within(await rowOf("Customer")).getByText("Delivered to agents")).toBeInTheDocument();
+    expect(within(await rowOf("works_at")).queryByText("Delivered to agents")).toBeNull();
+    expect(screen.getByRole("button", { name: "Try a prompt" })).toHaveAttribute("aria-expanded", "false");
+    expect(api.tryOntology).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      { enabled: false, deliverable: 0, capped: 0 },
+      "Delivery to agents is off on this server; an operator turns it on (vocabulary_section_tokens).",
+    ],
+    [
+      { enabled: true, deliverable: 43, capped: 3 },
+      "3 terms are past the delivery limit and not delivered; retire some, or ask an operator to raise the limit.",
+    ],
+    [
+      { enabled: true, deliverable: 41, capped: 1 },
+      "1 term is past the delivery limit and not delivered; retire some, or ask an operator to raise the limit.",
+    ],
+  ])("says under the heading what keeps terms from agents (%o)", async (delivery, words) => {
+    vi.mocked(api.listOntology).mockResolvedValue({ entries: [term("entity_type", "Customer")], delivery });
+    signIn("viewer");
+    render(<StructureTab />);
+    expect(await screen.findByText(words)).toBeInTheDocument();
+  });
+
+  it("says nothing of delivery when every deliverable term reaches agents", async () => {
+    vi.mocked(api.listOntology).mockResolvedValue({
+      entries: [term("entity_type", "Customer", { delivered: true })],
+      delivery: { enabled: true, deliverable: 1, capped: 0 },
+    });
+    signIn("viewer");
+    render(<StructureTab />);
+    await openButton("Customer");
+    expect(screen.queryByText(/delivery limit|Delivery to agents is off/)).toBeNull();
+  });
+
+  // Fails if a list from a server before delivery reads as one where no term is delivered.
+  it("says nothing of delivery on a list from a server that does not deliver terms", async () => {
+    listed(term("entity_type", "Customer", { usage_notes: "Revenue is in cents." }));
+    signIn("viewer");
+    render(<StructureTab />);
+    expect(within(await rowOf("Customer")).queryByText("Delivered to agents")).toBeNull();
+    expect(screen.queryByText(/delivery limit|Delivery to agents is off/)).toBeNull();
+  });
+
+  it("says an accepted term reaches agents", async () => {
+    const accepted = term("relation_verb", "works_at", { usage_notes: "x", delivered: true });
+    vi.mocked(api.registerOntologyTerm).mockResolvedValueOnce({ registered: true, entry: accepted });
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept works_at" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Accepted works_at. Agents are told it when it comes up.", "ok"),
+    );
+  });
+
+  // A register's answer does not check the delivery limit: the list's delivered rows do.
+  it("says a term that sorts after the last delivered one, while some are past the limit, is not delivered", async () => {
+    vi.mocked(api.listOntology).mockResolvedValue({
+      entries: [
+        term("entity_type", "Customer", { usage_notes: "x", delivered: true }),
+        term("relation_verb", "works_at", { status: "pending", usage_notes: "x" }),
+        term("relation_verb", "owns", { usage_notes: "x", delivered: false }),
+      ],
+      delivery: { enabled: true, deliverable: 2, capped: 1 },
+    });
+    const told = (e: OntologyEntry) => ({ registered: true, entry: { ...e, delivered: true } });
+    vi.mocked(api.registerOntologyTerm)
+      .mockResolvedValueOnce(told(term("relation_verb", "works_at", { usage_notes: "x" })))
+      .mockResolvedValueOnce(told(term("relation_verb", "owns", { usage_notes: "y" })));
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept works_at" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Accepted works_at.", "ok"));
+    await userEvent.click(await openButton("owns"));
+    const dialog = await screen.findByRole("dialog", { name: "Relation owns" });
+    fireEvent.change(within(dialog).getByLabelText("Usage notes"), { target: { value: "y" } });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Saved owns. Not delivered to agents: it is past the delivery limit.", "ok"),
+    );
   });
 
   it("finds a term by its name or an alias, case, -, _ and spaces aside, and says when none matches", async () => {
@@ -999,10 +1096,10 @@ describe("StructureTab team vocabulary", () => {
   it("moves the focus to the next row, else the one before, else the heading, as rows leave", async () => {
     const [a, b, c] = ["Alpha", "Beta", "Gamma"].map((n) => term("entity_type", n));
     vi.mocked(api.listOntology)
-      .mockResolvedValueOnce([a, b, c])
-      .mockResolvedValueOnce([b, c])
-      .mockResolvedValueOnce([b])
-      .mockResolvedValueOnce([]);
+      .mockResolvedValueOnce(vocabulary(a, b, c))
+      .mockResolvedValueOnce(vocabulary(b, c))
+      .mockResolvedValueOnce(vocabulary(b))
+      .mockResolvedValueOnce(vocabulary());
     signIn("admin");
     render(<StructureTab />);
     await userEvent.click(await screen.findByRole("button", { name: "Retire Alpha" }));
@@ -1115,6 +1212,79 @@ describe("StructureTab team vocabulary", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     // The focus is back on the row it opened from.
     expect(screen.getByRole("button", { name: "Edit fixes" })).toHaveFocus();
+  });
+
+  describe("entity kinds", () => {
+    const spec: api.EntitySpec = {
+      key_pattern: "[a-z]+",
+      names: [],
+      match_keys: [{ name: "owner_email", contact: true }],
+      context: ["team"],
+      identity_attributes: [],
+      tie_rule: { context: null, window_s: 0 },
+      suggest_min_score: 0.8,
+      person: true,
+    };
+
+    it("offers an admin Add entity kind on a type without a spec and Edit on one with a spec", async () => {
+      listed(term("entity_type", "host"), term("entity_type", "person", { entity: spec }));
+      signIn("admin");
+      render(<StructureTab />);
+      const host = await rowOf("host");
+      expect(within(host).queryByText("Entity kind")).toBeNull();
+      await userEvent.click(within(host).getByRole("button", { name: "Actions for host" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Add entity kind" }));
+      const empty = await screen.findByRole("dialog", { name: "Add entity kind: host" });
+      expect(within(empty).getByLabelText("Key pattern (RE2, matched in full)")).toHaveValue("");
+      await userEvent.click(within(empty).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      const person = await rowOf("person");
+      expect(within(person).getByText("Entity kind")).toBeInTheDocument();
+      expect(person).toHaveTextContent("Key [a-z]+ · match keys owner_email (contact) · context team");
+      await userEvent.click(within(person).getByRole("button", { name: "Actions for person" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Edit entity kind" }));
+      const filled = await screen.findByRole("dialog", { name: "Edit entity kind: person" });
+      expect(within(filled).getByLabelText("Key pattern (RE2, matched in full)")).toHaveValue("[a-z]+");
+    });
+
+    it("shows a viewer the badge and summary, and the action unavailable with the admin reason", async () => {
+      listed(term("entity_type", "person", { entity: spec }));
+      signIn("viewer");
+      render(<StructureTab />);
+      const person = await rowOf("person");
+      expect(within(person).getByText("Entity kind")).toBeInTheDocument();
+      await userEvent.click(within(person).getByRole("button", { name: "Actions for person" }));
+      const item = await screen.findByRole("menuitem", { name: "Edit entity kind" });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
+      await userEvent.click(item);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("offers no entity kind on a type no entity address can name, and says why", async () => {
+      listed(term("entity_type", "Build Host"));
+      signIn("admin");
+      render(<StructureTab />);
+      const row = await rowOf("Build Host");
+      await userEvent.click(within(row).getByRole("button", { name: "Actions for Build Host" }));
+      const item = await screen.findByRole("menuitem", { name: "Add entity kind" });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveAccessibleDescription(
+        "Only a type named in lower-case letters, digits and underscores, starting with a letter, can be an entity kind.",
+      );
+      await userEvent.click(item);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("re-registers a type's status without sending its spec", async () => {
+      listed(term("entity_type", "person", { entity: spec }));
+      signIn("admin");
+      render(<StructureTab />);
+      await userEvent.click(await screen.findByRole("button", { name: "Retire person" }));
+      await waitFor(() => expect(api.registerOntologyTerm).toHaveBeenCalled());
+      const [, , changes] = vi.mocked(api.registerOntologyTerm).mock.calls[0];
+      expect(changes).toEqual({ status: "tombstoned" });
+    });
   });
 
   describe("possibly stale terms", () => {
@@ -1327,10 +1497,50 @@ describe("StructureTab team vocabulary", () => {
       await waitFor(() => expect(says("Confirmed Customer (1 ref).")).toBe(true));
     });
 
+    // Fails if an answer that comes after its panel closed is dropped: the server may have
+    // confirmed the term, and the badge, the count and the status line would not say so. The
+    // person has moved on, so the row takes no sentence and the focus no new place.
+    it.each([
+      [
+        "What changed",
+        () => userEvent.click(whatChanged("Customer")),
+        () => screen.getByRole("button", { name: "Edit Customer" }),
+      ],
+      [
+        "Find",
+        () => userEvent.type(screen.getByLabelText("Find a term"), "Order"),
+        () => screen.getByLabelText("Find a term"),
+      ],
+    ])("follows a confirmation answered after %s closed its panel", async (_, close, focused) => {
+      listed(stale("Customer"), stale("Order"));
+      let land: (a: ReturnType<typeof answer>) => void = () => {};
+      vi.mocked(api.confirmOntology).mockImplementationOnce(() => new Promise((done) => (land = done)));
+      signIn("admin");
+      render(<StructureTab />);
+      await rowOf("Customer");
+      await userEvent.click(whatChanged("Customer"));
+      await userEvent.click(screen.getByRole("button", { name: "Still accurate: Customer" }));
+      await userEvent.click(screen.getByRole("button", { name: "Confirm Customer" }));
+      await close();
+      expect(screen.queryByRole("button", { name: "Confirm Customer" })).toBeNull();
+      const reads = vi.mocked(api.listOntology).mock.calls.length;
+      listed(term("entity_type", "Customer"), stale("Order"));
+      await act(async () => land(answer(2)));
+      await waitFor(() => expect(says("Confirmed Customer (2 refs).")).toBe(true));
+      expect(screen.getByRole("radio", { name: "Possibly stale (1)" })).toBeInTheDocument();
+      // Read again now: the action that would read it came before the answer.
+      await waitFor(() => expect(api.listOntology).toHaveBeenCalledTimes(reads + 1));
+      expect(document.querySelector("[data-settled]")).toBeNull();
+      expect(focused()).toHaveFocus();
+    });
+
     it("under Possibly stale, moves the focus to the next row as rows leave, then to the filter", async () => {
       window.history.replaceState(null, "", "/?filter=stale");
       const [a, b] = [stale("Alpha"), stale("Beta")];
-      vi.mocked(api.listOntology).mockResolvedValueOnce([a, b]).mockResolvedValueOnce([b]).mockResolvedValueOnce([]);
+      vi.mocked(api.listOntology)
+        .mockResolvedValueOnce(vocabulary(a, b))
+        .mockResolvedValueOnce(vocabulary(b))
+        .mockResolvedValueOnce(vocabulary());
       signIn("admin");
       render(<StructureTab />);
       await userEvent.click(await screen.findByRole("button", { name: "Retire Alpha" }));

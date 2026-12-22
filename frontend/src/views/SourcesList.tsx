@@ -209,6 +209,8 @@ type State =
       enabled: boolean;
       accepts: boolean;
       selfService: boolean;
+      /** A slack source may read private channels of a restricted place here. */
+      slackPrivateChannels: boolean;
       /** How many sources are silent or lost their copies this week, in words; "" for none. */
       copyCounts: string;
       /** How many sources have withheld copies, in words; "" for none. */
@@ -735,6 +737,7 @@ function ScopedSourcesList({
           enabled: r.enabled,
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
+          slackPrivateChannels: r.slack_private_channels === true,
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
           held: absentHeldSourcesWords(r.sources),
@@ -1184,6 +1187,7 @@ function ScopedSourcesList({
             label={place.label}
             noun={place.noun}
             allowShared={manageable}
+            slackPrivateChannels={state.kind === "ready" && state.slackPrivateChannels}
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
@@ -1446,7 +1450,7 @@ function ScopedSourcesList({
             <h2 id={headingId} className="mb-2 text-sm font-semibold text-text">
               {section}
             </h2>
-            <SourcesTabs list={list} />
+            <SourcesTabs list={list} org={org} namespace={namespace} admin={manageable} />
           </section>,
           panel,
         )}

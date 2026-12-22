@@ -208,6 +208,16 @@ export function promptRecallMode(env = process.env) {
   return ON_WORDS.has(v) ? "on" : "off";
 }
 
+/** Whether the agent is told the namespace's team vocabulary (lib/vocabulary.mjs), `on`
+ *  or `off`: LOOM_VOCABULARY, else the `vocabulary` option, else `vocabulary` in
+ *  ~/.loom/config.json, else the plugin's plugin-defaults.json (Codex has no plugin
+ *  options), else on; `off` with the prompt's context off. */
+export function vocabularyMode(env = process.env, config = loomConfig(), defaults = pluginDefaults()) {
+  if (!promptContextOn(env)) return "off";
+  const fromFile = envSwitch("vocabulary", envSwitch("vocabulary", true, defaults), config);
+  return envSwitch("LOOM_VOCABULARY", envSwitch("CLAUDE_PLUGIN_OPTION_VOCABULARY", fromFile, env), env) ? "on" : "off";
+}
+
 /** Whether the person asked for full session transcripts (`record_sessions`):
  *  LOOM_RECORD_SESSIONS, which `loom install --record-sessions` writes into
  *  Claude Code's settings, else the plugin option, else `record_sessions` in
@@ -1361,9 +1371,19 @@ export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } 
  * exceed the default for a caller that runs rarely (the repository lookup).
  */
 export async function postBounded(opName, body, opts = {}) {
-  const res = await postBoundedResult(opName, body, opts);
-  return res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
+  return okBody(await postBoundedResult(opName, body, opts));
 }
+
+/** The body of postBoundedResult's answer `res` when it is a 2xx object, else null. */
+export function okBody(res) {
+  return res && res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
+}
+
+/** Whether postBoundedResult's answer `res` refuses the request's token for good: unknown,
+ *  expired or revoked (401), or without the op's role (403). A 403 whose grant or
+ *  namespace check could not read its store says `retryable`: the same request can pass
+ *  once the store answers. */
+export const refusedToken = (res) => res.status === 401 || (res.status === 403 && res.body?.detail?.retryable !== true);
 
 /** postBounded's answer with its status: 0 for no token (code NO_TOKEN), a
  *  timeout or a network error. `headers` are added to this one request (repoHeader). */

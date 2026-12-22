@@ -7,7 +7,8 @@ statement outside the block, a caller's own value that turns the cache back on i
 a task spawned in the block that loses it, and the block tied to sequential reads, which
 would take the cache from the mirror candidate stream too. A new decision statement adds
 its funnel to `FUNNELS`; the provisioning census, which needs the attach fixtures, has its
-case in `tests/unit/test_cell_scim_precondition.py`.
+case in `tests/unit/test_cell_scim_precondition.py`, and the registry's reads of whether a
+namespace is a repository's, which the unit fixtures stand in for, have their case below.
 """
 
 from __future__ import annotations
@@ -24,29 +25,33 @@ import pytest
 from server.auth import alias_rows, aliases, authz, revocation, scim, scim_people
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
+from server.code.app.index import repo_registry
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census
+from server.erasure.store import census, speaker_code_rows
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
 from server.identity.store import instance_transfers
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
-from server.knowledge.app import access_explain, source_access, source_search
+from server.knowledge.app import access_explain, item_links_write, source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
+from server.knowledge.domain.item_links import ItemRef, Writer
 from server.knowledge.store import (
     archive_imports,
     held_items,
     ingestions,
+    item_links,
     source_controls,
     source_governance,
     source_retirements,
+    speaker_matches,
     transcribed_audio,
 )
 from server.knowledge.store import sources as source_store
@@ -55,11 +60,12 @@ from server.knowledge.store.ingestions import Lane
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
 from server.knowledge.store.source_retirements import switched_in
+from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.app import decision_people_read, decision_versions_read
-from server.memory.store import MemoryRow, history
+from server.memory.store import MemoryRow, entity_records, history
 
 OFF = {"use_query_condition_cache": 0}
 
@@ -128,8 +134,9 @@ class _SettingsRecorder:
 
     async def execute(
         self, sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
-    ) -> None:
+    ) -> int:
         self._record(sql, settings)
+        return 0
 
     @asynccontextmanager
     async def raw_stream(
@@ -263,7 +270,8 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
-    """The speaker erasure's census of one decision the saga recorded."""
+    """The speaker erasure's census of one decision the saga recorded and of the code rows
+    of a person matched by an upstream id: the logins a step read before are read again."""
 
     async def recorded(kind: str, namespace: str | None, **_: Any) -> AsyncIterator[list[Item]]:
         if kind == "decision":
@@ -271,12 +279,19 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
 
     run = SimpleNamespace(
         org="acme",
-        scope=SimpleNamespace(namespaces=()),
+        scope=SimpleNamespace(namespaces=("docs",)),
+        namespaces=(),
         recorded=recorded,
-        person=HashedPerson("acme", frozenset(), frozenset(), frozenset()),
+        person=HashedPerson(
+            "acme", frozenset(), frozenset(), frozenset(), uids=frozenset({"a" * 64})
+        ),
         principals={},
+        code_logins=("read-before",),
+        code_namespaces=lambda: ["docs"],
     )
+    run.logins = lambda: speaker_saga.SpeakerRun.logins(run)  # type: ignore[arg-type]
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
+    assert any("lowerUTF8(author) AS login" in sql for sql, _ in client.sent)
 
 
 async def _speaker_release(client: _SettingsRecorder) -> None:
@@ -362,6 +377,11 @@ async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _SPEC = "a" * 64
 _HANDLE = "lh_t5m2k0_" + "0" * 32
+_REDUCTION = live_reduce.resolve(
+    live_reduce.Plan(("status",), (live_reduce.Aggregate("count", None),), (), 1000),
+    [("id", "UInt64"), ("status", "String")],
+)
+assert isinstance(_REDUCTION, live_reduce.Resolved)
 _JOB = "ai_" + "0" * 24
 _HEAD = MemoryRow(
     memory_id="22222222-2222-2222-2222-222222222222",
@@ -380,6 +400,17 @@ _HEAD = MemoryRow(
     created_at=datetime(2026, 1, 1),
 )
 
+
+async def _deleted_item_retraction(client: _SettingsRecorder) -> None:
+    """A deleted item's retraction: the reads of its live links, aliases and record,
+    which choose what it tombstones."""
+    gone = item_links_write.Entry(
+        ItemRef("acme", "docs", "kb://acme/notes.md", 1),
+        Writer(actor="ops@example.com", source_class=""),
+    )
+    await item_links_write._retract("acme", "docs", [gone], item_links_write.EVERY_ASSERTER)
+
+
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erasure residue census": lambda c: census.residue_census(
@@ -391,6 +422,33 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
+    # The person's code-host logins and the changes they authored, which decide the code
+    # rows a person erasure strips and the decisions read back from them it purges.
+    "speaker code logins": lambda c: speaker_code_rows.logins_of(
+        "acme",
+        ["docs"],
+        {"a" * 64},
+        prefix="p",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "speaker authored changes": lambda c: speaker_code_rows.authored_changes(
+        "acme",
+        "docs",
+        ["octo-ana"],
+        after=0,
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The copies below a gone passage's head, which decide `erased` or `already_removed`.
+    "speaker retained copies": lambda c: speaker_matches.retained_text(
+        "acme",
+        "docs",
+        {"doc://acme/meetings/planning": (2, 2)},
+        per=64,
+        cap=100,
+        total=1_000,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "hold release residue": _hold_release_residue,
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
@@ -523,6 +581,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "live handle rows": lambda c: live_handles.page_rows("acme", _HANDLE, "p" * 64, [0], ch=c),  # type: ignore[arg-type]
     "live handle head": lambda c: live_handles.head("acme", _HANDLE, 900, ch=c),  # type: ignore[arg-type]
     "live handle org bytes": lambda c: live_handles.org_bytes("acme", ch=c),  # type: ignore[arg-type]
+    # What a reduction of a handle reads: which namespaces hold its pages, and its groups.
+    "live handle meta": lambda c: live_handles.meta_rows("acme", _HANDLE, "p" * 64, ch=c),  # type: ignore[arg-type]
+    "live handle reduction": lambda c: live_handles.reduce_rows(
+        _REDUCTION,
+        org="acme",
+        namespaces=["team"],
+        handle_id=_HANDLE,
+        principal="p" * 64,
+        max_execution_s=30,
+        max_bytes=1 << 20,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A document write lets a value back into its text by a person's decision, and keeps
     # the held rows whose placeholders its text still holds.
     "held value decisions": lambda c: held_items.decisions_for(
@@ -573,6 +643,35 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision people read": lambda c: decision_people_read.naming(
         "acme", ["team"], ["k1"], limit=10
     ),
+    # A source's removal, a refused one's records and a deleted item's retraction choose
+    # the link rows they retract or leave to derive again.
+    "removed source's link retraction": lambda c: item_links.retract_source_rows(
+        "acme",
+        "docs",
+        "notes",
+        ("field:",),
+        actor="ops@example.com",
+        now_ns=1,
+        links_per_item=2_000,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "refused removal's records marked pending": lambda c: item_links.mark_source_pending(
+        "acme",
+        "docs",
+        "notes",
+        actor="ops@example.com",
+        now_ns=1,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "deleted item's link retraction": _deleted_item_retraction,
+    # The owners of a kind's keys decide which records an origin may write.
+    "entity record owners": lambda c: entity_records.owners(
+        "acme",
+        "team",
+        "service",
+        ["billing"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",
@@ -581,6 +680,27 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
 }
+
+
+@pytest.mark.registry_rows  # the registry's own reads are the statements
+@pytest.mark.parametrize("self_service", [True, False])
+async def test_the_registry_reads_of_a_repository_namespace_are_decision_reads(
+    monkeypatch: pytest.MonkeyPatch, self_service: bool
+) -> None:
+    """Whether a namespace is a repository's admits or refuses platform or org admin
+    authority on it and decides whether a retired repository's ref rows are deleted: the
+    point read and the read of an org's namespaces are current and send the condition
+    cache off, with self-service on and for the gate's read with it off."""
+    client = _SettingsRecorder()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    monkeypatch.setattr("server.settings.settings.code_self_service_enabled", self_service)
+    off_too = not self_service
+    assert not await repo_registry.registered("acme", "code-gone", self_service_off_too=off_too)
+    assert not await repo_registry.registered_namespaces("acme", self_service_off_too=off_too)
+    assert len(client.sent) == 2
+    for _sql, sent in client.sent:
+        assert (sent["use_query_condition_cache"], sent["select_sequential_consistency"]) == (0, 1)
+    assert not ch.decision_reads_var.get()
 
 
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here
@@ -612,9 +732,14 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
     client = _SettingsRecorder()
     monkeypatch.setattr(source_search.store, "get_client", lambda: client)
     monkeypatch.setattr(source_search.pg, "enabled", lambda: False)
+
+    async def admits_none(batch: list[Any], *, chunks: bool = False) -> list[Any]:
+        return []
+
     plan = SimpleNamespace(
         discovery_sources={("acl-mirror", "s1"): "docs"},
         discovery_reader=None,
+        check=admits_none,
         failed=False,
         unread=False,
     )

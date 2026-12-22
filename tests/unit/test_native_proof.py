@@ -48,7 +48,7 @@ def test_every_proven_kind_has_its_ci_adapter() -> None:
 @pytest.mark.parametrize("kind", sorted(NATIVE_WORDS))
 def test_an_unproven_removal_lifts_no_index(kind: str) -> None:
     src = KnowledgeSource(org="acme", namespace="team", name=kind, kind=kind, source_id="s-1")
-    caps = conformance.capabilities_for(src, {}, admin=True)
+    caps, _ = conformance.qualified(src, {})
     held = NATIVE_PROVEN.get(kind, frozenset())
     ceiling = modes.capability_ceiling(
         caps, DataSet("documents", NATIVE_WORDS[kind]), team_namespace=False, permissioned=False

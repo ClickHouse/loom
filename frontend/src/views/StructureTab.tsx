@@ -36,6 +36,7 @@ import {
   type Category,
   type ConfirmAnswer,
   type OntologyEntry,
+  type OntologyList,
   type OntologyStatus,
   type ProfileSchema,
   type RecordConflict,
@@ -70,15 +71,17 @@ import {
   Unavailable,
 } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
-import { RowMenu } from "../components/ui/RowMenu";
+import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { EntityIdentityPanel } from "./EntityIdentityPanel";
-import { TermDialog, kindLabel, statusWord, termKey } from "../flows/TermDialog";
+import { EntityKindEditor, entityKindNamed, entitySummary } from "./EntityKindEditor";
+import { TermDialog, kindLabel, pastCap, statusWord, termKey } from "../flows/TermDialog";
 import { docsCount, docsText, shortCommit, type DocsTextKey } from "../lib/docsText";
 import { fmtInt } from "../lib/format";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { CodeRefChip, namesakeRepos, refParts } from "./structure/CodeRefChip";
 import { StaleTermPanel, confirmedLine, lastConfirmation } from "./structure/StaleTermPanel";
+import { TryPrompt } from "./structure/TryPrompt";
 
 /**
  * Settings → Structure: what a namespace declares about the shape of its memory. The
@@ -741,6 +744,7 @@ function useTermLink(
 
 // One empty list for every render before the first answer: the memos key on it.
 const NO_TERMS: OntologyEntry[] = [];
+const NO_LIST: OntologyList = { entries: NO_TERMS, delivery: null };
 
 /** How the rows are told apart, and each one's open button found. */
 const TERM_ROWS = { key: termKey, rows: openButtonRows };
@@ -793,19 +797,24 @@ function DraftFromCode() {
  * at once, a retire or a reject with an Undo. A possibly stale row shows what changed behind
  * a disclosure, open under its filter, where Still accurate confirms it; the confirmation is
  * said in the list's status line and in the row, and the list is read again only at the
- * person's next action. A worklist link (`?term=<kind>/<name>`) opens at its row in a list
+ * person's next action, or at once, said in the status line alone, when the answer comes
+ * after its panel closed. A worklist link (`?term=<kind>/<name>`) opens at its row in a list
  * read after the link, with the focus on it, and the address then drops the term
  * (`useTermLink`). When a row leaves the list under the focus, the focus goes to the row
- * after it, else the one before, else the heading (the filter, under Possibly stale).
+ * after it, else the one before, else the heading (the filter, under Possibly stale). The
+ * heading says when delivery to agents is off or some terms are past its limit, a delivered
+ * term's row says so, and Try a prompt, under the list, shows what a prompt delivers.
  */
 function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason; confirmReason: Reason }) {
   const identity = useIdentity();
-  const { data, setData, error, refresh } = useSection<OntologyEntry[]>((signal) => listOntology(identity, { signal }));
+  const { data, setData, error, refresh } = useSection<OntologyList>((signal) => listOntology(identity, { signal }));
   const [filter, setFilter] = useState<Filter>(() => filterOf(urlParam("filter")));
   const [find, setFind] = useState("");
   const query = findable(useDeferredValue(find).trim());
   // The term the dialog edits: null for a new one, undefined while it is closed.
   const [editing, setEditing] = useState<OntologyEntry | null | undefined>(undefined);
+  // The entity type whose entity kind the editor is open on.
+  const [kindOf, setKindOf] = useState<OntologyEntry | null>(null);
   // A row drawn past Show more: the term "Open {other}" opened.
   const [reveal, setReveal] = useState<string | null>(null);
   // The rows whose status write runs: a row takes one write at a time, the others stay free.
@@ -819,7 +828,8 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const [settled, setSettled] = useState<Settled | null>(null);
   const headingId = useId();
   const filterBox = useRef<HTMLDivElement>(null);
-  const entries = data ?? NO_TERMS;
+  const vocab = data ?? NO_LIST;
+  const { entries, delivery } = vocab;
   const namesakes = useMemo(() => namesakeRepos(entries), [entries]);
   const staleCount = useMemo(() => entries.filter(isStale).length, [entries]);
   const rows = useMemo(() => termsUnder(entries, filter, query, settled?.key), [entries, filter, query, settled]);
@@ -835,11 +845,13 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const nav = useRowNav({ enabled: editing === undefined && shown.length > 0 });
   // The list as last read. An Undo writes the status back over the term as it stands then:
   // the register replaces the description and cardinality with what it is sent, and a toast
-  // with an action stays until it is used, so the term may have been edited meanwhile.
-  const latest = useRef(entries);
+  // with an action stays until it is used, so the term may have been edited meanwhile. An
+  // Accept reads from it whether the term is past the delivery limit, which its answer does
+  // not check.
+  const latest = useRef(vocab);
   useEffect(() => {
-    latest.current = entries;
-  }, [entries]);
+    latest.current = vocab;
+  }, [vocab]);
 
   // After a confirmation the list is read again at the person's next action in the page (a
   // filter, Find, a row's button, Show more), never by a timer, so neither the sentence nor
@@ -891,7 +903,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
 
   // A worklist link: its filter, and its row drawn past Show more with "What changed" open;
   // a term its filter does not list is said so.
-  const linked = useTermLink(data, refresh, list, (next, term, listed) => {
+  const linked = useTermLink(data?.entries ?? null, refresh, list, (next, term, listed) => {
     setFilter(next);
     setFind("");
     if (listed) {
@@ -904,25 +916,31 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   useLayoutEffect(() => {
     if (settled) list.current?.querySelector<HTMLElement>("[data-settled]")?.focus();
   }, [settled]);
-  // A confirmation, or an answer that nothing was flagged any more, settles the row.
-  const confirmed = (e: OntologyEntry, answer: ConfirmAnswer) => {
+  // A confirmation, or an answer that nothing was flagged any more: the count and the row's
+  // badge follow the answer at once, and the status line says it. While the panel is drawn,
+  // the row settles until the person's next action reads the list again. An answer that
+  // comes after the panel closed (What changed, a filter, Find) comes after that action, so
+  // the list is read again now and the focus stays where the person put it.
+  const confirmed = (e: OntologyEntry, answer: ConfirmAnswer, drawn: boolean) => {
     const key = termKey(e);
     const words = { name: e.name, n: fmtInt(answer.cleared) };
     const sentence = answer.confirmed
       ? docsText(answer.cleared === 1 ? "ui.structure.confirmed_one" : "ui.structure.confirmed", words)
       : docsText("ui.structure.nothing_to_confirm", words);
-    // The count and the row's badge follow the answer's refs at once; the row stays until the
-    // re-read.
     setData(
       (all) =>
-        all?.map((x) =>
-          termKey(x) === key
-            ? { ...x, refs: answer.refs, possibly_stale: answer.refs.some((r) => STALE_STATES.has(r.state)) }
-            : x,
-        ) ?? all,
+        all && {
+          ...all,
+          entries: all.entries.map((x) =>
+            termKey(x) === key
+              ? { ...x, refs: answer.refs, possibly_stale: answer.refs.some((r) => STALE_STATES.has(r.state)) }
+              : x,
+          ),
+        },
     );
     setNotice(sentence);
-    setSettled({ key, sentence, commits: answer.commits.map(shortCommit) });
+    if (drawn) setSettled({ key, sentence, commits: answer.commits.map(shortCommit) });
+    else refresh();
   };
   const toggle = (key: string) => {
     settle();
@@ -931,6 +949,10 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const edit = (e: OntologyEntry) => {
     settle();
     setEditing(e);
+  };
+  const editKind = (e: OntologyEntry) => {
+    settle();
+    setKindOf(e);
   };
 
   const act = useCallback(
@@ -943,14 +965,16 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
       const name = e.name;
       try {
         const answer = await registerOntologyTerm(identity, e, { status: ACTION_STATUS[action] });
-        if (action === "accept") toast(docsText("ui.structure.accepted", { name }), "ok");
-        else if (action === "restore") toast(docsText("ui.structure.restored", { name }), "ok");
+        if (action === "accept") {
+          const told = answer.entry?.delivered && !pastCap(e, latest.current.entries, latest.current.delivery);
+          toast(docsText(told ? "ui.structure.accepted_delivered" : "ui.structure.accepted", { name }), "ok");
+        } else if (action === "restore") toast(docsText("ui.structure.restored", { name }), "ok");
         else if (action === "restore_pending") toast(docsText("ui.structure.restored_pending", { name }), "ok");
         else {
           // The answer says which it was: a term never accepted is rejected, any other retired.
           const said = answer.entry?.rejected ? "ui.structure.rejected" : "ui.structure.retired";
           const undo = () =>
-            void registerOntologyTerm(identity, latest.current.find((x) => termKey(x) === key) ?? e, {
+            void registerOntologyTerm(identity, latest.current.entries.find((x) => termKey(x) === key) ?? e, {
               status: e.status,
             })
               .then(() => {
@@ -1036,6 +1060,12 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
         caption={docsText("ui.structure.caption")}
       />
       <p className="m-0 text-xs text-text-muted">{docsText("ui.structure.help")}</p>
+      {delivery && !delivery.enabled && (
+        <p className="m-0 mt-1 text-xs text-text-muted">{docsText("ui.structure.delivery_off")}</p>
+      )}
+      {delivery?.enabled && delivery.capped > 0 && (
+        <p className="m-0 mt-1 text-xs text-text-muted">{docsCount("ui.structure.delivery_capped", delivery.capped)}</p>
+      )}
       <div className="mt-3 flex flex-wrap items-end gap-x-4 gap-y-2">
         <div className="w-56">
           <TextField id="structure-find" label={docsText("ui.structure.find")} value={find} onChange={changeFind} />
@@ -1085,6 +1115,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
               expanded={disclosed[termKey(e)] ?? filter === "stale"}
               settled={settled?.key === termKey(e) ? settled : null}
               onEdit={edit}
+              onEditKind={editKind}
               onAct={act}
               onToggle={toggle}
               onConfirmed={confirmed}
@@ -1106,11 +1137,24 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
           {moreLabel}
         </Button>
       )}
+      {/* After a list is read: its refs name the repositories a file path can be in. */}
+      {data !== null && <TryPrompt scope={identity} entries={entries} onGone={() => heading()?.focus()} />}
+      {kindOf && (
+        <EntityKindEditor
+          scope={identity}
+          term={kindOf}
+          onClose={(saved) => {
+            setKindOf(null);
+            if (saved) refresh();
+          }}
+        />
+      )}
       {editing !== undefined && (
         <TermDialog
           scope={identity}
           entry={editing}
           entries={entries}
+          delivery={delivery}
           onClose={() => setEditing(undefined)}
           onSaved={saved}
           onOpenOther={openOther}
@@ -1122,11 +1166,12 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
 }
 
 /** One term's row: its kind, name (the open button, which edits it), status, whether it is
- *  possibly stale, and a relation's origin, inverse and last change; its description, usage
- *  notes, aliases, last confirmation and code refs (each with its state) in full; a possibly
- *  stale term's "What changed" panel, or the sentence of the confirmation that settled it;
- *  and the status changes its status allows: one inline, and a pending term's Reject in the
- *  row's menu, as every row list keeps one action beside its open button. */
+ *  possibly stale, whether agents are told it, and a relation's origin, inverse and last
+ *  change; its description, usage notes, aliases, last confirmation and code refs (each with
+ *  its state) in full; a possibly stale term's "What changed" panel, or the sentence of the
+ *  confirmation that settled it; and the status changes its status allows: one inline, and a
+ *  pending term's Reject in the row's menu, as every row list keeps one action beside its
+ *  open button. */
 const TermRow = memo(function TermRow({
   scope,
   entry: e,
@@ -1137,6 +1182,7 @@ const TermRow = memo(function TermRow({
   expanded,
   settled,
   onEdit,
+  onEditKind,
   onAct,
   onToggle,
   onConfirmed,
@@ -1153,9 +1199,11 @@ const TermRow = memo(function TermRow({
   /** The confirmation of this term the page has not read the list again after. */
   settled: Settled | null;
   onEdit: (e: OntologyEntry) => void;
+  /** Opens the entity kind editor on an entity type. */
+  onEditKind: (e: OntologyEntry) => void;
   onAct: (e: OntologyEntry, action: RowAction) => void;
   onToggle: (key: string) => void;
-  onConfirmed: (e: OntologyEntry, answer: ConfirmAnswer) => void;
+  onConfirmed: (e: OntologyEntry, answer: ConfirmAnswer, drawn: boolean) => void;
   onChanged: () => void;
 }) {
   const name = e.name;
@@ -1184,6 +1232,30 @@ const TermRow = memo(function TermRow({
         : e.rejected
           ? ["restore_pending", "ui.structure.restore_pending", "ui.structure.restore_pending_named"]
           : ["restore", "ui.structure.restore", "ui.structure.restore_named"];
+  // An entity type's entity kind, added or edited from the row's menu beside a pending term's
+  // Reject, so the row keeps one inline action. On a type whose name no entity address can
+  // hold, the item is unavailable with that reason: no field of the editor could fix it.
+  const menu: RowMenuItem[] = [
+    ...(e.kind === "entity_type"
+      ? [
+          {
+            label: docsText(e.entity ? "ui.structure.entity_edit" : "ui.structure.entity_add"),
+            reason: registerReason ?? (entityKindNamed(e.name) ? null : docsText("ui.structure.entity_name_invalid")),
+            onSelect: () => onEditKind(e),
+          },
+        ]
+      : []),
+    ...(e.status === "pending"
+      ? [
+          {
+            label: docsText("ui.structure.reject"),
+            reason: registerReason,
+            disabled: busy,
+            onSelect: () => onAct(e, "reject"),
+          },
+        ]
+      : []),
+  ];
   return (
     <li>
       <ListRow
@@ -1201,19 +1273,7 @@ const TermRow = memo(function TermRow({
                 {docsText(label)}
               </BusyButton>
             </Unavailable>
-            {e.status === "pending" && (
-              <RowMenu
-                name={name}
-                items={[
-                  {
-                    label: docsText("ui.structure.reject"),
-                    reason: registerReason,
-                    disabled: busy,
-                    onSelect: () => onAct(e, "reject"),
-                  },
-                ]}
-              />
-            )}
+            {menu.length > 0 && <RowMenu name={name} items={menu} />}
           </div>
         }
       >
@@ -1245,6 +1305,10 @@ const TermRow = memo(function TermRow({
             <Badge text={statusWord(e)} state={e.status === "pending" ? "warning" : "neutral"} size="sm" />
           )}
           {isStale(e) && <Badge text={docsText("ui.label.possibly_stale")} state="warning" size="sm" />}
+          {e.delivered && <span className="text-xs text-text-muted">{docsText("ui.structure.delivered")}</span>}
+          {e.kind === "entity_type" && e.entity && (
+            <Badge text={docsText("ui.structure.entity_kind")} state="info" size="sm" />
+          )}
           {relation && e.inverse && (
             <span className="font-mono text-xs text-text-muted">
               {docsText("ui.structure.relation_inverse_shown", { inverse: e.inverse })}
@@ -1264,6 +1328,9 @@ const TermRow = memo(function TermRow({
           )}
         </div>
         {e.description && <p className="m-0 mt-1 whitespace-pre-wrap break-words text-xs">{e.description}</p>}
+        {e.kind === "entity_type" && e.entity && (
+          <p className="m-0 mt-1 break-all font-mono text-xs text-text-muted">{entitySummary(e.entity)}</p>
+        )}
         {e.usage_notes && (
           <p className="m-0 mt-1 whitespace-pre-wrap break-words text-xs">
             <span className="text-text-muted">{docsText("ui.structure.row_notes")}</span> {e.usage_notes}

@@ -498,8 +498,8 @@ recorded in memories, not code imports: for code dependencies use `code.impact` 
 `relations` must name exactly one relation, with `labeled` false, or the call is refused 422 with reason
 `closure_needs_one_relation`. The relation must be an accepted relation of the namespace marked transitive
 ([team vocabulary](team-vocabulary.md#terms-and-fields)); otherwise the call is refused 422 with reason
-`relation_not_transitive` and `detail.relation`, and the message says why (not marked, retired, or no such relation)
-and gives the `loom ontology` command that changes it, with `--namespace`.
+`relation_not_transitive` and `detail.relation`, and the message says why (not marked, pending, retired, or no such
+relation) and gives the `loom ontology` command that changes it, with `--namespace`.
 
 A closure reads one direction of the typed triples per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4
 hops unless `max_hops` is sent, and stops at `max_nodes`, with `truncated: true` when more nodes were left. Each entity

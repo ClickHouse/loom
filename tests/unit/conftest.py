@@ -26,7 +26,8 @@ import time
 import types
 import unittest.mock
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -59,6 +60,7 @@ from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
+from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 — a fixture
 
 if TYPE_CHECKING:
     from server.clients.upstream_draw import DrawScope
@@ -201,6 +203,25 @@ def _decision_links_closed() -> Iterator[None]:
     decision_gate.links_open = closed  # type: ignore[assignment]
     yield
     decision_gate.links_open = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _link_writers_closed() -> Iterator[None]:
+    """The link writers' gate reads closed and no link row may exist, with no fleet
+    read: a document write stores no link, alias or derivation record, and a deletion,
+    a source's removal or a move reads no link table. A test of the link writers opens
+    them with `monkeypatch.setattr(item_links_write, "links_open" | "may_hold_rows",
+    ...)`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import item_links_write
+
+    async def closed() -> bool:
+        return False
+
+    real = item_links_write.links_open, item_links_write.may_hold_rows
+    item_links_write.links_open = closed  # type: ignore[assignment]
+    item_links_write.may_hold_rows = closed  # type: ignore[assignment]
+    yield
+    item_links_write.links_open, item_links_write.may_hold_rows = real  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -412,6 +433,51 @@ def strict_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     governance_journal._BYPASS.clear()
     yield
     governance_journal._BYPASS.clear()
+
+
+@pytest.fixture
+def census_guard(strict_guard: None, monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], None]:
+    """The strict guard over every content table of the census: a delete from one outside
+    its caller's journal path raises. The helper it returns makes a client's `execute` hand
+    each statement to the guard first, as `CHClient.execute` does."""
+    from server.core import governance_journal
+    from server.erasure.store import census
+
+    monkeypatch.setattr(governance_journal, "_census", census.content_tables())
+
+    def observed(client: Any) -> None:
+        send = client.execute
+
+        async def execute(sql: str, *args: Any, **kw: Any) -> Any:
+            governance_journal.observe_statement(sql)
+            return await send(sql, *args, **kw)
+
+        monkeypatch.setattr(client, "execute", execute)
+
+    return observed
+
+
+@pytest.fixture
+def journal_path(monkeypatch: pytest.MonkeyPatch) -> Callable[[], str]:
+    """A function answering the path of the innermost `governance_journal.not_journalled`
+    block its caller runs inside ('' outside one): what a fake of a delete call records
+    where two paths hold the same tables, so `scope_tables` cannot tell them apart."""
+    from server.core import governance_journal
+
+    inside: ContextVar[str] = ContextVar("journal_path", default="")
+    enter = governance_journal.not_journalled
+
+    @contextmanager
+    def not_journalled(path: str) -> Iterator[None]:
+        token = inside.set(path)
+        try:
+            with enter(path):
+                yield
+        finally:
+            inside.reset(token)
+
+    monkeypatch.setattr(governance_journal, "not_journalled", not_journalled)
+    return inside.get
 
 
 @pytest.fixture(autouse=True)
@@ -1764,8 +1830,9 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     (`document_effects.after_publish_many`; a move and a restore first carry them,
     `anchoring.carry_code_state`, `anchoring.revive`), and `knowledge.outline` and
     `knowledge.list` read them back (`anchor_views.read`, the outline's marks,
-    `document_parses.page_parses`), and a list row or a get of a deleted address its
-    replacer (`links_read.replacers`). Unit fakes of the document store hold none of them,
+    `document_parses.page_parses`), a list row or a get of a deleted address its
+    replacer (`links_read.replacers`), and a search folding copies the replacers among its
+    hits (`links_read.replaced_among`). Unit fakes of the document store hold none of them,
     so writes record nothing and reads find none unless a test is marked `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
         yield
@@ -1806,6 +1873,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         anchoring.carry_code_state,
         anchoring.revive,
         links_read.replacers,
+        links_read.replaced_among,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
@@ -1814,6 +1882,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     anchoring.carry_code_state = _carried  # type: ignore[assignment]
     anchoring.revive = _carried  # type: ignore[assignment]
     links_read.replacers = _unreplaced  # type: ignore[assignment]
+    links_read.replaced_among = _unreplaced  # type: ignore[assignment]
     yield
     (
         document_effects.after_publish_many,
@@ -1823,6 +1892,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         anchoring.carry_code_state,
         anchoring.revive,
         links_read.replacers,
+        links_read.replaced_among,
     ) = original  # type: ignore[assignment]
 
 

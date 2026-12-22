@@ -189,11 +189,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         dev_secret=settings.jwt_secret_is_dev_default(),
     )
     from server.auth.keyring import weak_keys
+    from server.core import ttl_cache
 
     boot.require_identity_settings()
     boot.require_local_rerank_package()
-    from server.core import ttl_cache
-
     ttl_cache.warn_unknown_names()
     boot.warn_body_pools()
     boot.require_safe_bind(
@@ -254,6 +253,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         track(task)
     await boot.warn_newer_schema()
     await boot.warn_collection_named_namespaces()
+    await boot.load_entity_key()
     # Nothing here writes a column a migration just added while another process
     # still carries its version writes by the older column lists.
     from server.core import rmt_carry

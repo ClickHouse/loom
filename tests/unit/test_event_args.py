@@ -126,6 +126,47 @@ def test_garbage_input_never_raises():
     assert isinstance(out, dict)
 
 
+def test_a_source_filter_is_stored_as_its_count_and_the_order_verbatim():
+    """A search's sources and kinds are stored as how many it sent, never the names, and
+    its order and date basis as sent: fails when a source name reaches the ledger."""
+    out = project_args(
+        {
+            "query": "deploy",
+            "sources": ["team-wiki", "runbooks"],
+            "kinds": ["web"],
+            "order": "recent",
+            "date": "created",
+        }
+    )
+    assert (out["sources"], out["kinds"]) == ("2", "1")
+    assert (out["order"], out["date"]) == ("recent", "created")
+    assert "team-wiki" not in json.dumps(out)
+    assert "sources" not in project_args({"sources": "team-wiki"})
+
+
+def test_refs_to_exclude_are_stored_as_their_count_and_the_fold_switches_verbatim():
+    """Fails when a memory key a search leaves out reaches the ledger, or whether copies
+    fold is not recorded."""
+    sent = {"exclude": ["prefs/editor", "doc:x"], "dedupe": False, "collapse_documents": True}
+    out = project_args({"query": "deploy", **sent})
+    assert (out["exclude"], out["dedupe"], out["collapse_documents"]) == ("2", "false", "true")
+    assert "prefs/editor" not in json.dumps(out)
+
+
+def test_the_copies_a_search_folded_are_counted_once():
+    """Fails when the folds are not summed, or a search that folded none records a zero."""
+    folded = {"same_text": 2, "replaced": 1}
+    knowledge = project_result(
+        {"results": [], "dedupe_collapsed": folded}, op_name="knowledge.search"
+    )
+    search = project_result(
+        {"knowledge": {"results": [], "dedupe_collapsed": folded}}, op_name="search.query"
+    )
+    assert knowledge["out_dedupe_collapsed"] == search["out_dedupe_collapsed"] == "3"
+    none = project_result({"knowledge": {"results": []}}, op_name="search.query")
+    assert "out_dedupe_collapsed" not in none
+
+
 def test_bounded_entry_count():
     raw = {k: "x" for k in sorted(IDENTIFIER_KEYS)}
     raw.update({k: "y" for k in sorted(TEXT_KEYS)})

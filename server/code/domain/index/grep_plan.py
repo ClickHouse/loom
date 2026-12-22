@@ -38,12 +38,13 @@ nothing (``SCAN``) rather than guess.
 
 from __future__ import annotations
 
-import functools
 import importlib
 import itertools
 import re
 from dataclasses import dataclass
 from typing import Any, cast
+
+from server.core.ttl_cache import memo
 
 # Python 3.11+: the stdlib regex parser lives at re._parser / re._constants —
 # private modules with no stubs, so they are loaded by name and typed as Any.
@@ -141,7 +142,7 @@ def plan_regex(pattern: str, *, ignore_case: bool = False, spell_folds: bool = T
         return SCAN
 
 
-@functools.lru_cache(maxsize=256)
+@memo(maxsize=256)
 def _parse(pattern: str) -> Any:
     """The stdlib parse of a pattern, or None when the stdlib rejects or misreads it."""
     if "[:" in pattern:

@@ -956,6 +956,11 @@ OperatorProfile = Annotated[
     str, Field(pattern=r"^[A-Za-z0-9_]{0,64}$"), AfterValidator(_operator_profile)
 ]
 
+# The most named document sets one insights.query may ever name: the wire bound of
+# `doc_sets`, insights_doc_sets_max's ceiling, and the most sets an answer's ledger row
+# records.
+DOC_SETS_CEILING: Final = 32
+
 
 class ClickHouseSettings(BaseModel):
     """ClickHouse connection, query shaping and vector storage."""
@@ -1131,6 +1136,16 @@ class ClickHouseSettings(BaseModel):
     # computes' replicas: run it after setting this or changing either compute's number of
     # replicas.
     ch_analyst_host: str = ""
+    # --- document sets of insights.query (`doc_sets`) ---
+    # Most named document sets one insights.query statement reads; a request with more is
+    # refused (422 limit_exceeded naming this setting).
+    insights_doc_sets_max: Annotated[int, LIVE] = Field(default=8, ge=1, le=DOC_SETS_CEILING)
+    # Most documents one set holds; a set with more is cut here and flagged (`truncated`,
+    # `cut.reason: "cap"`), and the statement still runs.
+    insights_doc_set_max_documents: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=50_000)
+    # Seconds the sets of one statement take to resolve; a set still resolving then joins
+    # the statement with what it holds, flagged (`truncated`, `cut.reason: "deadline"`).
+    insights_doc_set_resolve_timeout_s: Annotated[float, LIVE] = Field(default=5.0, ge=0.5, le=30.0)
 
     # --- traffic classes ---
     # JSON map {traffic class: ClickHouse settings} applied by
@@ -3466,6 +3481,9 @@ class KnowledgeSettings(BaseModel):
     # Require protected automatic session capture and persist deployment privacy state.
     # Off does not lift protection while the deployment latch remains set.
     knowledge_mirrored_sources_enabled: bool = False
+    # Let an admin of a restricted namespace add a slack source that reads private
+    # channels. Off refuses every private-channel option and stops private sources' turns.
+    knowledge_slack_private_channels_enabled: bool = False
 
     # Path to the operator's source worker routes file. Empty disables the worker directory.
     # Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is postgres.
@@ -3654,6 +3672,13 @@ class KnowledgeSettings(BaseModel):
     knowledge_relation_attributes_max: Annotated[int, LIVE] = Field(
         default=16, ge=1, le=RELATION_ATTRIBUTES_CEILING
     )
+    # The link rows one item may own over all its asserters, 100 to 20,000. Past it a
+    # write keeps its strong links first; the rest are counted in the source's
+    # `links_capped`, not stored.
+    knowledge_links_per_item_max: Annotated[int, LIVE] = Field(default=2_000, ge=100, le=20_000)
+    # Days a retired entity record still resolves its address, 1 to 3,650; a record
+    # retired longer ago reads as absent.
+    knowledge_entity_catalog_history_days: Annotated[int, LIVE] = Field(default=180, ge=1, le=3650)
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -3805,6 +3830,12 @@ class LiveSettings(BaseModel):
     # Most bytes of row JSON one organization's unexpired live handles hold; past it, a
     # cut call stores no handle and answers its cut with no next.
     live_handle_max_bytes_per_org: Annotated[int, LIVE] = Field(default=1024**3, ge=1024 * 1024)
+    # Whether a live source may run ad hoc SQL at all; it also needs its own switch. Off,
+    # every ad hoc call reads refused: sql_disabled.
+    live_sql_enabled: Annotated[bool, LIVE] = False
+    # Who may turn on a live source's ad hoc SQL: admin (a namespace admin) or org_admin.
+    # Raised to org_admin, it turns off every switch a namespace admin turned on.
+    live_sql_approval_role: Annotated[Literal["admin", "org_admin"], LIVE] = "admin"
     # Run the live_registration_check worker, which runs each live source's checklist again.
     # Off, no source is checked again, so each stops serving at its check's maximum age.
     live_registration_check_enabled: bool = True
@@ -5081,6 +5112,16 @@ class MemorySearchSettings(BaseModel):
     # statement per namespace. A guard, not a tuning knob: set well above what one
     # person holds, so it bounds a runaway sweep rather than trimming normal ones.
     memory_search_fanout_max_namespaces: Annotated[int, LIVE] = Field(default=32, ge=1)
+    # Most hits a search.query section or a knowledge.search returns; a request past it is
+    # refused naming this setting, and loom_search clamps it. Raise it past 100 only once
+    # every replica runs a build that knows it.
+    search_top_k_max: Annotated[int, LIVE] = Field(default=100, ge=10, le=500)
+    # Most source names, and most source kinds, one search filters by (`sources`,
+    # `kinds`); a request past it is refused naming this setting.
+    search_sources_max: Annotated[int, LIVE] = Field(default=32, ge=1, le=1000)
+    # Most refs one search may name in `exclude`; a request past it is refused naming
+    # this setting.
+    search_exclude_max: Annotated[int, LIVE] = Field(default=200, ge=1, le=2000)
     # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
     # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
     # included; past it the search keeps its input order and says so in `degraded`. It
@@ -6233,6 +6274,19 @@ def outbound_entry(entry: str) -> str:
         return str(ipaddress.ip_network(host))
     except ValueError:
         return host
+
+
+def outbound_written(listed: str) -> list[str]:
+    """The entries of an `outbound_hosts_allowlist` value as written, none of them judged:
+    separators alone hold none."""
+    return [e.strip() for e in listed.split(",") if e.strip()]
+
+
+def outbound_entries(listed: str) -> tuple[str, ...]:
+    """The entries of an `outbound_hosts_allowlist` value as `outbound_entry` spells them.
+    Call it on a value the setting's rule accepted; an entry `outbound_entry` refuses
+    raises ValueError."""
+    return tuple(outbound_entry(e) for e in outbound_written(listed))
 
 
 # The gateway check merges these settings with the proposed dashboard configuration.
@@ -7403,19 +7457,23 @@ class RuntimeSettings(BaseModel):
     # Idle connections each shared outbound HTTP client keeps for reuse.
     http_client_max_keepalive_connections: int = Field(default=20, ge=0)
     # Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a
-    # .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are listed
-    # too, and an approved live source's hosts are listed for its org's live calls, even once
-    # removed here.
+    # .suffix (a domain and its subdomains) or a CIDR. While outbound_hosts_implicit is true,
+    # endpoint settings' URL hosts are listed too, and an approved live source's hosts are
+    # listed for its org's live calls, even once removed here.
     outbound_hosts_allowlist: Annotated[str, LIVE] = ""
     # off: no check. report: a call to an unlisted host is logged and sent. enforce: it is
-    # refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check.
+    # refused (EGRESS_REFUSED); needs a list unless outbound_hosts_implicit is false, and
+    # waits until every process checks as this one does.
     outbound_hosts_mode: Annotated[Literal["off", "report", "enforce"], CaseFolded, LIVE] = "off"
+    # true: endpoint settings' hosts, the inference gateway's and an approved live source's are
+    # listed too. false: only the allowlist and loopback are; waits until every process reads it.
+    outbound_hosts_implicit: Annotated[bool, LIVE] = True
 
     @field_validator("outbound_hosts_allowlist")
     @classmethod
     def _check_outbound_hosts(cls, v: str) -> str:
         """Each entry is a host, a `.suffix` of a domain or a CIDR (`outbound_entry`)."""
-        entries = [e.strip() for e in v.split(",") if e.strip()]
+        entries = outbound_written(v)
         if len(entries) > OUTBOUND_HOSTS_MAX:
             raise ValueError(f"outbound_hosts_allowlist: at most {OUTBOUND_HOSTS_MAX} entries")
         for entry in entries:
@@ -7424,19 +7482,20 @@ class RuntimeSettings(BaseModel):
 
     @model_validator(mode="after")
     def _check_outbound_mode(self) -> RuntimeSettings:
-        """enforce with no list would refuse every call to a host no setting names."""
-        if self.outbound_hosts_mode == "enforce" and not self.outbound_host_entries():
+        """enforce with no list would refuse every call to a host no setting names. With
+        outbound_hosts_implicit off no setting names a host, so an empty list is the
+        operator's choice of loopback only."""
+        if (
+            self.outbound_hosts_mode == "enforce"
+            and self.outbound_hosts_implicit
+            and not outbound_entries(self.outbound_hosts_allowlist)
+        ):
             raise ValueError(
                 "outbound_hosts_mode=enforce needs outbound_hosts_allowlist: with no list every "
-                "unlisted host would be refused; use report to see which hosts are called"
+                "unlisted host would be refused; use report to see which hosts are called; or "
+                "set outbound_hosts_implicit=false to admit the allowlist and loopback only"
             )
         return self
-
-    def outbound_host_entries(self) -> tuple[str, ...]:
-        """The allowlist's entries as `outbound_entry` spells them."""
-        return tuple(
-            outbound_entry(e) for e in self.outbound_hosts_allowlist.split(",") if e.strip()
-        )
 
     # ---- timeouts, budgets and caches ----
     # First wait, in seconds, after a worker's pass fails; it doubles per failure up to
@@ -7646,7 +7705,8 @@ class StorageSettings(BaseModel):
     pg_acquire_wait_ms: Annotated[int, LIVE] = Field(default=250, ge=1)
     # Postgres sessions a process opens outside the pool for request-bounded work (a
     # document source write's lock, on a session kept idle up to 5 minutes; a regression
-    # suite write; the capacity read) and a CLI command's work at once; more wait.
+    # suite write; a knowledge take-back's wait for its namespace's lock; the capacity read)
+    # and a CLI command's work at once; more wait.
     pg_dedicated_max_sessions: int = Field(default=4, ge=1)
     # Postgres sessions a process opens outside the pool for work the pool's statement
     # timeout would cut short (docs/operations/postgres.md lists them) at once; more wait.
@@ -7684,14 +7744,15 @@ class StorageSettings(BaseModel):
     # the file LOOM_PG_DSN's sslrootcert names.
     sql_surface_pg_ca_pem: str = ""
     # Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a
-    # ClickHouse send, an intake check, a shared-row write, the digest) or a
-    # `memory.redact` waits for any one lock before answering a retryable 503, so a long
-    # knowledge erasure, a forget or a slow commit does not hold every pooled connection
-    # it blocks. A memory write does not wait for its namespace's refusal lock or its
-    # user's erasure lock: an erasure holding one answers it 503 at once. It is also how
-    # long a read that judges a head once it settles (a write whose commit answer was
-    # lost, a sensitivity relabel's close of its owed facts, by the sweep or the
-    # projection repair) waits on each head's lock.
+    # ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact`
+    # waits for any one lock before answering a retryable 503, so a long knowledge erasure,
+    # a forget or a slow commit does not hold every pooled connection it blocks. A memory
+    # write does not wait for its namespace's refusal lock or its user's erasure lock: an
+    # erasure holding one answers it 503 at once. It is also how long a read that judges a
+    # head once it settles (a write whose commit answer was lost, a sensitivity relabel's
+    # close of its owed facts, by the sweep or the projection repair) waits on each head's
+    # lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits
+    # for its namespace's lock before it leaves the head to a later read.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering
@@ -7918,6 +7979,13 @@ def alias_max_cap() -> int:
     `knowledge_identity_alias_max_per_person`, whatever its value now, since lowering the
     setting keeps the aliases held past it. A read of a tie's aliases is bounded by it."""
     return _upper_bound(KnowledgeSettings, "knowledge_identity_alias_max_per_person")
+
+
+def links_per_item_cap() -> int:
+    """The most links one item can hold: the upper bound of `knowledge_links_per_item_max`,
+    whatever its value now, since lowering the setting keeps the links an unchanged item
+    holds past it. A source's retraction sizes its first page of items by it."""
+    return _upper_bound(KnowledgeSettings, "knowledge_links_per_item_max")
 
 
 # ===== Task ===================================================================

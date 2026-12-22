@@ -26,7 +26,7 @@ from pydantic import (
 
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
-from server.core.evidence import Evidence, FetchEvidence, SyncedFrom
+from server.core.evidence import Alternate, Evidence, FetchEvidence, FoldReason, SyncedFrom
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import (
@@ -35,6 +35,7 @@ from server.core.read_envelope import (
     CoverageNotes,
     CoverageView,
     Cut,
+    RerankLeg,
     SourceCoverage,
 )
 from server.core.tag_sql import BlankFreeTags
@@ -67,10 +68,16 @@ from server.knowledge.api.models_discussion import (
     TranscribedByOut,
 )
 from server.knowledge.api.models_docset import (
+    EXCLUDE_WIRE_MAX,
+    SOURCE_FILTER_WIRE_MAX,
     URI_PREFIXES_MAX,
+    DateBasis,
     LiteralOutcome,
     LiteralPass,
     LiteralText,
+    SeenRef,
+    SourceKind,
+    SourceName,
     WholeIdentifier,
     clean_uri_prefixes,
 )
@@ -87,7 +94,7 @@ from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
 from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS, CitedSpan, Kind
-from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
+from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.drafts import NOTE_CHARS_MAX
 from server.knowledge.domain.frontmatter import (
     PROPERTY_FILTERS_MAX,
@@ -95,6 +102,7 @@ from server.knowledge.domain.frontmatter import (
     PROPERTY_VALUE_CHARS_MAX,
 )
 from server.knowledge.domain.hidden_text import Served
+from server.knowledge.domain.hit_folding import CopyKey, CopyRank
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.knowledge.domain.media import MAX_TERM_CHARS, MAX_VOCABULARY, TranscribedBy
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
@@ -116,6 +124,7 @@ from server.memory.api.models_crud import CodeLink
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
 from server.operations.reply_shape import ReplyChars, ReplyResume
@@ -143,7 +152,7 @@ ReplacesEntry = Annotated[str, Field(min_length=1, max_length=2048)]
 DecisionEntry = Annotated[str, Field(min_length=1, max_length=300)]
 
 
-class KnowledgeAddInput(BaseModel):
+class KnowledgeAddInput(PerItemInput):
     org: str
     namespace: str
     # The document's stable identifier in the namespace; `get`, `upsert` and `delete` name it.
@@ -394,6 +403,8 @@ class _SearchHit(Evidence):
             data.pop("glossary_name", None)  # only a hit the glossary added carries it
         if not self.hidden_spans:
             data.pop("hidden_spans", None)
+        if not self.alternates:
+            data.pop("alternates", None)  # only a hit copies folded into carries it
         return data
 
     use_guidance: UseGuidance | None = None
@@ -437,10 +448,19 @@ class _SearchHit(Evidence):
     span_start: int = 0
     span_end: int = 0
     span_similarity: float = 0.0
-    # Other chunks of the same section that ranked in the candidate set and
-    # were folded into this one (the section is the unit; one hit per section leaves
-    # room for a second section).
+    # Other chunks that ranked in the candidate set and were folded into this one: of its
+    # section (`collapse_sections`; the section is the unit, so one hit per section
+    # leaves room for a second section), and under `collapse_documents` the document's
+    # other passages with the chunks each of those stood for.
     siblings_folded: int = 0
+    # The copies of this passage the search folded into the hit (`dedupe`), in rank
+    # order, each one you read: the same text, the same link at its source at the same
+    # chunk, or a document this one replaces and its copies; under `collapse_documents`
+    # also those of the document's other passages it folded. The hit is served in the
+    # best-ranked copy's place, with that copy's ranking (`similarity`, `distance`,
+    # `score`, `lexical_score`, `matched_by`, `rerank_score`, `ranked_by`) when its text
+    # is the hit's, else with its own. Absent when none was.
+    alternates: list[Alternate] = Field(default_factory=list)
     # The document's provenance: the agent and session that wrote it ('-' for
     # none) and its class (`asserted` for a writer's own content; `derived`,
     # `external` or `imported` as the writer declared; '' before it was kept).
@@ -555,9 +575,16 @@ class _SearchHit(Evidence):
     # (`hit_marks.apply`); None when none does. Not served: a surface that serves the hit
     # as text leads it with `stale_note`, and the ledger names the section.
     _lowered_by: str | None = PrivateAttr(default=None)
+    # The other hits of its document `collapse_documents` folded into the hit, which
+    # `siblings_folded` counts too. Not served: the answer's fold count reads it.
+    _documents_folded: int = PrivateAttr(default=0)
+    # The similarity and match kinds of each copy folded into the hit (`dedupe`), the
+    # hit's own included, as the search ranked them. Not served: `search.query`'s
+    # similarity floor keeps the hit when one of them clears it.
+    _copy_ranks: tuple[CopyRank, ...] = PrivateAttr(default=())
 
 
-class KnowledgeSearchInput(ReplyChars):
+class KnowledgeSearchInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
@@ -574,15 +601,26 @@ class KnowledgeSearchInput(ReplyChars):
     # the source's date. Unset = any age.
     since_seconds: int | None = None
     # Keep only chunks of documents dated at or after this time, ISO 8601 with an
-    # offset: a document's date is its `source_modified_at`, or its write time when it
-    # has none. Unset = no lower bound.
+    # offset: by `date`, a document's `source_modified_at` (its write time when it has
+    # none) or its creation time. Unset = no lower bound.
     since: AwareDatetime | None = None
     # Keep only chunks of documents dated at or before this time, by the date `since`
     # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper
     # bound.
     until: AwareDatetime | None = None
-    # At most this many hits are returned (1-100).
-    top_k: int = Field(default=5, ge=1, le=MAX_SEARCH_TOP_K)
+    # The date `since` and `until` compare: modified (the source's last change, else the
+    # write time) or created (when the document was created at its source; a document
+    # with no creation time is left out and counted in `coverage.trimmed.no_created_at`).
+    date: DateBasis = "modified"
+    # Keep only documents from these sources, by name, their mirrored copies included; a
+    # name the caller cannot read is refused (`unknown_source`). At most
+    # `search_sources_max` names. Empty = every source.
+    sources: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
+    # Keep only documents from sources of these kinds (a source's `kind`); with `sources`,
+    # both must hold. At most `search_sources_max` kinds. Empty = every kind.
+    kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
+    # At most this many hits are returned (1 to `search_top_k_max`, 100 by default).
+    top_k: int = Field(default=5, ge=1, le=SEARCH_TOP_K_WIRE_MAX)
     # "this" → input.namespace only, and for a collection the collections inside it the
     # caller reads, up to `knowledge_search_max_namespaces` (with `known_as_of`, the
     # collection alone); "all_mine" → also the caller's own namespaces, up to the same
@@ -598,9 +636,11 @@ class KnowledgeSearchInput(ReplyChars):
     # semantic: vector only;
     # lexical: BM25 only.
     search_mode: Literal["hybrid", "semantic", "lexical"] = "hybrid"
-    # recent: the documents that hold a word of the query, newest first by the date
-    # `since` compares, one unscored hit per document; it needs `search_mode: "lexical"`
-    # and takes no `rerank` or `narrow_spans`. Default relevance: hits best first.
+    # recent: the documents that hold a word of the query, newest first by their last
+    # change, one unscored hit per document; it reads by words alone, so it serves
+    # `search_mode` as lexical with no reranker and no `narrow_spans`, each named in
+    # `applied`. With no word in the query it needs `contains` or a filter (`sources`,
+    # `kinds`, `uri_prefix`, `tags`, `since`, `until`). Default relevance: hits best first.
     order: Literal["relevance", "recent"] = "relevance"
     # The `next_cursor` of the page before, to read the next page of a search with
     # `order: "recent"`; send it with the same query and filters (`top_k` may change).
@@ -646,6 +686,22 @@ class KnowledgeSearchInput(ReplyChars):
     # its section and reports how many siblings it folded. Chunks without a
     # section (headless documents) are never folded. False returns raw chunks.
     collapse_sections: bool = True
+    # Keep at most one hit per document, its best-ranked passage, whose `siblings_folded`
+    # counts the chunks of the others too; default false.
+    collapse_documents: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Fold copies of one passage (the same text, the same link at its source at the same
+    # chunk, or a document another hit's document replaces) into one hit that lists the
+    # others in `alternates`; default false.
+    dedupe: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Refs not to serve again, such as the hits' `ref` of an earlier answer; a hit one of
+    # whose `alternates` is excluded is left out too. At most `search_exclude_max`.
+    # Empty = none.
+    exclude: list[SeenRef] = Field(
+        default_factory=list,
+        max_length=EXCLUDE_WIRE_MAX,
+        fail_fast=True,
+        json_schema_extra=MCP_HIDDEN,
+    )
     # Directory scope: only chunks whose source_uri starts
     # with one of these prefixes. A subtree of a hierarchical corpus
     # (`docs/guides/`, `repo://x/src/`) becomes a primary-key range on
@@ -682,8 +738,9 @@ class KnowledgeSearchInput(ReplyChars):
     brute_force: bool = False
     # Record time: search the passages `namespace` served at that instant, ranked with
     # today's model, with a `coverage` block. One namespace is read: `namespaces`, an
-    # explicit `namespace_scope: "all_mine"`, `order: "recent"`, `cursor` and
-    # `live_sources` are refused with it. None = what is held now.
+    # explicit `namespace_scope: "all_mine"`, `order: "recent"`, `cursor`,
+    # `live_sources`, `glossary`, `sources`, `kinds` and `date: "created"` are refused
+    # with it. None = what is held now.
     known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # Experimental: also return, after the hits, passages that hold another name of a
     # governed definition the query names (docs/features/knowledge.md). Default off.
@@ -848,6 +905,9 @@ class KnowledgeSearchOutput(BaseModel):
     # Each request option served otherwise than sent, such as the factor a `lifecycle:
     # down_rank` used; absent when there is none.
     applied: list[Applied] = Field(default_factory=list)
+    # With `dedupe`: how many hits folded into another hit's `alternates`, by why; absent
+    # when none did.
+    dedupe_collapsed: dict[FoldReason, int] = Field(default_factory=dict)
     # `page_expired` when the request's `page` is unknown or expired, with no hits;
     # absent otherwise.
     abstain_code: str | None = None
@@ -876,10 +936,20 @@ class KnowledgeSearchOutput(BaseModel):
     # Not on the wire: the hits `lifecycle: exclude_archived` left out of the ranking,
     # which the op's handler counts in `coverage.trimmed`.
     _archived_trimmed: int = PrivateAttr(default=0)
+    # Not on the wire: the documents a creation-date filter left out for recording no
+    # creation time, which the op's handler counts in `coverage.trimmed`.
+    _no_created_at: int = PrivateAttr(default=0)
+    # Not on the wire: the reranker a search ordered by date skipped (None when none
+    # would have applied), which the coverage's documents leg names.
+    _rerank: RerankLeg | None = PrivateAttr(default=None)
     # Not on the wire: on a parked page, the blob it was read from, the index in it of each
     # served hit's ref and of the first ref the page did not read (None at the list's
     # end): where a further cut continues (`parked.park`).
     _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
+    # Not on the wire: with `dedupe` and `exclude`, what the excluded hits the search found
+    # share with their copies (`hit_copies.seen_copies`): a search whose hits join these
+    # leaves out the copies among its own.
+    _seen_copies: frozenset[CopyKey] = PrivateAttr(default=frozenset())
 
     @property
     def query_vec(self) -> list[float]:
@@ -905,6 +975,8 @@ class KnowledgeSearchOutput(BaseModel):
             data.pop("glossary", None)
         if not self.applied:
             data.pop("applied", None)
+        if not self.dedupe_collapsed:
+            data.pop("dedupe_collapsed", None)
         if self.abstain_code is None:
             data.pop("abstain_code", None)
         return data
@@ -940,7 +1012,7 @@ class _KnowledgeBulkEntry(BaseModel):
     )
 
 
-class KnowledgeBulkAddInput(BaseModel):
+class KnowledgeBulkAddInput(PerItemInput):
     """Batched ingestion: many documents in one CH round-trip.
 
     Same per-doc behavior as `knowledge.add`: each entry replaces the document at its
@@ -1100,7 +1172,7 @@ class CharRange(ClosedModel):
     end: int | None = Field(default=None, ge=0)
 
 
-class KnowledgeGetInput(ReplyResume):
+class KnowledgeGetInput(ReplyResume, PerItemInput):
     """Fetch a single document by source_uri.
 
     Returns the latest non-superseded version by default; set
@@ -1193,7 +1265,7 @@ class DocumentPassage(BaseModel):
     hidden: str = ""
 
 
-class KnowledgeOutlineInput(ReplyChars):
+class KnowledgeOutlineInput(ReplyChars, PerItemInput):
     """A document's table of contents, as recorded on its chunks at ingest,
     and optionally one section's assembled text.
 
@@ -1284,7 +1356,7 @@ class KnowledgeOutlineOutput(BaseModel):
     hidden_omitted: int = 0
 
 
-class KnowledgeSynthesizeInput(BaseModel):
+class KnowledgeSynthesizeInput(PerItemInput):
     """Complete a task over WHOLE documents, not a search slice:
     every active chunk of the named documents is read in order, in windows
     that respect section boundaries, each window is noted once, and the notes
@@ -1584,7 +1656,7 @@ class KnowledgeGetOutput(FetchEvidence):
     hold_ids: list[str] | None = None
 
 
-class KnowledgeListInput(ReplyChars):
+class KnowledgeListInput(ReplyChars, PerItemInput):
     """Paginated listing of the documents of one namespace or several, for curation tools."""
 
     org: str
@@ -1867,7 +1939,7 @@ class KnowledgeListOutput(BaseModel):
     _row_cursor: Callable[[int], str] | None = PrivateAttr(default=None)
 
 
-class KnowledgeDeleteInput(BaseModel):
+class KnowledgeDeleteInput(PerItemInput):
     """Soft-delete a document by source_uri: writes its tombstone.
 
     The tombstone retires the chunk versions older than it (a write committing beside
@@ -2025,7 +2097,7 @@ class KnowledgeRestoreOutput(BaseModel):
     decisions_not_restored: DecisionsNotRestored = Field(default_factory=DecisionsNotRestored)
 
 
-class KnowledgeUpdateMetadataInput(BaseModel):
+class KnowledgeUpdateMetadataInput(PerItemInput):
     """Edit doc-level metadata (title, description, tags, automatic anchors, content checks,
     the documents it replaces), or confirm that a stale section still holds after its code
     changed (`confirm`). Leaves chunk embeddings and stored context alone unless
@@ -2186,7 +2258,7 @@ class KnowledgeReadsOutput(BaseModel):
     reads: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class KnowledgeDedupListInput(BaseModel):
+class KnowledgeDedupListInput(PerItemInput):
     """List cross-URI doc duplicates and (optionally) chunk-overlap
     clusters. ADMIN-only."""
 
@@ -2361,7 +2433,7 @@ class KnowledgeIngestOutput(BaseModel):
     ignored_args: list[str] = Field(default_factory=list)
 
 
-class KnowledgeIngestStatusInput(ReplyChars):
+class KnowledgeIngestStatusInput(ReplyChars, PerItemInput):
     """A knowledge.ingest job's state, stage, coverage, failure and published
     revision."""
 
@@ -2562,7 +2634,7 @@ class DatasetOut(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class KnowledgeDatasetGetInput(ReplyChars):
+class KnowledgeDatasetGetInput(ReplyChars, PerItemInput):
     """The typed datasets an ingested file's tables became: their schemas,
     what needs a person's answer, the rows rejected and, on request, the first
     rows."""
@@ -2586,7 +2658,7 @@ class KnowledgeDatasetGetOutput(BaseModel):
     datasets: list[DatasetOut] = Field(default_factory=list)
 
 
-class KnowledgeDatasetApproveInput(BaseModel):
+class KnowledgeDatasetApproveInput(PerItemInput):
     """Approve a dataset's schema, retyping the columns named: its rows are
     typed again from the stored extraction under a new snapshot. A later
     revision of the source with the same columns keeps the approval."""

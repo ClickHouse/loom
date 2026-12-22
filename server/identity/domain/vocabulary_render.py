@@ -63,6 +63,8 @@ class Block:
     lines: tuple[str, ...]  # the line of each of `served`, its Code form chosen
     tokens: int
     left_out: tuple[str, ...]  # entry ids whose line did not fit the budget
+    # entry ids a prompt's block leaves past its PROMPT_ENTRIES; a file's block lists none
+    past_cap: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,7 +243,8 @@ def prompt_block(
     seen: frozenset[str],
 ) -> Block:
     """The lines of the first PROMPT_ENTRIES matched entries the session does not hold,
-    in match order, within `tokens` with the label and the lead (`prompt_line`)."""
+    in match order, within `tokens` with the label and the lead (`prompt_line`); the
+    rest of them are `past_cap`."""
     lines: list[str] = []
     served: list[str] = []
     left_out: list[str] = []
@@ -255,7 +258,7 @@ def prompt_block(
         lines.append(fitted[0])
         served.append(e.id)
         used += shown_chars(f"\n- {fitted[0]}")
-    return _block(lines, served, left_out)
+    return _block(lines, served, left_out, past_cap=[e.id for e in unseen[PROMPT_ENTRIES:]])
 
 
 def prompt_line(e: VocabEntry, view: ReaderView, *, room: int) -> tuple[str, CodeForm] | None:
@@ -294,9 +297,13 @@ def file_block(
     return _block(lines, served, left_out)
 
 
-def _block(lines: list[str], served: list[str], left_out: list[str]) -> Block:
+def _block(
+    lines: list[str], served: list[str], left_out: list[str], *, past_cap: Sequence[str] = ()
+) -> Block:
     text = joined(lines)
-    return Block(text, tuple(served), tuple(lines), shown_tokens(text), tuple(left_out))
+    return Block(
+        text, tuple(served), tuple(lines), shown_tokens(text), tuple(left_out), tuple(past_cap)
+    )
 
 
 def manifest(

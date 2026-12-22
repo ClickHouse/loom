@@ -18,6 +18,8 @@ import {
   type RelationAuthority,
   type RelationFields,
   type TermChanges,
+  type TryTerm,
+  type VocabularyDelivery,
 } from "../api/structure";
 import { docsText, type DocsTextKey } from "../lib/docsText";
 import { humanizeError } from "../lib/errorWords";
@@ -35,6 +37,7 @@ import { described, fieldError } from "../components/ui/fieldError";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { refParts, refStateLine } from "../views/structure/CodeRefChip";
 import { CodeRefField, type RefRepo, refRepos } from "../views/structure/CodeRefField";
+import { LinePreview, type PreviewAsk, useLinePreview, whyWords } from "../views/structure/LinePreview";
 import { NOTE_MAX, NoteCount } from "../views/structure/NoteCount";
 
 const t = docsText;
@@ -148,6 +151,7 @@ function endChoices(types: string[], current: string): string[] {
  *  refs, or the dialog's error line. */
 interface Refused {
   name?: string;
+  status?: string;
   description?: string;
   aliases?: string;
   refs?: string;
@@ -236,6 +240,71 @@ function takenWords(name: string, other: OntologyEntry): string {
   return heldBy(name, other) === "alias" ? t("ui.structure.taken_alias", words) : t("ui.structure.taken_fold", words);
 }
 
+/** Any of the seven relation fields away from its default: the register reads a relation
+ *  verb with none as a memory verb (`RelationDef.has_relation_fields`). */
+const hasRelationFields = (f: Partial<RelationFields>) =>
+  RELATION_FIELDS.some((k) => !same(f[k] ?? RELATION_DEFAULTS[k], RELATION_DEFAULTS[k]));
+
+/** The form relation spellings are compared in (server/identity/domain/relations.py::fold). */
+const foldSpelling = (s: string) =>
+  s
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+
+/** Whether `relation` spells `name` as its name, its inverse or one of its aliases. */
+function spells(relation: OntologyEntry, name: string): boolean {
+  const key = foldSpelling(name);
+  return [relation.name, relation.inverse ?? "", ...(relation.aliases ?? [])].some(
+    (s) => s !== "" && foldSpelling(s) === key,
+  );
+}
+
+/** The words of a new relation name that `relation` already spells, with its status. */
+function spelledWords(name: string, relation: OntologyEntry): string {
+  if (!relation.inverse || foldSpelling(relation.inverse) !== foldSpelling(name)) return takenWords(name, relation);
+  const words = { name, kind: kindWord(relation.kind), other: relation.name, status: statusWord(relation) };
+  return t("ui.structure.taken_inverse", words);
+}
+
+/** Whether `a` sorts after `b` in the order the server delivers terms in: kind, then name. */
+const after = (a: Pick<OntologyEntry, "kind" | "name">, b: Pick<OntologyEntry, "kind" | "name">) =>
+  a.kind === b.kind ? a.name > b.name : a.kind > b.kind;
+
+/** Whether `term` is past the delivery limit, which a register's answer does not check (it
+ *  needs every term of the namespace). The server delivers the first terms in kind and name
+ *  order, so while some are past the limit (`delivery.capped`), a term that sorts after the
+ *  last one the list marks delivered is past it too. */
+export function pastCap(
+  term: Pick<OntologyEntry, "kind" | "name">,
+  entries: readonly OntologyEntry[],
+  delivery: VocabularyDelivery | null,
+): boolean {
+  if (!delivery?.capped) return false;
+  let last: OntologyEntry | undefined;
+  for (const e of entries) if (e.delivered && (!last || after(e, last))) last = e;
+  return last !== undefined && after(term, last);
+}
+
+/** Why a saved term the save's answer says agents are not told is not, by the rule the server
+ *  applies: its status, then its notes and refs, else delivery is off. */
+function notDeliveredWhy(e: OntologyEntry): string {
+  if (e.status !== "accepted") return e.status === "pending" ? "pending" : "retired";
+  if (!e.usage_notes && !e.code_refs.length && !e.code_refs_hidden) return "no_notes_or_refs";
+  return "delivery_off";
+}
+
+/** A save's toast: a term left possibly stale says how to clear the flag; else whether agents
+ *  are told it, and why not, a term the answer says is delivered but that is past the limit
+ *  (`capped`) included. A server that does not deliver terms says neither. */
+function savedWords(name: string, saved: OntologyEntry | null | undefined, capped: boolean): string {
+  if (saved?.possibly_stale) return t("ui.structure.saved_stale", { name });
+  if (saved?.delivered === undefined) return t("ui.structure.saved", { name });
+  const why = saved.delivered ? (capped ? "over_cap" : "") : notDeliveredWhy(saved);
+  if (!why) return t("ui.structure.saved_delivered", { name });
+  return t("ui.structure.saved_not_delivered", { name, why: whyWords(why) });
+}
+
 /**
  * Settings → Structure: one term's dialog, for every kind. In create mode (`entry` null, from
  * Add term) a Kind select and the name come first, and a name already used is refused
@@ -248,12 +317,17 @@ function takenWords(name: string, other: OntologyEntry): string {
  * changed: a kept code ref in its id form, a new one as typed. A refusal shows on its field,
  * built from the refusal's parts, and the focus moves there so the words are read; a server
  * that ignored a field keeps the dialog open and the list is read again, as the rest was
- * stored.
+ * stored. In edit mode the name is fixed, and the server checks it only when a save accepts
+ * a term never accepted, so its refusal shows on Status. Under the fields, the line an agent
+ * reads is rendered by the server from the fields of a save that make it, which the server
+ * checks as a save's: a refusal shows on its field as a save's does, without moving the
+ * focus, and is said once.
  */
 export function TermDialog({
   scope,
   entry,
   entries,
+  delivery = null,
   onClose,
   onSaved,
   onOpenOther,
@@ -264,6 +338,9 @@ export function TermDialog({
   entry: OntologyEntry | null;
   /** The page's list, every status: a new name is checked against it. */
   entries: readonly OntologyEntry[];
+  /** The list's delivery, null from a server that does not deliver terms: a save's toast
+   *  tells from it whether the term is past the delivery limit (`pastCap`). */
+  delivery?: VocabularyDelivery | null;
   onClose: () => void;
   /** The list is read again; `saved` is the term as a save stored it, when it answered one. */
   onSaved: (saved?: OntologyEntry | null) => void;
@@ -307,6 +384,16 @@ export function TermDialog({
   const edit = (patch: Partial<TermForm>) => setForm((f) => ({ ...f, ...patch }));
   const editAttribute = (i: number, patch: Partial<RelationAttribute>) =>
     edit({ attributes: form.attributes.map((a, j) => (j === i ? { ...a, ...patch } : a)) });
+  /** A relation's seven fields as the form holds them, the comma-separated ones parsed. */
+  const relationFields = (): RelationFields => ({
+    inverse: form.inverse.trim(),
+    direction: form.direction,
+    authority_class: form.authority_class,
+    from_types: list(fromTypes),
+    to_types: list(toTypes),
+    attributes: form.attributes.map((a, i) => ({ ...a, enum: a.type === "enum" ? list(values[i] ?? "") : [] })),
+    aliases: list(aliases),
+  });
 
   useEffect(() => {
     let live = true;
@@ -320,7 +407,7 @@ export function TermDialog({
   }, [scope.org]);
 
   // Create mode: the exact name within the kind from the page's list, at once, and the
-  // folded name of any kind, name or alias, from the server after a pause. A failed or
+  // folded name or alias of any stored term, from the server after a pause. A failed or
   // not-applied answer adds no message: the exact check still holds, and the register
   // refuses a folded collision with an accepted term (a server a release behind does not).
   const name = form.name.trim();
@@ -345,6 +432,14 @@ export function TermDialog({
   }, [creating, name, scope]);
   const notOwn = (e: OntologyEntry) => termKey(e) !== ownKey;
   const exact = creating ? entries.find((e) => e.kind === kind && e.name === name && notOwn(e)) : undefined;
+  // A register refuses a new relation with a relation field set when another relation with
+  // fields, a seed relation the namespace never stored included, has its name as a name, an
+  // inverse or an alias (`relations._alias_conflict`); the page's list holds every relation,
+  // the seed ones too. Without a relation field it is a memory verb, which that check skips.
+  const spelledBy =
+    creating && kind === "relation_verb" && hasRelationFields(relationFields())
+      ? entries.find((e) => e.kind === "relation_verb" && e.name !== name && hasRelationFields(e) && spells(e, name))
+      : undefined;
   const foldedOther = folded?.name === name ? (folded.found.find(notOwn) ?? null) : null;
   const taken = !creating
     ? null
@@ -357,7 +452,9 @@ export function TermDialog({
             status: statusWord(exact),
           }),
         }
-      : foldedOther && { other: foldedOther, words: takenWords(name, foldedOther) };
+      : spelledBy
+        ? { other: spelledBy, words: spelledWords(name, spelledBy) }
+        : foldedOther && { other: foldedOther, words: takenWords(name, foldedOther) };
 
   // A stored description longer than the bound (written before it) is sent back unchanged.
   const descriptionLong = form.description.length > DESCRIPTION_MAX && form.description !== loaded.description;
@@ -370,38 +467,46 @@ export function TermDialog({
         ? t("ui.structure.taken_reason", { other: taken.other.name })
         : null;
 
-  /** Every field a save sends: the description, cardinality and status always, and each
-   *  other field only when the person changed it. */
-  const changes = (): TermChanges => {
-    const out: TermChanges = { description: form.description, cardinality: form.cardinality, status: form.status };
+  // The refs written so far, in order: a save refuses a blank one on its field first, and the
+  // line an agent reads leaves it out.
+  const written = refs.filter((r) => r.text.trim());
+  const refKeys = written.map((r) => r.key);
+
+  /** The fields of a save that make the line an agent reads: the description and status
+   *  always, and the usage notes, code refs, aliases and transitive only when the person
+   *  changed them. The line is asked of these, so it shows what a save stores. */
+  const lineChanges = (): Omit<TryTerm, "kind" | "name"> => {
+    const out: Omit<TryTerm, "kind" | "name"> = { description: form.description, status: form.status };
     if (form.usage_notes !== loaded.usage_notes) out.usage_notes = form.usage_notes;
-    const sentRefs = refs.map(sentRef);
+    const sentRefs = written.map(sentRef);
     if (!same(sentRefs, entry?.code_refs_declared ?? [])) out.code_refs = sentRefs;
-    if (kind === "attribute") return out;
-    const fields: RelationFields = {
-      inverse: form.inverse.trim(),
-      direction: form.direction,
-      authority_class: form.authority_class,
-      from_types: list(fromTypes),
-      to_types: list(toTypes),
-      attributes: form.attributes.map((a, i) => ({ ...a, enum: a.type === "enum" ? list(values[i] ?? "") : [] })),
-      aliases: list(aliases),
-    };
-    if (!same(fields.aliases, loaded.aliases)) out.aliases = fields.aliases;
+    if (kind !== "attribute" && !same(list(aliases), loaded.aliases)) out.aliases = list(aliases);
+    if (kind === "relation_verb" && form.transitive !== loaded.transitive) out.transitive = form.transitive;
+    return out;
+  };
+
+  /** Every field a save sends: the line's, the cardinality, and a relation's other fields
+   *  the person changed. */
+  const changes = (): TermChanges => {
+    const out: TermChanges = { ...lineChanges(), cardinality: form.cardinality };
     if (kind !== "relation_verb") return out;
-    if (form.transitive !== loaded.transitive) out.transitive = form.transitive;
+    const fields = relationFields();
     for (const k of RELATION_FIELDS) if (!same(fields[k], loaded[k])) Object.assign(out, { [k]: fields[k] });
     return out;
   };
 
-  /** Where a refusal of `sent` shows: its field, else the dialog's line. */
-  const refusalOf = (e: unknown, sent: TermChanges): Refused => {
+  /** Where a refusal of `sent` shows: its field, else the dialog's line. `sentKeys` are the
+   *  form keys of the refs `sent` holds, in order. */
+  const refusalOf = (e: unknown, sent: TermChanges, sentKeys: readonly number[]): Refused => {
     if (!(e instanceof ApiError) || e.status !== 422) return { line: humanizeError(e) };
+    // The wire bounds the aliases, with no reason: a save counts them before it sends, the
+    // line asks of them as typed.
+    if ((sent.aliases?.length ?? 0) > ALIASES_MAX) return { aliases: t("ui.structure.aliases_max") };
     const d = e.detail;
     const index = typeof d.index === "number" ? d.index : 0;
-    const at = refs[index - 1];
-    const words = at ? refWords(d) : null;
-    if (at && words) return { ref: { [at.key]: words } };
+    const at = sentKeys[index - 1];
+    const words = at === undefined ? null : refWords(d);
+    if (at !== undefined && words) return { ref: { [at]: words } };
     const other = str(d.other);
     const otherKind = KINDS.find((k) => k === d.other_kind);
     if (d.reason === "description_too_long")
@@ -427,10 +532,40 @@ export function TermDialog({
       // A name the server refused: the register compares it with accepted terms only.
       const words = { name: form.name, kind: kindWord(otherKind), other, status: t("ui.structure.status.accepted") };
       const text = t(d.reason === "alias_taken" ? "ui.structure.taken_alias" : "ui.structure.taken_fold", words);
-      return creating ? { name: text } : { line: text };
+      // In edit mode the name is fixed: the register checks it as the save accepts the term.
+      return creating ? { name: text } : { status: text };
     }
     return { line: humanizeError(e) };
   };
+
+  /** The field a refusal shows on: its control's id (after the dialog's), its label and its
+   *  words; null for the dialog's line. */
+  const fieldOf = (r: Refused): { control: string; label: string; words: string } | null => {
+    if (r.name) return { control: "name", label: t("ui.structure.name"), words: r.name };
+    if (r.status) return { control: "status", label: t("ui.structure.status"), words: r.status };
+    if (r.description) return { control: "description", label: t("ui.structure.description"), words: r.description };
+    if (r.aliases) return { control: "aliases", label: t("ui.structure.aliases"), words: r.aliases };
+    if (r.refs) return { control: "ref-add", label: t("ui.structure.refs"), words: r.refs };
+    for (const [i, x] of refs.entries()) {
+      const words = r.ref?.[x.key];
+      if (words) return { control: `ref-${x.key}`, label: t("ui.structure.ref", { n: String(i + 1) }), words };
+    }
+    return null;
+  };
+
+  // The line an agent reads, asked of the fields of a save that make it. Its refusal of a
+  // field is placed as a save's would be; one that names no field is the line's own failure.
+  // A taken name is not asked of: the server would render the term that holds it.
+  const ask: PreviewAsk | null = name && !taken ? { entry: { kind, name, ...lineChanges() }, refKeys } : null;
+  const preview = useLinePreview(scope, ask, (e, a) => {
+    const r = refusalOf(e, a.entry, a.refKeys);
+    return r.line === undefined ? r : null;
+  });
+  const checked: Refused = preview.refused ?? {};
+  const checkedField = preview.refused && fieldOf(preview.refused);
+  const fixField = taken ? t("ui.structure.name") : checkedField?.label;
+  const refsError = refused.refs ?? checked.refs;
+  const statusError = refused.status ?? checked.status;
 
   // Focus after Add code ref goes to the new field; after Remove code ref N, to the field
   // that takes its place, else the one before, else Add code ref; after a refusal on a
@@ -443,14 +578,8 @@ export function TermDialog({
   const refId = (r: FormRef) => `${id}ref-${r.key}`;
   /** Shows a refusal, and moves the focus to the control it names. */
   const refuse = (r: Refused) => {
-    const ref = r.ref ? Object.keys(r.ref)[0] : undefined;
-    let control: string | undefined;
-    if (r.name) control = "name";
-    else if (r.description) control = "description";
-    else if (r.aliases) control = "aliases";
-    else if (r.refs) control = "ref-add";
-    else if (ref) control = `ref-${ref}`;
-    focusNext.current = control ? `${id}${control}` : null;
+    const field = fieldOf(r);
+    focusNext.current = field && `${id}${field.control}`;
     setRefused(r);
   };
 
@@ -461,9 +590,7 @@ export function TermDialog({
     try {
       const answer = await registerOntologyTerm(scope, term, sent);
       if (!mounted.current) return;
-      // A save keeps a changed ref's flag: the toast says how to clear it.
-      const stale = answer.entry?.possibly_stale === true;
-      toast(t(stale ? "ui.structure.saved_stale" : "ui.structure.saved", { name: term.name }), "ok");
+      toast(savedWords(term.name, answer.entry, pastCap(term, entries, delivery)), "ok");
       onSaved(answer.entry);
       onClose();
     } catch (e) {
@@ -473,7 +600,7 @@ export function TermDialog({
         if (creating) setOwnKey(termKey(term));
         onSaved();
         setRefused({ line: e.message });
-      } else refuse(refusalOf(e, sent));
+      } else refuse(refusalOf(e, sent, refKeys));
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -596,7 +723,7 @@ export function TermDialog({
                       if (refused.name) setRefused(({ name: _, ...rest }) => rest);
                     }}
                     maxLength={200}
-                    {...fieldError(`${id}name-error`, taken?.words ?? refused.name)}
+                    {...fieldError(`${id}name-error`, taken?.words ?? refused.name ?? checked.name)}
                   />
                 </div>
                 {taken && (
@@ -621,7 +748,10 @@ export function TermDialog({
                 rows={3}
                 {...described(
                   `${id}description-hint ${id}description-count`,
-                  fieldError(`${id}description-error`, descriptionLong ? longWords : refused.description),
+                  fieldError(
+                    `${id}description-error`,
+                    descriptionLong ? longWords : (refused.description ?? checked.description),
+                  ),
                 )}
               />
               <p id={`${id}description-hint`} className="mt-1.5 text-xs text-text-muted">
@@ -656,7 +786,10 @@ export function TermDialog({
                     setAliases(text);
                     if (refused.aliases) setRefused(({ aliases: _, ...rest }) => rest);
                   }}
-                  {...described(`${id}aliases-help`, fieldError(`${id}aliases-error`, refused.aliases))}
+                  {...described(
+                    `${id}aliases-help`,
+                    fieldError(`${id}aliases-error`, refused.aliases ?? checked.aliases),
+                  )}
                 />
                 <p id={`${id}aliases-help`} className="mt-1.5 text-xs text-text-muted">
                   {t(
@@ -680,7 +813,11 @@ export function TermDialog({
                         id={refId(r)}
                         n={i + 1}
                         value={r.text}
-                        error={refused.ref?.[r.key] ?? (followed?.state === "missing" ? missingWords(i) : undefined)}
+                        error={
+                          refused.ref?.[r.key] ??
+                          (followed?.state === "missing" ? missingWords(i) : undefined) ??
+                          checked.ref?.[r.key]
+                        }
                         note={followed && refNote(followed)}
                         action={
                           followed?.state === "renamed" &&
@@ -702,9 +839,9 @@ export function TermDialog({
                       />
                     );
                   })}
-                  {refused.refs && (
+                  {refsError && (
                     <p id={`${id}refs-error`} className="m-0 text-xs text-danger">
-                      {refused.refs}
+                      {refsError}
                     </p>
                   )}
                   {/* A refusal of the list takes the focus here, and its words are read with it. */}
@@ -714,7 +851,7 @@ export function TermDialog({
                       htmlType="button"
                       id={`${id}ref-add`}
                       iconLeft="plus"
-                      aria-describedby={refused.refs ? `${id}refs-error` : undefined}
+                      aria-describedby={refsError ? `${id}refs-error` : undefined}
                       onClick={addRef}
                     >
                       {t("ui.structure.ref_add")}
@@ -726,9 +863,18 @@ export function TermDialog({
           </section>
           <div className="w-56">
             <Select
+              id={`${id}status`}
               value={form.status}
-              onSelect={(v) => edit({ status: v as OntologyStatus })}
-              triggerProps={{ "aria-label": t("ui.structure.status") }}
+              onSelect={(v) => {
+                edit({ status: v as OntologyStatus });
+                if (refused.status) setRefused(({ status: _, ...rest }) => rest);
+              }}
+              error={statusError ? <span id={`${id}status-error`}>{statusError}</span> : undefined}
+              triggerProps={{
+                "aria-label": t("ui.structure.status"),
+                "aria-invalid": statusError ? true : undefined,
+                "aria-describedby": statusError ? `${id}status-error` : undefined,
+              }}
             >
               {statusChoices.map(([value, label]) => (
                 <Select.Item key={value} value={value}>
@@ -913,6 +1059,13 @@ export function TermDialog({
               {seed && <p className="text-sm text-text-muted">{t("ui.structure.relation_seed_copy")}</p>}
             </section>
           )}
+          {/* The line's refusal of a field, said once as it lands there: the text changes only
+              when another refusal does, so editing another field says nothing again. */}
+          <span className="sr-only" aria-live="polite">
+            {checkedField &&
+              t("ui.structure.preview.checked", { field: checkedField.label, words: checkedField.words })}
+          </span>
+          <LinePreview state={preview} name={name} kind={kind} fix={fixField?.toLowerCase() ?? null} />
           {refused.line && <Alert role="alert" state="danger" text={refused.line} />}
         </div>
         <ModalFooter>

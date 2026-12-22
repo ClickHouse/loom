@@ -112,6 +112,19 @@ describe("stored conversations", () => {
     expect(back?.turns[1]).toMatchObject({ state: "stopped", answer: "Ada" });
   });
 
+  it("reads a turn's stored scope back as an answer's, and drops one that is no record", () => {
+    const scope = { searched: ["Wiki", 3], coverage: [{ leg: "knowledge", state: "skipped" }, { leg: 1 }] };
+    saveConversation(
+      conv("c1", [{ ...turn(0), scope } as unknown as Turn, { ...turn(1), scope: "x" } as unknown as Turn]),
+    );
+    const back = readConversation("c1", alice);
+    expect(back?.turns[0].scope).toEqual({
+      searched: ["Wiki"],
+      coverage: [{ leg: "knowledge", state: "skipped", reason: "" }],
+    });
+    expect(back?.turns[1]).not.toHaveProperty("scope");
+  });
+
   it("keeps a turn saved mid-stream as it is when asked to, for a save to write it back", () => {
     saveConversation(conv("c1", [turn(0), { ...turn(1, "answering"), at: Date.now() }]));
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("answering");
