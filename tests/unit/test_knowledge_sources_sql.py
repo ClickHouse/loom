@@ -163,6 +163,30 @@ async def test_collection_sources_leave_out_more_names_than_one_parameter_carrie
 
 
 @pytest.mark.asyncio
+async def test_removed_sources_are_the_names_whose_latest_row_is_inactive_by_kind() -> None:
+    ch = LocalCH(
+        ddl("knowledge_sources"),
+        _kinded("team", "live", source_kind="gdrive"),
+        _kinded("team", "gone", source_kind="gdrive"),
+        _kinded("team", "gone", source_kind="gdrive", active=False, version=2),
+        # Its legacy kind column alone names the kind.
+        _kinded("docs", "legacy", kind="gdrive", active=False),
+        # Added again: its latest row is active.
+        _kinded("team", "back", source_kind="gdrive", active=False),
+        _kinded("team", "back", source_kind="gdrive", version=2),
+        _kinded("team", "notes", source_kind="notion", active=False),
+        # The merged kind is the newer column's: not a removed Drive source.
+        _kinded("team", "moved", kind="gdrive", source_kind="notion", active=False),
+    )
+    found = await store.removed_sources(["gdrive"], ch=ch)
+    assert [(s.namespace, s.name, s.kind, s.active) for s in found] == [
+        ("docs", "legacy", "gdrive", False),
+        ("team", "gone", "gdrive", False),
+    ]
+    assert await store.removed_sources([], ch=ch) == []
+
+
+@pytest.mark.asyncio
 async def test_a_namespace_claimed_at_signup_is_told_from_a_shared_one() -> None:
     def _ns(name: str, owner: str, tags: str = "[]") -> str:
         return (

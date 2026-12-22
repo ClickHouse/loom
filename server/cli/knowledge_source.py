@@ -1617,10 +1617,18 @@ def _reader_option_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+def _age_words(seconds: int) -> str:
+    """An age in whole days, or in hours under a day."""
+    if seconds >= 86400:
+        return f"{seconds // 86400} d"
+    return f"{seconds // 3600} h" if seconds >= 3600 else "<1 h"
+
+
 def _rolling_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose rolling window applies (`sync.rolling_since`): its
-    window, and how many copies were derived again, or that none is in strict mode. An
-    answer without the fields, an older server's, names none."""
+    window, how many copies were derived again, or that none is in strict mode, and once
+    the governance pass read them the age of its oldest copy and the copies removed with
+    none derived again. An answer without the fields, an older server's, names none."""
     from server.knowledge.domain.rolling import DEFAULT_DAYS
 
     def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
@@ -1630,10 +1638,13 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
         options = options if isinstance(options, dict) else {}
         name = _one_line(str(source.get("name") or ""))
         window = f"{name}: {options.get('rolling_days') or DEFAULT_DAYS}-day window"
+        age, purged = sync.get("max_derived_age_s"), sync.get("purged_unrederived")
+        tail = f"; oldest copy {_age_words(age)}" if isinstance(age, int) and age > 0 else ""
+        tail += f"; {purged} removed unrederived" if isinstance(purged, int) and purged > 0 else ""
         if options.get("rolling_rederive") is False:
-            return [f"{window}: copies not re-derived"]
+            return [f"{window}: copies not re-derived{tail}"]
         total = sync.get("rederived_total")
-        return [f"{window}: {total if isinstance(total, int) else 0} copies re-derived"]
+        return [f"{window}: {total if isinstance(total, int) else 0} copies re-derived{tail}"]
 
     return _source_lines(out, lines_of)
 
