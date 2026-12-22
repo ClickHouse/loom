@@ -144,7 +144,10 @@ def check_pair(
             " left out, blank or null runs at the op's default"
         )
     else:
-        missing = _sides(*(arm_setting not in r.get("settings", {}) for r in (baseline, treatment)))
+        missing = _sides(
+            arm_setting not in baseline.get("settings", {}),
+            arm_setting not in treatment.get("settings", {}),
+        )
         why = f"no recorded {arm_setting}; run again with --setting {arm_setting}"
     if missing:
         raise SystemExit(f"{missing}: {why}")
