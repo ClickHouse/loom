@@ -3,8 +3,10 @@ changed value reaches the next pass, and the defaults are the sizes the extracto
 module constants (40 rows a pass, 20 values a call, one call at a time). A pass starts no
 group in the second half of its deadline (`entity_extract_max_pass_seconds`, by default four
 intervals as before), cuts the calls still running at three quarters of it and writes what
-the finished ones extracted, and a call cut short still records its spend. CH-free: the
-reads, the write and the model are fakes, as in test_entity_extract_batched."""
+the finished ones extracted, and a call cut short still records its spend. The rows that
+LOOM_LLM_PROVIDER=none, applied during a pass, leaves unanswered wait for a later pass as
+deferred, not failed. CH-free: the reads, the write and the model are fakes, as in
+test_entity_extract_batched."""
 
 from __future__ import annotations
 
@@ -184,9 +186,10 @@ async def test_rows_that_none_reaches_mid_pass_are_deferred_not_failed(
     when: str,
 ) -> None:
     """LOOM_LLM_PROVIDER=none applied while a pass runs: after the first group's call, inside
-    it (the values its answer left out go alone), or as a group reads the model-call switch.
-    Every row no call answered waits for a later pass, counted as deferred, with no failure;
-    the client refuses under none, as the real factory does."""
+    it (the values its answer left out go alone), or as the first group reads the model-call
+    switch. Every row no call answered waits for a later pass, counted as deferred, with no
+    failure, and no later group reads the switch; the client refuses under none, as the real
+    factory does."""
     from server.core.errors import LLMDisabledError
 
     wired["rows"] = [_row(i, namespace=f"ns{i // 10}") for i in range(30)]
@@ -213,18 +216,23 @@ async def test_rows_that_none_reaches_mid_pass_are_deferred_not_failed(
         return model
 
     monkeypatch.setattr("server.llm.client.get_llm_client", client)
-    if when == "during the switch read":
+    reads: list[str] = []
 
-        async def switched_off(org: str) -> bool:
+    async def switched_off(org: str) -> bool:
+        # Only the first group may read the switch: an unread one would end the pass.
+        reads.append(org)
+        if len(reads) > 1:
+            raise customer.SwitchUnread("the model-call switch could not be read")
+        if when == "during the switch read":
             switch_to_none()
-            return False
+        return False
 
-        monkeypatch.setattr(customer, "switched_off", switched_off)
+    monkeypatch.setattr(customer, "switched_off", switched_off)
     result = await ee.run_pass()
     answered = {"between groups": 10, "during a call": 5, "during the switch read": 0}[when]
     assert len(model.calls) == (0 if when == "during the switch read" else 1)
     assert result.deferred == 30 - answered and not result.failures
-    assert len(wired["applied"]) == answered
+    assert len(wired["applied"]) == answered and len(reads) == 1
 
 
 class _Stalls(_Model):

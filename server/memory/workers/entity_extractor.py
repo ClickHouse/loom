@@ -129,7 +129,8 @@ class EntityExtractorResult:
     # `_none_` so the scan stops picking them up.
     skipped_sensitive: int = 0
     # Rows left for a later pass: their group came due in the second half of the pass's
-    # deadline, or their calls had not finished at three quarters of it.
+    # deadline, their calls had not finished at three quarters of it or were cancelled, or
+    # LOOM_LLM_PROVIDER=none, applied during the pass, refused them a model.
     deferred: int = 0
     # Rows the batch write put on each table.
     rows_written: dict[str, int] = field(default_factory=dict)
@@ -583,8 +584,9 @@ async def _run_calls(
 
     async def take_calls() -> None:
         for who, group in calls:
-            # A configuration that sets `none` mid-pass leaves the groups no call has taken,
-            # whose model client would refuse each of their rows as a failure.
+            # Under a `none` applied mid-pass, a group no call has taken reads no model-call
+            # switch and builds no client: either could only refuse it, and an unread switch
+            # would end the pass.
             if time.monotonic() >= stop_at or settings.llm_disabled():
                 _defer(group, result)
             else:
@@ -609,7 +611,9 @@ async def _run_calls(
 
 
 def _defer(rows: list[dict[str, Any]], result: EntityExtractorResult) -> None:
-    """Rows the pass had no time left for: they wait for a later pass, with no sentinel."""
+    """Rows the pass had no time left for, whose call was cancelled, or that a `none`
+    applied during the pass refused a model: they wait for a later pass, with no
+    sentinel."""
     for r in rows:
         _read_slice_again(r)
     result.deferred += len(rows)

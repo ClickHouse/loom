@@ -982,7 +982,7 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
 | `openai`                  | `OPENAI_API_KEY`                                               | `gpt-6-luna`                    |
 | `anthropic`               | `ANTHROPIC_API_KEY`                                            | `claude-sonnet-5-5`             |
 | `local`                   | a chat-completions server at `LOOM_LOCAL_LLM_BASE_URL`, no key | `qwen3:4b-instruct-2507-q4_K_M` |
-| `none`                    | nothing; no server-side LLM job runs (see below)               | none; leave it unset            |
+| `none`                    | nothing; no server-side LLM job runs (see below)               | no model; leave it unset        |
 
 - **No server-side LLM.** `none` turns off fact extraction, entity tagging, conflict
   resolution, summaries and generated answers; a `LOOM_LLM_MODEL` beside it refuses to
