@@ -2096,29 +2096,55 @@ def test_init_reconcile_and_backfill_exit_with_the_reason(
     assert str(backfill.value) == said
 
 
+def _heal(monkeypatch: pytest.MonkeyPatch, cfg: Any) -> list[str]:
+    """`_command` for `loom code reconcile --heal`, with an embedder that heals and the
+    entry's refresh lease kept by another holder, so a heal that reaches the lease ends
+    there with 1. Returns the steps the heal reached past its entry."""
+    from types import SimpleNamespace
+
+    from server.cli import code_maintenance
+    from server.embedding import embedder
+
+    reached = _command(monkeypatch, cfg)
+
+    async def _lease(*_args: Any, **_kwargs: Any) -> bool:
+        reached.append("lease")
+        return False
+
+    monkeypatch.setattr(code_maintenance, "_held_refresh_lease", _lease)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="unit"))
+    return reached
+
+
 def test_reconcile_heal_exits_with_the_reason_before_it_connects_or_takes_the_lease(
     signed_in: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when `loom code reconcile --heal` of an entry added by path whose rule does
     not hold connects, which records the entry's org, or waits for the entry's refresh
     lease before it exits with the reason: the entry is known before either."""
-    from types import SimpleNamespace
-
     from server.cli import code_maintenance
-    from server.embedding import embedder
 
-    reached = _command(monkeypatch, signed_in)
-
-    async def _lease(*_args: Any, **_kwargs: Any) -> bool:
-        reached.append("lease")
-        return True
-
-    monkeypatch.setattr(code_maintenance, "_held_refresh_lease", _lease)
-    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="unit"))
+    reached = _heal(monkeypatch, signed_in)
     with pytest.raises(SystemExit) as heal:
         asyncio.run(code_maintenance._reconcile(argparse.Namespace(heal=True, no_fetch=False)))
     assert str(heal.value) == f"acme/code-widgets: {local_paths.SINGLE_USER_SKIP}"
     assert reached == []
+
+
+def test_reconcile_heal_that_fetches_nothing_does_not_ask_and_reaches_the_lease(
+    signed_in: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `loom code reconcile --heal --no-fetch` exits for an entry added by
+    path whose rule does not hold: it reads no remote, so it does not ask the rule, and
+    it connects and reaches the entry's refresh lease."""
+    from server.cli import code_maintenance
+    from server.code.store import index as code_index
+
+    reached = _heal(monkeypatch, signed_in)
+    monkeypatch.setattr(code_index, "CodeRepo", lambda: None)
+    args = argparse.Namespace(heal=True, no_fetch=True)
+    assert asyncio.run(code_maintenance._reconcile(args)) == 1
+    assert reached == ["connect", "lease"]
 
 
 def test_a_command_starts_no_job_with_the_path_of_an_entry_added_by_path_as_its_mount(

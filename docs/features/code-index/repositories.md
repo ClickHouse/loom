@@ -464,9 +464,10 @@ nothing of what the disk holds
   [takes its trunk's readers](#branches-take-their-trunks-readers) as any branch does.
   Its trunk is the entry of the same name on `master` or `main`: one added by path over
   the same directory, or an operator's entry given that name over a path on the server.
-  The add writes an entry added by path and its branch `approval`, so whoever reads
-  either was admitted by an admin until an admin opens the trunk with
-  `code.repo.set_access`, which
+  `code.repo.add` writes the entry `approval`, and a branch added to it with
+  `code.repo.add_branch` takes the rule its source holds, so whoever reads either was
+  admitted by an admin until an admin opens one of them with `code.repo.set_access`,
+  which on the trunk
   [opens each branch that takes its readers](#changing-a-repositorys-access) in the
   same call, as for any repository; no add makes that call. An operator's `open` entry
   given that name is a trunk looser than the branch, which then keeps its own readers.
