@@ -211,13 +211,10 @@ class CatalogSection:
         asked = plan.input
         if asked.reviewed_only or asked.tags or asked.exclude_tags or date_window.asked(asked):
             return LegCoverage(leg=self.name, state="skipped", reason="filtered_out")
-        # A filter first, then the words, then the order, as every section checks them; a
-        # card holds no source's documents, and cards are ranked by relevance alone.
-        if skipped := filter_skip(self.name, plan):
-            return skipped
-        if not plan.query.strip():
-            return LegCoverage(leg=self.name, state="skipped", reason="no_query")
-        return order_skip(self.name, plan)
+        # A filter first, then the words and the order (`order_skip`), as every section
+        # checks them: a card holds no source's documents, and cards are ranked by
+        # relevance alone.
+        return filter_skip(self.name, plan) or order_skip(self.name, plan)
 
     async def run(self, plan: SearchPlan) -> SectionResult:
         read = await scope(plan)

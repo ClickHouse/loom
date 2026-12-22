@@ -92,6 +92,8 @@ class CardUpdate:
     changes: Callable[[CardContext, Mapping[str, Any]], Mapping[str, Any]]
     # What runs once a write changed one of the entry's columns, after the sources lease.
     after: Callable[[KnowledgeSource], None] | None = None
+    # The card columns the entry's changes write, when they are not its fields' names.
+    columns: tuple[str, ...] = ()
     # The fields whose changes read `ctx.names`, when sent.
     needs_names: tuple[str, ...] = ()
     # Whether the entry's changes read `ctx.detail`.
@@ -229,7 +231,14 @@ CARD_UPDATES: tuple[CardUpdate, ...] = (
         needs_names=("preferred_sources",),
     ),
     CardUpdate(("examples",), _example_changes, after=_start_probe),
-    CardUpdate(contract_admin.CONTRACT_FIELDS, contract_admin.changes, needs_detail=True),
+    # A mode choice changes the mode and tier the card's index line shows.
+    CardUpdate(
+        contract_admin.CONTRACT_FIELDS,
+        contract_admin.changes,
+        after=start_index,
+        columns=contract_choice.CONTRACT_COLUMNS,
+        needs_detail=True,
+    ),
 )
 CARD_FIELDS = tuple(f for u in CARD_UPDATES for f in u.fields)
 REPO_CARD_FIELDS = ("description", "tags", "item_descriptions")  # a repository set takes no grade
@@ -730,10 +739,15 @@ async def update_card(
 
 
 def _after(src: KnowledgeSource, before: Mapping[str, Any], row: Mapping[str, Any]) -> None:
-    """Each entry's `after` whose columns the write changed, once."""
-    for u in CARD_UPDATES:
-        if u.after is not None and any(before[f] != row[f] for f in u.fields):
-            u.after(src)
+    """Each `after` of an entry whose columns the write changed, once, however many such
+    entries name it."""
+    hooks = [
+        u.after
+        for u in CARD_UPDATES
+        if u.after is not None and any(before[c] != row[c] for c in u.columns or u.fields)
+    ]
+    for hook in dict.fromkeys(hooks):
+        hook(src)
 
 
 async def check_add_card(

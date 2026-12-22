@@ -16,15 +16,18 @@ from typing import Any
 import pytest
 
 from server.core.errors import EmbedTimeoutError
-from server.knowledge.app import catalog, catalog_section
+from server.knowledge.api.models_contract import DeclaredContract
+from server.knowledge.app import catalog, catalog_section, conformance
 from server.knowledge.app.catalog_section import RankedCard, exact_names, rank, terms
 from server.knowledge.domain.catalog_card import (
     INDEX_LINE_MAX,
     card_uri,
     index_item_line,
     index_line,
+    rung_text,
 )
 from server.memory.api.models_loom_search import SearchInput
+from server.memory.app.loom_search.plan import served_order
 from server.memory.app.loom_search.sections import SearchPlan
 from tests.unit._search_plan import plan_of
 from tests.unit.ch_fake import RecordingCH
@@ -37,11 +40,15 @@ from tests.unit.test_catalog_cards import (
     ORG,
     PRIVATE,
     SHARED,
+    _ask,
+    _clocks,
     _row,
     _waiting,
     _World,
 )
+from tests.unit.test_catalog_cards import _card as _card_of
 from tests.unit.test_catalog_cards import world as world  # the fixture
+from tests.unit.test_source_conformance import DIGEST, _assigned, _report, _stored
 
 
 def _card(key: str, *, sim: float | None, lexical: int = 0, exact: bool = False, **o: Any) -> Any:
@@ -102,19 +109,22 @@ def test_a_query_names_itself_and_each_of_its_words() -> None:
 
 
 def _plan(**over: Any) -> SearchPlan:
-    return plan_of(SearchInput(**({"org": ORG, "namespace": NS, "query": "refund policy"} | over)))
+    """The plan of a search with `over`, in the order it is served (`served_order`)."""
+    input = SearchInput(**({"org": ORG, "namespace": NS, "query": "refund policy"} | over))
+    order, applied, listing = served_order(input)
+    return replace(plan_of(input), order=order, listing=listing, order_applied=applied)
 
 
 @pytest.mark.parametrize(
     ("over", "reason"),
     [
-        ({"query": "   "}, "no_query"),
         ({"reviewed_only": True}, "filtered_out"),
         ({"contains": "refund"}, "filtered_out"),
         ({"uri_prefix": ["doc://"]}, "filtered_out"),
         ({"tags": ["team:support"]}, "filtered_out"),
         ({"exclude_tags": ["team:support"]}, "filtered_out"),
         ({"since": "2026-01-01T00:00:00Z"}, "filtered_out"),
+        ({"order": "recent"}, "order_recent"),
     ],
 )
 def test_a_request_the_cards_cannot_answer_skips_the_section(
@@ -218,35 +228,59 @@ def test_a_waiting_channel_and_a_followed_one_no_description_names_get_no_line(
     ]
 
 
+@pytest.mark.parametrize(
+    ("choice", "shown"),
+    [
+        ("{}", "mode cache · cached"),
+        ('{"documents":{"days":null,"name":"none","ttl_s":null}}', "mode none · fetch_only"),
+        ('{"documents":{"days":null,"name":"cache","ttl_s":3600}}', "mode cache(600s) · cached"),
+    ],
+)
+def test_a_cards_line_shows_the_mode_and_tier_its_card_shows(
+    world: _World, choice: str, shown: str
+) -> None:
+    """Fails when a line's mode and tier are the source's words alone, not the card's
+    contract view (`contract_view`): the rung a namespace admin chose, which the card
+    shows, would not reach the line, nor a cache cut to the permission bound."""
+    src = replace(_assigned(), org=ORG, namespace=NS)
+    world.sources[NS] = [src]
+    world.states[(NS, src.name)] = conformance.contract_recorded(
+        _stored(_report(listing=("proven", ""), live_ops=("proven", ""))),
+        DeclaredContract.model_validate({"lag_bounds": {"permissions_s": 600}}),
+        profile_digest=DIGEST,
+        done=True,
+    )
+    world.cards[(src.name, src.source_id)] = {"mode_choices": choice}
+    [line] = asyncio.run(catalog.index_lines(ORG, NS))
+    card = _card_of(_ask(fields=["mode"]), src.name)
+    assert card.mode is not None
+    assert f"mode {rung_text(card.mode.computed)} · {card.quality_tier}" == shown
+    assert line.line == f"{src.name} · {src.kind} · {shown}"
+
+
 def test_every_cards_line_comes_before_the_items_a_source_has_past_its_bound(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a source's items past INDEX_ITEMS_PER_SOURCE get lines, a described item
     loses its line to one that is not, or an item's line comes before a card's own: the
     namespace's bound (`catalog_section.INDEX_LINES_MAX`) keeps the first lines."""
-
-    class _Provider:
-        async def cards(self, org: str, namespaces: Any) -> list[Any]:
-            return []
-
-        async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
-            return [
-                catalog.IndexLine("item", "api/op:list", "list", "api/list · provided item"),
-                catalog.IndexLine("source", "api", "api", "api · provided card"),
-            ]
-
-    monkeypatch.setattr(catalog, "_providers", [])
-    catalog.register_provider(_Provider())
+    world.sources[NS] = [SHARED, FOLDERS, PRIVATE]
+    world.stats += [
+        _row(FOLDERS, "item", NS, item_key="folder:p", item_name="policies"),
+        _row(FOLDERS, "item", NS, item_key="folder:o", item_name="onboarding"),
+        _clocks(FOLDERS, NS),
+    ]
     monkeypatch.setattr(catalog, "INDEX_ITEMS_PER_SOURCE", 2)
     world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Policies."}}
     lines = asyncio.run(catalog.index_lines(ORG, NS))
     assert [(line.card_type, line.card_key) for line in lines] == [
         ("source", "chat"),
+        ("source", "handbook"),
         ("source", "private"),
-        ("source", "api"),
         ("item", "chat/channel:c"),  # described first
         ("item", "chat/channel:a"),  # then by name: alpha before beta
-        ("item", "api/op:list"),
+        ("item", "handbook/folder:o"),  # onboarding before policies
+        ("item", "handbook/folder:p"),
     ]
 
 
