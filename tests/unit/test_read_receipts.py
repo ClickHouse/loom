@@ -571,12 +571,11 @@ def test_a_receipt_made_under_private_work_names_the_reader_the_request_named(
     private_written: list[list[dict[str, Any]]],
     private: bool,
 ) -> None:
-    """An op run whole under private work, as a tool call of the assistant's answer on a
-    namespace with a mirrored source is, files its receipt under the agent, user and
-    session its request named: private work keeps a read out of logs, spans and metrics,
-    not out of its receipt. A receipt held under a reply budget is written at the flush,
-    once the private work has ended, as the row a direct answer writes, in the same
-    store."""
+    """An op run whole under private work whose input names no reader files its receipt
+    under the agent, user and session the transport recorded for its request, as outside
+    it: private work keeps a read out of logs, spans and metrics, not out of its receipt.
+    A receipt held under a reply budget is written at the flush, once the private work has
+    ended, as the row a direct answer writes, in the same store."""
     from server.core.logging_config import request_id_var
     from server.observability import genai
 
@@ -648,6 +647,70 @@ def test_a_receipt_made_in_a_worker_pass_takes_no_reader_from_the_pass_identity(
     asyncio.run(_go())
     [[row]] = private_written if private else written
     assert (row["agent"], row["user_id"], row["session_id"]) == ("-", "-", "-")
+
+
+@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize(
+    ("named", "reader"),
+    [
+        pytest.param({}, ("loom-assistant", "-", "-"), id="the-asker"),
+        pytest.param(
+            {"agent": "planner", "user_id": "dana", "session_id": "conv-1"},
+            ("loom-assistant", "dana", "conv-1"),
+            id="named-in-arguments",
+        ),
+    ],
+)
+def test_an_assistant_tool_call_under_private_work_names_the_reader_it_names_outside_it(
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    private: bool,
+    named: dict[str, str],
+    reader: tuple[str, str, str],
+) -> None:
+    """A `knowledge.get` through the MCP transport on the assistant toolset, as an
+    answer's tool call reaches it: in process, with no connection session, under private
+    work when the namespace holds a mirrored source. Its agent is the consumer the
+    connection stamps, whatever the call names. A call that names no user is the token's
+    subject, which the receipt keeps in `actor` alone. A user and session the call names,
+    which `knowledge.get`'s input does not declare, are the transport's identity alone,
+    and the receipt names them under private work as outside it."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from tests.unit.mcp_probe import serve_probe
+
+    async def _read(_input: Any) -> Any:
+        rr.note_document("n", "doc://a", revision=1)
+        return KnowledgeGetOutput(source_uri="doc://a", found=True)
+
+    probe = serve_probe(monkeypatch)
+    op = OPERATIONS_BY_NAME["knowledge.get"]
+    monkeypatch.setattr(_receipts_wrapper(op.handler), "__wrapped__", _read)
+    arguments = {"org": "acme", "namespace": "n", "source_uri": "doc://a", **named}
+
+    async def _go() -> dict[str, Any]:
+        with private_work() if private else contextlib.nullcontext():
+            out = await mcp_call._call_tool(
+                1,
+                {"name": op.mcp_tool_name, "arguments": arguments},
+                auth=probe["tokens"]["alice"],
+                toolset="assistant",
+            )
+        await after_write.drain()
+        return out
+
+    out = asyncio.run(_go())
+    assert out["result"]["isError"] is False, out
+    [[row]] = private_written if private else written
+    assert (written if private else private_written) == []
+    assert (row["agent"], row["user_id"], row["session_id"]) == reader
+    assert (row["actor"], row["consumer"], row["operation"]) == (
+        "alice",
+        "loom-assistant",
+        "knowledge.get",
+    )
 
 
 def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(

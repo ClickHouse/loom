@@ -95,8 +95,9 @@ The transport can cut a reply to its budget after the op has answered
 answer are held until the transport has fitted the reply, and written then for the items
 the fitted reply keeps (`deferring` and `flush_deferred`). A receipt held from an answer
 made under private work is written under private work again, so it goes to the private
-store and names the same reader as a receipt written with the answer does. A refused
-reply, or one that ends in an error, writes none.
+store. A held receipt names the same reader as one written with the answer, since the
+flush reads the identity of the same request. A refused reply, or one that ends in an
+error, writes none.
 
 ### Kinds
 
@@ -404,10 +405,10 @@ The reader comes from the request: `actor` and `token_id` from the token, `agent
 served-reads log names it (`reader` in `server/memory/app/served_reads.py`). A read that
 names no agent has `agent` `-`. A read made under
 [private work](live-broker.md#private-work), such as a tool call of the assistant's answer
-on a namespace that holds a mirrored source, names its reader the same way: private work
-keeps what a read held out of logs, spans and metrics, and its receipt goes to
-[the private store](#the-private-store) with the agent, user and session the request
-named.
+on a namespace that holds a mirrored source, names its reader by the same rules as any
+other receipt, the identity the transport recorded for its request included: private
+work keeps what a read held out of logs, spans and metrics, and its receipt goes to
+[the private store](#the-private-store).
 
 Seven ops have no user or session field in their input, and all but `search.query` no
 agent field: `knowledge.search`, `knowledge.get`, `knowledge.list`, `search.query`,
