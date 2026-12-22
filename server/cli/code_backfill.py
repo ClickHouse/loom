@@ -496,6 +496,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     repair = _is_repair(args)
     suffix = str(getattr(args, "embedding_model_suffix", "") or "")
     head = await _run_head(repo, cfg, args, org, ns, live=not (repair or suffix))
+    if not head:
+        return 1
     prefixes = cfg.path_prefixes
     paths, tree = await _backfill_paths(cfg, args, head)
     print(
@@ -1247,9 +1249,11 @@ async def _first_index_commit(
     an N-1 build left with no pin, or another pin's on a commit the run was given)
     starts it over at `head`. A pin with no cursor beside it counts no file. A pin beside
     a watermark is one a finished index left, stopped before it cleared them: unless
-    `head` is that commit, the pin and its cursor, which counted the pinned tree's files,
-    are dropped, so that the run indexes every file of `head` and a cursor it leaves
-    resumes as any rerun's. The watermark is read with the pin and the cursor."""
+    `head` is that commit and the watermark too, the pin and its cursor, which counted
+    the pinned tree's files, are dropped, so that the run indexes every file of `head`
+    and a cursor it leaves resumes as any rerun's. The watermark is read with the pin and
+    the cursor. A run git cannot answer for, about the pin's place on the branch, prints
+    why and returns "": it indexes nothing."""
     from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY, first_index_head
 
     with sequential_reads():
@@ -1257,7 +1261,7 @@ async def _first_index_commit(
         pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
         cursor = await repo.get_state(org, ns, CURSOR_KEY)
     if indexed:
-        if pinned and pinned != head:
+        if pinned and (pinned != head or indexed != head):
             # the cursor counted the pinned tree; a run stopped from here resumes on `head`
             if cursor:
                 await repo.set_state(org, ns, CURSOR_KEY, "")
@@ -1267,7 +1271,11 @@ async def _first_index_commit(
         if pinned and not chosen:
             # the run's own namespace, which a fallback entry's config does not name
             addressed = replace(cfg, org=org, namespace=ns)
-            return await first_index_head(addressed, repo, head)
+            try:
+                return await first_index_head(addressed, repo, head)
+            except RuntimeError as e:  # git could not answer; the worker's pass asks again
+                print(f"backfill refused: {e}", file=sys.stderr)
+                return ""
         await repo.set_state(org, ns, CURSOR_KEY, "")
     if pinned != head:
         await repo.set_state(org, ns, HEAD_KEY, head)
@@ -1278,7 +1286,7 @@ async def _run_head(
     repo: Any, cfg: Any, args: argparse.Namespace, org: str, ns: str, *, live: bool
 ) -> str:
     """The commit the run indexes; a run that builds the `live` index, not a repair or a
-    twin label, resumes a first index at the commit it is pinned to."""
+    twin label, resumes a first index at the commit it is pinned to; "" refuses the run."""
     head = await _backfill_head(cfg.git_dir, cfg, args)
     if not live:
         return head

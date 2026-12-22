@@ -494,6 +494,25 @@ def test_a_run_indexes_the_tip_beside_a_first_index_stopped_after_its_watermark(
     assert store.state["git_head"] == tip
 
 
+def test_a_run_given_the_pin_beside_a_watermark_that_moved_on_indexes_every_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A finished index left the pin and its total cursor, and the commit walk moved the
+    watermark past the pin since. A run given the pinned commit indexes every file of
+    it: the cursor belongs to an index the watermark no longer names."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    pinned = "f" * 40  # the commit the run is given
+    store.state |= {
+        "git_head": "c" * 40,
+        "backfill_head:index": pinned,
+        "backfill_cursor:index": "450",
+    }
+    assert _backfill(commit=pinned) == 0
+    assert plan["batches"] == _ALL
+    assert store.state["backfill_head:index"] == ""
+    assert store.state["git_head"] == pinned
+
+
 def test_a_run_restarts_a_first_index_in_the_namespace_it_addresses(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -516,6 +535,25 @@ def test_a_run_restarts_a_first_index_in_the_namespace_it_addresses(
     monkeypatch.setattr(bootstrap, "first_index_head", first_index_head)
     assert _backfill() == 0
     assert addressed == [("acme", "code-x")]
+
+
+def test_a_run_git_cannot_place_the_pin_for_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Git cannot tell whether the branch still contains the pinned commit: the run says
+    so and exits 1, with no traceback and no file indexed."""
+    from server.code.app.index import bootstrap
+
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    store.state |= {"backfill_cursor:index": "450", "backfill_head:index": "a" * 40}
+
+    async def first_index_head(*_a: Any) -> str:
+        raise RuntimeError("cannot tell whether the branch still contains aaaaaaaaaaaa")
+
+    monkeypatch.setattr(bootstrap, "first_index_head", first_index_head)
+    assert _backfill() == 1
+    assert "cannot tell whether the branch still contains" in capsys.readouterr().err
+    assert plan["batches"] == [] and "git_head" not in store.state
 
 
 def test_a_run_starts_over_a_first_index_an_older_build_left_unpinned(
