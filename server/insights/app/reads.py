@@ -6,25 +6,28 @@ as codes and ids. Filters narrow that view and never widen it. Reading receipts 
 audit row, as reading the audit log writes none: a call admitted to a restricted namespace
 leaves the access row the transport writes for every such call.
 
-The data export and the evidence pack read the same receipts through `reads_scope`,
-`receipt_filters` and `receipts.read_export_page`, so every copy of a receipt follows one
-rule.
+`reads_scope` is the one rule for which receipts a caller sees, and `receipt_filters` the
+call's filters as bound terms; the store reads the rows they admit newest first a page at
+a time (`receipts.read_page`), or in each table's key order for a file of receipts
+(`receipts.read_export_page`).
 """
 
 from __future__ import annotations
 
-import asyncio
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.auth import authz, context, machines, sharing
-from server.auth.fail_closed import note_answered_unverified
+from server.auth import aliases, authz, context, machines, sharing
+from server.auth.directory import ClassificationUnavailable, directory, repositories_read_once
+from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.auth.jwt import AuthInfo
 from server.core.ch import get_client
+from server.core.ch_params import none_of
 from server.core.cursor_envelope import filters_digest
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor, not_issued
 from server.core.datetimes import as_aware_utc, utc_now
-from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.naming import is_mirror_name
 from server.core.principals import COLLECTION_PREFIX
 from server.core.read_envelope import NextCall
@@ -41,7 +44,6 @@ OP = "audit.reads"
 # months its window touches, so the default stays short. Not a setting: a request option's
 # default, which a caller widens up to the receipt retention.
 DEFAULT_WINDOW = timedelta(hours=24)
-_SECOND = timedelta(seconds=1)
 # An org-wide view keeps only the collections with an admin grant in their tree:
 # `every_namespace_scope` keeps every collection the caller can read.
 _ADMIN_COLLECTIONS = (
@@ -58,7 +60,7 @@ def _whole_second(at: datetime) -> datetime:
     """`at` in aware UTC, rounded up to a whole second: `ts` holds whole seconds, so a bound
     rounded up keeps exactly the rows the exact bound keeps."""
     at = as_aware_utc(at)
-    return at.replace(microsecond=0) + _SECOND if at.microsecond else at
+    return at.replace(microsecond=0) + receipts.SECOND if at.microsecond else at
 
 
 def _window(input: AuditReadsInput) -> tuple[datetime, datetime]:
@@ -85,18 +87,48 @@ async def _admin_on(org: str, namespace: str) -> bool:
     return bool(reach)
 
 
+async def _not_administered(gate: authz.CachedGate, names: Sequence[str]) -> set[str]:
+    """Those of `names` the caller does not administer, as the gate decides a named
+    namespace (`_admin_on`), from grant maps read once each. A refusal whose read failed
+    marks the request the server's: its view is narrower than the caller's reach."""
+    reset()
+    with repositories_read_once(names):
+        refused = {ns for ns in names if not await gate.admits(ns, Role.ADMIN)}
+    if refused:
+        refused_unverified()
+    return refused
+
+
+async def _kept_unadministered(
+    gate: authz.CachedGate, org: str, hidden: Sequence[str]
+) -> list[str] | None:
+    """The restricted namespaces and repositories of `org` an org-wide view keeps (all but
+    `hidden`) that the caller does not administer: `every_namespace_scope` keeps each one
+    the caller reads. None when the classification cannot be read."""
+    try:
+        names = directory().restricted_code_namespaces(org)
+        names |= await directory().restricted_set(org)
+        names |= await directory().repositories(org)
+    except ClassificationUnavailable:
+        note_answered_unverified()
+        return None
+    return sorted(await _not_administered(gate, sorted(names.difference(hidden))))
+
+
 async def _administered_collections(auth: AuthInfo, org: str, readable: list[str]) -> list[str]:
     """The collections of `readable` the caller holds admin on, in their tree."""
     roles = await sharing.roles(auth, org, readable)
     return sorted(ns for ns, role in roles.items() if role is not None and role >= Role.ADMIN)
 
 
-async def reads_scope(org: str, namespace: str | None, auth: AuthInfo | None) -> ReadsScope | None:
-    """The receipts the caller reads in `org`. A named namespace the caller cannot read
-    answers None (an empty page, which confirms nothing), one it reads without being its
-    admin a 403. With none named: an org-wide admin's view of every namespace less those it
-    reads only through a viewer grant, and a platform admin's adds the private store; a
-    member's view of the namespaces it administers, a 403 when there are none."""
+async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
+    """The receipts the request's caller reads in `org`. A named namespace the caller
+    cannot read answers None (an empty page, which confirms nothing), one it reads without
+    being its admin a 403. With none named: a platform admin's view of every namespace
+    `audit.list` shows it, with the org's private store; an org-wide admin's view of every
+    namespace less the restricted namespaces, repositories and collections it does not
+    administer; a member's view of the namespaces it administers, a 403 when there are
+    none."""
     if namespace is not None:
         # The check notes the namespace it admits the caller on, and the transport writes
         # its restricted-access row once the handler has answered (`gates.handled`).
@@ -106,23 +138,35 @@ async def reads_scope(org: str, namespace: str | None, auth: AuthInfo | None) ->
             raise AuthInsufficientError(_NOT_ADMIN)
         await gate_row("audit.reads")
         return ReadsScope(" AND namespace = {ns:String}", {"ns": namespace})
-    if auth is None or context.reads_every_namespace(auth, org):
+    auth = context.current_auth()
+    if auth is None or auth.has_role(Role.PLATFORM_ADMIN):
         view = await context.every_namespace_scope(org)
-        if not view.accessible:
+        return ReadsScope(view.where, dict(view.params), private=True) if view.accessible else None
+    gate = authz.CachedGate(auth, org)
+    if context.reads_every_namespace(auth, org):
+        # One registry read answers the view's repositories and the admin check of each.
+        with repositories_read_once():
+            view = await context.every_namespace_scope(org)
+            if not view.accessible:
+                return None
+            unadministered = await _kept_unadministered(gate, org, view.hidden)
+        if unadministered is None:
             return None
         where, params = view.where, dict[str, Any](view.params)
-        readable = await context.readable_collections(org)
-        if auth is not None and readable is not None:
-            where += _ADMIN_COLLECTIONS
-            params |= {
-                "col_prefix": COLLECTION_PREFIX,
-                "col_admin": await _administered_collections(auth, org, readable),
-            }
-        return ReadsScope(where, params, private=auth is None or auth.has_role(Role.PLATFORM_ADMIN))
+        if unadministered:
+            term, bound = none_of("namespace", unadministered, "ns_unadmin")
+            where += f" AND {term}"
+            params |= bound
+        readable = await context.readable_collections(org) or []
+        params |= {
+            "col_prefix": COLLECTION_PREFIX,
+            "col_admin": await _administered_collections(auth, org, readable),
+        }
+        return ReadsScope(where + _ADMIN_COLLECTIONS, params)
     # Never `resolve_org_scope` alone: a member's list holds its viewer namespaces too.
     member = await context.rollup_member_namespaces(org)
-    kept = await asyncio.gather(*(_admin_on(org, ns) for ns in member))
-    administered = [ns for ns, admin in zip(member, kept, strict=True) if admin]
+    refused = await _not_administered(gate, member)
+    administered = [ns for ns in member if ns not in refused]
     if not administered:
         raise AuthInsufficientError(_NO_NAMESPACE)
     return ReadsScope(" AND namespace IN {ns_list:Array(String)}", {"ns_list": administered})
@@ -132,10 +176,8 @@ async def receipt_filters(input: AuditReadsInput) -> tuple[str, dict[str, Any]]:
     """The call's filters as bound terms. A person matches under every spelling the
     directory ties to it, as the user erasure matches it; a directory that cannot be read
     raises, so the read never guesses."""
-    from server.auth.aliases import spellings
-
     person = (
-        sorted({s.lower() for s in await spellings(input.org, input.person)})
+        sorted({s.lower() for s in await aliases.spellings(input.org, input.person)})
         if input.person
         else None
     )
@@ -166,11 +208,6 @@ def _cursor_scope(
     the window as resolved."""
     digest = filters_digest({**filters, "since": since, "until": until})
     return [OP, auth.subject if auth else "", input.org, input.namespace or "", digest]
-
-
-def _page_ttl_s() -> int:
-    """How long a continuation stays valid after its page: the continuation lifetime."""
-    return settings.memory_search_page_ttl_s
 
 
 def _next_call(
@@ -216,7 +253,7 @@ def _decode(
     receipt_id, _, issued = extra.rpartition("/")
     if not receipt_id or not issued.isdigit():
         raise not_issued()
-    ttl = _page_ttl_s()
+    ttl = settings.memory_search_page_ttl_s
     if utc_now().timestamp() - int(issued) > ttl:
         raise ValidationError(
             f"This continuation expired {ttl} seconds after its page was served"
@@ -235,15 +272,12 @@ def _shape_private(row: dict[str, Any]) -> ReceiptRow:
 
 async def handle_audit_reads(input: AuditReadsInput) -> AuditReadsOutput:
     # Every live process reads the private store and the reader columns first.
-    if not await machines.fleet_at_cached(MIGRATION_V2):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    await machines.require_fleet_cached(MIGRATION_V2)
     since, until = _window(input)
-    auth = context.current_auth()
-    scope = await reads_scope(input.org, input.namespace, auth)
+    scope = await reads_scope(input.org, input.namespace)
     if scope is None:
         return AuditReadsOutput(rows=[], since=since, until=until)
+    auth = context.current_auth()
     filters = _filters_as_given(input)
     before = _decode(input.cursor, auth, input, filters, since, until) if input.cursor else None
     where, params = await receipt_filters(input)

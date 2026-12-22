@@ -1900,8 +1900,7 @@ class Scenario:
             status, _ = self.answer("N", op, probe)
             return status == 200
 
-        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
-        if any(migrations.glob("*_read_receipts_private.sql")):
+        if self.receipts_beside_base():
             self.check(served(), "N lists read receipts beside an N-1 with the private store")
             return
         status, detail = self.answer("N", op, probe)

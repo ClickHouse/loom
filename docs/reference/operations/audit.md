@@ -40,6 +40,8 @@ Query the audit log (tamper-evident per-row hashes).
 
 ## `audit.reads`
 
+List the read receipts of the namespaces the caller administers, a page at a time.
+
 `POST /v1/audit.reads` · not served over MCP · role `viewer` · read · experimental
 
 | Input field | Type | Default | Meaning |

@@ -30,6 +30,8 @@ class ItemFilter(ClosedModel):
 
 
 class AuditReadsInput(BaseModel):
+    """List the read receipts of the namespaces the caller administers, a page at a time."""
+
     org: str
     # The one namespace to read; unset, every namespace the caller administers in the org.
     namespace: str | None = None

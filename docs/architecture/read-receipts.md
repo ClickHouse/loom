@@ -915,25 +915,38 @@ When writing a statement over the table:
 A page is one statement per month slice. The first slice ends at `until`, or at the
 continuation's position, and starts at the first of its month; each later slice reaches back
 twice as many months as the one before (1, 2, 4, ...), and the walk stops once the page is
-full or a slice reaches `since`. A day's window is one statement, and a page whose rows lie
-months back takes a few. Each statement is a `UNION ALL` of one branch per store the caller
-reads, `loom.read_receipts` and, for a platform admin, `loom.read_receipts_private`. A branch
-puts `org` and the slice's `ts` bounds in `PREWHERE`, the scope and the filters in `WHERE`, and
-sorts and limits itself, so ClickHouse reads the wide columns only for the rows it returns
-(`LazilyReadFromMergeTree` in its plan). A continuation reads below its position: `ts`
-before the position's second, or at it with `toString(receipt_id)` below the position's id.
+full or a slice reaches `since`. A day's window takes one statement, or two when it crosses a
+month start, and a page whose rows lie months back takes a few. Each statement is a
+`UNION ALL` of one branch per store the caller reads, `loom.read_receipts` and, for a platform
+admin, `loom.read_receipts_private`. A branch puts `org`, the slice's `ts` bounds and the scope
+in `PREWHERE` and the filters in `WHERE`, and sorts and limits itself, so ClickHouse reads the
+wide columns only for the rows it returns (`LazilyReadFromMergeTree` in its plan). A
+continuation reads below its position: `ts` before the position's second, or at it with
+`toString(receipt_id)` below the position's id.
 
 Every filter value is bound. `person` is matched lower-cased against `person`, `actor`,
 `user_id` and the audience's `user:` members, under each spelling the directory ties to it;
 `actor` both lower-cased and exactly; `bot`, `source_id` and `request_id` exactly. Each is
 served by its bloom index (`person_lc_bloom_idx`, `actor_lc_bloom_idx`,
 `user_id_lc_bloom_idx`, `audience_lc_bloom_idx`, `bot_bloom_idx`, `source_id_bloom_idx`,
-`request_id_bloom_idx`), so a filtered page reads only the granules that may hold the value. `item` is the ordinary table's sort key `(kind, item_key)` and the
-private table's `item_key_bloom_idx`.
+`request_id_bloom_idx`), so a filtered page reads only the granules that may hold the value.
+`item` is the ordinary table's sort key `(kind, item_key)` and the private table's
+`item_key_bloom_idx`.
 
 A page without a filter reads the narrow columns of the scope's receipts in the months its
 slices touch, and the wide columns of at most `limit + 1` rows per store. A walk of a window
 reads a month's narrow columns once per page positioned in it.
+
+A file of receipts reads the same rows in each table's key order instead
+(`read_export_page`): the ordinary table by `(namespace, kind, item_key, ts)`, then, for a
+platform admin, the private table by `(namespace, ts, item_key)`. A page ends at a key, with
+every receipt that ties on it, and the next page starts past that key through a keyset of
+nested `OR`s over it (`namespace > x OR (namespace = x AND (kind > y OR ...))`), so the
+primary index starts the read at the position. A statement reads in blocks of one granule
+with no read-ahead, so it stops within a granule or two of its rows in each part, and a walk
+of a window whose pages hold several granules (8,192 rows each) reads each receipt about
+once. An order past the key, such as `receipt_id`, would read each part to the end of the
+window on every page.
 
 ### The op that reads a run
 

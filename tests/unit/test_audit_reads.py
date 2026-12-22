@@ -3,7 +3,8 @@
 The gates, the scope helpers and the page read are faked, so each case pins one decision
 of the handler: a named namespace the caller cannot read answers an empty page and one it
 only views a 403; a member's org-level view holds the namespaces it administers; an
-org-wide view drops the collections the caller only views; only a platform admin's
+org-wide admin's view drops the restricted namespaces, repositories and collections it
+only views, so it is never wider than the namespaces it may name; only a platform admin's
 org-level view reads the private store, whose rows show codes and ids. Reading receipts
 writes no audit row.
 """
@@ -16,9 +17,11 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as InputError
 
-from server.auth import authz, context, machines, sharing
+from server.auth import authz, context, fail_closed, machines, sharing
 from server.auth.context import OrgScopeFilter
+from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
+from server.core import request_work
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.insights.api.models_reads import AuditReadsInput, ReceiptRow
 from server.insights.app import reads
@@ -78,14 +81,19 @@ def _row(i: int, *, store: str = "ordinary", namespace: str = "n1") -> dict[str,
 
 
 class World:
-    """The faked gates and store: who reads which namespace, who administers which, and
-    the rows the page read answers."""
+    """The faked gates and store: who reads which namespace, who administers which (None:
+    the check could not read what decides it), the org's restricted namespaces and
+    repositories, and the rows the page read answers."""
 
     def __init__(self) -> None:
         self.auth: AuthInfo | None = _auth((Role.ADMIN,), ("n1",))
         self.readable: set[str] = {"n1", "n2"}
         self.admin: dict[str, bool | None] = {"n1": True}
         self.member: list[str] = ["n1", "n2"]
+        self.restricted: set[str] = {"r1"}
+        self.repositories: set[str] = set()
+        self.classified = True
+        self.asked: list[str] = []
         self.collections: list[str] | None = None
         self.collection_roles: dict[str, Role | None] = {}
         self.rows: list[dict[str, Any]] = []
@@ -98,6 +106,39 @@ class World:
     async def read_page(self, org: str, scope: Any, where: str, params: dict, **kw: Any) -> list:
         self.pages.append({"org": org, "scope": scope, "where": where, "params": params, **kw})
         return self.rows[: kw["limit"]]
+
+    def gate(self, auth: AuthInfo, org: str) -> Any:
+        """`authz.CachedGate`: admits at admin where `admin` says so, and notes a check
+        whose read failed as the real gate does."""
+        world = self
+
+        class Gate:
+            async def admits(self, namespace: str, role: Role) -> bool:
+                assert role == Role.ADMIN
+                world.asked.append(namespace)
+                verdict = world.admin.get(namespace, False)
+                if verdict is None:
+                    fail_closed.note_unreadable()
+                return bool(verdict)
+
+        return Gate()
+
+    def directory(self) -> Any:
+        world = self
+
+        class Directory:
+            def restricted_code_namespaces(self, org: str) -> set[str]:
+                return set()
+
+            async def restricted_set(self, org: str) -> frozenset[str]:
+                if not world.classified:
+                    raise ClassificationUnavailable("unread")
+                return frozenset(world.restricted)
+
+            async def repositories(self, org: str) -> frozenset[str]:
+                return frozenset(world.repositories)
+
+        return Directory()
 
 
 @pytest.fixture
@@ -144,6 +185,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(context, "current_auth", lambda: w.auth)
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(authz, "CachedGate", w.gate)
+    monkeypatch.setattr(reads, "directory", w.directory)
     monkeypatch.setattr(reads, "gate_row", gate_row)
     monkeypatch.setattr(context, "every_namespace_scope", every_namespace_scope)
     monkeypatch.setattr(context, "readable_collections", readable_collections)
@@ -225,6 +268,52 @@ async def test_an_org_admins_view_drops_the_collections_it_only_views(world: Wor
     assert scope.private is False and out.private_read is False
 
 
+async def test_an_org_admins_view_is_never_wider_than_the_namespaces_it_may_name(
+    world: World,
+) -> None:
+    """The org-wide view keeps restricted namespace r2 (a viewer grant and a claim) and two
+    repositories; the caller administers r3 and repo-b alone, so r2 and repo-a are left
+    out, as naming either is refused."""
+    world.auth = _auth((Role.ORG_ADMIN,))
+    world.restricted = {"r1", "r2", "r3"}
+    world.repositories = {"repo-a", "repo-b"}
+    world.admin = {"r3": True, "repo-b": True}
+    await reads.handle_audit_reads(AuditReadsInput(org=ORG))
+    (page,) = world.pages
+    scope = page["scope"]
+    assert " AND namespace NOT IN {ns_unadmin:Array(String)}" in scope.where
+    assert scope.params["ns_unadmin"] == ["r2", "repo-a"]
+    # r1 the view leaves out already, and an ordinary namespace is the org admin's.
+    assert sorted(world.asked) == ["r2", "r3", "repo-a", "repo-b"]
+    world.readable |= {"r2", "repo-a"}
+    for named in ("r2", "repo-a"):
+        with pytest.raises(AuthInsufficientError):
+            await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace=named))
+
+
+async def test_an_org_admins_view_reads_nothing_when_the_classification_is_unread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted: list[bool] = []
+    monkeypatch.setattr(reads, "note_answered_unverified", lambda: noted.append(True))
+    world.auth = _auth((Role.ORG_ADMIN,))
+    world.classified = False
+    out = await reads.handle_audit_reads(AuditReadsInput(org=ORG))
+    assert out.rows == [] and world.pages == [] and noted == [True]
+
+
+async def test_a_member_check_that_could_not_be_read_drops_the_namespace_and_marks_the_request(
+    world: World,
+) -> None:
+    world.admin = {"n1": True, "n2": None}
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        await reads.handle_audit_reads(AuditReadsInput(org=ORG))
+    (page,) = world.pages
+    assert page["scope"].params == {"ns_list": ["n1"]}
+    assert bag.answered_unverified is True
+
+
 async def test_only_a_platform_admins_org_level_view_reads_the_private_store(
     world: World,
 ) -> None:
@@ -232,8 +321,8 @@ async def test_only_a_platform_admins_org_level_view_reads_the_private_store(
     out = await reads.handle_audit_reads(AuditReadsInput(org=ORG))
     (page,) = world.pages
     assert page["scope"].private is True and out.private_read is True
-    # Every collection is the platform admin's: no admin-collection term.
-    assert "col_admin" not in page["scope"].params
+    # The namespaces `audit.list` shows it, every collection included: no admin term.
+    assert "col_admin" not in page["scope"].params and world.asked == []
     world.readable.add("n1")
     world.admin["n1"] = True
     named = await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace="n1"))

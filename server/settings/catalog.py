@@ -5687,7 +5687,8 @@ class MemorySearchSettings(BaseModel):
     # roll-ups alone (up to ~70 s behind a write).
     memory_search_bm25_live_tail: Annotated[bool, LIVE] = True
     # Seconds a parked page stays readable: a `paging=true` memory search's ranked tail,
-    # or the hits a reply budget cut from a search. A page past it answers `page_expired`.
+    # or the hits a reply budget cut from a search. A page past it answers `page_expired`,
+    # and so does an `audit.reads` continuation this long after its page was served.
     search_page_ttl_s: Annotated[int, LIVE] = Field(default=1800, ge=60, le=86_400)
 
     # Entity-boost candidate shape (server/memory/app/search/ann_entity_boosts.py).

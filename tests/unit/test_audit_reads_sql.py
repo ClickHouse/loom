@@ -7,8 +7,9 @@ set return the same receipts, each once.
 
 A defect these fail on: a value spliced into the SQL text, the private store read for a
 caller whose view lacks it, a later slice carrying the keyset or reading above its
-position, a slice widened to the whole remaining window, or an export walk that skips or
-repeats a row at a page's edge.
+position, a slice widened to the whole remaining window, a branch whose plan reads its
+wide columns for every row it sorts, or an export walk that skips or repeats a row at a
+page's edge.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import pytest
 
 from server.insights.store import receipts
 from server.insights.store.receipts import ExportPosition, ReadsScope
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 ORG = "acme"
 MIRROR = "acl-0123456789abcdef01234567"
@@ -45,9 +46,13 @@ class Recording:
     def __init__(self, *answers: list[dict[str, Any]]) -> None:
         self.answers = list(answers)
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.settings: list[Any] = []
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> Any:
         self.calls.append((sql, dict(params or {})))
+        self.settings.append(settings)
         return self.answers.pop(0) if self.answers else []
 
 
@@ -179,14 +184,15 @@ async def test_a_window_ending_on_a_month_start_reads_the_month_before_first() -
 def test_the_export_keyset_is_nested_ors_over_the_key_with_every_value_bound() -> None:
     assert receipts.export_keyset("private") == (
         " AND (namespace > {a0:String} OR (namespace = {a0:String} AND (ts > {a1:DateTime}"
-        " OR (ts = {a1:DateTime} AND (item_key > {a2:String} OR (item_key = {a2:String}"
-        " AND (toString(receipt_id) > {a3:String})))))))"
+        " OR (ts = {a1:DateTime} AND (item_key > {a2:String})))))"
     )
     ordinary = receipts.export_sql("ordinary", SCOPE, "", after=True)
+    # A page ends at a key, its ties included: an order past the sort key would read on
+    # to the end of the window.
     assert ordinary.endswith(
-        "ORDER BY namespace, kind, item_key, ts, toString(receipt_id) LIMIT {limit:UInt32}"
+        "ORDER BY namespace, kind, item_key, ts LIMIT {limit:UInt32} WITH TIES"
     )
-    assert "{a4:String}" in ordinary
+    assert "{a3:DateTime}" in ordinary and "receipt_id) >" not in ordinary
     assert "{a0" not in receipts.export_sql("ordinary", SCOPE, "", after=False)
 
 
@@ -202,17 +208,24 @@ async def test_the_export_reads_the_private_store_once_the_ordinary_one_runs_out
     assert [p["limit"] for _, p in ch.calls] == [3, 2]
     assert "FROM loom.read_receipts " in ch.calls[0][0]
     assert "FROM loom.read_receipts_private " in ch.calls[1][0]
+    # Read in blocks of a granule with no read-ahead, so each stops near its page.
+    assert (
+        ch.settings
+        == [{"max_block_size": receipts.GRANULE_ROWS, "read_in_order_use_buffering": 0}] * 2
+    )
 
-    resumed = Recording([{**row, "store": "private"}])
-    after = ExportPosition("private", ("n1", _at(2026, 12, 1), "k", "r0"))
+    resumed = Recording([{**row, "store": "private"}] * 2)
+    after = ExportPosition("private", ("n1", _at(2026, 11, 30), "k"))
     rows, position = await receipts.read_export_page(
         ORG, PLATFORM, "", {}, since=_at(2026, 11, 1), until=_at(2026, 12, 10),
         after=after, limit=1, ch=resumed,  # type: ignore[arg-type]
     )  # fmt: skip
     ((sql, params),) = resumed.calls
     assert "FROM loom.read_receipts_private " in sql and "FROM loom.read_receipts " not in sql
-    assert [params[f"a{i}"] for i in range(4)] == list(after.key)
-    assert position == ExportPosition("private", ("n1", _at(2026, 12, 1), "k", "r1"))
+    assert [params[f"a{i}"] for i in range(3)] == list(after.key)
+    # Two receipts tie on the key at the page's end: both are its rows.
+    assert len(rows) == 2
+    assert position == ExportPosition("private", ("n1", _at(2026, 12, 1), "k"))
 
 
 _ROWS = (
@@ -299,6 +312,36 @@ async def test_a_page_runs_on_the_receipt_tables_with_every_filter() -> None:
         before=None, limit=5, ch=_local(),
     )  # fmt: skip
     assert rows == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize(
+    ("upper", "keyset", "bounds"),
+    [
+        (receipts.UPPER_SLICE, "", {"hi": _at(2026, 12, 1)}),
+        (
+            receipts.UPPER_NEXT,
+            receipts.KEYSET,
+            {"before_ts": _at(2026, 11, 20), "before_id": "7f00ab00-0000-0000-0000-000000000000"},
+        ),
+    ],
+    ids=["first", "continuation"],
+)
+def test_each_branch_reads_its_wide_columns_only_for_the_rows_it_returns(
+    upper: str, keyset: str, bounds: dict[str, Any]
+) -> None:
+    """Each store's branch sorts and limits itself, so ClickHouse reads the columns it
+    neither filters nor sorts on for the rows it returns alone (`LazilyReadFromMergeTree`),
+    filtered or not."""
+    for where, params in (("", {}), receipts.filter_where(person=["ada@example.com"])):
+        sql = receipts.page_sql(PLATFORM, where, upper=upper, keyset=keyset)
+        bound = {**PLATFORM.params, **params, **bounds, "org": ORG, "lo": _at(2026, 9, 1)}
+        plan = "\n".join(
+            r["explain"] for r in run(_local().setup, f"EXPLAIN {sql}", bound | {"limit": 51})
+        )
+        assert plan.count("LazilyReadFromMergeTree") == 2, plan
+        for lazily in re.findall(r"Lazily read columns: (.*)", plan):
+            assert {"content_sha256", "item_key", "op_digest"} <= set(lazily.split(", ")), plan
 
 
 def test_the_page_columns_name_each_column_once() -> None:

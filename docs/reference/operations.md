@@ -181,7 +181,7 @@ Fields for every `audit` op: [operations/audit.md](operations/audit.md).
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`audit.list`](operations/audit.md#auditlist) | Query the audit log (tamper-evident per-row hashes). | viewer | read | hidden |  |
-| [`audit.reads`](operations/audit.md#auditreads) |  | viewer | read | hidden |  |
+| [`audit.reads`](operations/audit.md#auditreads) | List the read receipts of the namespaces the caller administers, a page at a time. | viewer | read | hidden |  |
 
 ### blacklist
 

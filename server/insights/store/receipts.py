@@ -41,25 +41,30 @@ KEYSET = (
     " AND toString(receipt_id) < {before_id:String}))"
 )
 
-# Each table's sort key after org, then the id that breaks a tie of ts, with the type
-# each binds as.
+# Each table's sort key after org, with the type each binds as. A file's page ends at a
+# key, ties included, so a read in key order stops near its LIMIT: a column past the key
+# would have it read the rest of the window.
 EXPORT_KEYS: dict[Store, tuple[tuple[str, str], ...]] = {
     "ordinary": (
         ("namespace", "String"),
         ("kind", "String"),
         ("item_key", "String"),
         ("ts", "DateTime"),
-        ("toString(receipt_id)", "String"),
     ),
     "private": (
         ("namespace", "String"),
         ("ts", "DateTime"),
         ("item_key", "String"),
-        ("toString(receipt_id)", "String"),
     ),
 }
+# The receipt tables' index_granularity (schema.sql). A read in key order runs each part
+# on to the end of its block, by default max_block_size rows (about 65,000), and reads
+# whole granules: blocks of one granule, with no read-ahead, stop it within a granule or
+# two of its LIMIT in each part.
+GRANULE_ROWS = 8192
 
-_SECOND = timedelta(seconds=1)
+# The step of `ts`, which holds whole seconds.
+SECOND = timedelta(seconds=1)
 
 
 @dataclass(frozen=True)
@@ -185,7 +190,7 @@ async def read_page(
     the continuation's first slice carries the keyset: every later one lies below it."""
     bound = {**scope.params, **params, "org": org}
     # The newest second the page may hold; `ts` holds whole seconds.
-    month = _month_start(before[0] if before is not None else until - _SECOND)
+    month = _month_start(before[0] if before is not None else until - SECOND)
     rows: list[dict[str, Any]] = []
     hi: datetime | None = None  # where the slice above began; None on the first slice
     k = 0
@@ -224,16 +229,13 @@ def export_sql(store: Store, scope: ReadsScope, where: str, *, after: bool) -> s
         " PREWHERE org = {org:String} AND ts >= {lo:DateTime} AND ts < {hi:DateTime}"
         f"{_prewhere(store, scope)}"
         f" WHERE 1 = 1{where}{export_keyset(store) if after else ''}"
-        f" ORDER BY {keys} LIMIT {{limit:UInt32}}"
+        f" ORDER BY {keys} LIMIT {{limit:UInt32}} WITH TIES"
     )
 
 
 def _key_of(store: Store, row: dict[str, Any]) -> tuple[Any, ...]:
-    """A returned row's `EXPORT_KEYS` values: `toString(receipt_id)` is its `receipt_id`."""
-    return tuple(
-        row["receipt_id" if column.startswith("toString(") else column]
-        for column, _ in EXPORT_KEYS[store]
-    )
+    """A returned row's `EXPORT_KEYS` values."""
+    return tuple(row[column] for column, _ in EXPORT_KEYS[store])
 
 
 async def read_export_page(
@@ -251,8 +253,9 @@ async def read_export_page(
     """Rows of [since, until): the ordinary table in its key order, then (scope.private)
     the private table in its key order. `after` is the last row's store and key values, or
     None. One statement a page in the store `after` names, and one in the next store once
-    that one is exhausted. Returns the rows and the position after the last one (None
-    after the last page)."""
+    that one is exhausted. A page holds `limit` rows, more where receipts tie on the key at
+    its end, so the next page starts past every receipt of that key. Returns the rows and
+    the position after the last one (None after the last page)."""
     stores: list[Store] = ["ordinary", "private"] if scope.private else ["ordinary"]
     if after is not None:
         stores = stores[stores.index(after.store) :]
@@ -267,8 +270,9 @@ async def read_export_page(
         got = await ch.query_all(
             export_sql(store, scope, where, after=resume),
             params={**bound, **keyset, "limit": want},
+            settings={"max_block_size": GRANULE_ROWS, "read_in_order_use_buffering": 0},
         )
         rows += got
-        if len(got) == want:
+        if len(got) >= want:
             return rows, ExportPosition(store, _key_of(store, got[-1]))
     return rows, None

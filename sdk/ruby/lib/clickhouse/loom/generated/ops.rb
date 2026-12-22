@@ -1075,6 +1075,7 @@ module ClickHouse
         end
 
         # `audit.reads` (viewer, read-only, experimental).
+        # List the read receipts of the namespaces the caller administers, a page at a time.
         # Required: org.
         def reads(body = nil, request_options: nil, **fields)
           call_op("audit.reads", body, fields, request_options)
