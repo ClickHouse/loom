@@ -12526,6 +12526,60 @@ pub struct AssistantCitation {
     pub sql_digest: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantCompletionCostStatus {
+    #[serde(rename = "reported")]
+    Reported,
+    #[serde(rename = "estimated")]
+    Estimated,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantUsage {
+    pub input: Integer,
+    pub output: Integer,
+    pub cache_read: Integer,
+    pub cache_write: Integer,
+    #[serde(default = "default_assistant_usage_reasoning")]
+    pub reasoning: Option<Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantCompletionOutcome {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "ok_partial")]
+    OkPartial,
+    #[serde(rename = "ok_unsupported")]
+    OkUnsupported,
+    #[serde(rename = "no_answer")]
+    NoAnswer,
+    #[serde(rename = "needs_choice")]
+    NeedsChoice,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantCompletion {
+    #[serde(deserialize_with = "required_nullable")]
+    pub cost_usd: Option<f64>,
+    pub cost_status: AssistantCompletionCostStatus,
+    pub duration_ms: Integer,
+    pub queue_ms: Integer,
+    pub usage: AssistantUsage,
+    pub steps: Integer,
+    pub tool_calls: Integer,
+    pub run_id: String,
+    pub model: String,
+    pub request_id: String,
+    pub outcome: AssistantCompletionOutcome,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AssistantAskOutput {
@@ -12547,6 +12601,8 @@ pub struct AssistantAskOutput {
     pub searched: Vec<String>,
     #[serde(default = "default_assistant_ask_output_coverage")]
     pub coverage: Option<Coverage>,
+    #[serde(default = "default_assistant_ask_output_completion")]
+    pub completion: Option<AssistantCompletion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12600,6 +12656,12 @@ pub struct AssistantAskInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub answer_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl AssistantAskInput {
@@ -12609,6 +12671,7 @@ impl AssistantAskInput {
             namespace: None,
             question: question.into(),
             history: None,
+            answer_chars: None,
             include_per_item: None,
         }
     }
@@ -12622,6 +12685,14 @@ impl AssistantAskInput {
     }
     pub fn history(mut self, history: Vec<AssistantMessage>) -> Self {
         self.history = Some(history);
+        self
+    }
+    pub fn answer_chars(mut self, answer_chars: impl Into<Integer>) -> Self {
+        self.answer_chars = Some(Some(answer_chars.into()));
+        self
+    }
+    pub fn answer_chars_null(mut self) -> Self {
+        self.answer_chars = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -23874,6 +23945,15 @@ pub enum CodeRepoAddInputScipProducer {
     Jvm,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoAddInputIndexer {
+    #[serde(rename = "local")]
+    Local,
+    #[serde(rename = "external")]
+    External,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeRepoAddInput {
@@ -23943,7 +24023,43 @@ pub struct CodeRepoAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub embed_exclude: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_contrib: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_contrib_paths: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub ignore_file: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub branches: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub indexer: Option<CodeRepoAddInputIndexer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub index_namespace: Option<String>,
 }
 impl CodeRepoAddInput {
     pub fn new(repo: impl Into<String>) -> Self {
@@ -23959,7 +24075,13 @@ impl CodeRepoAddInput {
             exclude: None,
             exclude_generated: None,
             scip_producer: None,
+            embed_exclude: None,
+            include_contrib: None,
+            include_contrib_paths: None,
+            ignore_file: None,
             branches: None,
+            indexer: None,
+            index_namespace: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -24005,8 +24127,43 @@ impl CodeRepoAddInput {
         self.scip_producer = Some(scip_producer);
         self
     }
+    pub fn embed_exclude(
+        mut self,
+        embed_exclude: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.embed_exclude = Some(embed_exclude.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_contrib(mut self, include_contrib: bool) -> Self {
+        self.include_contrib = Some(include_contrib);
+        self
+    }
+    pub fn include_contrib_paths(
+        mut self,
+        include_contrib_paths: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.include_contrib_paths =
+            Some(include_contrib_paths.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn ignore_file(mut self, ignore_file: impl Into<String>) -> Self {
+        self.ignore_file = Some(Some(ignore_file.into()));
+        self
+    }
+    pub fn ignore_file_null(mut self) -> Self {
+        self.ignore_file = Some(None);
+        self
+    }
     pub fn branches(mut self, branches: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.branches = Some(branches.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn indexer(mut self, indexer: CodeRepoAddInputIndexer) -> Self {
+        self.indexer = Some(indexer);
+        self
+    }
+    pub fn index_namespace(mut self, index_namespace: impl Into<String>) -> Self {
+        self.index_namespace = Some(index_namespace.into());
         self
     }
     pub async fn send(
@@ -34710,6 +34867,10 @@ pub struct CostSummaryRow {
     pub cache_hits: Integer,
     #[serde(default = "default_cost_summary_row_cache_saved_usd")]
     pub cache_saved_usd: f64,
+    #[serde(default = "default_cost_summary_row_cache_read_tokens")]
+    pub cache_read_tokens: Integer,
+    #[serde(default = "default_cost_summary_row_cache_write_tokens")]
+    pub cache_write_tokens: Integer,
     #[serde(default = "default_cost_summary_row_response_tokens")]
     pub response_tokens: Option<Integer>,
     #[serde(default = "default_cost_summary_row_response_tokens_basis")]
@@ -123052,6 +123213,12 @@ fn default_assistant_ask_output_searched() -> Vec<String> {
 fn default_assistant_ask_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_assistant_usage_reasoning() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_ask_output_completion() -> Option<AssistantCompletion> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_audit_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -126737,6 +126904,12 @@ fn default_cost_summary_row_cache_hits() -> Integer {
 }
 fn default_cost_summary_row_cache_saved_usd() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
+}
+fn default_cost_summary_row_cache_read_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_cost_summary_row_cache_write_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_cost_summary_row_response_tokens() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")

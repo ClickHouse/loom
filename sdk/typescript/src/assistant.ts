@@ -89,6 +89,38 @@ export interface AssistantStep {
   ok: boolean;
 }
 
+/** The tokens of an answer's model turns, summed: input read uncached, output, input read
+ *  from and written to the provider's cache, and reasoning (null unless every turn reported
+ *  a count). */
+export interface AssistantUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  reasoning: number | null;
+}
+
+/** How an answer ran. `costUsd` is null when the cost is unknown, never 0 for unknown;
+ *  `costStatus` says how sure it is (a value this SDK does not know reads as `unknown`).
+ *  `outcome` is what a client does with the answer: `ok`, `ok_partial`, `ok_unsupported`,
+ *  `no_answer` or `needs_choice`. */
+export interface AssistantCompletion {
+  costUsd: number | null;
+  costStatus: "reported" | "estimated" | "unknown";
+  /** From the answer's start to its end. */
+  durationMs: number;
+  /** From the request's arrival to the answer's start. */
+  queueMs: number;
+  usage: AssistantUsage;
+  /** The answer's model turns. */
+  steps: number;
+  toolCalls: number;
+  runId: string;
+  model: string;
+  requestId: string;
+  outcome: string;
+}
+
 /** The whole answer; `runId` is the `run_id` of its ledger rows. */
 export interface AssistantAnswer {
   text: string;
@@ -111,6 +143,12 @@ export interface AssistantAnswer {
   /** The union of its searches' coverage blocks (`complete`, `legs`, `sources`, `summary` and
    *  the rest); null when it made no search that reports one, and from an older server. */
   coverage: Record<string, unknown> | null;
+  /** How it ran; null from an older server. */
+  completion: AssistantCompletion | null;
+  /** The options sent that the server did not read, such as `loom.colour`; the answer stands
+   *  without them. A server that predates options sends no completion, so with `completion`
+   *  null the options sent may not have been read. */
+  ignoredArgs: string[];
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
@@ -126,6 +164,8 @@ export interface AskInput {
   question: string;
   /** The earlier turns, oldest first. */
   history?: AssistantTurn[];
+  /** About how many characters the answer should be: a hint the model is told, never a cut. */
+  answerChars?: number;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -141,7 +181,11 @@ export interface AssistantChat {
 
 export function assistantChat(transport: Transport): AssistantChat {
   async function* stream(input: AskInput): AsyncGenerator<AssistantEvent, void, undefined> {
-    const body = { stream: true, messages: [...(input.history ?? []), { role: "user", content: input.question }] };
+    const body = {
+      stream: true,
+      messages: [...(input.history ?? []), { role: "user", content: input.question }],
+      ...(input.answerChars === undefined ? {} : { loom: { answer_chars: input.answerChars } }),
+    };
     const headers: Record<string, string> = input.namespace ? { "X-Loom-Namespace": input.namespace } : {};
     // One signal for the request: the caller's abort, or no data for `ms`.
     const ms = input.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
@@ -196,6 +240,8 @@ export function assistantChat(transport: Transport): AssistantChat {
         stepsCut: false,
         searched: [],
         coverage: null,
+        completion: null,
+        ignoredArgs: [],
       };
       let complete = false;
       try {
@@ -360,6 +406,38 @@ function citationOf(c: Record<string, unknown>): AssistantCitation {
   };
 }
 
+/** A number the server sent, or null when it is none. */
+function numberOrNull(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+/** The completion `loom.done` carried; null when it holds none. */
+function completionOf(raw: unknown): AssistantCompletion | null {
+  if (!isObject(raw)) return null;
+  const usage = isObject(raw.usage) ? raw.usage : {};
+  const cost = numberOrNull(raw.cost_usd);
+  const known = cost !== null && (raw.cost_status === "reported" || raw.cost_status === "estimated");
+  return {
+    costUsd: known ? cost : null,
+    costStatus: known ? (raw.cost_status as "reported" | "estimated") : "unknown",
+    durationMs: count(raw.duration_ms),
+    queueMs: count(raw.queue_ms),
+    usage: {
+      input: count(usage.input),
+      output: count(usage.output),
+      cacheRead: count(usage.cache_read),
+      cacheWrite: count(usage.cache_write),
+      reasoning: numberOrNull(usage.reasoning),
+    },
+    steps: count(raw.steps),
+    toolCalls: count(raw.tool_calls),
+    runId: String(raw.run_id ?? ""),
+    model: String(raw.model ?? ""),
+    requestId: String(raw.request_id ?? ""),
+    outcome: String(raw.outcome ?? ""),
+  };
+}
+
 /** Fold one chunk into `answer`; the text it adds. Any other `loom.*` event, such as one a
  *  newer server sends, adds nothing and changes nothing. */
 function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
@@ -377,6 +455,12 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
       (s): s is string => typeof s === "string",
     );
     answer.coverage = isObject(event.coverage) ? event.coverage : null;
+    return "";
+  }
+  // How the answer ran, which the answer carries: no event of its own.
+  if (event.object === "loom.done") {
+    answer.completion = completionOf(event.completion);
+    answer.ignoredArgs = (Array.isArray(event.ignored_args) ? event.ignored_args : []).map(String);
     return "";
   }
   // The steps so far while the answer streams, which the answer carries; the end of its

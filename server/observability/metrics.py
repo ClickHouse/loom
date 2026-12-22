@@ -135,6 +135,7 @@ _worker_passes: Any = None
 _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _assistant_refusals: Any = None
+_assistant_cost_status: Any = None
 _agents_provisioned: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
@@ -1238,7 +1239,7 @@ def _init_live_instruments(meter: Any) -> None:
 
 def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
-    global _assistant_refusals
+    global _assistant_refusals, _assistant_cost_status
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1247,6 +1248,18 @@ def _init_assistant_instruments(meter: Any) -> None:
         description=(
             "Errors the native assistant answered, by reason (the error's detail.reason;"
             " none for no reason, other for one the assistant's table does not name)"
+        ),
+        unit="1",
+    )
+    # Every answer that ended, by how sure its reported cost is: a rise of `estimated`
+    # says provider usage went missing, one of `unknown` a cost sum that is not finite (an
+    # unpriced route fails its first model turn and completes no answer). A mirrored
+    # answer's work is private, so it is not counted.
+    _assistant_cost_status = meter.create_counter(
+        name="loom.assistant.cost_status",
+        description=(
+            "Answers the native assistant completed, by the status of their cost"
+            " (reported, estimated or unknown)"
         ),
         unit="1",
     )
@@ -1326,6 +1339,18 @@ def record_assistant_refusal(reason: str) -> None:
         return
     try:
         _assistant_refusals.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_cost_status(status: str) -> None:
+    """One tick of `loom.assistant.cost_status`; `status` is a `CostStatus`. Never
+    raises."""
+    if _assistant_cost_status is None:
+        return
+    try:
+        _assistant_cost_status.add(1, attributes={"status": status})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

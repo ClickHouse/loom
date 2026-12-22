@@ -1476,12 +1476,14 @@ def test_an_unverified_citation_is_marked_and_the_answer_keeps_its_text(offline,
     ]
     assert answer.support == "unsupported"
     assert received[-1] == b"data: [DONE]\n\n"
-    checked = json.loads(received[-2].removeprefix(b"data: "))
+    checked, done = (json.loads(frame.removeprefix(b"data: ")) for frame in received[-3:-1])
     assert checked["object"] == "loom.citations"
     assert [(c["text"], c["verified"]) for c in checked["citations"]] == [
         ("[memory:unread@v1]", False)
     ]
     assert checked["support"] == "unsupported"
+    # The answer stands, with an outcome that says nothing it read backs it.
+    assert (done["object"], done["completion"]["outcome"]) == ("loom.done", "ok_unsupported")
 
 
 def test_an_unknown_name_is_listed_and_makes_the_answer_unsupported(offline, monkeypatch):

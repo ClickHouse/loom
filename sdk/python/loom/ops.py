@@ -8588,6 +8588,7 @@ class AssistantAskInput(TypedDict, total=False):
     namespace: Required[str]
     question: Required[str]
     history: NotRequired[list["AssistantMessage"]]
+    answer_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -8601,6 +8602,7 @@ class AssistantAskBody(TypedDict, total=False):
     namespace: NotRequired[str]
     question: Required[str]
     history: NotRequired[list["AssistantMessage"]]
+    answer_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -8614,6 +8616,7 @@ class AssistantAskOutput(TypedDict, total=False):
     unknown_names: NotRequired[list[str]]
     searched: NotRequired[list[str]]
     coverage: NotRequired[Optional["Coverage"]]
+    completion: NotRequired[Optional["AssistantCompletion"]]
 
 
 class AssistantCitation(TypedDict, total=False):
@@ -8819,6 +8822,32 @@ class ValidBasis(TypedDict, total=False):
     stated: NotRequired[int]
     anchor: NotRequired[int]
     first_write: NotRequired[int]
+
+
+class AssistantCompletion(TypedDict, total=False):
+    "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome."
+
+    cost_usd: Required[Optional[float]]
+    cost_status: Required[Literal["reported", "estimated", "unknown"]]
+    duration_ms: Required[int]
+    queue_ms: Required[int]
+    usage: Required["AssistantUsage"]
+    steps: Required[int]
+    tool_calls: Required[int]
+    run_id: Required[str]
+    model: Required[str]
+    request_id: Required[str]
+    outcome: Required[Literal["ok", "ok_partial", "ok_unsupported", "no_answer", "needs_choice"]]
+
+
+class AssistantUsage(TypedDict, total=False):
+    "The tokens of an answer's model turns, summed."
+
+    input: Required[int]
+    output: Required[int]
+    cache_read: Required[int]
+    cache_write: Required[int]
+    reasoning: NotRequired[Optional[int]]
 
 
 class AuditListInput(TypedDict, total=False):
@@ -12143,7 +12172,13 @@ class CodeRepoAddInput(TypedDict, total=False):
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
     scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
+    embed_exclude: NotRequired[list[str]]
+    include_contrib: NotRequired[bool]
+    include_contrib_paths: NotRequired[list[str]]
+    ignore_file: NotRequired[Optional[str]]
     branches: NotRequired[list[str]]
+    indexer: NotRequired[Literal["local", "external"]]
+    index_namespace: NotRequired[str]
 
 
 class CodeRepoAddBody(TypedDict, total=False):
@@ -12160,7 +12195,13 @@ class CodeRepoAddBody(TypedDict, total=False):
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
     scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
+    embed_exclude: NotRequired[list[str]]
+    include_contrib: NotRequired[bool]
+    include_contrib_paths: NotRequired[list[str]]
+    ignore_file: NotRequired[Optional[str]]
     branches: NotRequired[list[str]]
+    indexer: NotRequired[Literal["local", "external"]]
+    index_namespace: NotRequired[str]
 
 
 class CodeRepoAddOutput(TypedDict, total=False):
@@ -15521,6 +15562,8 @@ class CostSummaryRow(TypedDict, total=False):
     latency_p99_ms: Required[float]
     cache_hits: NotRequired[int]
     cache_saved_usd: NotRequired[float]
+    cache_read_tokens: NotRequired[int]
+    cache_write_tokens: NotRequired[int]
     response_tokens: NotRequired[Optional[int]]
     response_tokens_basis: NotRequired[Literal["estimated_bytes_by_class"]]
     unpriced_ops: NotRequired[int]

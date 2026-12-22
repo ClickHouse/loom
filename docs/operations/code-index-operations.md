@@ -303,6 +303,12 @@ LOOM_CODE_REPOS_JSON='[
 ]'
 ```
 
+An org can register such an entry itself, with no change to the configuration:
+`code.repo.add` with `indexer: external`
+([self-service repositories](../features/code-index/repositories.md#an-index-another-loom-instance-builds)).
+The add needs `LOOM_CODE_PATHS_APPLY_ENABLED=true` and no sandbox, and changing an entry's
+`indexer` means removing it and adding it again.
+
 This deployment's workers do not clone, fetch or index such an entry, and no replica keeps a
 mirror of it. Its index is the one another instance ships for it
 ([shipped index uploads](#shipped-index-uploads)), which the `code_paths_apply` worker

@@ -93,6 +93,8 @@ export interface AssistantAskInput {
   question: string;
   /** Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom stores none. */
   history?: AssistantMessage[];
+  /** About how many characters (not bytes) the answer should be, a hint the model is told and never a cut; none by default. */
+  answer_chars?: number | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -244,6 +246,43 @@ export interface ValidBasis {
   first_write?: number;
 }
 
+export interface AssistantCompletion {
+  /** What the answer cost in USD: its model turns as priced, its tool calls as they reported, and every estimate; null when not known, never 0 for unknown. */
+  cost_usd: number | null;
+  /** reported, estimated (part of the cost is a reservation) or unknown. */
+  cost_status: "reported" | "estimated" | "unknown";
+  /** From the answer's start to its end. */
+  duration_ms: number;
+  /** From the request's arrival to the answer's start, its admission included. */
+  queue_ms: number;
+  usage: AssistantUsage;
+  /** The answer's model turns. */
+  steps: number;
+  /** The tool calls it made, the host's and the model's. */
+  tool_calls: number;
+  /** The answer's id: its tool calls' run_id on the ledger. */
+  run_id: string;
+  /** The model that answered. */
+  model: string;
+  /** The request's id, as its response header echoes it. */
+  request_id: string;
+  /** What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or needs_choice, in the vocabulary of an error's detail.outcome. */
+  outcome: "ok" | "ok_partial" | "ok_unsupported" | "no_answer" | "needs_choice";
+}
+
+export interface AssistantUsage {
+  /** Input tokens the provider read uncached. */
+  input: number;
+  /** Output tokens, reasoning included. */
+  output: number;
+  /** Input tokens read from the provider's cache. */
+  cache_read: number;
+  /** Input tokens written to the provider's cache. */
+  cache_write: number;
+  /** Reasoning tokens; null unless every model turn reported a count. */
+  reasoning?: number | null;
+}
+
 export interface AssistantAskOutput {
   /** True when this answer is private to the caller's protected session; false by default. */
   mirrored?: boolean;
@@ -257,6 +296,8 @@ export interface AssistantAskOutput {
   searched?: string[];
   /** The union of the coverage blocks of the answer's searches; null when it made no search that reports one. */
   coverage?: Coverage | null;
+  /** How the answer ran: its cost, time, usage, ids and outcome. */
+  completion?: AssistantCompletion | null;
 }
 
 export interface AuditListInput {
@@ -2731,7 +2772,13 @@ export interface CodeRepoAddInput {
   exclude?: string[];
   exclude_generated?: boolean;
   scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm";
+  embed_exclude?: string[];
+  include_contrib?: boolean;
+  include_contrib_paths?: string[];
+  ignore_file?: string | null;
   branches?: string[];
+  indexer?: "local" | "external";
+  index_namespace?: string;
 }
 
 export interface CodeRepoAddOutput {
@@ -5016,6 +5063,8 @@ export interface CostSummaryRow {
   latency_p99_ms: number;
   cache_hits?: number;
   cache_saved_usd?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
   response_tokens?: number | null;
   response_tokens_basis?: "estimated_bytes_by_class";
   unpriced_ops?: number;

@@ -134,8 +134,14 @@ type AssistantAskOutput = wire.AssistantAskOutput
 // AssistantCitation is a model used by Loom operations.
 type AssistantCitation = wire.AssistantCitation
 
+// AssistantCompletion is a model used by Loom operations.
+type AssistantCompletion = wire.AssistantCompletion
+
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage = wire.AssistantMessage
+
+// WireAssistantUsage is a model used by Loom operations.
+type WireAssistantUsage = wire.AssistantUsage
 
 // AttributionPreview is a model used by Loom operations.
 type AttributionPreview = wire.AttributionPreview
