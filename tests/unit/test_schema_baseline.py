@@ -403,7 +403,7 @@ def test_the_journal_files() -> None:
         "330_knowledge_catalog_index.sql",
         "331_provenance_columns.sql",
         "332_code_repo_indexer.sql",
-        "332_ingestion_failure_class.sql",
+        "333_ingestion_failure_class.sql",
     ]
 
 
