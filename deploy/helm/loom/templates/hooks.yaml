@@ -1,6 +1,9 @@
 {{- /* Hook Jobs run before the release's Secret and settings ConfigMap change, so
 each carries its revision's env itself: a hook Secret for the chart-managed keys, a
-hook ConfigMap for the settings file, the config inline. */}}
+hook ConfigMap for the settings file, the config inline. An optional `weight` orders the
+Job among the hook Jobs; an optional `argoHook` is the Argo CD hook type of its objects,
+which Argo CD reads in place of the Helm hook; an optional `deadline` is the Job's
+activeDeadlineSeconds, 600 without one. */}}
 {{- define "loom.hookJob" -}}
 {{- $ := .root -}}
 {{- $name := include "loom.suffixed" (dict "root" $ "suffix" .name) -}}
@@ -15,11 +18,17 @@ metadata:
     helm.sh/hook: {{ .hook }}
     helm.sh/hook-weight: "-10"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+    {{- with .argoHook }}
+    argocd.argoproj.io/hook: {{ . }}
+    {{- end }}
 type: Opaque
 stringData:
   LOOM_JWT_SECRET: {{ $.Values.secrets.jwtSecret | quote }}
-  {{- with $.Values.secrets.jwtSecretPrevious }}
-  LOOM_JWT_SECRET_PREVIOUS: {{ . | quote }}
+  {{- with $.Values.secrets.sealingSecret }}
+  LOOM_SEALING_SECRET: {{ . | quote }}
+  {{- end }}
+  {{- with $.Values.secrets.sealingSecretPrevious }}
+  LOOM_SEALING_SECRET_PREVIOUS: {{ . | quote }}
   {{- end }}
   {{- if $.Values.devClickhouse.enabled }}
   LOOM_CH_PASSWORD: {{ $.Values.devClickhouse.password | quote }}
@@ -41,6 +50,9 @@ metadata:
     helm.sh/hook: {{ .hook }}
     helm.sh/hook-weight: "-10"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+    {{- with .argoHook }}
+    argocd.argoproj.io/hook: {{ . }}
+    {{- end }}
 data:
   {{- include "loom.settingsFileData" $ | nindent 2 }}
 ---
@@ -53,11 +65,14 @@ metadata:
     app.kubernetes.io/component: {{ .name }}
   annotations:
     helm.sh/hook: {{ .hook }}
-    helm.sh/hook-weight: "0"
+    helm.sh/hook-weight: {{ .weight | default "0" | quote }}
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    {{- with .argoHook }}
+    argocd.argoproj.io/hook: {{ . }}
+    {{- end }}
 spec:
   backoffLimit: {{ .backoffLimit }}
-  activeDeadlineSeconds: 600
+  activeDeadlineSeconds: {{ .deadline | default 600 }}
   template:
     metadata:
       labels:
@@ -135,25 +150,43 @@ spec:
         {{- end }}
 {{- end }}
 
+{{- /* Before anything changes, on every upgrade: this release opens stored credentials
+under the sealing root alone, so one that does not open under it (or under
+LOOM_SEALING_SECRET_PREVIOUS) refuses the upgrade, its keys named above the refusal (exit
+1). It runs this release's check against the previous release's schema, before every other
+hook, the publish Job's included: a publish first would leave the previous pods answering
+503. A check that could not run (exit 2: no sealing root configured, a key manager or a
+store that did not answer) refuses too, pointing at its output. It reads every stored value,
+so its deadline is a value of its own, 600 for a release whose values (`--reuse-values`)
+predate it. Argo CD runs a pre-upgrade hook before every sync, the first one included, when
+the release's ClickHouse may not exist yet, so it skips this one. */}}
+{{ include "loom.hookJob" (dict "root" . "name" "sealing-check" "hook" "pre-upgrade" "backoffLimit" 0 "weight" "-5" "argoHook" "Skip"
+  "deadline" (int (dig "activeDeadlineSeconds" 600 (.Values.sealingCheck | default dict)))
+  "command" (printf "loom secrets reseal --check-open || { case $? in 1) echo '%s' ;; *) echo '%s' ;; esac >&2; exit 1; }" (include "loom.sealingRefusal" .) (include "loom.sealingCheckNotRun" .))) }}
+---
 {{- if include "loom.publishing" . }}
-{{- /* Before the rollout: check a reseal can run (so a failing Job publishes
-nothing), take a new LOOM_JWT_SECRET as the keyring's root, and make this env
-the deployment's. Pods on the old configuration answer 503 from then on; the
+{{- /* Before the rollout: take a new LOOM_JWT_SECRET as the keyring's root, and make
+this env the deployment's. Pods on the old configuration answer 503 from then on; the
 rollout replaces them with pods that match. */}}
 {{ include "loom.hookJob" (dict "root" . "name" "publish" "hook" "pre-upgrade" "backoffLimit" 2
-  "command" "{ [ -z \"$LOOM_JWT_SECRET_PREVIOUS\" ] || loom secrets reseal --dry-run; } && loom signing-key record-root && loom deployment publish --yes") }}
+  "command" "loom signing-key record-root && loom deployment publish --yes") }}
 ---
 {{- end }}
-{{- if and (include "loom.existingSecret" .) .Values.secrets.jwtSecretPrevious }}
-{{- fail "with secrets.existingSecret, put LOOM_JWT_SECRET_PREVIOUS in that Secret, not secrets.jwtSecretPrevious" }}
+{{- if and (include "loom.existingSecret" .) .Values.secrets.sealingSecret }}
+{{- fail "with secrets.existingSecret, put LOOM_SEALING_SECRET in that Secret, not secrets.sealingSecret" }}
 {{- end }}
-{{- /* After the rollout, outside the outage: while LOOM_JWT_SECRET_PREVIOUS is
-set (here or in the existing Secret), seal again under the new root what the
-old one sealed; the new pods open it through the previous root meanwhile. On
-every upgrade, so one whose publish timed out is resealed by the next; with
-nothing left it writes nothing. */}}
+{{- if and (include "loom.existingSecret" .) .Values.secrets.sealingSecretPrevious }}
+{{- fail "with secrets.existingSecret, put LOOM_SEALING_SECRET_PREVIOUS in that Secret, not secrets.sealingSecretPrevious" }}
+{{- end }}
+{{- /* After the rollout, outside the outage: while a sealing root is set (here or in the
+existing Secret), seal again under the sealing root what LOOM_SEALING_SECRET_PREVIOUS
+sealed; the new pods open it through that root meanwhile. On every upgrade, so one whose
+Job timed out is resealed by the next; with nothing left it writes nothing and takes no
+row's lease. Exit 2 (a key manager that has not answered) is retried until the Job's
+deadline; exit 3 (a model change in progress) wrote nothing, and the next upgrade's Job
+reseals. */}}
 {{ include "loom.hookJob" (dict "root" . "name" "reseal" "hook" "post-upgrade" "backoffLimit" 2
-  "command" "[ -z \"$LOOM_JWT_SECRET_PREVIOUS\" ] || loom secrets reseal") }}
+  "command" "[ -z \"$LOOM_SEALING_SECRET$LOOM_SEALING_SECRET_PREVIOUS$LOOM_SEALING_KMS_KEY\" ] || until loom secrets reseal; do rc=$?; [ $rc -eq 3 ] && exit 0; [ $rc -eq 2 ] || exit 1; sleep 10; done") }}
 ---
 {{- /* A rollback re-applies this revision's env and Secret. Refuse one whose
 root secret or embedding space is not the published one: its pods would never

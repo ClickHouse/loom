@@ -61,6 +61,7 @@ def run(question: str = "our deployment policy") -> tuple[agent.State, list[dict
                 "viewer",
                 [{"role": "user", "content": question}],
                 state,
+                reader_digest="reader",
             )
         ]
         return state, chunks
@@ -100,7 +101,7 @@ def _planned_symbol_request() -> tuple[str, dict[str, Any]]:
             "include_examples": False,
             "lead": False,
             "token_budget": settings.assistant_max_tool_result_chars // 8,
-            "reply_chars": settings.assistant_max_tool_result_chars,
+            "reply_chars": settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS,
             "org": "org",
         },
     )
@@ -195,7 +196,9 @@ def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
 
     async def answer() -> None:
-        async for _ in agent.run("org", "ns", "answer-token", "viewer", history, agent.State()):
+        async for _ in agent.run(
+            "org", "ns", "answer-token", "viewer", history, agent.State(), reader_digest="reader"
+        ):
             pass
 
     asyncio.run(answer())
@@ -279,10 +282,10 @@ def test_the_page_a_question_is_asked_from_stays_out_of_its_plan(
         ("loom_knowledge_search", query),
     ]
     # The model still reads the question as it was sent, its page included, after the
-    # caller's line.
-    assert [m for m in messages if m["role"] == "user"] == [
-        {"role": "user", "content": f"Caller context: viewer\n\n{sent}"}
-    ]
+    # caller's line and before the current time.
+    [asked] = [m for m in messages if m["role"] == "user"]
+    content, now = asked["content"].rsplit("\n\n", 1)
+    assert content == f"Caller context: viewer\n\n{sent}" and now.startswith("Current time: ")
 
 
 @pytest.mark.parametrize(
@@ -718,7 +721,7 @@ def test_model_followup_is_adaptive_and_bounded(
         "loom_memory_get",
         {
             "memory_key": "policy",
-            "reply_chars": settings.assistant_max_tool_result_chars,
+            "reply_chars": settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS,
             "org": "org",
             "namespace": "ns",
         },
@@ -770,7 +773,7 @@ def test_the_model_reads_a_long_document_on_by_its_cut_next(
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, _ = run()
     assert state.turns == 3 and len(pages) == 2
-    assert pages[1] == {**follow, "reply_chars": bound, "org": "org"}
+    assert pages[1] == {**follow, "reply_chars": bound - tools.RESULT_HEADROOM_CHARS, "org": "org"}
 
 
 def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
@@ -825,7 +828,7 @@ def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, _ = run()
     assert state.turns == 3 and len(searches) == 2
-    assert searches[1] == {**follow, "reply_chars": bound}
+    assert searches[1] == {**follow, "reply_chars": bound - tools.RESULT_HEADROOM_CHARS}
     assert [r.result for r in state.receipts if r.op == "knowledge.search"][-2:] == [first, rest]
 
 
@@ -838,7 +841,7 @@ def test_the_model_reads_the_rest_of_any_cut_reply_by_its_position(
     bound = settings.assistant_max_tool_result_chars
     follow = {
         "query": "rotate a token",
-        "reply_chars": bound,
+        "reply_chars": bound - tools.RESULT_HEADROOM_CHARS,
         "reply_offset": 1,
         "reply_item_offset": 4000,
         "reply_set": "a" * 32,
@@ -898,7 +901,7 @@ def _cut_code_read() -> tuple[dict[str, Any], dict[str, Any]]:
             "lesson_namespaces": ["ns"],
             "token_budget": bound // 8,
             "consumer": "loom-assistant",
-            "reply_chars": bound,
+            "reply_chars": bound - tools.RESULT_HEADROOM_CHARS,
         }
     )
     op = OPERATIONS_BY_NAME["code.symbol"]
@@ -960,7 +963,7 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
     assert {k: continued[k] for k in position} == position
     assert continued["namespaces"] == follow["namespaces"]
     assert continued["token_budget"] == first_call["token_budget"] == bound // 8
-    assert continued["reply_chars"] == bound
+    assert continued["reply_chars"] == bound - tools.RESULT_HEADROOM_CHARS
     assert not {"namespace", "lesson_namespaces"} & continued.keys()
 
 
@@ -1069,7 +1072,13 @@ def test_cancellation_closes_the_model_and_accounts_once(
         acc = cost_accumulator.begin_op()
         state = agent.State()
         stream = agent.run(
-            "org", "ns", "t", "viewer", [{"role": "user", "content": "policy"}], state
+            "org",
+            "ns",
+            "t",
+            "viewer",
+            [{"role": "user", "content": "policy"}],
+            state,
+            reader_digest="reader",
         )
         with runtime.private_work() if mirrored else contextlib.nullcontext():
             async with contextlib.aclosing(stream):
@@ -1140,7 +1149,7 @@ def test_deadline_joins_blocked_tool(offline: list, monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(tools.Tools, "_request", blocked)
     monkeypatch.setattr(settings, "assistant_answer_ttl_s", 0.02)
-    ticket = runtime.Ticket("org", "ns", "t", 1, "viewer")
+    ticket = runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader")
 
     async def scenario() -> None:
         with pytest.raises(AssistantUpstreamError, match="deadline"):
@@ -1620,7 +1629,13 @@ def test_reported_usage_is_charged_once_even_when_the_provider_cuts_the_answer(
             [
                 frame
                 async for frame in agent.run(
-                    "org", "ns", "t", "viewer", [{"role": "user", "content": "policy"}], state
+                    "org",
+                    "ns",
+                    "t",
+                    "viewer",
+                    [{"role": "user", "content": "policy"}],
+                    state,
+                    reader_digest="reader",
                 )
             ]
         assert acc.llm_calls == 1 and acc.llm_input_tokens == 127 and acc.llm_output_tokens == 10
@@ -1641,7 +1656,7 @@ def test_mirror_marker_precedes_native_producer_work(monkeypatch):
 
     async def scenario():
         stream = runtime.stream(
-            runtime.Ticket("org", "ns", "t", 1, "viewer", True),
+            runtime.Ticket("org", "ns", "t", 1, "viewer", True, reader_digest="reader"),
             [{"role": "user", "content": "policy"}],
             runtime.Answer(),
         )
@@ -1672,7 +1687,7 @@ def _whole_answer(
         received = [
             frame
             async for frame in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer"),
+                runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"),
                 [{"role": "user", "content": question}],
                 answer,
             )
@@ -1727,7 +1742,7 @@ def _provider_failure(monkeypatch: pytest.MonkeyPatch, error: Exception) -> dict
     async def scenario() -> AssistantUpstreamError:
         with pytest.raises(AssistantUpstreamError) as raised:
             async for _ in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer"),
+                runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"),
                 [{"role": "user", "content": "policy"}],
                 runtime.Answer(),
             ):
@@ -1808,7 +1823,7 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
         monkeypatch.setattr(model, "model_for", lambda *_: Repeats(cited=cited))
         answer, received = runtime.Answer(), []
         async for frame in runtime.stream(
-            runtime.Ticket("org", "ns", "t", 1, "viewer"), messages, answer
+            runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"), messages, answer
         ):
             received.append(frame)
         return answer, received
@@ -1904,7 +1919,7 @@ def test_provisional_text_above_the_character_cap_withholds_done(offline, monkey
     monkeypatch.setattr(model, "model_for", lambda *_: Oversized())
 
     async def scenario():
-        ticket = runtime.Ticket("org", "ns", "t", 1, "viewer")
+        ticket = runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader")
         seen = []
         with pytest.raises(AssistantUpstreamError, match="output bound"):
             async for chunk in runtime.stream(
@@ -2018,7 +2033,7 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
         received = []
         with pytest.raises(AssistantUpstreamError, match="injected tool failure"):
             async for frame in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer"),
+                runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"),
                 [{"role": "user", "content": "policy"}],
                 answer,
                 live=True,
@@ -2557,7 +2572,7 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
         return [
             frame
             async for frame in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer"),
+                runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"),
                 [{"role": "user", "content": "What waits for a decision here?"}],
                 answer,
             )

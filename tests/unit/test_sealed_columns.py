@@ -93,11 +93,13 @@ def test_a_retired_row_is_never_read_as_a_credential() -> None:
     from server.identity.store import credentials as store
 
     for entry in (e for e in STORED if e.clear_retired):
-        for statement in (store._ch_statement, store._pg_statement):
-            sql = statement(entry, org=True, after=False, values=False)
+        for sql in (
+            store._ch_statement(entry, org=True, after="", values=False),
+            store._pg_statement(entry, org=True, after=False, values=False),
+        ):
             assert " AND active" in sql, _label(entry)
     plain = next(e for e in STORED if e.listed and not e.clear_retired)
-    assert " active" not in store._ch_statement(plain, org=True, after=False, values=False)
+    assert " active" not in store._ch_statement(plain, org=True, after="", values=False)
 
 
 def test_a_postgres_head_entry_carries_no_clickhouse_filter() -> None:
@@ -107,16 +109,24 @@ def test_a_postgres_head_entry_carries_no_clickhouse_filter() -> None:
 
 
 def test_a_value_kept_for_no_use_is_out_of_the_inventory_alone() -> None:
-    """A retired signing key and a replaced model configuration keep their sealed value: the
-    inventory and its hourly count read the rows in force alone, so a rotation clears an
-    overdue mark, while the reseal reads every row."""
+    """A retired signing or audit key and a replaced model configuration keep their sealed
+    value: the inventory and its hourly count read the rows in force alone, so a rotation
+    clears an overdue mark, while the reseal reads every row."""
     from server.identity.store import credentials as store
 
     held = [e for e in (*STORED, *STORED_PG) if e.in_force]
-    assert {e.table for e in held} == {"loom.signing_keys", "loom.provider_configuration"}
+    assert {e.table for e in held} == {
+        "loom.signing_keys",
+        "loom.audit_keys",
+        "loom.provider_configuration",
+    }
     for entry in held:
-        statement = store._pg_statement if entry in STORED_PG else store._ch_statement
-        assert entry.in_force in statement(entry, org=False, after=False, values=False)
+        sql = (
+            store._pg_statement(entry, org=False, after=False, values=False)
+            if entry in STORED_PG
+            else store._ch_statement(entry, org=False, after="", values=False)
+        )
+        assert entry.in_force in sql
 
 
 async def test_the_reseal_reads_past_the_rows_in_force(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -138,14 +148,17 @@ async def test_the_reseal_reads_past_the_rows_in_force(monkeypatch: pytest.Monke
         async def insert(self, table: str, rows: list[Any], settings: Any = None) -> None:
             raise AssertionError("a dry run writes nothing")
 
+    # The tables resealed row by row under their own leases are other tests' to read: the
+    # audit key's among them (test_audit_keys.py).
+    scanned = {e.table for e in STORED if e.in_force} - {"loom.audit_keys"}
+
     async def by_rows(table: str, *_: Any, **__: Any) -> tuple[int, list[str]] | None:
-        # The tables resealed row by row under their own leases are other tests' to read.
-        return None if table in {e.table for e in STORED if e.in_force} else (0, [])
+        return None if table in scanned else (0, [])
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(cli, "_reseal_registry", by_rows)
     await cli.reseal_all(_CH(), dry_run=True)  # type: ignore[arg-type]
-    for entry in (e for e in STORED if e.in_force):
+    for entry in (e for e in STORED if e.in_force and e.table in scanned):
         read = [q for q in sent if f"FROM {entry.table} FINAL WHERE {entry.column} != ''" in q]
         assert read and not any(entry.in_force in q for q in read), _label(entry)
 
@@ -165,18 +178,23 @@ async def test_the_reseal_reads_past_the_rows_in_force(monkeypatch: pytest.Monke
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 async def test_the_deployment_entries_list_the_values_in_force() -> None:
-    """On the real statements: the signing key in force and not the retired one, and of two
-    saves of the model configuration the committed one, not the replaced or pending save."""
+    """On the real statements: the signing and audit keys in force and not the retired ones
+    (an audit key in its grace still holds its private half), and of two saves of the model
+    configuration the committed one, not the replaced or pending save."""
     from server.identity.store import credentials as store
 
     head = "gAAAAABpAAAA" + "x" * 20
     local = LocalCH(
         ddl("signing_keys"),
+        ddl("audit_keys"),
         ddl("provider_configuration"),
         "INSERT INTO loom.signing_keys (kid, algorithm, sealed_key, activate_at, retired_at) "
         f"VALUES ('k-new', 'RS256', '{head}', '2026-01-01 00:00:00', NULL), "
         f"('k-old', 'RS256', '{head}', '2025-01-01 00:00:00', '2026-01-01 00:00:00'), "
         f"('default', 'HS256', '{head}', '2025-01-01 00:00:00', NULL)",
+        "INSERT INTO loom.audit_keys (kid, sealed_private, public_key, activate_at, retired_at) "
+        f"VALUES ('a-new', '{head}', 'p', '2026-01-01 00:00:00', NULL), "
+        f"('a-old', '{head}', 'p', '2025-01-01 00:00:00', '2026-01-01 00:00:00')",
         "INSERT INTO loom.provider_configuration (config_id, state, envelope, version) VALUES "
         f"('00000000-0000-4000-8000-000000000001', 'active', '{head}', 1), "
         f"('00000000-0000-4000-8000-000000000002', 'active', '{head}', 2), "
@@ -184,13 +202,14 @@ async def test_the_deployment_entries_list_the_values_in_force() -> None:
     )
     found = {}
     for entry in STORED:
-        if entry.listed and entry.kind in ("signing_key", "model_provider"):
+        if entry.listed and entry.kind in ("signing_key", "audit_key", "model_provider"):
             page = await store.entry_page(
                 store.Source(entry, False), org=None, after=None, limit=10, ch=local
             )
             found[entry.kind] = [r["key"] for r in page]
     assert found == {
         "signing_key": [("k-new",)],
+        "audit_key": [("a-new",)],
         "model_provider": [("00000000-0000-4000-8000-000000000002",)],
     }
 
@@ -279,3 +298,30 @@ async def test_a_holders_read_binds_the_named_holders_alone(
         assert "{h:Array(" in seen["sql"]
     await store.entry_page(source, org="acme", after=None, limit=5, ch=_CH())
     assert "{h:" not in seen["sql"] and "unnest" not in seen["sql"]
+
+
+async def test_a_key_longer_than_a_form_field_bounds_the_next_page_in_parts() -> None:
+    """Fails when a ClickHouse read binds a key element past one form field whole, which
+    ClickHouse refuses: each element is bound by `ch_params.text`, a short one as before
+    and a longer one in parts that concat joins back."""
+    from server.core.ch_params import FIELD_BYTES
+    from server.identity.store import credentials as store
+
+    seen: dict[str, Any] = {}
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            seen.update(sql=sql, params=params)
+            return []
+
+    entry = next(e for e in STORED if e.kind == "connected_account" and e.listed)
+    subject = "\U0001f5dd" * FIELD_BYTES  # four times what one field carries
+    source = store.Source(entry, False)
+    await store.entry_page(source, org="acme", after=("acme", subject, "notion"), limit=5, ch=_CH())
+    parts = sorted((k for k in seen["params"] if k.startswith("a1_")), key=lambda k: int(k[3:]))
+    assert len(parts) > 1
+    assert "".join(seen["params"][k] for k in parts) == subject
+    assert all(len(seen["params"][k].encode()) <= FIELD_BYTES for k in parts)
+    joined = ", ".join(f"{{{k}:String}}" for k in parts)
+    assert f"> tuple({{a0:String}}, concat({joined}), {{a2:String}})" in seen["sql"]
+    assert (seen["params"]["a0"], seen["params"]["a2"]) == ("acme", "notion")

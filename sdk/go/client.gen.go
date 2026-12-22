@@ -1970,6 +1970,9 @@ type FindingEvidence = wire.FindingEvidence
 // FindingSection is a model used by Loom operations.
 type FindingSection = wire.FindingSection
 
+// Fresh is a model used by Loom operations.
+type Fresh = wire.Fresh
+
 // Gap is a model used by Loom operations.
 type Gap = wire.Gap
 
@@ -2887,6 +2890,12 @@ type KnowledgeSourceRemoveInput = wire.KnowledgeSourceRemoveInput
 
 // KnowledgeSourceRemoveOutput is the response from knowledge.source.remove.
 type KnowledgeSourceRemoveOutput = wire.KnowledgeSourceRemoveOutput
+
+// KnowledgeSourceRepository is a model used by Loom operations.
+type KnowledgeSourceRepository = wire.KnowledgeSourceRepository
+
+// KnowledgeSourceRepositoryState is a model used by Loom operations.
+type KnowledgeSourceRepositoryState = wire.KnowledgeSourceRepositoryState
 
 // KnowledgeSourceRotateInput is the request to knowledge.source.rotate.
 type KnowledgeSourceRotateInput = wire.KnowledgeSourceRotateInput
@@ -4621,6 +4630,9 @@ type OrgSetRetentionOutput = wire.OrgSetRetentionOutput
 
 // OrgSourceRow is a model used by Loom operations.
 type OrgSourceRow = wire.OrgSourceRow
+
+// OrgSourceTotals is a model used by Loom operations.
+type OrgSourceTotals = wire.OrgSourceTotals
 
 // OrgSsoConnection is a model used by Loom operations.
 type OrgSsoConnection = wire.OrgSsoConnection
@@ -15312,13 +15324,14 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
 	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"reply_offset", ""}},
+	"code.bisect_candidates":                 {{"page", ""}},
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
 	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}},
 	"conversation.search":                    {{"page", ""}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
-	"decision.precedents":                    {{"namespaces", ""}},
+	"decision.precedents":                    {{"namespaces", ""}, {"page", ""}},
 	"decision.record":                        {{"depends_on", ""}, {"supersedes", ""}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.traverse":                         {{"closure", ""}, {"reply_offset", ""}},
@@ -15331,10 +15344,11 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}},
 	"knowledge.source.sync_now":              {{"qualify", ""}, {"profile_digest", ""}},
 	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"reads_as", "reads_as"}},
+	"knowledge.source.list_org":              {{"kinds", ""}, {"states", ""}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}},
-	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"items", "items"}, {"lines", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}},
+	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"fresh", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"items", "items"}, {"lines", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}},
 	"knowledge.catalog":                      {{"cursor", ""}},
 	"knowledge.citations.check":              {{"include_turns", ""}, {"reply_offset", ""}},
 	"knowledge.grep":                         {{"include_hidden", ""}, {"reply_offset", ""}},
@@ -15349,6 +15363,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.update_metadata":              {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}},
 	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"memory.export_evidence":                 {{"own", "own"}, {"reply_offset", ""}},
+	"memory.demonstrate":                     {{"page", ""}},
 	"memory.for_file":                        {{"include_documents", ""}, {"reply_offset", ""}},
 	"memory.search":                          {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}},
@@ -15356,6 +15371,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.set_from_messages":               {{"source_class", ""}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}},
 	"ops.capabilities":                       {{"cursor", ""}},
+	"procedure.match":                        {{"page", ""}},
 	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}, {"reply_offset", ""}},
 	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"order", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}, {"reply_offset", ""}},

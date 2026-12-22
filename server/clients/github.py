@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -83,18 +83,19 @@ def _headers(token: str) -> dict[str, str]:
     return h
 
 
-def _rate_limited(resp: Any) -> bool:
+def rate_limit_answer(status: int, headers: Mapping[str, str], body: bytes) -> bool:
     """GitHub answers both an exhausted primary budget and a secondary limit
     with 403 or 429: the primary with `X-RateLimit-Remaining: 0`, the
-    secondary with a `Retry-After` header or a message naming the limit. A
-    403 with none of these is a permission refusal."""
-    if resp.status_code == 429:
+    secondary with a `Retry-After` header or a message naming the limit in the
+    `body`'s first 500 bytes. A 403 with none of these is a permission
+    refusal."""
+    if status == 429:
         return True
-    if resp.status_code != 403:
+    if status != 403:
         return False
-    if resp.headers.get("X-RateLimit-Remaining") == "0" or resp.headers.get("Retry-After"):
+    if headers.get("X-RateLimit-Remaining") == "0" or headers.get("Retry-After"):
         return True
-    return "rate limit" in resp.text[:500].lower()
+    return b"rate limit" in body[:500].lower()
 
 
 async def _get(url: str, token: str, params: dict[str, Any] | None = None) -> Any:
@@ -106,7 +107,7 @@ async def _get(url: str, token: str, params: dict[str, Any] | None = None) -> An
         resp = await get_client().get(url, headers=_headers(token), params=params)
     except httpx.RequestError as e:
         raise GitHubError(f"GET {url} -> {type(e).__name__}: {e}") from e
-    if _rate_limited(resp):
+    if rate_limit_answer(resp.status_code, resp.headers, resp.content):
         retry_after = resp.headers.get("Retry-After")
         if retry_after:
             raise RateLimited(f"rate limited ({resp.status_code}); retry after {retry_after}s")

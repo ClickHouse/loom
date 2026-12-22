@@ -133,8 +133,8 @@ _CONSENT_REDO = "delegation.grant"
 _CONSENTS_SINCE: Final = 335
 # schemas/migrations/339_branch_inheritance.sql, which adds a branch's inheritance column.
 _INHERITANCE_SINCE: Final = 339
-# schemas/migrations/344_code_repo_org_readable.sql, which adds a repository's `org_readable`.
-_ORG_READABLE_SINCE: Final = 344
+# schemas/migrations/346_code_repo_org_readable.sql, which adds a repository's `org_readable`.
+_ORG_READABLE_SINCE: Final = 346
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}

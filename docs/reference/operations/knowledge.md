@@ -585,6 +585,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `chars` | `CharRange \| None` | `None` | Only these characters of the text (from 0, `end` exclusive), as `body_total` counts them. |
 | `reply_unit` | `Literal['chars', 'passages'] \| None` | `None` | Sent by the `cut.next` of a read at a past time, never set by a caller: what its `reply_offset` counts, characters of the span the read asks for (`chars`) or passages of an earlier ingestion (`passages`); a read of now counts characters. |
 | `fields` | `list[str] \| None` | `None` | Only these answer fields (of each item, with `items`), by name, beside `found`, `source_uri`, `namespace`, `source_class`, `deferred`, what says which answer it is (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`… |
+| `fresh` | `bool` | `False` | Also read each document served from its source now, answered in `fresh` or `fresh_unavailable` and never stored; false serves the stored copy alone. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return the passages the original hid, each listed in hidden_passages. |
 | `include_turns` | `bool` | `False` | Also return every turn of a meeting or chat document, 200 a page, in `discussion.turns`, each with its char range in the whole document's text; false returns the discussion fields without turns. |
 | `turns_cursor` | `str \| None` | `None` | The `discussion.next_turns_cursor` of the page before, to read the next 200 turns; needs include_turns. |
@@ -601,6 +602,8 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `range` | `TextRange \| None` | The span `content` holds in that text; its lines are null when it holds no character. |
 | `complete` | `bool \| None` | True when the pages of this read, this one included, cover the whole text of one version: the span starts at 0, this page ends at `body_total`, and every page read the same version. |
 | `evidence` | `Literal['complete', 'partial'] \| None` | `complete` when `complete` is true, else `partial`. |
+| `fresh` | `Fresh \| None` | With `fresh`: what the copy's source holds now, never stored, and never its text: a document's text is served only as its write's screen stored it. |
+| `fresh_unavailable` | `Literal['no_binding', 'rate_limited', 'deadline', 'unavailable', 'not_permitted', 'excluded'] \| None` | With `fresh`: why the source was not read, the copy being served as stored. |
 | `found` | `bool` | False when no document matched; every other field except `source_uri`, `replaced_by` and the drafts (`your_draft`, `draft`, `drafts`: a new document held as a draft has them) is then None (and, on a read with `known_as_of` or `revision`… |
 | `source_uri` | `str` | The document's identifier (the input `source_uri` when not found). |
 | `title` | `str \| None` | Document title. |
@@ -1577,14 +1580,14 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace or collection the documents live in; a person's own (personal-…, single sign-on u-&lt;name>-&lt;hash>, col-me-…, or one claimed at sign-up) is refused. |
 | `name` | `str` | required | Source name: 2-32 lower-case letters, digits, - or _, starting with a letter; trimmed and lower-cased. |
-| `kind` | `str` | required | The source kind: `gdrive` (a shared-folder store), `linear` (a project tracker's project documents), `notion` (a page store's pages and databases), `recording` (Zoom recording transcripts) or `slack` (public Slack channels, read with an… |
-| `items` | `list[dict[str, Any]] \| None` | `None` | The things the source reads, each an object with a `type`: 1-300 for gdrive, 1-20 for linear, 1-20 for notion and 1-50 for slack; gdrive: {type: folder, id, recursive (default false; subfolders to a depth of 8, at most 500 subfolders per… |
+| `kind` | `str` | required | The source kind: `gdrive` (a shared-folder store), `github` (the issues of repositories a read-only GitHub App installation reads), `linear` (a project tracker's project documents), `notion` (a page store's pages and databases)… |
+| `items` | `list[dict[str, Any]] \| None` | `None` | The things the source reads, each an object with a `type`: 1-300 for gdrive and github, 1-20 for linear, 1-20 for notion and 1-50 for slack; gdrive: {type: folder, id, recursive (default false; subfolders to a depth of 8, at most 500… |
 | `links` | `list[str] \| None` | `None` | Links to folders, files, documents, slides, pages, databases, projects or Slack channels, read as items (`knowledge.source.parse_links`); an unreadable link refuses the call (BAD_LINK). |
 | `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html] (default docs, slides, pdf, pptx)}… |
 | `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html (default docs, slides, pdf, pptx). |
 | `credential_mode` | `Literal['shared', 'connected', 'crawl']` | `'shared'` | Use shared credentials, your connected account, or approved Workspace delegation. |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: delegation identity and explicit people or groups; default none. |
-| `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an account that sees the projects; notion: an integration token with read content… |
+| `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; github: a GitHub App's {app_id, installation_id, private_key}, its installation reading issues and metadata and… |
 | `mine_decisions` | `bool` | `True` | Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. |
 | `repo` | `str` | `''` | Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it, so the names it writes as code become anchors there. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | `None` | Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value its option refuses); default each kind's. |
@@ -1646,7 +1649,7 @@ Probe a registered document source with its stored credential or its owner's con
 | `documents` | `int` | Documents the source lists now: the first page, 1000 at most, of the folders, of each shared drive and of each filter, and each file item (gdrive); at most 1000 (recording; for a recording source read by scope, the meetings of the newest… |
 | `more` | `bool` | True when more documents match than were listed, so `documents` is a lower bound. |
 | `sample` | `list[str]` | Up to five document titles, most recently changed first. |
-| `checked` | `int` | Items the probe checked: every item while there are at most 20, else the 20 added last. |
+| `checked` | `int` | Items the probe checked: every item while there are at most 20, else the 20 added last; every repository of a github source. |
 | `sampled` | `bool` | True when the source holds more items than were checked. |
 | `summary` | `str` | One line: what was found, or why it failed; for slack how many channels are readable and why the others are not, and for a recording source read by scope how many people it reads, in words. |
 | `checked_at` | `str` | When the probe ran, ISO UTC. |
@@ -1654,6 +1657,7 @@ Probe a registered document source with its stored credential or its owner's con
 | `participants` | `Literal['', 'available', 'unavailable']` | Slack: `available` when the token holds users:read and users:read.email (members' names and emails); recording: `available` when it reads past meetings' participants; else `unavailable`; '' for other kinds. |
 | `missing_scope` | `str` | With `participants` `unavailable`: the scope the token lacks (Slack: the first of the two). |
 | `users` | `int \| None` | Recording source read by scope: the people whose meetings it reads, exclusions removed; null otherwise. |
+| `repositories` | `list[KnowledgeSourceRepository]` | github only: every repository item, with whether it is private and whether it is the installation's (named by the pages of the installation's list the probe read, or private); [] for other kinds. |
 
 ## `knowledge.source.exclude`
 
@@ -1856,7 +1860,9 @@ Every source of the org, a page at a time, for an org admin.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `rows` | `Literal['synced', 'live']` | `'synced'` | synced: the document sources; live: the live registrations with a leg in the last 24 hours or a breaker change in the last 7 days. |
 | `page_size` | `int` | `50` | Rows a page holds, at most 200. |
-| `cursor` | `str \| None` | `None` | The cursor of the answer's `next`; it reads back only for the same org and rows. |
+| `cursor` | `str \| None` | `None` | The cursor of the answer's `next`; it reads back only for the same org, rows and filters. |
+| `states` | `list[Literal['current', 'behind', 'not_syncing', 'paused', 'unknown']] \| None` | `None` | Synced rows only: list the sources in these states; a page may then hold fewer rows than page_size, or none, and still carry `next`. |
+| `kinds` | `list[str] \| None` | `None` | Synced rows only: list the sources of these kinds, as rows name them (gdrive, slack, mcp for a worker's registration, ...). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1870,6 +1876,7 @@ Every source of the org, a page at a time, for an org admin.
 | `sources` | `list[OrgSourceRow]` | The document sources, by namespace and name (rows=synced). |
 | `live` | `list[OrgLiveRow]` | The live registrations, by namespace and name (rows=live). |
 | `next` | `NextCall \| None` | The call that reads the next page; null on the last. |
+| `totals` | `OrgSourceTotals \| None` | On the first page of synced rows (no cursor): the sources of every page together; null on any other page, and when they could not be read (noted totals_unread). |
 | `sync_concurrency` | `int \| None` | Sync turns run at once on each pod that runs sync turns (knowledge_source_sync_concurrency); null when this server does not report it. |
 
 ## `knowledge.source.live`

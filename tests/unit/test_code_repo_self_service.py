@@ -160,9 +160,9 @@ def test_token_round_trips_and_is_not_plaintext(monkeypatch: pytest.MonkeyPatch)
 def test_rotated_secret_makes_the_token_unusable_not_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "jwt_secret", "one")
+    monkeypatch.setattr(settings, "sealing_secret", "one")
     enc = reg.encrypt_token("ghp_abc123")
-    monkeypatch.setattr(settings, "jwt_secret", "two")
+    monkeypatch.setattr(settings, "sealing_secret", "two")
     assert reg.decrypt_token(enc) == ""
 
 
@@ -1029,7 +1029,7 @@ def _asked(
 async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refused(
     plane, monkeypatch
 ) -> None:
-    """Fails when a branch is registered from an entry whose sealed token the root secret
+    """Fails when a branch is registered from an entry whose sealed token the sealing root
     no longer opens (its row would hold no token), or the remote is asked first."""
     from server.settings import settings
 
@@ -1037,8 +1037,8 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
     )
     asked = _asked(monkeypatch)
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
 
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
@@ -1047,7 +1047,7 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
 
     refused = ei.value.to_detail()
     assert refused["code"] == "CREDENTIAL_REFUSED"
-    assert "ask the operator to set LOOM_JWT_SECRET_PREVIOUS" in refused["message"]
+    assert "ask the operator to set the previous root" in refused["message"]
     # The other way on names what `code.repo.add` does not inherit from the entry.
     assert "classification, join_policy and path filters" in refused["message"]
     assert "for a closed entry: approval, then code.repo.set_access" in refused["message"]
@@ -1059,16 +1059,16 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
 async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sealed_under_the_root(
     plane, monkeypatch
 ) -> None:
-    """Fails when, during a rotation of the root secret, a branch is refused or its row's
-    token does not open with the root secret alone."""
+    """Fails when, during a rotation of the sealing root, a branch is refused or its row's
+    token does not open with the sealing root alone."""
     from server.settings import settings
 
     await admin.handle_code_repo_add(
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
     )
     asked = _asked(monkeypatch)
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "unit-test-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret")
 
     await admin.handle_code_repo_add_branch(
         CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
@@ -1076,7 +1076,7 @@ async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sea
 
     branch = _registered(plane)[-1]
     assert asked == [("acme/widgets", "ghp_one")] and branch["git_branch"] == "release/1.2"
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_one"
 
 
@@ -1236,6 +1236,47 @@ async def test_a_branch_of_an_operator_entry_takes_the_access_rule_its_row_holds
     assert asked == [("ClickHouse/ClickHouse", "ghp_configured")]
     assert (out.join_policy, branch["join_policy"]) == ("approval", "approval")
     assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_configured"
+
+
+@pytest.mark.asyncio
+async def test_an_add_branch_while_the_token_waits_for_the_sealing_root_writes_nothing(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process that read the entry before the key manager unwrapped the sealing root holds
+    its token unopened: the branch's entry, which inherits the token, is refused (503)
+    rather than written without it."""
+    from server.core.secrets_at_rest import SealingUnavailable
+
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=ORG, repo="acme/widgets", branch="main", join_policy="open", access_token="t"
+        )
+    )
+
+    def waits(*_: Any, **__: Any) -> str:
+        raise SealingUnavailable()
+
+    monkeypatch.setattr(reg, "unseal", waits)
+    with pytest.raises(SealingUnavailable):
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    (entry,) = repos.registry_repos()
+    assert entry.github_token == "" and entry.github_token_unopened
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["git_branch"] for r in rows] == ["main"]
+    # Nor does any clone or fetch of it run without the token: the pass, the mirrors, a
+    # history read and every caller of the mirror's clone and fetch leave it until the
+    # registry is read again.
+    from server.code.app.index import bootstrap, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    result = CodeIngestResult()
+    assert ingest_pass._without_unsandboxed([entry], result) == []
+    assert result.note == f"code-widgets: {repos.TOKEN_UNOPENED}"
+    assert bootstrap.network_refusal(entry) == repos.TOKEN_UNOPENED
+    assert await bootstrap.clone_mirror(entry) == repos.TOKEN_UNOPENED
+    assert await bootstrap.fetch_mirror(entry) == repos.TOKEN_UNOPENED
 
 
 def _erasing(plane: Any, namespace: str) -> None:
@@ -3997,13 +4038,13 @@ async def test_the_one_user_adds_a_branch_of_an_entry_added_by_path(
 
     started, listed, added, release = await _added_by_path(plane, monkeypatch, tmp_path)
     opened: list[str] = []
-    openers = secrets_at_rest._openers
+    opener = secrets_at_rest._opener
 
-    def _opened(purpose: str) -> Any:
+    def _opened(purpose: str, secrets: Any) -> Any:
         opened.append(purpose)
-        return openers(purpose)
+        return opener(purpose, secrets)
 
-    monkeypatch.setattr(secrets_at_rest, "_openers", _opened)
+    monkeypatch.setattr(secrets_at_rest, "_opener", _opened)
     with single_user.from_peer():
         out = await admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch="release/1.2")

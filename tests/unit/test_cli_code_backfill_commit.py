@@ -85,6 +85,73 @@ def test_unpinned_backfill_keeps_fetching_the_tip(monkeypatch: pytest.MonkeyPatc
     assert calls == ["head"]
 
 
+@pytest.mark.parametrize(
+    ("command", "missed"),
+    [
+        ("backfill", "fetched"),
+        ("reconcile", "fetched"),
+        ("init", "cloned"),
+        ("backfill-prs", "read"),
+        ("backfill-reviews", "read"),
+        ("backfill-items", "read"),
+        ("backfill-assignees", "read"),
+    ],
+)
+def test_a_command_reaching_the_remote_waits_for_a_stored_token_the_key_manager_has_not_opened(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str, missed: str
+) -> None:
+    """A backfill, a reconcile, an init's clone or a PR history backfill of an entry whose
+    stored token waits for the key manager exits 2 and says why, and reaches no remote:
+    without the token it would run unauthenticated."""
+    from server.cli import code_maintenance, code_prs
+    from server.code.app.index import bootstrap
+    from server.code.domain.index.repos import TOKEN_UNOPENED
+    from server.code.store import index as code_index
+
+    reached: list[object] = []
+
+    async def _reach(*a: object, **k: object) -> None:
+        reached.append(a)
+
+    async def _connected(*a: object, **k: object) -> None:
+        return None
+
+    monkeypatch.setattr(gitrepo, "fetch", _reach)
+    monkeypatch.setattr(bootstrap, "clone_mirror", _reach)
+    monkeypatch.setattr(code_prs, "connect_code_plane", _reach)
+    cfg = repo_config(
+        git_dir="/nonexistent/acme.git",
+        git_remote="https://github.com/acme/widgets.git",
+        git_branch="master",
+        github_token_unopened=True,
+    )
+    monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _: cfg)
+    monkeypatch.setattr(code_maintenance, "connect_declared", _connected)
+    monkeypatch.setattr(code_prs, "_repo_cfg", lambda _: cfg)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    monkeypatch.setattr(code_index, "CodeRepo", lambda: None)
+
+    def run() -> Any:
+        if command == "backfill":
+            return code_backfill._backfill_head("/g", cfg, _args())
+        if command == "reconcile":
+            return code_maintenance._reconcile(argparse.Namespace(heal=False, no_fetch=False))
+        if command == "init":
+            return code_maintenance._init(argparse.Namespace())
+        backfill = {
+            "backfill-prs": code_prs._backfill_prs,
+            "backfill-reviews": code_prs._backfill_reviews,
+            "backfill-items": code_prs._backfill_items,
+            "backfill-assignees": code_prs._backfill_assignees,
+        }[command]
+        return backfill(argparse.Namespace())
+
+    with pytest.raises(SystemExit) as exited:
+        asyncio.run(run())
+    assert exited.value.code == 2 and reached == []
+    assert capsys.readouterr().err == f"  ✗ o/code-x not {missed}: {TOKEN_UNOPENED}\n"
+
+
 def test_resolve_commit_refuses_a_rev_the_clone_lacks(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _git(git_dir: str, *args: str, timeout_s: float = 0.0) -> str:
         raise RuntimeError("fatal: Needed a single revision")

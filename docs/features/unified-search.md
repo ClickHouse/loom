@@ -526,6 +526,17 @@ structured hit keeps `ref`, `thread_id`, `said`, `ts` to the minute, `title`, `b
 `namespace`, each only when set, and `msg_id` only under `bodies` `full` or `unit`. Unlike `context.pack`, the section
 can hold a turn of the current session: an MCP call carries no client session id.
 
+On a `?toolset=context` connection the arguments take the options its `loom_search`
+lists ([the `context` toolset](../reference/mcp.md#the-context-toolset)). This call lists
+documents, one passage each, and past-session turns newest first, and skips memory, the
+profile and the tracker:
+
+<!-- example: tool=loom_search toolset=context -->
+
+```json
+{ "query": "when can we deploy?", "top_k": 5, "order": "recent", "collapse_documents": true }
+```
+
 ### `search.query` over HTTP and the SDKs
 
 `search.query` (viewer, read-only, idempotent) is served at `POST /v1/search.query` and through the SDKs' generic
@@ -978,6 +989,13 @@ working memory, profile, pins or a guide change.
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
   `pack.stable_prefix` and `pack.volatile_suffix`.
+- A section that prints text copied from outside Loom or read live (`source_class` `imported` or `external`) is
+  fenced in `rendered`: its body sits inside its tags between `<<data SECTION NONCE>>` and `<</data NONCE>>`
+  ([copied text](./provenance.md#copied-text-reaching-a-model)). The nonce is drawn from the server's fence secret
+  and the section's text, so the same section is the same bytes in every pack and the stable prefix holds. The
+  section's budget counts the markers, the pack's own cut never leaves a fence open, and the pack's first line says
+  what the markers mean. `sections` and `blocks` hold each body unfenced, and `section_meta.<section>.copied` is
+  true for a fenced section.
 - A pack makes no LLM call in any mode; it costs embeddings and ClickHouse reads. Its memory search keeps the mode's
   recipe (`balanced` for `task` and `handoff`, `quality` for `debug`, `fast` for `startup`) for its planes and pool
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb

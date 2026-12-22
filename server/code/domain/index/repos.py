@@ -70,6 +70,9 @@ class RepoConfig:
     git_branch: str
     path_prefixes: tuple[str, ...]
     github_token: str
+    # The stored token is sealed under the sealing root, which the key manager has not
+    # unwrapped in this process: `github_token` is '' until the registry is read again.
+    github_token_unopened: bool = False
     # Every authenticated org principal may read this entry (see
     # settings.code_org_readable). Directory row is registered public too.
     org_readable: bool = False
@@ -1105,6 +1108,17 @@ def externally_indexed(cfg: Any) -> bool:
     """Whether another Loom instance builds `cfg`'s index: this deployment then starts
     no git for it. False for no entry."""
     return cfg is not None and getattr(cfg, "indexer", "local") == "external"
+
+
+# Why no repository job of an entry reaches its remote while its token waits.
+TOKEN_UNOPENED = "its stored token opens once the key manager unwraps the sealing root"
+
+
+def token_refusal(cfg: Any) -> str:
+    """Why no job of `cfg` may reach its remote now, '' when one may: its stored token waits
+    for the key manager (`RepoConfig.github_token_unopened`), and a clone or fetch without it
+    would run unauthenticated."""
+    return TOKEN_UNOPENED if getattr(cfg, "github_token_unopened", False) else ""
 
 
 def local_repos() -> list[RepoConfig]:

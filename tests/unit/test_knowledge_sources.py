@@ -397,7 +397,7 @@ def test_add_refuses_a_taken_name_and_a_full_namespace(
 
 
 def test_add_without_a_root_secret_refuses(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "jwt_secret", "")
+    monkeypatch.setattr(settings, "sealing_secret", "")
     assert _code(app.handle_knowledge_source_add(_add())) == "NO_ROOT_SECRET"
     assert fake.rows == {}
 
@@ -467,10 +467,14 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     # Derived from the setting when shown, never stored; empty with no revoked token. A
     # recording source read by scope shows its window from its stored cursor.
     derived = {"revoked_purge_at", "window_phase", "window_end"}
+    # A github source's, from each repository's state; empty for any other kind.
+    derived.add("repositories")
     # Counted by the list from the source's held values, and when read from its waits;
     # never stored.
     counted = {"held_now", "failed_counts"}
-    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted
+    # Judged by the list from the stored state, as the org-wide list judges it.
+    judged = {"health", "last_success_age_s", "lag_bound_s"}
+    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | judged
     assert set(sync) == shown and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only | derived)
     # A source that is not assigned is in none of the list's counts.
@@ -615,8 +619,7 @@ def test_check_with_a_credential_that_no_longer_opens_fails_closed(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret")
     out = asyncio.run(
         app.handle_knowledge_source_check(
             KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="design-decks")

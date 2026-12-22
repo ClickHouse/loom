@@ -179,6 +179,57 @@ describe("adding a live source", () => {
     expect(body(add)).not.toHaveProperty("credential");
   });
 
+  // Fails when a Postgres add sends a field the server refuses for it, or hides how to fix
+  // a role that can write.
+  it("adds a Postgres database and shows a refused role's privilege and its fix", async () => {
+    add.mockRejectedValue(
+      refusal("checklist", "The role can write.", {
+        checks: [
+          { item: 3, code: "login", ok: true, sentence: "The target accepts the login" },
+          {
+            item: 7,
+            code: "pg_write_privileges",
+            ok: false,
+            sentence: "The role can write.",
+            subject: "INSERT on public.orders",
+            statement: 'REVOKE INSERT ON "public"."orders" FROM "loom_reader";',
+          },
+        ],
+      }),
+    );
+    dialog();
+    await userEvent.click(screen.getByLabelText("Engine"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(await within(options).findByText("Postgres"));
+    expect(screen.getByLabelText("Port")).toHaveAttribute("placeholder", "5432");
+    expect(screen.getByLabelText("Table 1")).toHaveAttribute("placeholder", "schema.table");
+    expect(screen.queryByRole("checkbox", { name: ATTEST_LABEL })).toBeNull();
+    expect(screen.queryByLabelText("Replica hosts (one per line)")).toBeNull();
+    type("Name", "orders");
+    type("Host", "pg.example.com");
+    type("Database", "app");
+    type("Login", "loom_reader");
+    type("Credential", "s3cret-value");
+    type("Table 1", "public.orders");
+    submit("Add");
+    expect(await screen.findByRole("alert")).toHaveTextContent(NOTHING_REGISTERED);
+    expect(body(add)).toEqual({
+      ...ID,
+      name: "orders",
+      engine: "postgres",
+      host: "pg.example.com",
+      database: "app",
+      secure: true,
+      login: "loom_reader",
+      credential: "s3cret-value",
+      objects: ["public.orders"],
+    });
+    const items = within(screen.getByRole("list", { name: "Checklist" })).getAllByRole("listitem");
+    expect(items[1]).toHaveTextContent("The role can write.");
+    expect(within(items[1]).getByText("INSERT on public.orders")).toBeInTheDocument();
+    expect(within(items[1]).getByText('REVOKE INSERT ON "public"."orders" FROM "loom_reader";')).toBeInTheDocument();
+  });
+
   it("shows a checklist that timed out in the server's words", async () => {
     add.mockRejectedValue(
       refusal("check_timeout", "the checklist did not finish within 40 seconds; nothing was stored"),

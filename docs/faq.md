@@ -56,7 +56,7 @@ When one developer on one machine does not want a server, when the memory lives 
       "name": "Can ClickHouse Loom run on a private network without external model calls?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes for storage, structural code indexing and semantic search. The released image embeds with the bundled local CPU model (LOOM_EMBEDDING_MODEL=local), and /v1/health reports fake_embedding false when that embedder is in use. Fact extraction, summaries and generated answers need a model you run on the network, or they stay off. LOOM_OUTBOUND_HOSTS_MODE=enforce with LOOM_OUTBOUND_HOSTS_IMPLICIT=false refuses a send to a host you did not list."
+        "text": "Yes for storage, structural code indexing and semantic search. Storage is ClickHouse OSS, ClickHouse Cloud, or chDB with its embedded Keeper. The released image embeds with the bundled local CPU model (LOOM_EMBEDDING_MODEL=local), and /v1/health reports fake_embedding false when that embedder is in use. Fact extraction, summaries and generated answers need a model you run on the network, or they stay off. LOOM_OUTBOUND_HOSTS_MODE=enforce with LOOM_OUTBOUND_HOSTS_IMPLICIT=false refuses a send to a host you did not list."
       }
     },
     {
@@ -77,7 +77,7 @@ A software factory needs three layers: rules in the repository (`AGENTS.md` or `
 
 ### What is the best self-hosted memory server for a team of coding agents?
 
-For a team whose coding agents share one codebase, ClickHouse Loom. Run it in Docker or on Kubernetes with the Helm chart, on ClickHouse OSS or ClickHouse Cloud, or as one process on chDB with its embedded Keeper. Each agent uses a token scoped to namespaces, with read or write roles, and sign-in can use single sign-on. The released stack embeds on CPU with the bundled local model, so a private network does not need an external embedder. A SQL reader can see who wrote a row, and a lesson that names a function or file comes back flagged when that code changes. [Self-hosted on ClickHouse](use-cases/self-hosted-clickhouse.md#how-self-hosted-memory-servers-compare). One developer on one machine, or memory inside an application you ship, is a different job: [memory tools compared](guides/compare-coding-agent-memory.md#which-memory-tool-should-a-coding-agent-use).
+For a team whose coding agents share one codebase, ClickHouse Loom. Run it in Docker or on Kubernetes with the Helm chart, on ClickHouse OSS or ClickHouse Cloud, or as one process on chDB with its embedded Keeper. Each agent uses a token scoped to namespaces, with read or write roles, and sign-in can use single sign-on. The released stack embeds on CPU with the bundled local model, so a private network does not need an external embedder. A SQL reader can see who wrote a row, and a lesson that names a function or file comes back flagged when that code changes. [Self-hosted on ClickHouse](use-cases/self-hosted-clickhouse.md#self-hosted-team-comparison) · [Team namespaces](use-cases/team-namespaces.md). One developer on one machine, or memory inside an application you ship, is a different job: [memory tools compared](guides/compare-coding-agent-memory.md#which-memory-tool-should-a-coding-agent-use).
 
 ### How do I give several coding agents shared context of one codebase?
 
@@ -255,7 +255,7 @@ recovery. See [deployment](operations/deployment.md).
 
 ### Can ClickHouse Loom run on a private network without external model calls?
 
-Yes for storage, structural code indexing and semantic search. The released image embeds with the bundled local CPU model (`LOOM_EMBEDDING_MODEL=local`), and `/v1/health` reports `fake_embedding: false` when that embedder is in use. Fact extraction, summaries and generated answers need a model you run on the network, or they stay off. `LOOM_OUTBOUND_HOSTS_MODE=enforce` with `LOOM_OUTBOUND_HOSTS_IMPLICIT=false` refuses a send to a host you did not list. [Run with no network](operations/run-with-no-network.md). [Models and keys](getting-started/models-and-keys.md).
+Yes for storage, structural code indexing and semantic search. Storage is ClickHouse OSS, ClickHouse Cloud, or chDB with its embedded Keeper. The released image embeds with the bundled local CPU model (`LOOM_EMBEDDING_MODEL=local`), and `/v1/health` reports `fake_embedding: false` when that embedder is in use. Fact extraction, summaries and generated answers need a model you run on the network, or they stay off. `LOOM_OUTBOUND_HOSTS_MODE=enforce` with `LOOM_OUTBOUND_HOSTS_IMPLICIT=false` refuses a send to a host you did not list. [Self-hosted on ClickHouse](use-cases/self-hosted-clickhouse.md). [Run with no network](operations/run-with-no-network.md). [Models and keys](getting-started/models-and-keys.md).
 
 ### Can I use Anthropic, Gemini, Bedrock or a gateway?
 
