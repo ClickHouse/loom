@@ -22,7 +22,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from server.core import org_registry
+from server.core import governance_journal, org_registry
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
@@ -667,7 +667,10 @@ async def delete_off_model(
         where.append("namespace = {ns:String}")
         params["ns"] = namespace
     kept = org_registry.ch_refused_sql("org", keep_orgs, params, "off")
-    await ch.execute(f"DELETE FROM loom.{table} WHERE {' AND '.join(where)}{kept}", params=params)
+    with governance_journal.not_journalled("reembed.delete_old"):
+        await ch.execute(
+            f"DELETE FROM loom.{table} WHERE {' AND '.join(where)}{kept}", params=params
+        )
 
 
 def in_database_refusal() -> str:

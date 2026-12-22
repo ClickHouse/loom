@@ -459,6 +459,18 @@ _PATHS: dict[str, PathRule] = {
             "the published vectors and catalogue cards"
         ),
     ),
+    "reembed.delete_old": PathRule(
+        "replace",
+        frozenset(
+            {"loom.memory_embeddings", "loom.entity_vectors", "loom.conversation_embeddings"}
+        ),
+        "cli",
+        reason=(
+            "deletes the vectors of another embedding model that `loom reembed --delete-old` "
+            "replaced with ones of the configured model; an org whose rows wait for theirs "
+            "keeps its old ones"
+        ),
+    ),
     "store.derived": PathRule(
         "replace",
         frozenset(
@@ -672,7 +684,9 @@ _PATHS: dict[str, PathRule] = {
             "invalidates a cached answer whose cited code changed, which once restored fails "
             "the same hash check on its next read; and deletes an answer stored while an "
             "erasure or a redact may have passed it, with the answers quoting its memory "
-            "keys: a cached answer, which the next ask stores again"
+            "keys: the erasure or the redact that passed it recorded their removal, and "
+            "where neither is known what goes is a cached answer, which the next ask "
+            "stores again"
         ),
     ),
     # A writer can store a procedure under a mined decision's key: `memory.set` keeps the
@@ -747,8 +761,9 @@ _PATHS: dict[str, PathRule] = {
         "op",
         reason=(
             "deletes a row a running or recent erasure raced or left, which the erasure "
-            "recorded; and, where the waiting erasures cannot be read and one is presumed, "
-            "the index copies of a namespace with no index, which no search reads"
+            "recorded; where an erasure is only presumed (its ledger or the waiting erasures "
+            "could not be read), the row the same call just wrote; and the index copies of "
+            "a namespace with no index, which no search reads"
         ),
         governance=GOVERNANCE_TABLES,
     ),

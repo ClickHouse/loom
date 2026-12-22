@@ -156,7 +156,8 @@ on the path of the record the delete's first call wrote.
 each function that deletes from a content table: through its own statements, the string
 constants it names (its module's or imported ones, f-strings and tuples of table names
 included), or a delete helper it calls with the table, as `redaction.delete_by_key`
-takes one. A statement's `$n` or `{name:Type}` parameters say which store it runs on.
+takes one, or with the table's name where the helper's statement writes `loom.` before
+it. A statement's `$n` or `{name:Type}` parameters say which store it runs on.
 The test fails until the function's `DELETE_SITES` entry maps it to a path whose tables
 hold every table it deletes from, and fails for a path that no `removal`,
 `not_journalled` or `journalled_by` call names.
@@ -215,7 +216,7 @@ A column the committed row omits is compared as what the insert commits: its DEF
 which the table's `TABLE_KEYS` entry names when it is not the type's empty value, and
 which the Postgres heads commit as ClickHouse does. A new row reads any other column it
 omits as its rule's default.
-The inventory in `governance_fields.py` names every column of the 21 governance tables:
+The inventory in `governance_fields.py` names every column of the 22 governance tables:
 a **governed** field carries a rule that gives a change its effect, an **ordinary** one
 the reason no access or retention reads it. `classify` returns the changed governed fields
 by effect:
