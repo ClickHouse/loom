@@ -174,6 +174,7 @@ TYPED_FIELDS = {
     "KnowledgeSourceAddInput.repo",
     "KnowledgeSourceUpdateInput.repo",
     "NamespaceRegisterInput.document_repo",
+    "NamespaceTryOntologyInput.repo",
     "RunActiveInput.repos",
     "RunBeginInput.repo",
     "RunIntentInput.repo",

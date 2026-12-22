@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.identity.api.models_namespace_catalog import (
@@ -74,7 +75,7 @@ class NamespaceTryOntologyInput(ReplyResume, PerItemInput):
     file_path: str = Field(default="", max_length=1000)
     # The repository of file_path, any form --repo takes; empty: the namespace's one
     # repository you can read.
-    repo: str = Field(default="", max_length=500)
+    repo: RepoReference = Field(default="", max_length=500)
     # Entry ids ('<kind>/<name>') already delivered in this session, left out of both
     # blocks, at most 200.
     seen: list[Annotated[str, Field(max_length=420)]] = Field(default_factory=list, max_length=200)
