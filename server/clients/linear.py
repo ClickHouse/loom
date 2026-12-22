@@ -1,12 +1,16 @@
 """Minimal client for a project tracker's documents, teams, issues and comments, projects,
-project updates and customer requests, read over its GraphQL API with an API key. Every
-request draws from the upstream budget of the scope its entry point opened
-(`server.clients.upstream_draw`) and reports its answer; a refused draw is `RateLimited`.
-The operator's tracker feed, which holds no source credential and paces its own pages,
-sends through `graphql_undrawn`.
+project updates and customer requests, read over its GraphQL API with an API key or an
+app's client credentials. Every request draws from the upstream budget of the scope its
+entry point opened (`server.clients.upstream_draw`) and reports its answer; a refused
+draw is `RateLimited`. The operator's tracker feed, which holds no source credential and
+paces its own pages, sends through `graphql_undrawn`.
 
-The key goes in the `Authorization` header as it is (the tracker's API keys take
-no `Bearer` prefix). The host is a constant here, and every id travels as a
+An API key goes in the `Authorization` header as it is (the tracker's API keys take no
+`Bearer` prefix). A credential that is a JSON object holds an app's `client_id` and
+`client_secret` (`client_credentials`): a request sends `Bearer` and a token minted for
+them with the `read` scope alone (`app_token`), which this process keeps in memory until
+a day before it expires, keyed by the org of the request's scope and a digest of the
+credentials, and never stores. The host is a constant here, and every id travels as a
 GraphQL variable, never inside the query text.
 
 Errors carry the HTTP status and the error's type, never the response body, which
@@ -26,17 +30,22 @@ the status.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 
-from server.clients import upstream_draw
+from server.clients import _vendor, upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
 from server.clients._http import get_client
 from server.core.capped_body import read_capped
+from server.core.single_flight import SingleFlight
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 _GRAPHQL_URL = "https://api.linear.app/graphql"
@@ -56,6 +65,20 @@ _PAGE_MAX_BYTES = 4 * 1024 * 1024  # not a setting: far above any real page
 # The tracker's ids are UUIDs.
 _ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _KEY_RE = re.compile(r"[\x21-\x7e]{8,512}")
+# An app's client id or secret, and a minted token: printable ASCII with no space, as a
+# header carries it.
+_CLIENT_RE = re.compile(r"[\x21-\x7e]{1,256}")
+_TOKEN_RE = re.compile(r"[\x21-\x7e]{1,8192}")
+# The token endpoint, which the connected-account flow (`connected_oauth`) shares.
+TOKEN_URL = "https://api.linear.app/oauth/token"
+_TOKEN_SCOPE = "read"  # not a setting: a source only reads, so no token may hold more
+# A minted token is minted again this long before it expires, or at half the life of a
+# token that lives under twice this.
+_RENEW_LEAD_S = 86_400  # not a setting: a day's margin, the same on every deployment
+# How long a token is kept whose answer states no lifetime: it is minted again hourly.
+_UNSTATED_TTL_S = 3_600  # not a setting: short, so a token is rarely kept past an unstated end
+# A token is kept this long at least, so a short-lived one is not minted at every request.
+_MIN_TTL_S = 60  # not a setting: a floor, the same on every deployment
 
 _PROJECT_DOCUMENTS = """
 query ProjectDocuments($id: String!, $first: Int!, $after: String) {
@@ -316,6 +339,32 @@ class TooLarge(LinearError):
 _REFUSED_KINDS = {"forbidden", "invalid input", "feature not accessible", "user error"}
 
 
+@dataclass(frozen=True, slots=True)
+class AppClient:
+    """An app's client credentials, which mint its token."""
+
+    client_id: str
+    secret: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class AppToken:
+    """A token minted for an app's client credentials, held in this process alone; `key`
+    is its entry in the cache of minted tokens."""
+
+    value: str = field(repr=False)
+    key: str
+
+
+# Minted tokens by org and a digest of the app's credentials, each kept until a day
+# before it expires (`_ttl`).
+_app_tokens: TtlCache[str, AppToken] = TtlCache(
+    _UNSTATED_TTL_S, name="linear.app_tokens", maxsize=10_000
+)
+# The mint running for each cache key, which concurrent requests join.
+_mints: SingleFlight[str, AppToken] = SingleFlight()
+
+
 def valid_id(value: str) -> bool:
     """Whether `value` is an id the tracker hands out (a lower-case UUID)."""
     return bool(_ID_RE.fullmatch(value))
@@ -327,6 +376,83 @@ def valid_key(api_key: Credential) -> bool:
     if isinstance(api_key, CheckedAccess):
         return api_key.kind == "linear"
     return bool(_KEY_RE.fullmatch(api_key))
+
+
+def client_credentials(credential: str) -> AppClient | None:
+    """The app client credentials `credential` holds: a JSON object of exactly
+    `client_id` and `client_secret`, each 1 to 256 printable ASCII characters with no space
+    and the id with no colon, which Basic authentication splits at. None for anything
+    else, which is then an API key."""
+    try:
+        raw = json.loads(credential)
+    except ValueError:
+        return None
+    if not isinstance(raw, dict) or raw.keys() != {"client_id", "client_secret"}:
+        return None
+    client_id, secret = raw["client_id"], raw["client_secret"]
+    if not (isinstance(client_id, str) and isinstance(secret, str)):
+        return None
+    if not (_CLIENT_RE.fullmatch(client_id) and _CLIENT_RE.fullmatch(secret)) or ":" in client_id:
+        return None
+    return AppClient(client_id, secret)
+
+
+async def app_token(org: str, app: AppClient) -> AppToken:
+    """`app`'s read-only token for `org`: the one this process holds, else one minted now,
+    joining a mint under way for them. The key holds the org, so two orgs that hold one
+    app never share its token, and a digest of the credentials, so a rotated secret mints
+    anew."""
+    digest = hashlib.sha256(f"{app.client_id}\0{app.secret}".encode()).hexdigest()
+    key = f"{org}:{digest}"
+    if (token := _app_tokens.get(key)) is not None:
+        return token
+    return await _mints.run(key, lambda: _mint(key, app))
+
+
+async def _mint(key: str, app: AppClient) -> AppToken:
+    """A token for `app` with the client-credentials grant, kept for `_ttl` of its stated
+    life. The granted scope is checked at every mint, since an app's scopes can widen
+    after its source was added: anything but `read` alone is refused. The token endpoint
+    draws nothing from the upstream budget, and no redirect is followed."""
+    what = "app token"
+    started = time.monotonic()
+    try:
+        answer = await _vendor.exchange_token(
+            get_client(),
+            TOKEN_URL,
+            what,
+            data={"grant_type": "client_credentials", "scope": _TOKEN_SCOPE},
+            auth=httpx.BasicAuth(app.client_id, app.secret),
+            follow_redirects=False,
+        )
+    except _vendor.CredentialRefused as e:
+        raise CredentialRefused(what, "token_refused", status=e.status) from e
+    except _vendor.RateLimited as e:
+        raise RateLimited(what, "rate_limited", status=e.status, kind="ratelimited") from e
+    except _vendor.Unreachable as e:
+        raise LinearError(what, "unreachable") from e
+    except _vendor.VendorError as e:
+        raise LinearError(
+            what, f"http_{e.status}" if e.status else "no_token", status=e.status
+        ) from e
+    if _vendor.granted_scopes(answer.get("scope")) != frozenset({_TOKEN_SCOPE}):
+        raise CredentialRefused(what, "not_read_only")
+    if not _TOKEN_RE.fullmatch(answer["access_token"]):
+        raise LinearError(what, "not_a_token")
+    token = AppToken(answer["access_token"], key)
+    lifetime = answer.get("expires_in")
+    stated = isinstance(lifetime, int) and not isinstance(lifetime, bool) and lifetime > 0
+    _app_tokens.put(key, token, ttl_s=_ttl(lifetime if stated else None), started=started)
+    return token
+
+
+def _ttl(expires_in: int | None) -> int:
+    """Seconds to keep a minted token: an hour when the answer states no lifetime; else
+    the lifetime less a day, or less half of it when it is under two days, and never
+    under a minute."""
+    if expires_in is None:
+        return _UNSTATED_TTL_S
+    return max(_MIN_TTL_S, expires_in - min(_RENEW_LEAD_S, expires_in // 2))
 
 
 def _error_kinds(errors: list[Any]) -> list[str]:
@@ -411,6 +537,26 @@ async def graphql_undrawn(
     )
 
 
+async def _authorization(credential: str, what: str, *, drawn: bool) -> tuple[str, AppToken | None]:
+    """The `Authorization` header a stored credential sends, and the minted token it holds:
+    an API key as it is; for app client credentials `Bearer` and their token for the org
+    of the scope the request draws in. A JSON object is never sent as a key, and a request
+    that draws nothing (the operator's feed) mints nothing."""
+    key = credential.strip()  # a pasted key often ends in a newline
+    if not key.startswith("{"):
+        if not valid_key(key):
+            raise CredentialRefused(what, "not_an_api_key")
+        return key, None
+    if (app := client_credentials(key)) is None:
+        raise CredentialRefused(what, "not_client_credentials")
+    if not drawn:
+        raise CredentialRefused(what, "app_credentials_need_a_source")
+    scope = upstream_draw.current()
+    assert scope is not None  # `graphql` drew in it
+    token = await app_token(scope.org, app)
+    return f"Bearer {token.value}", token
+
+
 async def _send_graphql(
     api_key: Credential,
     query: str,
@@ -421,19 +567,19 @@ async def _send_graphql(
     strict: bool,
     drawn: bool,
 ) -> dict[str, Any]:
-    checked = api_key if isinstance(api_key, CheckedAccess) else None
+    checked: CheckedAccess | None = None
+    minted: AppToken | None = None
+    if isinstance(api_key, CheckedAccess):
+        if not valid_key(api_key):
+            raise CredentialRefused(what, "not_an_api_key")
+        checked, authorization = api_key, ""  # read from the checkout inside its deadline
+    else:
+        authorization, minted = await _authorization(api_key, what, drawn=drawn)
     strict = strict or checked is not None
-    if isinstance(api_key, str):
-        api_key = api_key.strip()  # a pasted key often ends in a newline
-    if not valid_key(api_key):
-        raise CredentialRefused(what, "not_an_api_key")
     try:
         async with asyncio.timeout_at(checked.deadline if checked is not None else None):
-            authorization = (
-                await api_key.authorization(_GRAPHQL_URL)
-                if isinstance(api_key, CheckedAccess)
-                else api_key
-            )
+            if checked is not None:
+                authorization = await checked.authorization(_GRAPHQL_URL)
             async with get_client().stream(
                 "POST",
                 _GRAPHQL_URL,
@@ -460,7 +606,14 @@ async def _send_graphql(
     if resp.status_code < 400 and not resp.is_success:
         # A redirect is not the tracker's answer: its body names no error class.
         raise LinearError(what, f"http_{resp.status_code}", status=resp.status_code)
-    _raise_for(resp.status_code, body, what)
+    try:
+        _raise_for(resp.status_code, body, what)
+    except CredentialRefused:
+        # A refused token (revoked, or its app's secret rotated) is dropped, so the next
+        # request mints another; a rotated secret refuses that mint in turn.
+        if minted is not None and _app_tokens.get(minted.key) is minted:
+            _app_tokens.pop(minted.key)
+        raise
     data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(data, dict):
         raise LinearError(what, "no_data", status=resp.status_code)
@@ -892,11 +1045,16 @@ __all__ = [
     "MAX_ISSUE_COMMENTS",
     "PAGE_PACE_S",
     "PAGE_SIZE",
+    "TOKEN_URL",
+    "AppClient",
+    "AppToken",
     "CredentialRefused",
     "LinearError",
     "NotFound",
     "RateLimited",
     "TooLarge",
+    "app_token",
+    "client_credentials",
     "comment_page",
     "document",
     "document_state",

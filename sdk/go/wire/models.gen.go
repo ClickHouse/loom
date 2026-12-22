@@ -9552,8 +9552,9 @@ type Hold struct {
 
 // HoldConflicts is a model used by Loom operations.
 type HoldConflicts struct {
-	PastRetention *int64 `json:"past_retention,omitempty"`
-	RuleMatched   *int64 `json:"rule_matched,omitempty"`
+	PastRetention   *int64 `json:"past_retention,omitempty"`
+	RuleMatched     *int64 `json:"rule_matched,omitempty"`
+	RevocationPurge *int64 `json:"revocation_purge,omitempty"`
 }
 
 // HoldTargetInput is a model used by Loom operations.
@@ -11465,6 +11466,7 @@ type KnowledgeLegalHoldPlaceOutput struct {
 	Audience    Optional[string]   `json:"audience,omitempty"`
 	Hold        Hold               `json:"hold"`
 	Placed      bool               `json:"placed"`
+	Warnings    *[]string          `json:"warnings,omitempty"`
 }
 
 // KnowledgeLegalHoldReleaseInput is the request to knowledge.legal_hold.release.
@@ -11516,6 +11518,7 @@ type KnowledgeLegalHoldUpdateOutput struct {
 	Hold        Hold               `json:"hold"`
 	WouldRun    WouldRun           `json:"would_run"`
 	Changed     bool               `json:"changed"`
+	Warnings    *[]string          `json:"warnings,omitempty"`
 }
 
 // KnowledgeListEntry is a model used by Loom operations.
@@ -12695,6 +12698,7 @@ type KnowledgeSourceListOutput struct {
 	AcceptsSources       *bool                      `json:"accepts_sources,omitempty"`
 	SelfService          *bool                      `json:"self_service,omitempty"`
 	SlackPrivateChannels *bool                      `json:"slack_private_channels,omitempty"`
+	RevokedSources       *[]KnowledgeSourceRevoked  `json:"revoked_sources,omitempty"`
 }
 
 // KnowledgeSourceLiveDocument is a model used by Loom operations.
@@ -12860,6 +12864,24 @@ type KnowledgeSourceRepositoryState struct {
 	Documents    *int64  `json:"documents,omitempty"`
 }
 
+// KnowledgeSourceRevocation is a model used by Loom operations.
+type KnowledgeSourceRevocation struct {
+	State     string             `json:"state"`
+	LearnedAt string             `json:"learned_at"`
+	DueBy     string             `json:"due_by"`
+	DoneAt    *string            `json:"done_at,omitempty"`
+	Removed   *int64             `json:"removed,omitempty"`
+	Purged    *int64             `json:"purged,omitempty"`
+	Deferred  *int64             `json:"deferred,omitempty"`
+	HoldIds   Optional[[]string] `json:"hold_ids,omitempty"`
+}
+
+// KnowledgeSourceRevoked is a model used by Loom operations.
+type KnowledgeSourceRevoked struct {
+	Name       string                    `json:"name"`
+	Revocation KnowledgeSourceRevocation `json:"revocation"`
+}
+
 // KnowledgeSourceRotateInput is the request to knowledge.source.rotate.
 type KnowledgeSourceRotateInput struct {
 	Audience       Optional[string] `json:"audience,omitempty"`
@@ -12991,6 +13013,7 @@ type KnowledgeSourceSync struct {
 	WindowAdvancedAt              Optional[string]                    `json:"window_advanced_at,omitempty"`
 	PageTokenExpired              Optional[int64]                     `json:"page_token_expired,omitempty"`
 	UsersNotFound                 Optional[int64]                     `json:"users_not_found,omitempty"`
+	Revocation                    Optional[KnowledgeSourceRevocation] `json:"revocation,omitempty"`
 	DocumentsSeen                 *int64                              `json:"documents_seen,omitempty"`
 	Changed                       *int64                              `json:"changed,omitempty"`
 	Removed                       *int64                              `json:"removed,omitempty"`

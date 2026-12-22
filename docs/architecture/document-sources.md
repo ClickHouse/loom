@@ -4407,11 +4407,30 @@ projects only. The turn is `source_sync_linear_teams`.
 - **The probe.** An add or check refuses a team the credential does not see, samples
   one page of issues over the public teams, and answers how many private teams it
   withholds.
+- **The credential.** A read-only API key, sent as it is, or an app's client credentials:
+  a JSON object of exactly `client_id` and `client_secret`, each 1 to 256 printable ASCII
+  characters with no space, the id with no colon (`linear.client_credentials`). For
+  those, every request the client sends for a source (its turns, probes, push setup and
+  live reads) carries `Bearer` and a token minted with the client-credentials grant and
+  the `read` scope (`linear.app_token`); a token granted anything but `read` alone is
+  refused, at every mint. The token endpoint draws nothing from the upstream budget and
+  follows no redirect. The token lives in the process's memory alone (the
+  `linear.app_tokens` cache), keyed by the org of the request's draw scope and a SHA-256
+  of the credentials, so two orgs never share one and a rotated secret mints anew. It is
+  kept until a day before it expires, or for half its life when that is under two days,
+  and for an hour when the answer states none. Concurrent first requests join one mint,
+  and a token the tracker refuses is dropped, so the next request mints again. A JSON
+  credential that is no app's is refused before any request, and the operator's feed,
+  which draws in no scope, mints nothing. The token never reaches the sync state, a log
+  record or an error text; the sealed credential is the client id and secret.
 - **Push.** The tracker's issue and comment deliveries, which a project source ignores,
   request a sync of a source of teams.
 - **The fleet gate.** Team and workspace items, and an item with `include`, need
   migration 346 on every live process (`LINEAR_ISSUES_MIGRATION`, [rolling
-  upgrades](rolling-upgrades.md), rule 659).
+  upgrades](rolling-upgrades.md), rule 659). An add or rotation that sends app client
+  credentials needs migration 348 (`LINEAR_APP_CREDENTIAL_MIGRATION`, rule 661), read by
+  `source_gates.credential_gate`, since `gate_of` takes no credential and an update sends
+  none.
 
 ## Surfaces
 
