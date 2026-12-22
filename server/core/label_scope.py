@@ -237,10 +237,12 @@ class LabelScope:
 
     @property
     def cache_key(self) -> tuple[Any, ...]:
-        """The scope as one hashable value, equal for two scopes that render the same
-        condition whatever order their mappings were built in: what a cache of a read's
-        answer keys on beside the read's own arguments, since a grant change moves the
-        scope and leaves the rows as they were."""
+        """The scope as one hashable value, the same whatever order its mappings were built
+        in: what a cache of a read's answer keys on beside the read's own arguments, since a
+        grant change moves the scope and leaves the rows as they were. Two scopes with one
+        key render one condition. Two that render one condition can still differ in key (an
+        `allowed` set the condition does not read), which costs a cache entry, never another
+        reader's answer."""
         return (
             self.targets,
             tuple(sorted(self.unheld.items())),

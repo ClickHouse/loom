@@ -152,6 +152,22 @@ async def test_the_inventory_counts_test_the_removals(
         assert TESTS in statement.sql and statement.params["ls_u0"] == [ENTRY]
 
 
+async def test_the_key_set_and_the_decision_tally_test_the_removals_after_the_merge(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when memory.keys lists a key the list it is checked against hides, or the
+    decision tally counts a row the scope leaves out."""
+    from server.memory.store.document_decisions import decisions_by_document
+
+    ch = RecordingCH(strict=False)
+    await memory_reads.live_keys(ORG, NS, scope=WHOLE_NAMESPACE, limit=5, ch=ch)
+    await decisions_by_document(ORG, NS, ["docs/a.md"], scope=WHOLE_NAMESPACE, ch=ch)
+    assert len(ch.calls) == 2 and hiding == [(ORG, (NS,))] * 2
+    for statement in ch.calls:
+        assert "FROM loom.memory FINAL" in statement.sql and TESTS in statement.sql
+        assert "{ns:String}" not in statement.sql and statement.params["ls_u0"] == [ENTRY]
+
+
 async def test_the_inspect_views_test_the_removals_and_fetch_by_names(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -251,6 +267,10 @@ async def test_the_code_plane_reads_test_the_removals_after_the_merge(
     await reads.scope_undecided_count(ORG, NS, **where, ch=ch)
     for statement in ch.calls:
         assert TESTS in statement.sql and statement.params["ls_u0"] == [ENTRY]
+    # The code links, which hold no label column, take the names alone.
+    for statement in ch.calls[-2:]:
+        links = statement.sql.split("FROM loom.memory_code_links FINAL", 1)[1]
+        assert "reach_removed" not in links and "namespace IN {lk_n:Array(String)}" in links
     # Every namespace of the org: the reserved names left out, and the entry with them.
     ch = RecordingCH(strict=False)
     await reads.user_file_paths(ORG, "u1", None, scope=WHOLE_NAMESPACE, ch=ch)

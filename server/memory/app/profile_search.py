@@ -49,21 +49,27 @@ log = logging.getLogger(__name__)
 
 Ident = tuple[str, str, str, str, str]  # namespace, agent, user_id, session_id, memory_key
 
-# Step 1: no FINAL, sort-key columns only. A tombstoned or superseded key can
-# appear here; step 2 drops it.
-PROFILE_LOCATE_SQL = """
+
+def profile_locate_sql(names: str, read_scope: str) -> str:
+    """Step 1: no FINAL, sort-key columns only, in the namespaces `names` (their names
+    alone, `label_scope.key_sql`: no version is merged yet) and `read_scope` (`scope_and`).
+    A tombstoned or superseded key can appear here; step 2 drops it."""
+    return f"""
 SELECT DISTINCT namespace, agent, user_id, session_id, memory_key
 FROM loom.memory
-PREWHERE org = {org:String} AND {names} AND memory_type = 'profile'
+PREWHERE org = {{org:String}} AND {names} AND memory_type = 'profile'
   {read_scope}
-LIMIT {lim:UInt32}
+LIMIT {{lim:UInt32}}
 """
 
-# Step 2: the live rows of exactly those keys. The key tuple is the sort key,
-# so PREWHERE is safe under FINAL: every version of a key
-# shares it. memory_type, tombstoned_at and status are not key columns, so they
-# stay in WHERE, after the merge, with the search's label condition after them.
-PROFILE_FETCH_SQL = f"""
+
+def profile_fetch_sql(where: str = "") -> str:
+    """Step 2: the live rows of exactly those keys. The key tuple is the sort key, so
+    PREWHERE is safe under FINAL: every version of a key shares it. memory_type,
+    tombstoned_at and status are not key columns, so they stay in WHERE, after the merge,
+    and so does `where` (` AND <the request's namespace condition>`; "" for the keyed read
+    of a section just written, `reembed_after_write`)."""
+    return f"""
 SELECT namespace, agent, user_id, session_id, memory_key, value, created_at,
        cityHash64(concat(memory_key, '\\n', value)) AS text_hash,
        -- the row's label set and removals, which a re-embed stub carries
@@ -78,23 +84,26 @@ WHERE memory_type = 'profile' AND tombstoned_at IS NULL
   -- a head scrubbed by memory.redact is no section to find
   AND redacted_at IS NULL
   -- a 'high' section is never embedded or ranked: no stub, no vector, no hit
-  AND sensitivity != 'high'
+  AND sensitivity != 'high'{where}
 """
 
-# Step 4: similarity against the stored vectors, and the hash of the text each
-# vector embeds (the staleness check).
-PROFILE_VECTORS_SQL = """
+
+def profile_vectors_sql(names: str) -> str:
+    """Step 4: similarity against the stored vectors of the rows under `names` (the
+    request's namespace condition, after the merge), and the hash of the text each vector
+    embeds (the staleness check)."""
+    return f"""
 SELECT namespace, agent, user_id, session_id, memory_key, scope,
        cityHash64(content_excerpt) AS excerpt_hash,
        embedding_dim,
-       if(embedding_dim = {dim:UInt32},
-          1 - cosineDistance(embedding, {qv:Array(Float32)}), 0) AS similarity
+       if(embedding_dim = {{dim:UInt32}},
+          1 - cosineDistance(embedding, {{qv:Array(Float32)}}), 0) AS similarity
 FROM loom.memory_embeddings FINAL
-PREWHERE org = {org:String}
+PREWHERE org = {{org:String}}
   AND (namespace, agent, user_id, session_id, memory_key)
-      IN {keys:Array(Tuple(String, String, String, String, String))}
-  AND embedding_model = {model:String}
-WHERE tombstoned_at IS NULL
+      IN {{keys:Array(Tuple(String, String, String, String, String))}}
+  AND embedding_model = {{model:String}}
+WHERE tombstoned_at IS NULL AND {names}
 """
 
 
@@ -209,15 +218,15 @@ async def search_profile(
     with own_write_reads():
         label = await label_scope.scope(org, namespaces)
         params: dict[str, Any] = {"org": org, "lim": 200}
-        locate_sql = PROFILE_LOCATE_SQL.replace(
-            "{names}", label_scope.key_sql(label, params)
-        ).replace("{read_scope}", scope_and(scope, params))
-        located = await ch.query_all(locate_sql, params=params)
+        names = label_scope.key_sql(label, params)
+        located = await ch.query_all(
+            profile_locate_sql(names, scope_and(scope, params)), params=params
+        )
         if not located:
             return []  # the common case: no profile, no fetch, no embed
         fetch: dict[str, Any] = {"org": org, "keys": [_ident(r) for r in located]}
-        fetch_sql = f"{PROFILE_FETCH_SQL}  AND {label_scope.namespaces_sql(label, fetch)}\n"
-        rows = list(await ch.query_all(fetch_sql, params=fetch) or [])
+        where = f" AND {label_scope.namespaces_sql(label, fetch)}"
+        rows = list(await ch.query_all(profile_fetch_sql(where), params=fetch) or [])
     if not rows:
         return []
     hard = float(settings.mcp_loom_search_profile_min_similarity)
@@ -261,7 +270,7 @@ async def _similarities(
         "qv": [float(x) for x in qv],
     }
     vecs = await ch.query_all(
-        f"{PROFILE_VECTORS_SQL}  AND {label_scope.namespaces_sql(label, params)}\n", params=params
+        profile_vectors_sql(label_scope.namespaces_sql(label, params)), params=params
     )
     sims: dict[Ident, float] = {}
     settled: set[Ident] = set()  # fresh, or a re-embed already queued
@@ -414,7 +423,7 @@ async def reembed_after_write(org: str, ident: Ident, *, ch: Any = None) -> int:
 
             ch = get_client()
         with sequential_reads():
-            rows = await ch.query_all(PROFILE_FETCH_SQL, params={"org": org, "keys": [ident]})
+            rows = await ch.query_all(profile_fetch_sql(), params={"org": org, "keys": [ident]})
             if not rows:
                 return 0
             scoped = await ch.query_all(PROFILE_SCOPE_SQL, params={"org": org, "keys": [ident]})

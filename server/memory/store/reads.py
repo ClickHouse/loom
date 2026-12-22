@@ -2330,13 +2330,13 @@ async def live_keys(
 ) -> list[dict[str, Any]]:
     """The identity and key of every live row of the namespace, as one statement reads
     them: the rows memory.list serves with every identity at "*" and superseded and
-    duplicate rows included (a proposed row, on trial, is not). At most `limit` + 1, so a
-    caller can tell it was cut."""
+    duplicate rows included (a proposed row, on trial, is not), under the same label scope.
+    At most `limit` + 1, so a caller can tell it was cut."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": int(limit) + 1}
+    params: dict[str, Any] = {"org": org, "limit": int(limit) + 1}
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "tombstoned_at IS NULL",
         "status != 'proposed'",
         *scope_where(scope, params),

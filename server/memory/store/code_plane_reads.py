@@ -87,8 +87,8 @@ async def user_file_paths(
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The distinct files the user's live memories in `namespaces` and inside `scope`
-    name, sorted, at most `limit`. `namespaces=None` reads every namespace of the org
-    (no caller to bound it)."""
+    name, sorted, at most `limit`. `namespaces=None` reads every namespace of the org but
+    the reserved ones (no caller to bound it)."""
     if namespaces is not None and not namespaces:
         return []
     ch = ch or _default_client()
@@ -110,16 +110,32 @@ async def user_file_paths(
 
 # A decision row (`decision_schema.is_decision`).
 _DECISION_ROW = f"(memory_type = '{SCHEMA_NAME}' OR has(tags, '{DECISION_TAG}'))"
-# The live decision rows of a trunk that a public description may show
-# (`pr_block_select.SHOWABLE_SQL`), neither refuted nor set aside
-# (`record_kinds.NOT_CURRENT_SQL`), and that name a file of a draft's scope: in `files`, the
-# scope's path, a path under it or an absolute path ending in either; or by a code link
-# of the trunk. A bare file name names none of a module's files for sure, so it is not
-# read. Every filter sits after FINAL, so it judges each key's merged row, the request's
-# namespace condition (`{names}`) among them.
-_IN_SCOPE = f"""
+
+
+async def _in_scope(
+    org: str, trunk: str, path: str, exact: str, prefix: str
+) -> tuple[str, dict[str, Any]]:
+    """The FROM and WHERE of the trunk's live decision rows that the request may read, a
+    public description may show (`pr_block_select.SHOWABLE_SQL`), neither refuted nor set
+    aside (`record_kinds.NOT_CURRENT_SQL`), and that name a file of a draft's scope, and
+    their parameters. A row names a file in `files` (the scope's path, a path under it or
+    an absolute path ending in either) or by a code link of the trunk. A bare file name
+    names none of a module's files for sure, so it is not read. Every filter sits after
+    FINAL, so it judges each key's merged row, the request's namespace condition among
+    them; the links, which hold no label column, take the namespace names alone."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": trunk,
+        "path": path,
+        "exact": exact,
+        "prefix": prefix,
+    }
+    label = await label_scope.scope(org, [trunk])
+    names = label_scope.namespaces_sql(label, params)
+    linked = label_scope.key_sql(label, params)
+    rows = f"""
 FROM loom.memory FINAL
-WHERE org = {{org:String}} AND {{names}}
+WHERE org = {{org:String}} AND {names}
   AND ({FILE_LISTING_VISIBLE})
   AND status IN ('active', 'conflicted')
   AND {_DECISION_ROW}
@@ -134,32 +150,9 @@ WHERE org = {{org:String}} AND {{names}}
            SELECT memory_id FROM loom.memory_code_links FINAL
            WHERE org = {{org:String}} AND code_namespace = {{ns:String}}
              AND (path = {{path:String}} OR startsWith(path, {{prefix:String}}))
-             AND namespace = {{ns:String}} AND tombstoned_at IS NULL))
+             AND {linked} AND tombstoned_at IS NULL))
 """
-_SCOPE_DECIDED_SQL = f"""
-SELECT memory_key, memory_id, namespace, agent, user_id, session_id, version,
-       content_sha256, memory_type, tags, pinned, verified_by, verified_sha256,
-       sensitivity, files
-{_IN_SCOPE}
-  AND NOT {UNDECIDED_SQL}
-ORDER BY updated_at DESC
-LIMIT {{lim:UInt32}}
-"""
-_SCOPE_UNDECIDED_SQL = f"""
-SELECT uniqExact(memory_key) AS n
-{_IN_SCOPE}
-  AND {UNDECIDED_SQL}
-"""
-
-
-async def _in_scope(
-    sql: str, org: str, trunk: str, path: str, exact: str, prefix: str
-) -> tuple[str, dict[str, Any]]:
-    """`sql`, one of the `_IN_SCOPE` statements, over the trunk's rows the request may
-    read, and its parameters."""
-    params = {"org": org, "ns": trunk, "path": path, "exact": exact, "prefix": prefix}
-    names = await label_scope.where(params, org=org, targets=[trunk])
-    return sql.replace("{names}", names), params
+    return rows, params
 
 
 async def scope_decided(
@@ -172,9 +165,18 @@ async def scope_decided(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The decided decision rows of the trunk `_IN_SCOPE` reads for a draft's scope
+    """The decided decision rows of the trunk `_in_scope` reads for a draft's scope
     (`draft_doc.Scope`'s `path`, `exact` and `prefix`), newest first, at most `limit`."""
-    sql, params = await _in_scope(_SCOPE_DECIDED_SQL, org, trunk, path, exact, prefix)
+    rows, params = await _in_scope(org, trunk, path, exact, prefix)
+    sql = f"""
+SELECT memory_key, memory_id, namespace, agent, user_id, session_id, version,
+       content_sha256, memory_type, tags, pinned, verified_by, verified_sha256,
+       sensitivity, files
+{rows}
+  AND NOT {UNDECIDED_SQL}
+ORDER BY updated_at DESC
+LIMIT {{lim:UInt32}}
+"""
     return await (ch or _default_client()).query_all(sql, {**params, "lim": int(limit)})
 
 
@@ -187,11 +189,16 @@ async def scope_undecided_count(
     prefix: str,
     ch: _CHClient | None = None,
 ) -> int:
-    """How many keys hold an undecided decision row `_IN_SCOPE` reads; no limit, and one
+    """How many keys hold an undecided decision row `_in_scope` reads; no limit, and one
     key written under two identities counts once."""
-    sql, params = await _in_scope(_SCOPE_UNDECIDED_SQL, org, trunk, path, exact, prefix)
-    rows = await (ch or _default_client()).query_all(sql, params)
-    return int(rows[0]["n"]) if rows else 0
+    rows, params = await _in_scope(org, trunk, path, exact, prefix)
+    sql = f"""
+SELECT uniqExact(memory_key) AS n
+{rows}
+  AND {UNDECIDED_SQL}
+"""
+    found = await (ch or _default_client()).query_all(sql, params)
+    return int(found[0]["n"]) if found else 0
 
 
 async def undecided_pr_decisions(

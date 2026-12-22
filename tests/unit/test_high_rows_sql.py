@@ -406,7 +406,6 @@ async def test_the_graph_walk_never_seeds_from_a_high_rows_entities() -> None:
     )
     sql, params = recent_seeds.build_query(
         org="o",
-        namespace="n",
         agent=None,
         user_id=None,
         session_id=None,

@@ -105,6 +105,17 @@ async def _health_and_profile(ch: RecordingCH, c: dict[str, Any]) -> None:
     await handle_profile_render(ProfileRenderInput(org=ORG, namespace=NS, agent="bot"))
 
 
+async def _keys_and_decision_tally(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.keys' one read of the namespace and the decision tally per document: the
+    cases that drive them under the plain filter drive many reads besides."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory import store as M
+    from server.memory.store.document_decisions import decisions_by_document
+
+    await M.live_keys(ORG, NS, scope=WHOLE_NAMESPACE, limit=10, ch=ch)
+    await decisions_by_document(ORG, NS, ["docs/a.md"], scope=WHOLE_NAMESPACE, ch=ch)
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -125,6 +136,14 @@ def cases() -> list[Case]:
             "server.memory.app.health",
             _under_forms(_health_and_profile),
             {"label": ("", *FORMS)},
+        )
+    )
+    out.append(
+        Case(
+            "label.keys_and_decision_tally",
+            "server.memory.store.reads",
+            _under_forms(_keys_and_decision_tally),
+            {"label": FORMS},
         )
     )
     return out

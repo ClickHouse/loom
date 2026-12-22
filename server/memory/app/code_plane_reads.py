@@ -554,8 +554,8 @@ async def user_file_dirs(
     org: str, user_id: str, namespaces: Sequence[str] | None, *, scope: ReadFilters
 ) -> list[str]:
     """The parent directories of the files the user's live memories in
-    `namespaces` (None: every namespace) and inside `scope` name, in path order,
-    each once."""
+    `namespaces` (None: every namespace but the reserved ones) and inside `scope` name, in
+    path order, each once."""
     dirs: dict[str, None] = {}
     for f in await reads.user_file_paths(org, user_id, namespaces, scope=scope):
         dirs.setdefault(f.rsplit("/", 1)[0] if "/" in f else f, None)

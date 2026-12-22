@@ -214,13 +214,16 @@ def test_zero_hard_floor_is_lexical_only(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_the_statements_read_keys_first_and_final_only_for_them() -> None:
-    assert "FINAL" not in ps.PROFILE_LOCATE_SQL
-    assert "memory_type = 'profile'" in ps.PROFILE_LOCATE_SQL.split("PREWHERE", 1)[1]
-    fetch = ps.PROFILE_FETCH_SQL
+    locate = ps.profile_locate_sql("namespace IN {lk_n:Array(String)}", "")
+    assert "FINAL" not in locate
+    assert "memory_type = 'profile'" in locate.split("PREWHERE", 1)[1]
+    fetch = ps.profile_fetch_sql(" AND (namespace = {ls_t0:String})")
     assert "SELECT *" not in fetch and "FROM loom.memory FINAL" in fetch
     # Only sort-key columns in PREWHERE under FINAL.
     prewhere = fetch.split("PREWHERE", 1)[1].split("WHERE", 1)[0]
     assert "memory_type" not in prewhere and "tombstoned_at" not in prewhere
+    # The namespace condition judges each key's merged row.
+    assert "(namespace = {ls_t0:String})" in fetch.rsplit("WHERE", 1)[1]
     assert "concat(memory_key, '\\n', value)" in fetch  # hashes profile_embed_text
 
 

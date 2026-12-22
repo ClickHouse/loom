@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -174,20 +175,28 @@ def test_a_scope_reads_labels_exactly_when_its_condition_holds_a_label_column(
     assert scope.reads_labels == ("reach_removed" in sql or "label_set_id" in sql)
 
 
+def _rendered(scope: LabelScope) -> str:
+    params: dict[str, Any] = {}
+    return label_scope.namespaces_sql(scope, params) + repr(sorted(params.items()))
+
+
 def test_two_scopes_share_a_cache_key_only_when_they_render_one_condition() -> None:
     """Fails when the order a loader built a scope's mappings in moves its cache key, or
     when a field that changes the condition does not."""
     one = LabelScope(targets=("a", "b"), unheld={"a": ("x#0:public",), "b": ("y#0:public",)})
     same = LabelScope(targets=("a", "b"), unheld={"b": ("y#0:public",), "a": ("x#0:public",)})
     assert one.cache_key == same.cache_key and hash(one.cache_key) == hash(same.cache_key)
+    assert _rendered(one) == _rendered(same)
+    unread = LabelScope(targets=("a", "b"), unheld=one.unheld, summary_unread=True)
     others = [
         LabelScope(targets=("a",), unheld=one.unheld),
         LabelScope(targets=("a", "b"), unheld={"a": ("x#0:public",)}),
-        LabelScope(targets=("a", "b"), unheld=one.unheld, summary_unread=True),
+        unread,
         LabelScope(targets=("a", "b"), unheld=one.unheld, shadows={"a~derived": (5,)}),
-        LabelScope(targets=("a", "b"), unheld=one.unheld, allowed=frozenset({"x#0"})),
+        replace(unread, allowed=frozenset({"x#0"})),
     ]
-    assert len({one.cache_key, *(o.cache_key for o in others)}) == 1 + len(others)
+    scopes = [one, *others]
+    assert len({_rendered(s) for s in scopes}) == len({s.cache_key for s in scopes}) == len(scopes)
 
 
 def test_the_postgres_condition_reads_the_entries_from_the_row_document() -> None:
