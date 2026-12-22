@@ -21,6 +21,8 @@ def test_hash_text_decodes_bytes_and_passes_text_through() -> None:
     assert hash_text(bytearray(h.encode())) == h
     assert hash_text(None) == "" and hash_text(b"0") == "0"
     assert hash_text(b"ab\x00\x00") == "ab"  # FixedString padding
+    assert hash_text("ab\x00\x00") == "ab"  # the same padding read as text
+    assert hash_text("0".ljust(64, "\x00")) == "0"
 
 
 @pytest.mark.asyncio
