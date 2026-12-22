@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.code.app.index.repo_registry import remote_has_branch
 from tests.integration.test_code_repo_name_stem import world  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
@@ -34,7 +35,7 @@ def admin_of(world: str) -> Any:  # noqa: F811
 
 
 async def test_an_add_and_an_update_move_the_fields_only_the_configuration_set(
-    admin_of: str,
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.code.api.models_repos import CodeRepoAddInput, CodeRepoUpdateInput
     from server.code.app import repo_admin
@@ -60,6 +61,23 @@ async def test_an_add_and_an_update_move_the_fields_only_the_configuration_set(
     assert (cfg.forge, cfg.depends_on) == ("forgejo", ("code-zlib",))
     assert (cfg.scip_extra_producers, cfg.scip_ts_projects) == (("python",), ("web",))
 
+    # The rotation reads the remote through the real `remote_has_branch` (the add's stub
+    # is put back); only the `git ls-remote` under it is replaced, by its own signature.
+    async def ls_remote(
+        repo: str,
+        token: str,
+        flag: str,
+        *refs: str,
+        timeout_s: float,
+        by_path: bool,
+        git_remote: str = "",
+        proxy_identity: str = "",
+    ) -> str:
+        assert (token, refs, by_path) == ("second-token", ("refs/heads/main",), False)
+        return f"{'a' * 40}\trefs/heads/main\n"
+
+    monkeypatch.setattr(reg, "remote_has_branch", remote_has_branch)
+    monkeypatch.setattr(reg, "_ls_remote", ls_remote)
     out = await repo_admin.handle_code_repo_update(
         CodeRepoUpdateInput(
             org=org,

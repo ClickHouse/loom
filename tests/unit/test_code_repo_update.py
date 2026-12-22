@@ -230,3 +230,37 @@ async def test_an_update_of_an_unknown_namespace_is_refused(plane: Any) -> None:
         await admin.handle_code_repo_update(
             CodeRepoUpdateInput(org=ORG, namespace="code-nowhere", forge="git")
         )
+
+
+async def test_a_rotated_token_is_read_against_the_remote_through_the_real_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rotation check calls `remote_has_branch` other than by its signature
+    (a missing keyword-only `by_path` crashed every rotation): only the `git ls-remote`
+    under it is replaced, with that function's own keyword-only arguments."""
+    from server.code.app.index.gitrepo import is_path_entry
+
+    seen: dict[str, Any] = {}
+
+    async def ls_remote(
+        repo: str,
+        token: str,
+        flag: str,
+        *refs: str,
+        timeout_s: float,
+        by_path: bool,
+        git_remote: str = "",
+        proxy_identity: str = "",
+    ) -> str:
+        seen.update(repo=repo, token=token, refs=refs, by_path=by_path)
+        return f"{'a' * 40}\trefs/heads/main\n"
+
+    monkeypatch.setattr(reg, "_ls_remote", ls_remote)
+    cfg = reg.row_to_config(_row())
+    await admin._check_token(cfg, "new-token")
+    assert seen == {
+        "repo": "acme/acme",
+        "token": "new-token",
+        "refs": ("refs/heads/main",),
+        "by_path": is_path_entry(cfg),
+    }

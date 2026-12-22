@@ -1193,6 +1193,8 @@ async def _require_updatable(input: CodeRepoUpdateInput) -> Any:
 async def _check_token(cfg: Any, token: str) -> None:
     """A rotated token opens the entry's remote, before it is stored: `git ls-remote` of
     its branch with the token, as an add checks it."""
+    from server.code.app.index.gitrepo import is_path_entry
+
     try:
         await reg.remote_has_branch(
             cfg.repo,
@@ -1200,6 +1202,7 @@ async def _check_token(cfg: Any, token: str) -> None:
             token,
             git_remote=cfg.git_remote,
             proxy_identity=cfg.git_proxy_identity,
+            by_path=is_path_entry(cfg),
         )
     except ValueError as e:
         raise ValidationError(caller_text(e), code="REMOTE_REFUSED") from None
