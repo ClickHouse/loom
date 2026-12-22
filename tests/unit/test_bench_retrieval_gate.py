@@ -270,18 +270,8 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
         ("knowledge_search_rerank_timeout_s", (8.0, 2.0), {"rerank": "builtin:cohere"}, {}, None),
         ("search_rewrite_enabled", (False, True), {"rerank": "none"}, {}, "field arm"),
         ("search_rewrite_enabled", (False, True), {"rewrite": "on"}, {}, "field arm"),
-        ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rerank": "none"}, {}, "rewrite=on"),
-        ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rewrite": "on"}, {}, None),
-        (
-            "search_prior_max_boost",
-            (0.1, 0.2),
-            {"prefer": ["recent"]},
-            {},
-            "of authoritative or current",
-        ),
-        ("search_prior_max_boost", (0.1, 0.2), {"prefer": ["authoritative"]}, {}, None),
-        ("search_prior_recent_half_life_days", (30, 90), {"rerank": "none"}, {}, "of recent"),
-        ("search_prior_recent_half_life_days", (30, 90), {"prefer": ["recent"]}, {}, None),
+        ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rerank": "none"}, {}, "no harness run"),
+        ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rewrite": "on"}, {}, "no harness run"),
     ],
     ids=[
         "default-sent",
@@ -297,10 +287,6 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
         "rewrite-asked",
         "hyde-timeout-not-asked",
         "hyde-timeout-asked",
-        "boost-other-preference",
-        "boost-preferred",
-        "half-life-no-preference",
-        "half-life-preferred",
     ],
 )
 def test_a_setting_arm_the_reports_cannot_measure_is_refused(
@@ -315,10 +301,10 @@ def test_a_setting_arm_the_reports_cannot_measure_is_refused(
     reranker's setting in runs that rerank nothing (sent `none`, or a `search.query` run
     whose recorded default is unset), its timeout under an operator endpoint, sent or the
     recorded default, which may set its own `timeout_s`, the rewrite switch, which a run
-    served off fails on, so only a field arm measures it, the rewrite leg's model timeout
-    in runs that never ask for the leg, and a preference's setting in runs that send no
-    preference that reads it. Runs that read the setting are judged, and a refusal comes
-    before the one that asks a run to record the setting, so no run is repeated for it."""
+    served off fails on, so only a field arm measures it, and the rewrite leg's model
+    timeout, which no harness run measures, since a run whose call it cuts off fails. Runs
+    that read the setting are judged, and a refusal comes before the one that asks a run to
+    record the setting, so no run is repeated for it."""
     reports = [
         _report(_scores(300, 0.5), params=params, settings={**settings, setting: v}) for v in values
     ]

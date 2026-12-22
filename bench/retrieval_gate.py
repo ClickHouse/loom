@@ -12,10 +12,9 @@ harness's `--setting NAME`). Two runs of one arm are refused, so a setting that 
 changed, or had not reached the server, never passes as a treatment. A field arm that a
 report left out, or sent blank or null, is refused too: that knob ran at the op's
 default. So is a setting arm the gate knows its reports cannot measure (`unmeasurable`):
-the default reranker under a sent `rerank`, a reranker's settings in runs that rerank
-nothing, its timeout under an operator endpoint, which may carry its own, the rewrite
-switch, which a field arm measures, the rewrite leg's model timeout in runs that never ask
-for the leg, and a preference's setting in runs that send no such preference. It checks no
+the default reranker under a sent `rerank`; a reranker's settings in runs that rerank
+nothing; its timeout under an operator endpoint, which may carry its own; the rewrite
+switch, which a field arm measures; and the rewrite leg's model timeout. It checks no
 other setting.
 
 Per class the treatment is judged non-inferior by the paired bootstrap of each query's
@@ -67,11 +66,6 @@ REWRITE_SETTING: Final = "search_rewrite_enabled"
 # The timeout of the rewrite leg's model call, which only that leg makes on a knowledge
 # search.
 REWRITE_TIMEOUT_SETTING: Final = "memory_search_hyde_timeout_s"
-# Each preference setting, with the `prefer` values that read it.
-PRIOR_SETTINGS: Final = {
-    "search_prior_max_boost": frozenset({"current", "authoritative"}),
-    "search_prior_recent_half_life_days": frozenset({"recent"}),
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +142,8 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
     `knowledge.search` report always sends `rerank` (`none` for an arm that leaves it out),
     and a `search.query` report records the default reranker its requests that leave
     `rerank` out ran at. A run whose `rewrite: "on"` is served off fails in the harness, so
-    no pair of its reports holds two values of the rewrite switch."""
+    no pair of its reports that reads the rewrite switch holds two values of it, and no
+    report holds a rewrite model call its timeout cut off."""
     params = report.get("params", {})
     named = params.get("rerank", report.get("settings", {}).get(DEFAULT_RERANKER_SETTING))
     reranker = _as_served(named)
@@ -178,15 +173,10 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
             " fails: measure the leg as a field arm, --arm-field rewrite, on a deployment that"
             " turns it on"
         )
-    if setting == REWRITE_TIMEOUT_SETTING and params.get("rewrite") != "on":
+    if setting == REWRITE_TIMEOUT_SETTING:
         return (
-            "they never ask for the rewrite leg, whose model call alone reads it: run each arm"
-            " with --param rewrite=on on a deployment that turns the leg on"
-        )
-    if (asked := PRIOR_SETTINGS.get(setting)) and not asked & set(params.get("prefer") or ()):
-        return (
-            f"they send no prefer of {' or '.join(sorted(asked))}, the preferences that read"
-            " it: run each arm with one of them in --param prefer"
+            "only the rewrite leg's model call reads it, and a run whose call it cuts off"
+            " serves the leg off and fails, so no harness run measures it"
         )
     return None
 

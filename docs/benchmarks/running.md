@@ -586,13 +586,12 @@ missing record, a setting arm it knows the two runs cannot measure:
 - `search_rewrite_enabled`, which only a request for the rewrite leg reads, while a run
   whose `rewrite: "on"` is served off fails: measure the leg as a field arm
   (`--arm-field rewrite`) on a deployment that turns it on;
-- `memory_search_hyde_timeout_s`, the rewrite leg's model timeout, in runs that never ask
-  for the leg: run each arm with `--param rewrite=on`;
-- `search_prior_max_boost` in runs that send no `prefer` of `current` or `authoritative`,
-  and `search_prior_recent_half_life_days` in runs that send no `prefer` of `recent`.
+- `memory_search_hyde_timeout_s`, which only the rewrite leg's model call reads: a run
+  whose call it cuts off serves the leg off and fails, so no harness run measures it.
 
 It checks no other setting: a weight of `search_fusion_weights` for a leg the runs never
-fire, for one, changes no hit and still passes.
+fire, or `search_prior_max_boost` on documents that no source grade, replacement or
+archive tells apart, changes no hit and still passes.
 
 A field arm needs both reports to carry the knob's value in `params`
 (`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without one, `none`
