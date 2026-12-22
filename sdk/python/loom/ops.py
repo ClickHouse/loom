@@ -26583,6 +26583,7 @@ class ReadsAsLabel(TypedDict, total=False):
 class ReadsAsTarget(TypedDict, total=False):
     target: Required[str]
     items: Required[int]
+    refused: NotRequired[Optional[str]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):

@@ -22718,8 +22718,9 @@ type ReadsAsLabel struct {
 
 // ReadsAsTarget is a model used by Loom operations.
 type ReadsAsTarget struct {
-	Target string `json:"target"`
-	Items  int64  `json:"items"`
+	Target  string           `json:"target"`
+	Items   int64            `json:"items"`
+	Refused Optional[string] `json:"refused,omitempty"`
 }
 
 // ReasonCount is a model used by Loom operations.

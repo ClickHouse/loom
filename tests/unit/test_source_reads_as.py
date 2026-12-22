@@ -20,6 +20,7 @@ from server.core.principals import COLLECTION_PREFIX
 from server.identity.app.bot_view import cut_of
 from server.knowledge.app import source_reads_as
 from server.knowledge.app.source_reads_as import READS_AS_SOURCES_MAX, MappedSources
+from server.knowledge.domain.sources import MappedSource
 from server.knowledge.store import pg_sources
 from server.knowledge.store import sources as sources_store
 from tests.unit.ch_fake import RecordingCH
@@ -32,7 +33,8 @@ NO_CUT = cut_of(None)._asdict()
 
 
 def _row(ns: str, name: str, *labels: str) -> dict[str, Any]:
-    return {"namespace": ns, "name": name, "labels": list(labels)}
+    mapping = json.dumps({label: ["group:eng"] for label in labels})
+    return {"namespace": ns, "name": name, "source_id": f"{ns}-{name}", "mapping": mapping}
 
 
 async def test_the_statement_cuts_the_view_and_names_sources_by_label(
@@ -51,6 +53,8 @@ async def test_the_statement_cuts_the_view_and_names_sources_by_label(
     [statement] = ch.statements("FROM loom.knowledge_sources")
     sql = " ".join(statement.sql.split())
     assert "FROM loom.knowledge_sources FINAL" in sql
+    # The id and the mapping are the only columns a dry run needs beside the place.
+    assert "SELECT namespace, name, source_id, JSONExtractRaw(options_json, 'reads_as')" in sql
     assert "active AND NOT pending_delete" in sql
     assert "hasAny(JSONExtractKeys(options_json, 'reads_as'), {labels:Array(String)})" in sql
     assert "namespace NOT IN {map_hidden:Array(String)}" in sql
@@ -114,7 +118,14 @@ async def test_the_postgres_registry_answers_the_same_rows(monkeypatch: pytest.M
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         calls.append((sql, args))
         options = {"reads_as": {"support": ["user:a@example.com"], "eng": ["group:eng"]}}
-        return [{"namespace": "team", "name": "wiki", "options_json": json.dumps(options)}]
+        return [
+            {
+                "namespace": "team",
+                "name": "wiki",
+                "source_id": SID,
+                "options_json": json.dumps(options),
+            }
+        ]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
@@ -138,18 +149,29 @@ async def test_the_postgres_registry_answers_the_same_rows(monkeypatch: pytest.M
 
 
 @pytest.mark.parametrize(
-    ("options", "labels"),
+    ("options", "mapping"),
     [
-        ('{"reads_as": {"support": ["user:a@example.com"]}}', ("support",)),
-        ('{"reads_as": ["support"]}', ()),
-        ("not json", ()),
-        ("", ()),
+        (
+            '{"reads_as": {"support": ["user:a@example.com"]}}',
+            {"support": ("user:a@example.com",)},
+        ),
+        # A mapping that does not read maps nothing, as a read takes it.
+        ('{"reads_as": {"support": "user:a@example.com"}}', {}),
+        ('{"reads_as": ["support"]}', {}),
+        ("not json", {}),
+        ("", {}),
     ],
 )
-def test_the_postgres_labels_are_the_keys_of_a_stored_mapping(
-    options: str, labels: tuple[str, ...]
+async def test_the_postgres_mapping_is_the_one_a_read_takes(
+    monkeypatch: pytest.MonkeyPatch, options: str, mapping: dict[str, tuple[str, ...]]
 ) -> None:
-    assert pg_sources._mapped_labels(options) == labels
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [{"namespace": "team", "name": "wiki", "source_id": SID, "options_json": options}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    rows = await pg_sources.reads_as_rows("acme", ["support"], hidden=[], readable=None, limit=10)
+    assert rows == [MappedSource("team", "wiki", SID, mapping)]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -167,6 +189,7 @@ async def test_the_statement_reads_only_the_mapped_sources_the_reader_sees(tmp_p
         tmp_path,
         ddl("knowledge_sources"),
         source("team", "wiki", mapping),
+        source("team", "unread", '{"reads_as": {"support": "user:a@example.com"}}'),
         source("vault", "secret", mapping),
         source(COLLECTION, "notes", mapping),
         source(f"{COLLECTION_PREFIX}other", "hidden", mapping),
@@ -176,7 +199,14 @@ async def test_the_statement_reads_only_the_mapped_sources_the_reader_sees(tmp_p
         source("team", "broken", "{not json"),
     )
     rows = await sources_store.reads_as_rows("acme", ["support"], **CUT, limit=10, ch=ch)
-    assert rows == [(COLLECTION, "notes", ("support",)), ("team", "wiki", ("support",))]
+    # A mapping that does not read is still a row the bound counts, mapping nothing.
+    held = {"support": ("user:a@example.com",)}
+    assert [(r.namespace, r.name, r.reads_as) for r in rows] == [
+        (COLLECTION, "notes", held),
+        ("team", "unread", {}),
+        ("team", "wiki", held),
+    ]
+    assert all(len(r.source_id) == 36 for r in rows)
 
 
 # -- the dry run: what each principal a mapping names admits ---------------------------------
@@ -301,35 +331,25 @@ async def test_each_target_counts_in_its_namespaces_mirror_and_none_without_one(
 async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_person(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
-
     counted = _Counted(monkeypatch)
     mapping = {"support": ("group:support", "user:ann@example.com", "user:svc@example.com")}
-    held = KnowledgeSource(
-        org="acme",
-        namespace="docs",
-        name="drive",
-        kind="gdrive",
-        source_id=SID,
-        access=MIRRORED_ACCESS,
-        reads_as=mapping,
-    )
+    read: list[dict[str, Any]] = []
 
-    async def mapped(org: str, labels: Any, *, view: Any) -> MappedSources:
-        return MappedSources({"support": (("docs", "drive"),)}, complete=False)
-
-    async def active_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
-        assert namespaces == ["docs"]
-        return [held]
+    async def reads_as_rows(org: str, labels: Any, **cut: Any) -> list[MappedSource]:
+        read.append(cut)
+        return [MappedSource("docs", "drive", SID, mapping)]
 
     async def persons(org: str, addresses: Any) -> frozenset[str]:
         return frozenset(a for a in addresses if a == "ann@example.com")
 
-    monkeypatch.setattr(source_reads_as, "mapped_sources", mapped)
-    monkeypatch.setattr(sources_store, "active_sources_in", active_in)
+    monkeypatch.setattr(sources_store, "reads_as_rows", reads_as_rows)
     monkeypatch.setattr(source_reads_as, "persons_among", persons)
     rows, complete = await source_reads_as.preview("acme", ["support", "ops"], view=VIEW)
-    assert complete is False
+    # One registry read, cut to the view: the mapping it answers is what is counted.
+    assert read == [
+        {"hidden": ["vault"], "readable": [COLLECTION], "limit": READS_AS_SOURCES_MAX + 1}
+    ]
+    assert complete is True
     assert rows == [
         {
             "label": "support",

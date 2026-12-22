@@ -13,7 +13,7 @@ from typing import Any, Final
 from server.auth.reader_identity import persons_among
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
-from server.knowledge.domain.sources import mapped_groups, mapped_users, user_of
+from server.knowledge.domain.sources import MappedSource, mapped_groups, mapped_users, user_of
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as sources_store
 
@@ -56,6 +56,30 @@ async def mapped_sources(
     never decides `complete`. No label reads nothing."""
     if not labels:
         return NO_MAPPINGS
+    rows, complete = await _mapping_rows(
+        org, labels, hidden=hidden, scope=scope, scope_params=scope_params
+    )
+    wanted = set(labels)
+    by_label: dict[str, list[tuple[str, str]]] = {}
+    for row in rows:
+        for label in wanted.intersection(row.reads_as):
+            by_label.setdefault(label, []).append((row.namespace, row.name))
+    return MappedSources(
+        {label: tuple(found) for label, found in by_label.items()}, complete=complete
+    )
+
+
+async def _mapping_rows(
+    org: str,
+    labels: Sequence[str],
+    *,
+    hidden: Sequence[str],
+    scope: str,
+    scope_params: dict[str, Any],
+) -> tuple[list[MappedSource], bool]:
+    """The org's active sources mapping any of `labels` within the reader's view, at most
+    READS_AS_SOURCES_MAX, each with its id and mapping, in one statement; and whether the
+    read held them all."""
     set_query_tag("knowledge.source.reads_as")
     rows = await sources_store.reads_as_rows(
         org,
@@ -65,15 +89,7 @@ async def mapped_sources(
         scope_params=scope_params,
         limit=READS_AS_SOURCES_MAX + 1,
     )
-    wanted = set(labels)
-    by_label: dict[str, list[tuple[str, str]]] = {}
-    for ns, name, mapped in rows[:READS_AS_SOURCES_MAX]:
-        for label in wanted.intersection(mapped):
-            by_label.setdefault(label, []).append((ns, name))
-    return MappedSources(
-        {label: tuple(found) for label, found in by_label.items()},
-        complete=len(rows) <= READS_AS_SOURCES_MAX,
-    )
+    return rows[:READS_AS_SOURCES_MAX], len(rows) <= READS_AS_SOURCES_MAX
 
 
 # The refusal a stored target Loom now knows as a person carries: it admits nothing.
@@ -113,22 +129,17 @@ async def preview(
     scope_params: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], bool]:
     """The dry run of a bot's `labels`: each, in its order, with each source within the
-    view that maps it (`mapped_sources`), and there each principal it maps to with how
-    many of the source's copies hold a list naming it (`items_named`); a user Loom knows
-    as a person is marked `reads_as_person` with no copy, since it admits none. Whether
-    every mapping source was read, as `mapped_sources` tells it."""
-    mapped = await mapped_sources(
+    reader's view that maps it, and there each principal it maps to with how many of the
+    source's copies hold a list naming it (`items_named`); a user Loom knows as a person is
+    marked `reads_as_person` with no copy, since it admits none. The sources and their
+    mappings come from the one statement `mapped_sources` reads, with whether it held them
+    all."""
+    rows, complete = await _mapping_rows(
         org, labels, hidden=hidden, scope=scope, scope_params=scope_params
     )
-    wanted = {pair for found in mapped.by_label.values() for pair in found}
-    found = {
-        (s.namespace, s.name): s
-        for s in await sources_store.active_sources_in(org, sorted({ns for ns, _ in wanted}))
-        if (s.namespace, s.name) in wanted
-    }
     targets_of = {
-        (s.namespace, s.source_id): {t for label in labels for t in s.reads_as.get(label, ())}
-        for s in found.values()
+        (r.namespace, r.source_id): {t for label in labels for t in r.reads_as.get(label, ())}
+        for r in rows
     }
     persons = await persons_among(org, mapped_users(targets_of))
     counts = await items_named(
@@ -136,25 +147,23 @@ async def preview(
         {key: [t for t in named if user_of(t) not in persons] for key, named in targets_of.items()},
     )
 
-    def targets(ns: str, name: str, label: str) -> list[dict[str, Any]]:
-        src = found.get((ns, name))
-        if src is None:  # removed since the mapping read
-            return []
-        counted = counts[(ns, src.source_id)]
+    def targets(row: MappedSource, label: str) -> list[dict[str, Any]]:
+        counted = counts[(row.namespace, row.source_id)]
         return [
             {"target": t, "items": 0, "refused": READS_AS_PERSON}
             if t not in counted
             else {"target": t, "items": counted[t]}
-            for t in src.reads_as.get(label, ())
+            for t in row.reads_as[label]
         ]
 
     return [
         {
             "label": label,
             "sources": [
-                {"namespace": ns, "name": name, "targets": targets(ns, name, label)}
-                for ns, name in mapped.by_label.get(label, ())
+                {"namespace": r.namespace, "name": r.name, "targets": targets(r, label)}
+                for r in rows
+                if label in r.reads_as
             ],
         }
         for label in labels
-    ], mapped.complete
+    ], complete

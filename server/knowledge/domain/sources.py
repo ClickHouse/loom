@@ -1565,6 +1565,16 @@ def stored_reads_as(options: Mapping[str, Any]) -> dict[str, tuple[str, ...]] | 
         return None
 
 
+class MappedSource(NamedTuple):
+    """An active source whose stored `reads_as` names a label: where it is, its id, and
+    its mapping as a reader takes it (`stored_reads_as`), {} for one that does not read."""
+
+    namespace: str
+    name: str
+    source_id: str
+    reads_as: dict[str, tuple[str, ...]]
+
+
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
 CUT_DOCUMENTS = "documents"  # the turn's document bound (the pass's if mirrored) was spent
@@ -2060,6 +2070,7 @@ __all__ = [
     "AccessRefused",
     "AccessRule",
     "KnowledgeSource",
+    "MappedSource",
     "WorkerSourceHistory",
     "access_rule",
     "backfill_state_at",

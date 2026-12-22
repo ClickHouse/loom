@@ -13437,6 +13437,7 @@ export interface ReadsAsLabel {
 export interface ReadsAsTarget {
   target: string;
   items: number;
+  refused?: string | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -13477,7 +13478,7 @@ export interface KnowledgeSourceUpdateOutput {
   reads_as?: Record<string, string[]> | null;
   /** The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. */
   labels_without_bot?: string[] | null;
-  /** A reads_as dry run: each label of the mapping, each target with the source's copies whose access list names it; null for any other call. */
+  /** A reads_as dry run: each label of the mapping, each target with the source's copies whose access list names it, and a user the source already maps that Loom now */
   reads_as_preview?: ReadsAsLabel[] | null;
   /** A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. It covers the source and the mapping, never the counts. */
   preview_sha256?: string;

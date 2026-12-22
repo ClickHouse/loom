@@ -34,7 +34,9 @@ from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     READS_AS,
+    MappedSource,
     json_object,
+    stored_reads_as,
 )
 
 TABLE = "loom.knowledge_sources"
@@ -327,7 +329,7 @@ async def reads_as_rows(
     hidden: Sequence[str],
     readable: Mapping[str, Any] | None,
     limit: int,
-) -> list[tuple[str, str, tuple[str, ...]]]:
+) -> list[MappedSource]:
     """`sources.reads_as_rows` on the Postgres registry: the same rows, cut in the
     statement; `readable` leaves out the collections the caller cannot read (`_readable`).
     Options that do not parse map nothing; CASE, not AND, guards the cast."""
@@ -335,7 +337,7 @@ async def reads_as_rows(
         return []
     scope, extra = _readable(readable)
     found = await pg.fetch(
-        f"SELECT namespace, name, options_json FROM {TABLE} "
+        f"SELECT namespace, name, source_id::text AS source_id, options_json FROM {TABLE} "
         "WHERE org = $1 AND active AND NOT pending_delete "
         "AND COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
         f"THEN jsonb_typeof(options_json::jsonb -> '{READS_AS}') = 'object' "
@@ -348,14 +350,15 @@ async def reads_as_rows(
         limit,
         *extra,
     )
-    return [(str(r["namespace"]), str(r["name"]), _mapped_labels(r["options_json"])) for r in found]
-
-
-def _mapped_labels(options_json: str) -> tuple[str, ...]:
-    """The labels a row's stored `reads_as` mapping names, as ClickHouse's
-    `JSONExtractKeys` reads them: none unless the mapping is an object."""
-    mapping = json_object(options_json).get(READS_AS)
-    return tuple(mapping) if isinstance(mapping, dict) else ()
+    return [
+        MappedSource(
+            str(r["namespace"]),
+            str(r["name"]),
+            str(r["source_id"]),
+            stored_reads_as(json_object(r["options_json"])) or {},
+        )
+        for r in found
+    ]
 
 
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:

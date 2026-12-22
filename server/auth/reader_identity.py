@@ -24,7 +24,7 @@ _PERSONS: TtlCache[tuple[str, str, int], bool] = TtlCache(
     lambda: settings.grant_cache_ttl_seconds, name="auth.person_addresses", maxsize=10_000
 )
 # Directory reads one `persons_among` keeps in flight: each is one to three statements.
-_PERSON_READS_AT_ONCE: Final = 8
+_PERSON_READS_AT_ONCE: Final = 8  # not a setting: one call's fan-out, not a policy
 
 
 def reader_subject(auth: AuthInfo | None) -> str:
@@ -225,7 +225,7 @@ async def is_person(org: str, address: str) -> bool:
     org's alias generation (`aliases.generation`), so a link, an unlink or an alias change
     this process makes misses at once and another process's within the TTL. A failed read
     answers True and is not kept: the address admits nothing until it reads."""
-    key = (org, address.lower(), aliases.generation(org))
+    key = _person_key(org, address, aliases.generation(org))
     hit = _PERSONS.get(key)
     if hit is not None:
         return hit
@@ -239,6 +239,10 @@ async def is_person(org: str, address: str) -> bool:
     return found
 
 
+def _person_key(org: str, address: str, generation: int) -> tuple[str, str, int]:
+    return (org, address.lower(), generation)
+
+
 async def _reads_person(org: str, address: str) -> bool:
     """`names_person` of `address`, read uncached as a decision read; a failed read raises."""
     from server.core.ch import decision_reads
@@ -250,10 +254,19 @@ async def _reads_person(org: str, address: str) -> bool:
 async def persons_among(
     org: str, addresses: Iterable[str], *, fresh: bool = False
 ) -> frozenset[str]:
-    """Those of `addresses` that name a person of `org`, read at most
-    `_PERSON_READS_AT_ONCE` at a time: through `is_person`'s cache, or with `fresh`
-    uncached, where a failed read raises, for a write that refuses a person."""
-    asked = sorted(set(addresses))
-    check = _reads_person if fresh else is_person
-    found = await bounded_gather(_PERSON_READS_AT_ONCE, (check(org, a) for a in asked))
-    return frozenset(a for a, person in zip(asked, found, strict=True) if person)
+    """Those of `addresses` that name a person of `org`: answered from `is_person`'s
+    cache where it holds them and the rest read at most `_PERSON_READS_AT_ONCE` at a
+    time, or with `fresh` all read uncached, where a failed read raises, for a write that
+    refuses a person."""
+    asked = set(addresses)
+    known: dict[str, bool] = {}
+    if not fresh:
+        generation = aliases.generation(org)
+        for a in asked:
+            if (hit := _PERSONS.get(_person_key(org, a, generation))) is not None:
+                known[a] = hit
+    if missed := sorted(asked.difference(known)):
+        check = _reads_person if fresh else is_person
+        found = await bounded_gather(_PERSON_READS_AT_ONCE, (check(org, a) for a in missed))
+        known.update(zip(missed, found, strict=True))
+    return frozenset(a for a, person in known.items() if person)

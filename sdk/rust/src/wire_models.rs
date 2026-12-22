@@ -69388,6 +69388,8 @@ impl KnowledgeSourceSyncNowInput {
 pub struct ReadsAsTarget {
     pub target: String,
     pub items: Integer,
+    #[serde(default = "default_reads_as_target_refused")]
+    pub refused: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -151727,6 +151729,9 @@ fn default_knowledge_source_update_output_reads_as(
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_labels_without_bot() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_reads_as_target_refused() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_reads_as_preview() -> Option<Vec<ReadsAsLabel>> {

@@ -3314,8 +3314,9 @@ async def _set_reads_as(
     mapping = domain.parse_reads_as(sent)
     if input.dry_run:
         _require_mappable(src)
-        await _refuse_persons(input.org, domain.reads_as_added(mapping, src.reads_as))
-        return await _reads_as_preview(src, mapping)
+        added = domain.reads_as_added(mapping, src.reads_as)
+        await _refuse_persons(input.org, added)
+        return await _reads_as_preview(src, mapping, added)
     async with sources_lease(input.org, input.namespace):
         fresh = await _fresh_under_lease(src, "knowledge.source.update")
         _require_mappable(fresh)
@@ -3397,14 +3398,19 @@ def _require_reads_as_confirmed(
 
 
 async def _reads_as_preview(
-    src: KnowledgeSource, mapping: Mapping[str, Sequence[str]]
+    src: KnowledgeSource, mapping: Mapping[str, Sequence[str]], added: Mapping[str, Sequence[str]]
 ) -> KnowledgeSourceUpdateOutput:
-    """The dry run of `mapping` on `src`: each label, each target with the source's copies
-    whose list names it, and the hash that confirms the mapping. The copies are counted
-    on a request marked as reading a mirror (503 otherwise, which no op call meets)."""
+    """The dry run of `mapping` on `src`, which `added` widens: each label, each target with
+    the source's copies whose list names it, and the hash that confirms the mapping. A
+    user target the source already maps that Loom now knows as a person (`persons_among`,
+    cached, as a read checks it) admits nothing, so it is marked `reads_as_person` and not
+    counted; one `added` names was just read as no person. The copies are counted on a
+    request marked as reading a mirror (503 otherwise, which no op call meets)."""
     if not request_work.mark_mirrored():
         raise BackendUnavailableError("the source's copies cannot be counted here")
-    targets = {t for named in mapping.values() for t in named}
+    kept = domain.mapped_users(mapping) - domain.mapped_users(added)
+    persons = await persons_among(src.org, kept)
+    targets = {t for named in mapping.values() for t in named if domain.user_of(t) not in persons}
     key = (src.namespace, src.source_id)
     counts = (await items_named(src.org, {key: targets}))[key] if targets else {}
     return KnowledgeSourceUpdateOutput(
@@ -3413,7 +3419,13 @@ async def _reads_as_preview(
         labels_without_bot=await _labels_without_bot(src.org, mapping),
         reads_as_preview=[
             ReadsAsLabel(
-                label=label, targets=[ReadsAsTarget(target=t, items=counts[t]) for t in named]
+                label=label,
+                targets=[
+                    ReadsAsTarget(target=t, items=counts[t])
+                    if t in counts
+                    else ReadsAsTarget(target=t, items=0, refused=READS_AS_PERSON)
+                    for t in named
+                ],
             )
             for label, named in mapping.items()
         ],

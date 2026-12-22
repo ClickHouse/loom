@@ -67,11 +67,12 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
 /**
  * Who reads a source and what keeps it out, for the place's administrator and a caller who
  * may change its exclusion list: the legal holds that name it, who reads its copies, the
- * principals its bot mapping reads them as, its retention with the way to change it, and the one list of what it excludes, with each
- * exclusion rule and the opt-out reaction a Slack source has, then how its documents were
- * retired when the server answers it. Where the source keeps an exclusion list, an
- * excluded document is let back in through `letInButton`. The place's administrator, and a
- * platform administrator, ask there why a person can or cannot read an item (`ExplainAccess`).
+ * principals its bot mapping reads them as, its retention with the way to change it, and
+ * the one list of what it excludes, with each exclusion rule and the opt-out reaction a
+ * Slack source has, then how its documents were retired when the server answers it. Where
+ * the source keeps an exclusion list, an excluded document is let back in through
+ * `letInButton`. The place's administrator, and a platform administrator, ask there why a
+ * person can or cannot read an item (`ExplainAccess`).
  */
 export function Access({
   org,

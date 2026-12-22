@@ -2469,8 +2469,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
             None,
             max_length=READS_AS_MAX_LABELS,
             fail_fast=True,
-            description=_READS_AS + ", sent with no other change; {} clears it and null leaves it "
-            "as stored.",
+            description=_READS_AS + ", sent with no other change but dry_run or preview_sha256; "
+            "{} clears it and null leaves it as stored.",
         )
     )
     dry_run: bool = Field(
@@ -2491,8 +2491,11 @@ class ReadsAsTarget(BaseModel):
     # A principal the label maps to: user:<email> or group:<name>.
     target: str
     # The source's copies whose access list names the target, as of the dry run; a bot
-    # declaring the label reads those whose list is current.
+    # declaring the label reads those whose list is current. 0 for a refused target.
     items: int
+    # `reads_as_person` for a user the source already maps that Loom now knows as a person,
+    # which admits nothing; None for a target that admits the copies counted.
+    refused: str | None = None
 
 
 class ReadsAsLabel(BaseModel):
@@ -2583,7 +2586,9 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     reads_as_preview: list[ReadsAsLabel] | None = Field(
         default=None,
         description="A reads_as dry run: each label of the mapping, each target with the "
-        "source's copies whose access list names it; null for any other call.",
+        "source's copies whose access list names it, and a user the source already maps that "
+        "Loom now knows as a person refused reads_as_person with none; null for any other "
+        "call.",
     )
     preview_sha256: str = Field(
         default="",

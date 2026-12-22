@@ -2314,7 +2314,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `contract` | `ContractView \| None` | The source's contract after the call; null when the call set no contract field. |
 | `reads_as` | `dict[str, list[str]] \| None` | The source's reads_as mapping as stored after a call that sent it, or as a dry run would store it; null for any other call. |
 | `labels_without_bot` | `list[str] \| None` | The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. |
-| `reads_as_preview` | `list[ReadsAsLabel] \| None` | A reads_as dry run: each label of the mapping, each target with the source's copies whose access list names it; null for any other call. |
+| `reads_as_preview` | `list[ReadsAsLabel] \| None` | A reads_as dry run: each label of the mapping, each target with the source's copies whose access list names it, and a user the source already maps that Loom now knows as a person refused reads_as_person with none; null for any other call. |
 | `preview_sha256` | `str` | A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. |
 
 ## `knowledge.source.worker.claim`

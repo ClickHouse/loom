@@ -1092,6 +1092,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:PendingChange.confirmed_by": "id",
     "server.knowledge.api.models_sources:PendingChange.previous": "config",
     "server.knowledge.api.models_sources:ProbeOut.at": "time",
+    "server.knowledge.api.models_sources:ReadsAsTarget.refused": "enum",
     "server.knowledge.api.models_sources:ReadsAsTarget.target": "config",
     "server.knowledge.api.models_sources:RetentionValues.retention_scope": "enum",
     "server.knowledge.api.models_sources:RetirementCount.cause": "enum",

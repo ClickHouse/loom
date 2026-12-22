@@ -590,7 +590,8 @@ read more:
 
   The dry run answers, in `reads_as_preview`, each label's targets with how many of the
   source's copies each one's list names, and the `preview_sha256` that confirms the
-  mapping. A mapping that adds a target needs it: without one the call answers 409
+  mapping. A target the source already maps that has since become a person counts no
+  copy and is marked `refused: reads_as_person`, since it admits nothing. A mapping that adds a target needs it: without one the call answers 409
   `preview_required`, and with a hash of another mapping, or of a source added again
   since, 409 `preview_changed`, so run the dry run again. A mapping that only removes
   targets needs no dry run. Map a service user, a shared mailbox or a group: a `user:`

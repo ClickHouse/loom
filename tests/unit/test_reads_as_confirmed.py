@@ -134,9 +134,9 @@ async def test_a_directory_that_cannot_be_read_refuses_a_mapping_that_adds_a_use
 
 
 async def test_only_the_targets_a_mapping_adds_are_read(world: _World) -> None:
-    """Fails when a change reads the directory for a target the source already maps: a
-    narrowing would then fail while the directory is down, and one keeping a target that
-    has since become a person would be refused rather than stored."""
+    """Fails when a change's person check reads the directory for a target the source
+    already maps: a narrowing would then fail while the directory is down, and one keeping
+    a target that has since become a person would be refused rather than stored."""
     world.held = _source(reads_as={"desk": (f"user:{PERSON}", f"user:{SERVICE}")})
     world.directory_down = True
     await world.update({"desk": [f"user:{PERSON}"]})
@@ -147,10 +147,41 @@ async def test_only_the_targets_a_mapping_adds_are_read(world: _World) -> None:
     world.directory_down = False
     world.held = world.written[-1]
     previewed = await world.update({"desk": [f"user:{PERSON}", f"user:{SERVICE}"]}, dry_run=True)
+    # The dry run reads the kept target too, through the cache, to mark what it admits.
+    assert world.resolved == [SERVICE, PERSON]
     await world.update(
         {"desk": [f"user:{PERSON}", f"user:{SERVICE}"]}, preview_sha256=previewed.preview_sha256
     )
-    assert world.resolved == [SERVICE, SERVICE]
+    assert world.resolved == [SERVICE, PERSON, SERVICE]
+
+
+async def test_the_dry_run_counts_no_copy_for_a_kept_target_that_admits_nothing(
+    world: _World,
+) -> None:
+    """Fails when the dry run counts copies for a target the source maps that Loom now
+    knows as a person, or could not read: a bot reads nothing through it, so the count
+    would claim copies no bot reads."""
+    world.held = _source(reads_as={"desk": (f"user:{PERSON}",)})
+    out = await world.update({"desk": ["group:eng", f"user:{PERSON}"]}, dry_run=True)
+    assert out.reads_as_preview == [
+        ReadsAsLabel(
+            label="desk",
+            targets=[
+                ReadsAsTarget(target="group:eng", items=7),
+                ReadsAsTarget(target=f"user:{PERSON}", items=0, refused="reads_as_person"),
+            ],
+        )
+    ]
+    assert world.counted == [{("docs", SID): {"group:eng"}}]
+    # A kept target whose read fails admits nothing either; the dry run still answers.
+    world.held = _source(reads_as={"desk": (f"user:{SERVICE}",)})
+    world.directory_down = True
+    out = await world.update({"desk": ["group:eng", f"user:{SERVICE}"]}, dry_run=True)
+    assert out.reads_as_preview is not None
+    assert out.reads_as_preview[0].targets[1] == ReadsAsTarget(
+        target=f"user:{SERVICE}", items=0, refused="reads_as_person"
+    )
+    assert world.written == []
 
 
 async def test_the_dry_run_counts_each_target_and_answers_the_hash_writing_nothing(

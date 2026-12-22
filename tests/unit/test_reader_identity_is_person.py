@@ -137,6 +137,30 @@ async def test_the_persons_among_addresses_are_read_once_each(directory: _Direct
     assert await persons_among("acme", []) == frozenset()
 
 
+async def test_cached_answers_start_no_read(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call whose addresses are all kept still starts a read per address:
+    every bot request checks the users its mappings name."""
+    assert await persons_among("acme", [PERSON, "svc@example.com"]) == frozenset({PERSON})
+    gathered: list[int] = []
+    gather = reader_identity.bounded_gather
+
+    async def counted(limit: int, aws: Any) -> list[bool]:
+        aws = list(aws)
+        gathered.append(len(aws))
+        return await gather(limit, aws)
+
+    monkeypatch.setattr(reader_identity, "bounded_gather", counted)
+    assert await persons_among("acme", ["Ann@Example.com", "svc@example.com"]) == frozenset(
+        {"Ann@Example.com"}
+    )
+    assert gathered == []
+    # Only a miss is read.
+    assert await persons_among("acme", [PERSON, "new@example.com"]) == frozenset({PERSON})
+    assert gathered == [1] and directory.reads[-1] == "new@example.com"
+
+
 async def test_a_fresh_read_skips_the_cache_and_raises_when_it_fails(
     directory: _Directory,
 ) -> None:
