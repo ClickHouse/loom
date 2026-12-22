@@ -332,6 +332,20 @@ async def test_a_busy_document_goes_to_the_retry_cursor(world: dict[str, Any]) -
     assert held == {"docs": [list(DOC)]}
 
 
+@pytest.mark.parametrize("cns", [CNS, "team/x", "50%", "a%2Fb", "a%25b"])
+def test_a_plain_orgs_retry_cursor_key_joins_its_names_as_they_are(cns: str) -> None:
+    """Fails when the key of an org whose name holds no `/` or `%` is not the two names
+    joined as they are, whatever the code namespace's name holds: the documents a
+    deployment holds under that key would not be retried."""
+    assert anchor_subject.retry_cursor(ORG, cns).name == f"retry/{ORG}/{cns}"
+
+
+def test_a_retry_cursors_key_names_one_repository() -> None:
+    """Fails when two repositories whose names join to one string share a key."""
+    assert anchor_subject.retry_cursor("a/b", "c").name == "retry/a%2Fb/c"
+    assert anchor_subject.retry_cursor("a", "b/c").name == "retry/a/b/c"
+
+
 def _busy_two(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     """DOC and OTHER each hold one row, which a namespace read returns too."""
     world["stored"] |= {DOC: [_row()], OTHER: [_row(source_uri=OTHER[1])]}

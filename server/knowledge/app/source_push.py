@@ -25,7 +25,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.lease_writes import fenced
-from server.core.secrets_at_rest import resealed, seal, unseal
+from server.core.secrets_at_rest import resealed, seal, under_target, unseal
 from server.knowledge.api.models_source_push import (
     PushConfigureInput,
     PushConfirmInput,
@@ -158,12 +158,15 @@ async def retire(src: KnowledgeSource) -> None:
 
 
 async def reseal_registry(*, dry_run: bool, ch: Any = None) -> tuple[int, list[str]]:
-    """Re-read under the lifecycle lease; a scanned row cannot recreate an erased one."""
+    """Re-read under the lifecycle lease; a scanned row cannot recreate an erased one. A
+    setup the page holds under the current seal root needs nothing and takes no lease."""
     after = ("", "", "")
     count = 0
     lost: list[str] = []
     while page := await store.sealed_page(after, ch=ch):
         for observed in page:
+            if under_target(domain.SECRET_PURPOSE, observed.secret_enc):
+                continue
             async with sources.sources_lease(observed.org, observed.namespace, ch=ch):
                 with sequential_reads():
                     await sources._require_no_erasure(observed.org, observed.namespace, ch=ch)

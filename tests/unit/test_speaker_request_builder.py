@@ -146,7 +146,7 @@ async def test_the_server_accepts_the_fixture_request(
         return 0
 
     async def unchanged(
-        org: str, preview_id: str, ns: str, person: Any, choices: Any
+        org: str, preview_id: str, ns: str, person: Any, record: Any, choices: Any
     ) -> tuple[dict, list, list]:
         return {}, [], []
 

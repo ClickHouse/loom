@@ -73,6 +73,26 @@ async def test_query_rows_records_outcome_and_raises_when_open(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
+async def test_a_password_that_waits_for_the_sealing_root_logs_in_nowhere(monkeypatch) -> None:
+    """A source whose stored password has not opened answers 503 with no login and no
+    failure on its breaker, so it serves as soon as the key manager answers."""
+    from server.core.secrets_at_rest import SealingUnavailable
+
+    monkeypatch.setattr(settings, "tracker_sources_json", tracker_sources_json(org="acme"))
+    monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
+    monkeypatch.setattr(sources, "credential_waits", lambda key: key == qi.CREDENTIAL)
+
+    async def no_login(*_: object, **__: object) -> None:
+        raise AssertionError("logged in with the empty password")
+
+    monkeypatch.setattr(qi, "connect", no_login)
+    for _ in range(3):
+        with pytest.raises(SealingUnavailable):
+            await qi.query_rows("SELECT 1")
+    assert qi.circuit_status() == {"state": "CLOSED", "consecutive_failures": 0}
+
+
+@pytest.mark.asyncio
 async def test_unconfigured_raises_unavailable(monkeypatch) -> None:
     monkeypatch.setattr(settings, "tracker_sources_json", "")
     assert not qi.configured()

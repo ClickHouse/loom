@@ -80,6 +80,13 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves, N refuses `audit_reads_required=bots` with a 409 `fleet_not_ready`
   and stores nothing, and stores it once N-1 stops (skipped where N-1 carries the receipt
   commit's gate migration);
+- a stored value N-1 seals opens on N; N, holding a sealing root, seals under the signing
+  root while N-1 serves, and N-1 opens that value (skipped where N-1 carries the sealing
+  migration); once every live process runs N, a replica holding the root as
+  `LOOM_SEALING_SECRET` seals under it, and one holding it as
+  `LOOM_SEALING_SECRET_PREVIOUS` alone opens that value and still seals under the signing
+  root. Each replica is a process of its build's tree with its server's environment,
+  which reads the fleet from ClickHouse as a server does;
 - N reports `bot_flags: pending`; N-1 registers a bot on N's schema (a refusal fails the
   gate), N lists it with every flag at its default and an empty label, the token each
   build issues it is served by the other, and N replaces it, as N refuses a replace only
@@ -402,6 +409,41 @@ UID_ROLLBACK_CHECK = (
 # again after it: the default of `code_repos_refresh_seconds`, which no build of the gate
 # changes, and one read's own time.
 REGISTRY_WAIT_S = 35.0
+# The sealing root the sealing case gives a process of N: at least 32 bytes, and not the
+# signing root.
+SEALING_ROOT = "mixed-version-gate-sealing-root-" + "1" * 32
+# One sealing step as a process of a build: `seal` takes the target a server of the build
+# takes from the fleet (none on a build before the sealing root) and prints the value
+# sealed; `open` prints what it opens to; `root` prints the root that opens it.
+_SEALING = """
+import asyncio, sys
+from server.core import secrets_at_rest
+
+
+async def take_target():
+    try:
+        from server.auth import sealing
+    except ImportError:
+        return
+    from server.core.ch import get_client
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        await sealing.refresh(ch)
+    finally:
+        await ch.disconnect()
+
+
+step, purpose, value = sys.argv[1:]
+if step == "seal":
+    asyncio.run(take_target())
+    print(secrets_at_rest.seal(purpose, value))
+elif step == "open":
+    print(secrets_at_rest.unseal(purpose, value, warn=False))
+else:
+    print(secrets_at_rest.sealed_root(purpose, value))
+"""
 
 
 _PORTS: list[int] = []
@@ -845,6 +887,7 @@ class Scenario:
         self.document_bound_waits_for_the_fleet()
         self.provenance_waits_for_the_fleet()
         self.required_receipts_wait_for_the_fleet()
+        self.sealed_values_across()
         self.access_lists_wait_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
@@ -2109,6 +2152,84 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "N-1 reads what N wrote past the gate")
+
+    def sealing(self, build: str, roots: dict[str, str], step: str, value: str) -> str:
+        """What one `_SEALING` step prints, run as a process of `build`'s tree with its
+        server's environment and the sealing `roots`: a replica of that build so configured,
+        reading the fleet from the gate's ClickHouse as a server does."""
+        srv = self.builds[build]
+        done = subprocess.run(
+            [sys.executable, "-c", _SEALING, step, "qa_sources.password", value],
+            cwd=srv.tree,
+            env={**srv.env(), **roots},
+            capture_output=True,
+            text=True,
+            timeout=CALL_TIMEOUT_S,
+        )
+        if done.returncode:
+            raise AssertionError(f"{build} {step}: exit {done.returncode}\n{done.stderr[-4000:]}")
+        return done.stdout.strip()
+
+    def sealed_values_across(self) -> None:
+        """A stored value N-1 seals opens on N. N, configured with a sealing root, seals
+        under the signing root while N-1 serves, so N-1 opens it (skipped where N-1 carries
+        the sealing migration). Once every live process runs N, a replica holding the root
+        as `LOOM_SEALING_SECRET` seals under it, and one that holds it only as
+        `LOOM_SEALING_SECRET_PREVIOUS`, as the first roll of a new root leaves it, opens
+        that value and still seals under the signing root. N-1 is stopped for that part and
+        started again for the cases after this one."""
+        plain = f"gate-{uuid.uuid4().hex}"
+        current = {"LOOM_SEALING_SECRET": SEALING_ROOT}
+        previous = {"LOOM_SEALING_SECRET_PREVIOUS": SEALING_ROOT}
+        by_base = self.sealing("N-1", {}, "seal", plain)
+        self.check(
+            self.sealing("N", current, "open", by_base) == plain,
+            "N, holding a sealing root, opens a value N-1 sealed",
+        )
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        behind = not any(migrations.glob("*_audit_keys.sql"))
+        if behind:
+            by_new = self.sealing("N", current, "seal", plain)
+            self.check(
+                self.sealing("N", current, "root", by_new) == "jwt",
+                "N, holding a sealing root, seals under the signing root while N-1 serves",
+            )
+            self.check(
+                self.sealing("N-1", {}, "open", by_new) == plain,
+                "N-1 opens a value N sealed while it serves",
+            )
+        else:
+            print("  skip  sealing while N-1 serves: N-1 opens the sealing root")
+        base = self.builds["N-1"]
+        if behind:
+            base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            by_current = self.sealing("N", current, "seal", plain)
+            while (
+                self.sealing("N", current, "root", by_current) != "sealing"
+                and time.monotonic() < deadline
+            ):
+                time.sleep(2)  # until N-1's stop row lands, or its last beat leaves the window
+                by_current = self.sealing("N", current, "seal", plain)
+            self.check(
+                self.sealing("N", current, "root", by_current) == "sealing",
+                "N seals under its sealing root once every live process runs N",
+            )
+            self.check(
+                self.sealing("N", previous, "open", by_current) == plain,
+                "a replica holding the root as LOOM_SEALING_SECRET_PREVIOUS alone opens a "
+                "value sealed under it",
+            )
+            by_previous = self.sealing("N", previous, "seal", plain)
+            self.check(
+                self.sealing("N", current, "root", by_previous) == "jwt",
+                "a replica holding the root as LOOM_SEALING_SECRET_PREVIOUS alone seals under "
+                "the signing root",
+            )
+        finally:
+            if behind:
+                base.start()
 
     def bot_rows_across(self) -> None:
         """A bot N-1 registers reads on N as an unflagged bot, the token each build issues

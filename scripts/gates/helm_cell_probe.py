@@ -394,6 +394,8 @@ def main() -> None:
         ("LOOM_EMBEDDING_SEND_DIMENSIONS", "embedding.*"),
         ("LOOM_JWT_SECRET", "secrets.jwtSecret"),
         ("LOOM_JWT_SECRET_PREVIOUS", "secrets.jwtSecretPrevious"),
+        ("LOOM_SEALING_SECRET", "secrets.sealingSecret"),
+        ("LOOM_SEALING_SECRET_PREVIOUS", "secrets.sealingSecretPrevious"),
     ):
         for source in ("env", "extraEnv", "secrets.extra", "settingsFile"):
             check_existing_embedding_and_root_names_keep_their_config_route_refusal(
