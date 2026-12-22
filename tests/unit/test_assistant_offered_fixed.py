@@ -56,7 +56,9 @@ def _run() -> agent.State:
     async def answer() -> agent.State:
         state = agent.State()
         history = [{"role": "user", "content": "our deployment policy"}]
-        async for _ in agent.run("org", "ns", "answer-token", "viewer", history, state):
+        async for _ in agent.run(
+            "org", "ns", "answer-token", "viewer", history, state, reader_digest="reader"
+        ):
             pass
         return state
 

@@ -14890,6 +14890,50 @@ in ClickHouse as before.
      and `tests/unit/test_steps_living_documents.py` check N's side; the
      mixed-version gate does not check this rule.
 
+656. **Continuations of reads that may ask a model** (no migration; wire change;
+     `search_pages.store_page` and the `code.search` pool rows). N names a `cut.next` on
+     a reply-budget cut of `code.search`, `code.bisect_candidates`,
+     `decision.precedents`, `memory.demonstrate` and `procedure.match`, which N-1 cuts
+     with none. A `code.search` cut names the call with the `cursor` of the pool
+     position after the results it kept, in the cursor and pool-row forms N-1 reads, so
+     either build serves that page from the pool; a cut of an answer whose pool held no
+     more than its page stores the pool then, in the same form. N leaves the answer's
+     own `next_cursor` and `has_more` out of a reply whose cut names a `next`; N-1 keeps
+     them. `decision.precedents`, `memory.demonstrate` and `procedure.match` take
+     `page`: a cut parks the hits of the items it left out as a version 2 page, the form
+     N-1's `memory.search` reads, with an `op` key, which N's `memory.search` and
+     `search.query` answer as expired and N-1's serve as one of their own pages, under
+     their page checks. N-1 names `page` in `ignored_args` and searches again, answering
+     the first items again; the SDKs raise `NotAppliedError`. A `code.bisect_candidates`
+     cut parks the candidates it left out as a version 3 list with `code` refs. N-1
+     names that op's `page` in `ignored_args` and refuses the call, which names no
+     symbol, path, issue, fix or text, with 422 `VALIDATION_FAILED`, running no scan;
+     its searches answer the handle as expired, as they answer a list of another op.
+     Nothing stored needs undoing: the pages and the pool rows expire with their TTLs.
+     `tests/unit/test_code_search_cursor.py`, `tests/unit/test_memory_op_pages.py` and
+     `tests/unit/test_bisect_pages.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+657. **A GitHub source** (`345_github_source_gate.sql`, no statement;
+     `GITHUB_SOURCE_MIGRATION`). N-1 knows no `github` kind, no `repository` item and no
+     `private_repositories_attested` option. N adds or updates a `github` source only once
+     `machines.fleet_at` says every live process runs the gate migration (503
+     `OVERLOADED`, `retry_after_s` 30 until then; a dry run stores nothing and is
+     answered), so no N-1 process is live when the first `github` row exists, and N-1
+     never reads the sync state's `github_repositories` and `github_next` keys; its
+     `_write_state` keeps keys it does not know. Rolled back to N-1 with `github` rows
+     stored: N-1's sync runs its shared-folder turn on the row, which refuses the App
+     credential as no service account key (`credential_invalid`) before any request,
+     writing and retiring nothing; its lists show the source. The write-path changes
+     need no gate: `kind_tags` on `source_sync.write_document` and
+     `discussion_writes.write_item` adds tags only for a `github` write. The turn maps of
+     its documents carry `store_kind: github`, which N-1 reads but does not key by
+     (`discussion.UID_KINDS`); no person preview matches those keys yet, so either build
+     finds a GitHub commenter by the login given as a name. The answer fields
+     `repositories` (on the probe, on check and in the sync block) are additive; an older
+     dashboard ignores them. `tests/unit/test_knowledge_source_github.py` checks the
+     gate; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

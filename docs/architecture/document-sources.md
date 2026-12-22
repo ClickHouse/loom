@@ -3959,9 +3959,177 @@ Rejected: reading a private channel into a namespace that is not restricted, sin
 grant of the namespace would read it; a members list kept from the last turn on a failed
 read, since a member who left would keep reading.
 
+## A GitHub source
+
+A `github` source reads the issues of the repositories it names, through one
+installation of a GitHub App that the deployment's operator creates and installs:
+
+- **The installation.** The credential is the App's id (or client id), the installation's
+  id and the App's private key, as JSON (`kinds.github.parse_credential`; no refusal
+  echoes a value). Each turn and each probe mints an installation token with no body,
+  so the token holds every permission of the installation
+  (`github_issues.installation`). An installation that holds any permission other than a
+  read is refused, naming each one, and so is one without `issues: read` and
+  `metadata: read`: a source never holds a credential that could write. A permission
+  whose name has another shape is refused whatever its level, named
+  `unrecognised_permission`, since what it grants is unknown. An add or a rotate is
+  refused `CREDENTIAL_REFUSED` with reason `permission_refused` and `permissions`, a
+  check answers `reachable: false` with the refusal as its summary, and a turn fails
+  `credential_invalid`.
+- **Items.** A `repository` item names `owner` and `name`; its `id` is the two
+  lower-cased as `<owner>/<name>`, and a sent `id` must name the same repository in any
+  case, so `--item repository:o/r` names one. Its ignore lists (`ignore_labels`,
+  `ignore_issue_authors`, `ignore_comment_authors`; at most 50 entries of at most 256
+  characters each) are stored lower-cased, since GitHub compares labels and logins
+  without case. An issue with an ignored label or author is not written, and an ignored
+  commenter's comments are left out of the issue's copy. A change of a list changes every
+  issue's revision (`kinds.github.revision`: `updated_at`, then `#` and the first 8 hex
+  of the lists' SHA-256), and the turn, which records the digest of the lists by
+  repository (`ignore_digest`), then lists that repository whole, so each issue is
+  written again. An update that changes items asks for a plain sync, not a full one: an
+  added repository is listed from its first issue, and one whose lists changed is listed
+  whole, by the turn itself. The probe checks every repository: it reads the
+  installation's list as a turn does, three pages at most, since each waits for the one
+  before at GitHub's documented rate, and one those pages name is read. The others are
+  looked up together, as one request's checks, so the probe answers within its bound
+  however many there are: one GitHub answers to the token is read, a private one as the
+  installation's, since the token reads no other. One GitHub refuses (a 404, or a 403
+  that is no rate limit) or answers moved refuses an add `SOURCE_UNREACHABLE` with
+  reason `repository_unreadable`, naming each such repository in `repositories`; a check
+  answers `reachable: false`.
+- **Documents.** Each issue, pull requests left out, is one `issue_thread` document at
+  `github://<owner>/<repo>/issues/<number>`, titled `#<number> <title>` and linked to the
+  issue's page, with its comments as turns (`kinds.issues.compose_issue`). Its
+  `source_created_at` is the issue's own `created_at` and its revision its
+  `updated_at`, to the second. Its tags are `repository:<owner>/<repo>`,
+  `state:<open|closed>` and `label:<name>` for each label, beside the managed
+  `created:` and `author:` tags; `author_tags` covers issue threads while it is unset.
+  Comments are read only for an issue whose listing counts some, newest first in pages
+  of 100, until the bodies read reach the document's byte bound or after 50 pages;
+  the ones not read are counted as cut. A page of issues or comments over the client's
+  8 MiB bound is asked again in pages of 25, then 5 (`github_issues.PAGE_SIZES`), and
+  the listing's page after it in one of 100: only a page of 5 over it fails, the
+  comments' issue given up as `too_large` and the listing's repository `no_access` with
+  reason `too_large`. An issue's revision is its
+  `updated_at`, so an edit that does not move it, as a comment's own edit may not,
+  reaches the copy at the issue's next change.
+- **People.** Each author and commenter is a participant named by login and keyed by
+  GitHub's numeric user id as `id:<n>` (`store_kind: github`; the turn map's
+  `uid:github:id:<n>` speaker key), a form no login takes, so the key never matches a
+  login of digits, which the code plane's change history keys as `github:<login>`. A bot
+  or App account is marked non-human. The person preview does not match these keys yet
+  (`KindSpec.authors_unkeyed`): it answers a `github` source `no_author_ids`, and a
+  person's login given as a name finds their issues and comments by their turns' labels
+  when it holds at least three letters, the least a name may hold
+  (`person_hash.MIN_NAME_CHARS`); a shorter login finds none. Every write goes through
+  `native_write.write_native`, which runs the speaker suppression, so a person erasure's
+  keep-out leaves the turns of a person it names out of every later write
+  ([speaker erasure](speaker-erasure.md)).
+- **The listing.** Each repository is listed by `updated_at`, oldest first, from its
+  stamp (`since`, which GitHub reads inclusively). Each later page is a new listing from
+  one second before the newest `updated_at` the page before reached, the issues it names
+  again passed over: GitHub's `Link` next URL pages by offset, and an issue changed
+  between two requests moves to the end of the order, so the link would pass over the
+  issue after the page. The link, which must stay on the API host and the listing's
+  path, is followed only when a page reached no later change than the one before it, a
+  run of changes in one second longer than a page. The turn's document bound and the
+  pass's time bound are checked before each page, so a listing of unchanged issues,
+  which fetches nothing, stops at them too. After each page whose issues were all
+  handled, the stamp moves to that page's newest `updated_at` less
+  `source_sync.STAMP_SKEW_S`, never past the listing's start less the same margin and
+  never backward, so a turn either bound cuts resumes at the last whole page. Once an
+  issue of the listing waits (its comments could not be read, its write failed), the
+  stamp stays below that issue's `updated_at` over every later page, so the next listing
+  names it again, and the listing does not count as one that reached its end. A wait or
+  a held write recorded at a change time the listing passed without naming its issue is
+  dropped: the issue was deleted, transferred or can no longer be read, or it changed
+  and is named again at its new time. So is one of an issue that is ignored now, and one
+  of a repository that is no longer an item. A turn goes through the repositories in
+  turn order, starting after the last one the turn before began (`github_next`), so a
+  repository whose listing takes several turns does not hold back the ones after it; it
+  resumes from its own stamp when the rotation reaches it again. An unchanged issue
+  costs no request beyond its page.
+- **Full listings.** A listing by `since` names only issues changed after the stamp, so
+  an issue that did not change, such as one whose write a required suite held and has
+  since passed, or one given up before a full sync request, is reached by a full listing
+  alone. After its listing of changes, a repository is listed whole when its last full
+  listing is older than `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`, a full sync
+  was asked for after it began, its ignore lists changed, or a held issue of it was
+  released. Once due it holds `phase: list` until it reaches its end, so a listing of
+  changes that waits on an issue, or a pass that cuts it, leaves it for a later turn; it
+  keeps its own cursor (`full_since`, moved as the stamp is) and its start
+  (`full_started_at`), which is what it records once it ends, and an unchanged issue
+  still costs no fetch. A full sync asked for after that start lists the repository again
+  from its first issue, since the pages before were read before the request. Each full
+  listing that starts after one completed gives the repository's given-up issues one more
+  try (`retry_granted_for`), so a failure that passed is not left in place until the
+  issue changes. A listing from no stamp, as a repository's first, is a full one once it
+  reaches its end, from its start (`first_listing_at`), however many turns it takes; a
+  full sync asked for after that start lists the repository whole after it. A complete,
+  `ok` turn that ends a repository's full listing, once every repository has had one,
+  reads the copies' fields for the card's examples (`TurnResult.listed_whole`), as a full
+  listing of another kind does.
+- **Per-repository state.** The sync state's `github_repositories` holds, by
+  repository, its id, status (`ok`, `no_access` or `rate_limited` here), reason, the
+  end of a rate limit's pause, the start of its last listing that reached its end
+  (`listed_at`, which `synced_at` reads for each copy), its stamp, its full listing's
+  cursor, phase and start (`full_started_at`) and the start of its last one that reached
+  its end (`full_listed_at`), the digest of its ignore lists, and
+  its stored copies; keys this build does not write are kept, and so is the entry of a
+  repository that is no longer an item. List and inspect serve it as the sync block's
+  `repositories`. A turn logs one line per repository with its counts and status, never
+  a title or a body.
+- **Copies the turn keeps.** A turn retires nothing: the copies of a repository removed
+  from the items, renamed, or no longer the installation's, and of an issue deleted,
+  transferred or ignored after it was written, stay searchable to the namespace's
+  readers. Removing the source retires its copies.
+- **Access.** A turn reads the installation's list of repositories only as far as it
+  names the source's: it stops once it named each of them, or once its pages left
+  outnumber the ones it has not named, each of which costs one lookup instead. A
+  repository the list names is read. One it does not name is looked up: it is read when
+  GitHub answers it to the token, as public or, with the attestation, private. A
+  repository the turn cannot read, or whose listing fails, is `no_access` with a reason
+  (`http_<status>` for GitHub's answer, `unreachable`, `too_large`, `bad_answer` for an
+  answer that could not be read, or `private_unattested`): it keeps its stamp and
+  copies, the others are read, and the turn fails naming it
+  (`no_access: <owner>/<name>`). A later turn that reads it shows it `ok` again,
+  even while one of its issues waits.
+- **Rate limits.** Each request draws from the upstream budget by class (`rest`,
+  `graphql`, `token`) before it is sent. A 403 or 429 that GitHub marks as a rate limit
+  (no requests left, `retry-after`, or a message naming the limit, which
+  `github.rate_limit_answer` reads for the code plane's client too), or a GraphQL
+  `RATE_LIMITED` error, is observed as a 429 with `retry-after`, so the budget pauses,
+  and ends the turn `rate_limited`.
+- **Private repositories.** A private repository's audience is its collaborators, which a
+  namespace's readers are not, so it is read only on a person's statement that they are
+  its intended audience: the person-only kind option `private_repositories_attested`. An
+  add whose probe finds a private repository, or an update that adds or changes one the
+  stored attestation does not cover, without the option sent in that call, is refused
+  `BAD_CONFIG` with reason `private_not_attested`, naming each in `repositories`: an
+  attestation covers the repositories it was given for, never a later one. A dry run
+  answers each repository's `private` instead. A probe's sample is the issues among the
+  five issues and pull requests changed last of the first repository a turn would read,
+  public or covered by the attestation stored or given in the call, so neither a dry run
+  nor a check shows a title of a private repository no attestation covers. One given on
+  update covers every repository the source then holds, all of which are probed for it,
+  and that probe is the answer's; another change of the source while it runs makes the
+  update answer 503 `OVERLOADED`, to be retried, so a stored attestation never leaves out
+  a private repository the source held when it was stored. The source stores when it was
+  given, GitHub's ids of the private repositories it covered, and their SHA-256
+  (`kinds.github.attestation`, over each one's id and name); the add's or update's audit
+  row holds the same hash, and an entry answers the option as `true`. MCP refuses the
+  option and names the CLI. A turn reads a private repository only while the stored
+  attestation covers its id, so one that turned private, or was made again under its
+  name, after the attestation is `no_access` with reason `private_unattested` until a
+  person attests again.
+
+The code plane's own GitHub items (`loom.code_gh_items`) are unaffected: the two read
+the same API for different planes and share no table.
+
 ## Native kinds
 
-Each kind Loom reads itself (`gdrive`, `linear`, `notion`, `recording`, `slack`)
+Each kind Loom reads itself (`gdrive`, `github`, `linear`, `notion`, `recording`,
+`slack`)
 declares a spec, `KindSpec` in `server/knowledge/domain/kinds/`, one module per kind,
 gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
 
@@ -3970,7 +4138,7 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
 - its options (`OptionSpec`: the key, its default, its parser, whether only a person may
   send it, the migration that admits it and how an entry answers it);
 - the document item types `author_tags` covers while it is unset, which is none for
-  every kind;
+  every kind but `github`, whose issue threads it covers;
 - its terms ceiling (`source_contract.Terms`: every copy, or copies for a bounded number
   of days, which `modes.terms_ceiling` reads as a rung);
 - its capability words ([source contract](source-contract.md)), each `Y`, `P`, `N` or
@@ -3982,10 +4150,12 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
   bound; none for `recording`), and the deletion and permission bounds it declares
   (no permission bound where copies are shown to the whole namespace);
 - the typed origin locator of a document (`document_id`): `{file_id}`, `{page_id}`,
-  `{id}`, `{instance_id, meeting_id}` or `{team, channel, thread_ts | day}`;
+  `{id}`, `{instance_id, meeting_id}`, `{team, channel, thread_ts | day}` or
+  `{owner, repo, number}`;
 - when a copy was last confirmed current (`synced_at`): for `slack`, the channel's last
   recent listing for an item that listing reads again, else the channel's last finished
-  walk; for every other kind, the end of the source's last turn that completed without
+  walk; for `github`, the start of the repository's last listing that reached its end;
+  for every other kind, the end of the source's last turn that completed without
   an error (`last_complete_at` in the sync state's detail).
 
 **What a write stamps.** `source_sync.write_document` stamps `source_created_at`,
@@ -4068,6 +4238,7 @@ the built-in table `source_rules.STAGE`:
 | `gdrive`    | not taken | not taken   | write        | not taken              |
 | `notion`    | not taken | not taken   | write        | not taken              |
 | `linear`    | not taken | not taken   | write        | not taken              |
+| `github`    | not taken | not taken   | not taken    | not taken              |
 
 A rule checked at the listing keeps an item out before its fetch, as every other rule
 does. One checked at write is decided in `source_sync.write_document`, after the fetch
@@ -4455,6 +4626,10 @@ statements and census keys against these, and its tests pin each one:
   clock keeps running. The status `credential_revoked` needs no gate: an older build
   counts it as failing, shows its default badge, and counts the turn as failed rather
   than refused.
+- **A GitHub source waits for N everywhere.** `add` and `update` of a `github` source
+  answer 503 `OVERLOADED` until every live process runs `345_github_source_gate.sql`
+  (`GITHUB_SOURCE_MIGRATION`, rule 657 of [rolling upgrades](rolling-upgrades.md)): an
+  older build lists a kind it does not know and would drop its items on an update.
 - **New Drive file kinds and comments wait for N everywhere.** An `add` or `update` that
   names `sheets`, `xlsx`, `md`, `txt`, `csv` or `html`, or sends `include_comments`,
   answers 503 `OVERLOADED` until every live process runs `291_gdrive_formats_gate.sql`
@@ -4653,6 +4828,9 @@ The redirect URI to register with each store is
 - `server/knowledge/app/source_access.py`: the permission check and the mirror legs.
 - `server/knowledge/app/connection_routes.py`: the browser consent routes.
 - `server/clients/gdrive.py`, `notion.py`, `linear.py`, `recording.py`: the stores.
+- `server/clients/github_issues.py`, `server/knowledge/app/source_sync_github.py` and
+  `server/knowledge/domain/kinds/github.py`: a GitHub source's client, turn and kind.
+- `server/knowledge/app/native_write.py`: the write a native kind's document takes.
 - `server/clients/connected_oauth.py` (`OAuthClient`): fixed-provider consent, code
   exchange, refresh, account metadata and revocation requests. Calls share the caller's
   deadline, cap response bodies, refuse redirects and never retry. The caller consumes

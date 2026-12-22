@@ -49863,6 +49863,9 @@
                 "recording_links",
                 "recording_links",
                 "credential_file",
+                "app_key_file",
+                "app_id",
+                "installation_id",
                 "retention_days",
                 "retention_scope",
                 "rule_json",
@@ -49872,6 +49875,7 @@
                 "backfill_days",
                 "members_notified",
                 "participants_notified",
+                "private_repositories_attested",
                 "private_channels",
                 "audience_attested",
                 "kind_option",
@@ -49887,6 +49891,13 @@
                "dests": [
                 "recording_links",
                 "recording_links"
+               ]
+              },
+              {
+               "required": true,
+               "dests": [
+                "credential_file",
+                "app_key_file"
                ]
               }
              ],
@@ -50010,7 +50021,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "The source kind: gdrive, linear, notion, recording or slack; recording when --config is given and --kind is not",
+               "help": "The source kind: gdrive, github, linear, notion, recording or slack; recording when --config is given and --kind is not",
                "metavar": null
               },
               {
@@ -50144,8 +50155,53 @@
                "choices": null,
                "nargs": null,
                "type": null,
-               "required": true,
-               "help": "The file holding the source's read-only credential (slack: the app's xoxb- bot token, bare or as JSON); - reads it from stdin",
+               "required": false,
+               "help": "The file holding the source's read-only credential (slack: the app's xoxb- bot token, bare or as JSON; github: {\"app_id\", \"installation_id\", \"private_key\"} as JSON, or the App flags instead); - reads it from stdin",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--app-key-file"
+               ],
+               "dest": "app_key_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "github: the file that holds the GitHub App's private key; with --app-id and --installation-id it makes the credential; - reads it from stdin",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--app-id"
+               ],
+               "dest": "app_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "github, with --app-key-file: the GitHub App's id or client id",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--installation-id"
+               ],
+               "dest": "installation_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "github, with --app-key-file: the id of the App's installation that holds the repositories",
                "metavar": null
               },
               {
@@ -50284,6 +50340,21 @@
                "type": null,
                "required": false,
                "help": "recording: say you told the people whose meetings the source reads that Loom copies them; without it a config that reads named people prints the notice and writes nothing, and a dry run prints it either way",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--private-repositories-attested"
+               ],
+               "dest": "private_repositories_attested",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "github: state that the namespace's readers are the intended audience of the source's private repositories, which are read only with it; only a person gives it",
                "metavar": null
               },
               {
@@ -50427,6 +50498,7 @@
                 "paused",
                 "members_notified",
                 "participants_notified",
+                "private_repositories_attested",
                 "description",
                 "tag",
                 "add_tag",
@@ -50844,6 +50916,21 @@
               },
               {
                "option_strings": [
+                "--private-repositories-attested"
+               ],
+               "dest": "private_repositories_attested",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "github: state that the namespace's readers are the intended audience of the source's private repositories, which are read only with it; only a person gives it",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--description"
                ],
                "dest": "description",
@@ -51147,11 +51234,22 @@
                 "token",
                 "profile",
                 "name",
-                "credential_file"
+                "credential_file",
+                "app_key_file",
+                "app_id",
+                "installation_id"
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": true,
+               "dests": [
+                "credential_file",
+                "app_key_file"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -51271,8 +51369,53 @@
                "choices": null,
                "nargs": null,
                "type": null,
-               "required": true,
+               "required": false,
                "help": "The file holding the replacement credential, of the same form as add's; - reads it from stdin",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--app-key-file"
+               ],
+               "dest": "app_key_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "github: the file that holds the GitHub App's private key; with --app-id and --installation-id it makes the credential; - reads it from stdin",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--app-id"
+               ],
+               "dest": "app_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "github, with --app-key-file: the GitHub App's id or client id",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--installation-id"
+               ],
+               "dest": "installation_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "github, with --app-key-file: the id of the App's installation that holds the repositories",
                "metavar": null
               }
              ]

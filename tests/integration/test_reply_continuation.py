@@ -13,7 +13,10 @@ section's text and then its outline, `skill.get` its `SKILL.md` and then its fil
 `memory.history` its versions, each also over MCP, and `knowledge.query` its rows with
 each row's ids on the page that holds the row (`ReplyShape.paired`). A relevance search
 continues from the hits its cut parked and runs no search (`memory.search`,
-`conversation.search`), and a write between its pages is not served.
+`conversation.search`), and a write between its pages is not served. So do the reads
+that may ask a model: `decision.precedents`, `memory.demonstrate` and `procedure.match`
+from the memories their cut parked, `code.bisect_candidates` from its candidates parked
+by PR number, and `code.search` from its ranked pool, by cursor.
 """
 
 from __future__ import annotations
@@ -867,15 +870,21 @@ def test_a_cut_memory_search_continues_from_its_parked_hits(tenant: Tenant, ch_c
         assert not set(RESUME_ARGS) & set(page["cut"]["next"]["arguments"])
     served = [hit["memory_key"] for hit in _items(pages, "results")]
     assert served == order and late not in served
+    _page_searches_no_index(tenant, ch_client, "memory.search", body, pages[0])
 
-    # A search and one of its pages again, each under a request id of its own: the search
-    # reads the memory index, and the page reads its parked list and no index.
+
+def _page_searches_no_index(
+    t: Tenant, ch_client: Any, op: str, body: dict[str, Any], first: dict[str, Any]
+) -> None:
+    """A search and the page the cut `first` names, again, each under a request id of its
+    own: the search reads the memory index, and the page reads its parked list and no
+    index."""
     searched, paged = (f"walk-{uuid.uuid4().hex[:12]}" for _ in range(2))
-    tenant.post("memory.search", request_id=searched, **body)
-    tenant.post("memory.search", request_id=paged, **pages[0]["cut"]["next"]["arguments"])
-    ranked = [tables for _, tables in _statements(ch_client, "memory.search", searched)]
+    t.post(op, request_id=searched, **body)
+    t.post(op, request_id=paged, **first["cut"]["next"]["arguments"])
+    ranked = [tables for _, tables in _statements(ch_client, op, searched)]
     assert any("loom.memory_embeddings" in tables for tables in ranked), ranked
-    read = [tables for _, tables in _statements(ch_client, "memory.search", paged)]
+    read = [tables for _, tables in _statements(ch_client, op, paged)]
     assert any("loom.context_blobs" in tables for tables in read), read
     assert not any("loom.memory_embeddings" in tables for tables in read), read
 
@@ -951,6 +960,230 @@ def test_a_cut_conversation_search_continues_from_its_parked_turns(
         if turns & set(tables)
     ]
     assert read and all("search.page" in tag for tag in read), read
+
+
+# ---------------------------------------------------- the reads that may ask a model and park
+
+
+def _noted_expired(op: str) -> Callable[[dict[str, Any]], bool]:
+    """Whether a page of `op` says in `degraded` that it is not readable (yet)."""
+    note = f"{op}: page_expired"
+    return lambda out: any(str(n).startswith(note) for n in out.get("degraded") or [])
+
+
+def test_a_cut_decision_precedents_continues_from_its_parked_decisions(
+    tenant: Tenant, ch_client: Any
+) -> None:
+    """Fails when a `decision.precedents` cut by its budget names no page of the decisions
+    it left out, when following its pages serves a decision twice or never, or when a page
+    runs a search."""
+    for n in range(12):
+        tenant.post(
+            "decision.record",
+            agent="a",
+            category="deploy",
+            scenario=f"harbor ledger {n:02d}: " + "harbor ledger " * (12 - n) + FILLER,
+            reasoning=f"The ledger of shift {n:02d} closes before the tide turns. " * 3,
+            outcome=f"Close ledger {n:02d} at noon.",
+        )
+    body = {"agent": "*", "query": QUERY, "category": "deploy", "top_k": 12}
+    keys = _keyed("precedents", "memory_key")
+    full = _settled(tenant, "decision.precedents", body, keys, 12)
+    _, budget = _budget(tenant, "decision.precedents", body, full)
+    pages = _walk(
+        tenant, "decision.precedents", body, budget, expired=_noted_expired("decision.precedents")
+    )
+    assert len(pages) >= 3
+    for page in pages[:-1]:
+        assert page["cut"]["next"]["arguments"]["page"].startswith("page/")
+    assert [row["memory_key"] for row in _items(pages, "precedents")] == keys(full)
+    _page_searches_no_index(tenant, ch_client, "decision.precedents", body, pages[0])
+
+
+def test_a_cut_demonstration_continues_from_its_parked_examples(
+    tenant: Tenant, ch_client: Any
+) -> None:
+    """Fails when a `memory.demonstrate` cut by its budget names no page of the examples it
+    left out, when following its pages serves an example twice or never, when a page votes
+    again, or when a page runs a search."""
+    for n in range(12):
+        label = "label:bug" if n % 2 else "label:feature"
+        said = f"harbor ledger {n:02d}: " + "harbor ledger " * (12 - n) + FILLER * 2
+        tenant.post(
+            "memory.set",
+            agent="a",
+            memory_key=f"example-{n:02d}",
+            value=said,
+            tags=["example", label],
+        )
+    body = {"agent": "a", "query": QUERY, "k": 12, "namespace_scope": "this"}
+    keys = _keyed("demonstrations", "memory_key")
+    full = _settled(tenant, "memory.demonstrate", body, keys, 12)
+    _, budget = _budget(tenant, "memory.demonstrate", body, full)
+    pages = _walk(
+        tenant,
+        "memory.demonstrate",
+        body,
+        budget,
+        expired=lambda out: out.get("abstain_reason") == "page_expired",
+    )
+    assert len(pages) >= 3
+    for page in pages[:-1]:
+        assert page["cut"]["next"]["arguments"]["page"].startswith("page/")
+        # The block shows every example of the answer: a cut leaves it out.
+        assert not page.get("few_shot_block"), page["few_shot_block"][:200]
+    assert [ex["memory_key"] for ex in _items(pages, "demonstrations")] == keys(full)
+    # The vote counted every example in the first answer: a page names none.
+    assert all(not page.get("votes") for page in pages[1:])
+    _page_searches_no_index(tenant, ch_client, "memory.demonstrate", body, pages[0])
+
+
+def test_a_cut_procedure_match_continues_from_its_parked_procedures(
+    tenant: Tenant, ch_client: Any
+) -> None:
+    """Fails when a `procedure.match` cut by its budget names no page of the procedures it
+    left out, when following its pages serves a procedure twice or never, or when a page
+    runs a search."""
+    for n in range(12):
+        tenant.post(
+            "procedure.add",
+            agent="a",
+            name=f"close_ledger_{n:02d}",
+            situation=f"harbor ledger {n:02d}: " + "harbor ledger " * (12 - n) + FILLER,
+            steps=[f"Count the ledger of shift {n:02d}", "Sign the tally", "File the tally"],
+        )
+    body = {"agent": "*", "situation": QUERY, "top_k": 12, "namespace_scope": "this"}
+    keys = _keyed("matches", "memory_key")
+    full = _settled(tenant, "procedure.match", body, keys, 12)
+    _, budget = _budget(tenant, "procedure.match", body, full)
+    pages = _walk(
+        tenant, "procedure.match", body, budget, expired=_noted_expired("procedure.match")
+    )
+    assert len(pages) >= 3
+    for page in pages[:-1]:
+        assert page["cut"]["next"]["arguments"]["page"].startswith("page/")
+    assert [match["memory_key"] for match in _items(pages, "matches")] == keys(full)
+    _page_searches_no_index(tenant, ch_client, "procedure.match", body, pages[0])
+
+
+def test_a_cut_bisect_continues_from_its_parked_candidates(tenant: Tenant) -> None:
+    """Fails when a `code.bisect_candidates` cut by its budget names no page of the
+    candidates it left out, when its continuation carries the bisect's arguments (a build
+    that cannot read the page would run the bisect again), or when following its pages
+    serves a candidate twice or never."""
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.rows import pr_history_row
+
+    # The namespace binds no tracker, so the bisect reads the repository's own PR ledger.
+    path = f"src/ledger_{uuid.uuid4().hex[:6]}.py"
+    history = [
+        pr_history_row(
+            org=tenant.org,
+            namespace=tenant.ns,
+            pr_number=100 + n,
+            title=f"Close the harbor ledger of shift {n:02d}",
+            body_excerpt="",
+            author="ledger-bot",
+            files=[path],
+            merged_at=datetime(2026, 3, 2 + n, 10, tzinfo=UTC),
+        )
+        for n in range(12)
+    ]
+    run(lambda: CodeRepo().insert_rows("code_pr_history", history))
+    body = {
+        "paths": [path],
+        "after": "2026-03-01T00:00:00Z",
+        "before": "2026-04-01T00:00:00Z",
+        "limit": 12,
+        "marks": False,
+    }
+    numbers = _keyed("candidates", "pr_number")
+    full = _settled(tenant, "code.bisect_candidates", body, numbers, 12)
+    assert full["candidates_from"] == "code_history", full.get("causes")
+    _, budget = _budget(tenant, "code.bisect_candidates", body, full)
+    pages = _walk(
+        tenant,
+        "code.bisect_candidates",
+        body,
+        budget,
+        expired=lambda out: "page_expired" in (out.get("causes") or []),
+    )
+    assert len(pages) >= 3
+    for page in pages[:-1]:
+        arguments = page["cut"]["next"]["arguments"]
+        assert set(arguments) == {"org", "namespace", "page", "reply_chars"}, arguments
+    assert [c["pr_number"] for c in _items(pages, "candidates")] == numbers(full)
+    assert all(page["candidates_from"] == "code_history" for page in pages[1:])
+
+
+def _ledger_module(n: int) -> bytes:
+    """A module of `n` functions, each about the ledger of one shift."""
+    functions = [
+        f"def reconcile_ledger_{i:02d}(entries):\n"
+        f'    """Reconcile the {"harbor ledger " * (n - i)}entries of shift {i:02d}."""\n'
+        f"    total = sum(entry.amount for entry in entries)\n"
+        f"    return total - {i}\n"
+        for i in range(n)
+    ]
+    return "\n\n".join(functions).encode()
+
+
+def test_a_cut_code_search_continues_in_its_ranked_pool(tenant: Tenant) -> None:
+    """Fails when a `code.search` cut by its budget names no continuation, when following
+    them serves a unit of the answer twice, out of order or never, or when a continuation
+    searches again."""
+    from server.code.app.index.ingest import ingest_file
+    from server.code.store.index import CodeRepo
+    from server.embedding.fake import FakeNGramEmbedder
+
+    health = httpx.get(f"{tenant.base}/v1/health", timeout=10).json()
+    embedder = FakeNGramEmbedder(dim=int(health["embedding_dim_configured"]))
+    if embedder.model_name != health.get("embedding_model"):
+        pytest.skip("the server embeds with a model the test cannot index code with")
+    sha = hashlib.sha1(tenant.ns.encode()).hexdigest()
+
+    async def index() -> None:
+        code = CodeRepo()
+        await ingest_file(
+            code,
+            tenant.org,
+            tenant.ns,
+            path="src/ledgers.py",
+            source=_ledger_module(16),
+            commit_sha=sha,
+            embedding_model=embedder.model_name,
+            embedder=embedder,
+        )
+        await code.set_state(tenant.org, tenant.ns, "git_head", sha)
+
+    run(index)
+    body = {"query": "reconcile the harbor ledger entries", "top_k": 12}
+    units = _keyed("results", "unit_id")
+    # A unit the search ranks below its floor is not served: the walk needs a few.
+    full = _settled(tenant, "code.search", body, units, 6)
+    assert not full.get("abstain") and not full["route"].startswith("symbol"), full["route"]
+    _, budget = _budget(tenant, "code.search", body, full)
+    pages = _walk(
+        tenant,
+        "code.search",
+        body,
+        budget,
+        # A cut stores its pool by an unwaited insert; a page read before it lands searches
+        # again and says so.
+        expired=lambda out: str(out.get("route") or "").endswith("+page_fallback"),
+    )
+    assert len(pages) >= 3
+    for page in pages[:-1]:
+        assert page["cut"]["next"]["arguments"]["cursor"], page["cut"]["next"]
+        # The cut's continuation stands for the answer's own cursor.
+        assert not page.get("next_cursor") and not page.get("has_more"), page.get("next_cursor")
+    for page in pages[1:]:
+        assert page["route"].endswith("+page"), page["route"]
+        assert page["retrieval_work"]["embedding_calls"] == 0, page["retrieval_work"]
+    # A continuation serves its page from the pool position after the units kept, so the
+    # walk may serve past the answer's last unit.
+    served = [unit["unit_id"] for unit in _items(pages, "results")]
+    assert served[: len(units(full))] == units(full), served
 
 
 # -------------------------------------------------------------------------------- over MCP

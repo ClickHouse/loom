@@ -467,6 +467,8 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     # Derived from the setting when shown, never stored; empty with no revoked token. A
     # recording source read by scope shows its window from its stored cursor.
     derived = {"revoked_purge_at", "window_phase", "window_end"}
+    # A github source's, from each repository's state; empty for any other kind.
+    derived.add("repositories")
     # Counted by the list from the source's held values, and when read from its waits;
     # never stored.
     counted = {"held_now", "failed_counts"}

@@ -1244,6 +1244,24 @@ def test_a_mirrored_answer_reads_its_mirrors_only_under_session_protection(world
     assert ticket.reads_mirrors is world.delegated["answer_mirrors"] is protected
 
 
+def test_the_ticket_names_who_the_answer_reads_as(world):
+    """The digest keys the catalogue a process keeps for the answer's reads: another
+    subject, or the same one acting for someone, reads as another reader."""
+    from server.auth.context import principal_of
+    from server.core import request_work
+
+    async def opened(auth: AuthInfo) -> str:
+        request_work.begin()
+        ticket = await runtime.open_answer(auth, ORG, NS)
+        ticket.release()
+        return ticket.reader_digest
+
+    alice, bob, acting = _caller(), _caller(subject="bob"), _caller(impersonated_by="bot")
+    digests = [asyncio.run(opened(auth)) for auth in (alice, bob, acting)]
+    assert digests == [principal_of(alice), principal_of(bob), principal_of(acting)]
+    assert len(set(digests)) == 3
+
+
 @pytest.mark.parametrize("failure", [False, True])
 def test_marked_stream_commits_real_ledger_delivery_before_done(
     world, native_model, monkeypatch, failure
