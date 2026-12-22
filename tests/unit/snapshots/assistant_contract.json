@@ -1303,7 +1303,7 @@
           "type": "object"
         },
         "RerankLeg": {
-          "description": "The second-stage reranker a leg's head went through, or why it did not.",
+          "description": "The second-stage reranker a leg's head went through, or why it did not.\n\nBuilt by `rerank_leg`.",
           "properties": {
             "endpoint": {
               "title": "Endpoint",
@@ -1328,6 +1328,18 @@
               ],
               "title": "State",
               "type": "string"
+            },
+            "words": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Words"
             }
           },
           "required": [
