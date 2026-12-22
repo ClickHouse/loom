@@ -9,13 +9,18 @@ The image fetches the default embedding model and the default reranker at build 
 jina-v1-tiny`), so a server started with no network still has them; a file whose hash does
 not match is refused, never loaded, and a pinned input limit its tokenizer files do not
 state fails the build. Any other alias is fetched on first use, or ahead of it with
-`fetch <alias>` or `fetch-reranker <alias>` (a server with no network).
+`fetch <alias>` or `fetch-reranker <alias>` (a server with no network). When a missing
+file's download fails, one logged line names the directory to copy in from a machine
+that has it (docs/operations/run-with-no-network.md).
 """
 
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
+import logging
+import ssl
 import sys
 import tempfile
 import time
@@ -27,9 +32,12 @@ from pathlib import Path
 from typing import Any
 
 from server.core import gcra, hosts
+from server.core.diagnostics import public_diagnostics
 from server.core.errors import EgressRefused
 from server.settings import settings
 from server.settings.catalog import LOCAL_EMBEDDING_MODELS, LOCAL_RERANK_MODELS, url_host
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -303,18 +311,70 @@ def pinned_dir(alias: str, family: Family = EMBEDDERS) -> Path:
     return root / alias / family.pins[alias].revision
 
 
+# What a request that fails or a response cut short raises: a refused or unanswered
+# connection and an HTTP status (`URLError`), a timeout, a reset after the request was
+# sent, a response that ends early, a TLS error in a read, and the outbound host check's
+# refusal. A full or unwritable disk raises another `OSError`, which is not among them.
+_DOWNLOAD_ERRORS = (
+    urllib.error.URLError,
+    TimeoutError,
+    ConnectionError,
+    http.client.HTTPException,
+    ssl.SSLError,
+    EgressRefused,
+)
+
+# The key of each failed download already logged (`_logged_key`): a load is tried again
+# at every embed and after each reranker cool-down. One entry per pinned alias and the
+# download's error type.
+_DOWNLOAD_FAILED_LOGGED: set[tuple[str, str, str]] = set()
+
+
+def _logged_key(family: Family, alias: str, cause: BaseException) -> tuple[str, str, str]:
+    return (family.label, alias, type(cause).__name__)
+
+
+def _note_download_failed(family: Family, alias: str, where: Path, cause: Exception) -> None:
+    """One error line, once per family, alias and error type, for a missing file whose
+    download failed: it names the directory a machine with no network copies in. With no
+    logging configured, as in the fetch command, it goes to stderr. Where diagnostics are
+    not public the handlers drop the line (`public_log`), so its key is not kept either:
+    the next public failure logs it."""
+    key = _logged_key(family, alias, cause)
+    if not public_diagnostics() or key in _DOWNLOAD_FAILED_LOGGED:
+        return
+    _DOWNLOAD_FAILED_LOGGED.add(key)
+    log.error(
+        "%s:%s: a model file is missing from %s and its download failed (%s: %s); with no "
+        "network, copy that directory in from a machine that has it "
+        "(docs/operations/run-with-no-network.md)",
+        family.label,
+        alias,
+        where,
+        type(cause).__name__,
+        cause,
+    )
+
+
 def _checked(
     alias: str, names: Iterable[str], family: Family = EMBEDDERS, staging: Path | None = None
 ) -> Path:
     """The directory of `alias`'s files with `names` checked, fetching any that are missing.
-    Raises ModelFileMismatch for a file, on disk or fetched, that is not the pinned one."""
+    Raises ModelFileMismatch for a file, on disk or fetched, that is not the pinned one. A
+    download that fails is logged (`_note_download_failed`) and raised unchanged."""
     model = family.pins[alias]
     where = pinned_dir(alias, family)
     where.mkdir(parents=True, exist_ok=True)
     for name in names:
         path = where / name
         if not path.exists():
-            _fetch(_source(alias, family), model, name, path, staging)
+            # A download's failure is told by its type (`_DOWNLOAD_ERRORS`) and raised
+            # unchanged: the reranker's unready note tests for `EgressRefused`.
+            try:
+                _fetch(_source(alias, family), model, name, path, staging)
+            except _DOWNLOAD_ERRORS as e:
+                _note_download_failed(family, alias, where, e)
+                raise
         elif _sha256(path) != model.files[name]:
             raise ModelFileMismatch(f"{path} is not the pinned file of {alias} (sha256 differs)")
     return where
@@ -396,7 +456,9 @@ _CHECKS: dict[str, tuple[Family, Callable[[str, Path], None]]] = {
 def main(argv: list[str], *, staging: Path | None = None) -> int:
     """`fetch <alias>...` (embedders) or `fetch-reranker <alias>...` (rerankers): check every
     alias's pins against fastembed, then fetch, check and load each model named, check its
-    pinned input limit against its files and run it once, as the image build does."""
+    pinned input limit against its files and run it once, as the image build does. Returns
+    1 when a download failed, after the line that names the directory (`_checked`); any
+    other failure is raised."""
     if len(argv) < 2 or argv[0] not in _CHECKS:
         print(
             "usage: python -m server.embedding.local_models fetch|fetch-reranker <alias>...",
@@ -409,7 +471,17 @@ def main(argv: list[str], *, staging: Path | None = None) -> int:
         if alias not in family.pins:
             print(f"unknown {family.label} alias {alias!r}: {sorted(family.pins)}", file=sys.stderr)
             return 2
-        where = model_dir(alias, family, staging=staging)
+        try:
+            where = model_dir(alias, family, staging=staging)
+        except _DOWNLOAD_ERRORS as e:
+            # 1 only under the line `_checked` logged for this failure, which a traceback
+            # would bury: a process runs `main` once, and it ends at its first failure, so
+            # a key in the set is this failure's. An error of the same type from a step
+            # that is no download (a directory on a mount that timed out) logged nothing:
+            # it keeps its traceback.
+            if _logged_key(family, alias, e) not in _DOWNLOAD_FAILED_LOGGED:
+                raise
+            return 1
         check_input_limit(alias, where, family)
         runs(alias, where)
         print(where)

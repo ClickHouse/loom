@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Sequence
 
 from server.auth.directory import directory
 from server.core.ch import sequential_reads
-from server.core.naming import new_mirror_name
+from server.core.naming import is_mirror_name, new_mirror_name
 from server.knowledge.app.sources import sources_lease
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store.mirrors import (
@@ -15,6 +15,7 @@ from server.knowledge.store.mirrors import (
     forget_frozen,
     forget_mirrors,
     mirrors_of,
+    owners_of,
 )
 
 
@@ -82,6 +83,17 @@ async def live_mirrors(org: str, namespaces: Sequence[str]) -> dict[str, str]:
     return homes
 
 
+async def home_of(org: str, namespace: str) -> str:
+    """The namespace `namespace` is the mirror of, by its registry row whether or not the
+    mirror was since forgotten: the namespace whose speaker keep-out entries hold its
+    copies' people. `namespace` itself when it has no mirror's name or no row names it."""
+    if not is_mirror_name(namespace):
+        return namespace
+    with sequential_reads():
+        owners = await owners_of([(org, namespace)])
+    return owners.get((org, namespace), namespace)
+
+
 async def ensure_mirror(
     org: str, namespace: str, *, still_current: Callable[[], Awaitable[object]]
 ) -> str:
@@ -111,6 +123,7 @@ __all__ = [
     "ensure_mirror",
     "forget_frozen",
     "forget_mirrors",
+    "home_of",
     "live_mirror",
     "live_mirrors",
     "mirrors_of",

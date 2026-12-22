@@ -428,6 +428,7 @@ UNTIMED_CACHES: dict[str, str] = {
     "insights.incident_locks": "none: a lock per incident read",
     "knowledge.query_history_breakers": "none: a circuit per source",
     "live.breakers": "none: a circuit per source",
+    "live.spec_tables": "none: the names of the tables each operation of an approved spec reads",
     "llm.identity": "none: a trust's claims and a namespace's owner, read again past a minute",
     "memory.key_axis_shares": "none: a share and a probe's error",
     "memory.list_counts": "none: counts keyed by the namespace version they were read at",
