@@ -1048,18 +1048,27 @@ def test_the_text_of_a_reviewed_only_search_reads_the_validated_flag() -> None:
 _NOT_RUN_SECTIONS = ("knowledge", "profile", "conversations")
 
 
-def test_an_answer_at_another_time_counts_its_memory_hits_alone() -> None:
-    """Fails when the text of a search at another time, which reads memory alone, prints
-    a zero count for a corpus it did not read."""
+def test_an_answer_at_another_time_counts_the_sections_its_legs_searched() -> None:
+    """Fails when the text of a search at another time prints a zero count for a corpus
+    its coverage names skipped (`not_at_record_time`), or leaves out the documents it
+    searched at the record time."""
     from server.transport.mcp_tools import search_answer
 
+    skipped = {"state": "skipped", "reason": "not_at_record_time"}
+    legs = [
+        {"leg": "memory", "state": "searched"},
+        {"leg": "knowledge", "state": "searched"},
+        {"leg": "profile", **skipped},
+        {"leg": "conversations", **skipped},
+    ]
     payload = {
         **_reviewed_payload(1),
         **{name: {"results": []} for name in _NOT_RUN_SECTIONS},
-        "coverage": {"complete": True, "summary": "", "clock": "record"},
+        "coverage": {"complete": True, "summary": "", "clock": "record", "legs": legs},
     }
     out = search_answer(payload, {"query": "freeze"}, "team")
-    assert str(out["content"][0]["text"]).splitlines()[0] == "loom_search 'freeze': 1 memory hit."
+    first = str(out["content"][0]["text"]).splitlines()[0]
+    assert first == "loom_search 'freeze': 1 memory, 0 knowledge hit."
 
 
 @pytest.mark.parametrize("explain", [False, True])

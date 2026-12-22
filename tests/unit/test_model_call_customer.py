@@ -456,10 +456,8 @@ def test_an_operator_reranker_carries_the_customer_and_refuses_outside_its_fail_
     from server.memory.app import rerank as rerank_mod
 
     sent = _sent_headers(monkeypatch, {"ranked": []})
-    monkeypatch.setattr(
-        type(settings), "rerank_endpoint_map", lambda self: {"ops": "https://rerank.example"}
-    )
-    candidates = [rerank_mod.RerankCandidate("k", "ns", "v", "fact", 1.0)]
+    monkeypatch.setattr(settings, "rerank_endpoints_json", '{"ops": "https://rerank.example"}')
+    candidates = [rerank_mod.RerankCandidate(k, "ns", "v", "fact", 1.0) for k in ("k1", "k2")]
 
     def call() -> Any:
         return asyncio.run(
@@ -568,7 +566,7 @@ def test_code_search_rerank_lets_a_refusal_through(metered, monkeypatch, held: s
         raise AssertionError("not reached")
 
     error = customer.SwitchUnread if held == "stale" else customer.Unattributed
-    monkeypatch.setattr(rerank_mod, "rerank", refusing)
+    monkeypatch.setattr(rerank_mod, "rerank_outcome", refusing)
     with pytest.raises(error):  # not "fused order kept"
         asyncio.run(code_rerank._rerank_units("ops", "q", [], org="o"))
 

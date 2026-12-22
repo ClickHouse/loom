@@ -351,6 +351,32 @@ async def test_a_page_names_its_list_and_what_validates_the_call(
     assert args["tags"] == ["plan"] and args["top_k"] == 7 and args["query"] == "launch plan"
 
 
+async def test_a_named_set_parks_its_readable_names_alone(
+    parked_blobs: list[dict[str, Any]],
+) -> None:
+    """Fails when a list parked from a search over named namespaces keeps the names the
+    caller cannot read or that do not exist, which every page would store and check
+    again."""
+    input = SearchInput(
+        org=ORG,
+        namespace=NS,
+        query="launch plan",
+        reply_chars=900,
+        namespaces=[NS, "restricted", "no-such-team"],
+    )
+    answer = _search_answer([_memory_hit("a"), _memory_hit("b")])
+    answer._named = (NS,)
+    with parked.ref_book():
+        _note_documents()
+        call = await parked.park(
+            op="search.query", auth=_auth(), input=input, result=answer, kept=1, dropped=5
+        )
+    assert call is not None
+    blob = parked_blobs[0]["blob"]
+    assert blob["args"]["namespaces"] == [NS]
+    assert "restricted" not in json.dumps(blob) and "no-such-team" not in json.dumps(blob)
+
+
 async def test_a_search_by_date_with_no_word_continues_with_its_empty_query(
     parked_blobs: list[dict[str, Any]],
 ) -> None:
@@ -496,7 +522,9 @@ async def test_sections_run_as_child_tasks_note_into_the_one_book(
         def left(self) -> float:
             return 30.0
 
-    plan: Any = type("Plan", (), {"sections": frozenset({"one", "two"})})()
+    plan: Any = type(
+        "Plan", (), {"org": ORG, "sections": frozenset({"one", "two"}), "named": None}
+    )()
     with parked.ref_book() as book:
         await sections.run_sections(plan, _NoDeadline())
         assert set(book.notes) == {("knowledge", "one"), ("knowledge", "two")}

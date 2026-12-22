@@ -22,7 +22,7 @@ from server.core.errors import (
     GlossaryOrderRecentError,
     OrderRecentNeedsAWordError,
 )
-from server.core.read_envelope import Applied, RerankLeg
+from server.core.read_envelope import Applied, RerankLeg, rerank_leg
 
 # The `source` of a hit ordered by date. Its `distance` is no cosine, so it is not the
 # `knowledge` marker the retrieval-quality metrics read a similarity from.
@@ -141,7 +141,7 @@ def clamp_recent(
         applied.append(Applied(field="rerank", requested=rerank_sent, served="none", reason=reason))
     if narrow_spans:
         applied.append(Applied(field="narrow_spans", requested=True, served=False, reason=reason))
-    skipped = RerankLeg(endpoint=endpoint, state="skipped", reason=reason) if endpoint else None
+    skipped = rerank_leg(endpoint, "skipped", reason) if endpoint else None
     return RecentClamp(tuple(applied), skipped)
 
 

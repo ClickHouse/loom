@@ -76,6 +76,8 @@ def test_search_sends_each_flag_as_the_operations_field(
         capsys,
         _answer(_hit()),
         "token validation",
+        "--rerank",
+        "none",
         *flags,
         "--until",
         "2026-12-31T12:00:00+01:00",
@@ -95,6 +97,7 @@ def test_search_sends_each_flag_as_the_operations_field(
         "contains": "ERR_42",
         "cursor": "c1",
         "machine_authored": "exclude",
+        "rerank": "none",
     }
     # A day given as the end of a range is that day's last second.
     server, _ = _search(wired, capsys, _answer(_hit()), "q", "--until", "2026-12-31")
@@ -439,6 +442,33 @@ def test_a_hit_of_an_earlier_build_prints_no_none(
     _, (code, out, err) = _search(wired, capsys, _answer(bare), "q", "--explain")
     assert (code, err) == (0, "")
     assert out == "a.md\t\t\n  score 0.0000  similarity 0.500\n    text\n"
+
+
+def test_the_rank_line_prints_a_skipped_rerank_as_the_server_words_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the line rewords the server's sentence for a reranker it skipped, drops
+    it, or reads a skip into an answer whose reranker ordered the hits."""
+
+    def line(**fields: Any) -> str:
+        _, (code, out, _) = _search(wired, capsys, _answer(_hit(), **fields), "q")
+        assert code == 0
+        return out.partition("\n\n")[2]
+
+    def skipped(words: str) -> dict[str, Any]:
+        rerank = {"endpoint": "fixture", "state": "skipped", "reason": "timeout", "words": words}
+        leg = {"leg": "knowledge", "state": "complete", "rerank": rerank}
+        return {"coverage": {"complete": True, "summary": "", "legs": [leg]}}
+
+    assert line(lexical_methods=["postings"], **skipped("Rerank skipped: timed out.")) == (
+        "ranked by: lexical search postings; Rerank skipped: timed out.\n"
+    )
+    assert line(**skipped("Rerank skipped: a reason this build has no words for.")) == (
+        "ranked by: Rerank skipped: a reason this build has no words for.\n"
+    )
+    applied = {"leg": "knowledge", "rerank": {"endpoint": "fixture", "state": "applied"}}
+    coverage = {"complete": True, "summary": "", "legs": [applied]}
+    assert line(reranked_by="fixture", coverage=coverage) == "ranked by: reranked by fixture\n"
 
 
 def test_the_rank_line_names_the_index_and_the_scan(
