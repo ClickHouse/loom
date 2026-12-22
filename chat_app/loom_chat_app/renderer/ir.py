@@ -2,15 +2,16 @@
 
 `inventory.document` fills an entry's template into a `Document`. An adapter renders the
 document into an unsealed `Payload`, and only `inventory.render` seals that into a
-`Rendered`. Every adapter posting method takes a `Rendered`, so nothing but an inventory
-entry can be posted. This module imports nothing from the package, so the inventory
-imports the seal from it without a cycle.
+`Rendered`. Building a `Rendered`, `dataclasses.replace` on one included, needs the seal,
+and every adapter posting method takes a `Rendered`, so nothing but an inventory entry
+can be posted. This module imports nothing from the package, so the inventory imports
+the seal from it without a cycle.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, InitVar, dataclass
 from typing import Any, Final, Literal
 
 # Who sees a post: the conversation, the asker alone, the asker's direct conversation
@@ -75,8 +76,11 @@ class Rendered:
     text: str
     vars: Mapping[str, str]
     omitted: int = 0
-    _sealed: object = field(default=None, repr=False, compare=False)
+    _: KW_ONLY
+    # Not kept on the instance and without a default, so `dataclasses.replace` refuses a
+    # call that does not pass it again.
+    _sealed: InitVar[object]
 
-    def __post_init__(self) -> None:
-        if self._sealed is not _SEAL:
+    def __post_init__(self, _sealed: object) -> None:
+        if _sealed is not _SEAL:
             raise TypeError("post only inventory payloads")

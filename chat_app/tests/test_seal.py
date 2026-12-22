@@ -4,6 +4,7 @@ seal is named in `renderer/ir.py`, which makes it, and `inventory.py`, which use
 from __future__ import annotations
 
 import ast
+import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -23,10 +24,24 @@ FIELDS: dict[str, Any] = {
 }
 
 
-@pytest.mark.parametrize("seal", [{}, {"_sealed": None}, {"_sealed": object()}])
-def test_a_rendered_payload_needs_the_seal(seal: dict[str, object]) -> None:
-    with pytest.raises(TypeError, match="post only inventory payloads"):
+@pytest.mark.parametrize(
+    ("seal", "refusal"),
+    [
+        ({}, "missing 1 required keyword-only argument: '_sealed'"),
+        ({"_sealed": None}, "post only inventory payloads"),
+        ({"_sealed": object()}, "post only inventory payloads"),
+    ],
+)
+def test_a_rendered_payload_needs_the_seal(seal: dict[str, object], refusal: str) -> None:
+    with pytest.raises(TypeError, match=refusal):
         ir.Rendered(**FIELDS, **seal)
+
+
+def test_a_sealed_payload_is_not_copied_with_other_text() -> None:
+    rendered = inventory.render(MemoryPlatform(), "answer", {"answer": "Deploys freeze."})
+    # Python 3.12 raises ValueError, later versions TypeError.
+    with pytest.raises((TypeError, ValueError), match="InitVar '_sealed' must be specified"):
+        dataclasses.replace(rendered, text="posted around the inventory")
 
 
 async def test_an_adapter_renders_a_payload_and_posts_only_a_sealed_one() -> None:

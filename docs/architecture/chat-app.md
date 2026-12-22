@@ -187,9 +187,11 @@ A post is rendered once into a neutral form and once into the platform's payload
    place and the vars.
 
 Every adapter posting method takes a `Rendered`, and building one without the seal
-raises `TypeError`. Only `renderer/ir.py`, which makes the seal, and `inventory.py`,
-which uses it, name it (`chat_app/tests/test_seal.py`), so nothing but an inventory entry
-can be posted.
+raises `TypeError`, as does `dataclasses.replace` on one unless the call passes the seal
+again. Only `renderer/ir.py`, which makes the seal, and `inventory.py`, which uses it,
+name it (`chat_app/tests/test_seal.py`), so nothing but an inventory entry can be
+posted. A `Rendered` keeps its entry's visibility as its place: no call site names
+another.
 
 | Entry         | Visibility | Posted when                                                         |
 | ------------- | ---------- | ------------------------------------------------------------------- |
@@ -203,8 +205,10 @@ turns in flight `store.shutdown_grace_s` to end. It cancels the rest: each goes 
 the state it was picked from, `stored` or `admitted`, without counting the attempt, so
 rolling restarts never move a healthy turn to `dead`. Then the background loops stop and
 the store closes. An error that ends intake, such as a refused acknowledgement or the end
-of the adapter's events, drains the same way, and the replica then exits with that
-error.
+of the adapter's events, is logged as `intake_ended` with its class, drains the same way,
+and the replica then exits with that error. When the adapter's events ended
+(`intake.IntakeEnded`), `chat-app serve` exits 4 instead, so a supervisor that restarts
+on failure starts it again.
 
 ## Store modes
 

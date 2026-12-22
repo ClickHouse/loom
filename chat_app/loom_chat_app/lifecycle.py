@@ -17,7 +17,6 @@ from loom_chat_app.adapters.base import Adapter, MessageRef, PlatformError, Post
 from loom_chat_app.admission import Admission, Refuse
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.loom_client import Asker, AskRequest, Final, LoomClient, LoomFailure
-from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import REPLAYED, Store, StoreUnavailable, Turn, posted_item
 
 Part = Literal["answer", "progress", "stopped", "note", "chart", "pointer"]
@@ -186,14 +185,13 @@ class Runner:
         *,
         part: Part,
         run_id: str = "",
-        place: ir.Place | None = None,
     ) -> Posted:
         """The one place a running turn posts: the fence, the inventory entry rendered
         for the adapter, the post with the metadata that marks it as the app's, then its
         record in `marks.posted`."""
         if not await self.store.fence(turn.turn_id, self.holder, self.cfg.store.lease_ttl_s):
             raise LeaseLost(turn.turn_id)
-        payload = inventory.render(self.adapter, entry_id, vars, place=place)
+        payload = inventory.render(self.adapter, entry_id, vars)
         metadata = {"type": "loom_answer", "run_id": run_id, "turn_id": turn.turn_id, "part": part}
         posted = await self.adapter.post(target, payload, metadata=metadata)
         if part != "progress":

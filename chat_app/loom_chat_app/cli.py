@@ -2,9 +2,11 @@
 
 Text for a person by default; under `--json`, one JSON object per line on stdout. The
 exit codes do not depend on it: 1 for a command that found nothing to do, 2 for a
-config refusal, 3 when the store cannot be reached. A refusal never prints a value from
-the config file. `serve` runs one replica until a stop signal; its log lines are JSON
-either way, so `--json` changes only how a refusal at start prints.
+config refusal, 3 when the store cannot be reached, 4 when `serve` stopped because the
+platform's event stream ended rather than on a stop signal; any other error that ends
+`serve` is raised. A refusal never prints a value from the config file. `serve` runs one
+replica until a stop signal; its log lines are JSON either way, so `--json` changes only
+how a refusal at start prints.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ import sys
 from collections.abc import Sequence
 from typing import Any
 
-from loom_chat_app import app, config, store
+from loom_chat_app import app, config, intake, store
 from loom_chat_app.store.base import Store, StoreUnavailable
 
 
@@ -108,19 +110,25 @@ async def _run(cfg: config.ChatAppConfig, args: argparse.Namespace, out: _Out) -
         await turns.close()
 
 
+def _serve(cfg: config.ChatAppConfig) -> int:
+    try:
+        asyncio.run(app.main(cfg))
+    except intake.IntakeEnded:
+        return 4  # logged as `intake_ended` before the drain
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     out = _Out(args.json)
     try:
         cfg = config.load(config.path_from(args.config))
+        if args.command == "serve":
+            return _serve(cfg)
+        return asyncio.run(_run(cfg, args, out))
     except config.ConfigError as e:
         out.fail(str(e), {"refused": e.code, "key": e.path})
         return 2
-    try:
-        if args.command == "serve":
-            asyncio.run(app.main(cfg))
-            return 0
-        return asyncio.run(_run(cfg, args, out))
     except StoreUnavailable as e:
         out.fail(f"store unavailable: {e}", {"error": "store_unavailable", "class": str(e)})
         return 3

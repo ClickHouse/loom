@@ -21,6 +21,7 @@ from loom_chat_app.adapters.base import (
     Target,
     ThreadMessage,
 )
+from loom_chat_app.adapters.testing import plain_payload
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.renderer import ir
 
@@ -69,8 +70,7 @@ class PgPlatform:
         return None if text is None else ThreadMessage(ref, "", text, False)
 
     def render(self, doc: ir.Document) -> ir.Payload:
-        text = "\n".join(node.text for node in doc.nodes)
-        return ir.Payload({"text": text}, text)
+        return plain_payload(doc)
 
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]

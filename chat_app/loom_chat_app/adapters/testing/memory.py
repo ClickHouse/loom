@@ -18,6 +18,12 @@ from loom_chat_app.adapters.base import (
 from loom_chat_app.renderer import ir
 
 
+def plain_payload(doc: ir.Document) -> ir.Payload:
+    """The document as plain text, one line per node: how the test platforms render."""
+    text = "\n".join(node.text for node in doc.nodes)
+    return ir.Payload({"text": text}, text)
+
+
 @dataclass(frozen=True)
 class MemoryPost:
     target: Target
@@ -55,8 +61,7 @@ class MemoryPlatform:
         return self.messages.get(ref)
 
     def render(self, doc: ir.Document) -> ir.Payload:
-        text = "\n".join(node.text for node in doc.nodes)
-        return ir.Payload({"text": text}, text)
+        return plain_payload(doc)
 
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]

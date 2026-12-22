@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 import pytest
 from conftest import Backend, ask
-from fake_loom import FakeLoom
+from fake_loom import FakeLoom, refusal
 from loom_chat_app import intake, inventory
 from loom_chat_app.adapters.base import MessageRef, Posted, Target
 from loom_chat_app.adapters.testing import MemoryPlatform
@@ -248,10 +248,7 @@ async def test_a_running_turn_key_waits_for_the_other_answer(
 ) -> None:
     runner = make_runner()
     tid = await put(store, platform)
-    fake_loom.errors[QUESTION] = (
-        409,
-        {"code": "ANSWER_ALREADY_STARTED", "reason": "running", "run_id": "run-9"},
-    )
+    fake_loom.errors[QUESTION] = refusal("running", "run-9")
     await both_passes(store, runner)
     waiting = await turn(store, tid)
     assert (waiting.state, waiting.reason, waiting.attempts) == ("admitted", "loom_running", 1)

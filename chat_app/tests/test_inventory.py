@@ -47,7 +47,7 @@ def test_the_packaged_file_is_a_list_and_each_example_renders() -> None:
         )
 
 
-def test_an_entry_fills_its_vars_into_its_nodes() -> None:
+def test_an_entry_fills_its_vars_into_its_nodes(monkeypatch: pytest.MonkeyPatch) -> None:
     entries = inventory.parse(
         """
 - id: answered
@@ -64,18 +64,17 @@ def test_an_entry_fills_its_vars_into_its_nodes() -> None:
     - text: "Nothing to fill."
 """
     )
-    assert entries["answered"].template == (
-        {"markdown": "{answer}"},
-        {"context": "Request {request_id}, {{literal}}"},
-    )
     assert entries["fixed"].example == {}
-    assert inventory.document("lost_answer", {"request_id": "req-9"}, place="private") == (
-        ir.Document(
-            "lost_answer",
-            "private",
-            (ir.Text("I lost this answer while posting it; please ask again. Request req-9."),),
-            {"request_id": "req-9"},
-        )
+    monkeypatch.setattr(inventory, "load", lambda: entries)
+    answered = {"answer": "Deploys freeze on Fridays.", "request_id": "req-1"}
+    assert inventory.document("answered", answered) == ir.Document(
+        "answered",
+        "thread",
+        (ir.Markdown("Deploys freeze on Fridays."), ir.Context("Request req-1, {literal}")),
+        answered,
+    )
+    assert inventory.document("fixed", {}) == ir.Document(
+        "fixed", "private", (ir.Text("Nothing to fill."),), {}
     )
 
 

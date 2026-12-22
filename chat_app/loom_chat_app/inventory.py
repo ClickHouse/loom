@@ -51,7 +51,7 @@ class Entry(BaseModel):
 
     id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")
     trigger: str = Field(min_length=1)  # when the app posts it
-    visibility: ir.Place  # where it goes unless the post names another place
+    visibility: ir.Place  # who sees it
     template: tuple[Mapping[NodeKind, str], ...] = Field(min_length=1)  # one node per item
     example: Mapping[str, str] = Field(default_factory=dict)  # one value per var, no other key
 
@@ -98,10 +98,8 @@ def ids() -> frozenset[str]:
     return frozenset(load())
 
 
-def document(
-    entry_id: str, vars: Mapping[str, str], *, place: ir.Place | None = None
-) -> ir.Document:
-    """The entry with `vars` filled in, at `place` or else where the entry goes."""
+def document(entry_id: str, vars: Mapping[str, str]) -> ir.Document:
+    """The entry with `vars` filled in."""
     entry = load().get(entry_id)
     if entry is None:
         raise InventoryError(f"no message entry {entry_id}")
@@ -112,14 +110,12 @@ def document(
         for node in entry.template
         for kind, text in node.items()
     )
-    return ir.Document(entry_id, place or entry.visibility, nodes, dict(vars))
+    return ir.Document(entry_id, entry.visibility, nodes, dict(vars))
 
 
-def render(
-    adapter: Adapter, entry_id: str, vars: Mapping[str, str], *, place: ir.Place | None = None
-) -> ir.Rendered:
+def render(adapter: Adapter, entry_id: str, vars: Mapping[str, str]) -> ir.Rendered:
     """The entry as `adapter` posts it, sealed."""
-    doc = document(entry_id, vars, place=place)
+    doc = document(entry_id, vars)
     payload = adapter.render(doc)
     return ir.Rendered(
         doc.entry, doc.place, payload.body, payload.text, doc.vars, payload.omitted, _sealed=_SEAL
