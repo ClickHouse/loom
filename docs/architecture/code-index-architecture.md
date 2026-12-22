@@ -951,8 +951,8 @@ has still to retire from the live file rows, so whatever a round that fails has 
 the next pass or the next complete snapshot finds.
 
 What a batch is checked against is its header and the entry's state, never the build or
-the extractor of the process that applies it, so two processes of any builds decide a
-batch alike. The header must be in a format this build reads and fit the entry's shape. A
+the extractor of the process that applies it, so two processes that derive one registry
+key for the entry decide a batch alike. The header must be in a format this build reads and fit the entry's shape. A
 delta applies only on the commit it follows, while no other shipment is half applied, and
 at the extractor stamps (combined, per stage and per language family) and the row-shaping
 settings the entry records, with no heal of this deployment's recorded over them. A

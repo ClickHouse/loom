@@ -291,7 +291,8 @@ A toolset decides which tools `tools/list` shows, not what is callable. Every op
 hidden from MCP stays callable by name or through `loom_op`. Under `all`, an experimental
 op that neither the core nor the atomic roster lists is left out of the listing; code
 tools are listed only with `LOOM_MCP_CODE_TOOLS=true`. Fewer listed tools means less
-context spent on every turn.
+context spent on every turn. The byte size of each listing is in the
+[tool-schema footprint](../../reference/mcp.md#tool-schema-footprint).
 
 The server default is `LOOM_MCP_TOOLSET` (`core`). Coding agents use `?toolset=coding`.
 Curated rosters combine with `,` or `+` (`?toolset=coding,tracker`). The rosters are

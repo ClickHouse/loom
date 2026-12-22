@@ -488,6 +488,23 @@ def test_a_header_of_another_build_extractor_or_settings_fits() -> None:
     assert fmt.mismatch(theirs, cfg) == ""
 
 
+def test_the_shape_of_an_entry_on_a_host_in_brackets_holds_the_key_with_its_brackets() -> None:
+    """Fails when the repository a header is held to is another text than `repo_key`
+    gives an entry whose remote names its host in brackets: the brackets, and the port
+    after them. A header built to the key without the brackets is refused with both."""
+    cfg = kit.entry(repo="acme/api", git_remote="https://[2001:db8::1]:8443/acme/api.git")
+    ours = kit.header(cfg)
+    assert fmt.shape_of(cfg)["repo"] == ours.shape["repo"] == '"[2001:db8::1]:8443/acme/api"'
+    assert fmt.mismatch(ours, cfg) == ""
+    without = ours.model_copy(
+        update={"shape": {**ours.shape, "repo": '"2001:db8::1:8443/acme/api"'}}
+    )
+    assert fmt.mismatch(without, cfg) == (
+        "the indexer's shape.repo is \"2001:db8::1:8443/acme/api\" and this deployment's is "
+        '"[2001:db8::1]:8443/acme/api"'
+    )
+
+
 _ENTRY_CHANGES: dict[str, Any] = {
     "repo": "acme/other",
     "namespace": "code-y",

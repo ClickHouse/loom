@@ -222,7 +222,8 @@ def _pairs(header: PathsHeader, cfg: RepoConfig) -> Iterator[tuple[str, Any, Any
     """(name, the indexer's value, this deployment's) of everything a header must share
     with this deployment, in the order a mismatch is reported: the format version, then
     each key of the entry's shape. Both depend on the header and the entry alone, so two
-    processes of any builds that read the format decide a header alike."""
+    processes that read the format and derive one `repo_key` for the entry decide a
+    header alike."""
     yield "format_version", header.format_version, FORMAT_VERSION
     ours_shape = shape_of(cfg)
     for key in sorted({*header.shape, *ours_shape}):
