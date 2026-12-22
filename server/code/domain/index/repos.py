@@ -490,6 +490,22 @@ def shares_store(org: str, repo: str) -> bool:
     )
 
 
+def embeds_as_store(org: str, store: str, embed_exclude: Iterable[str]) -> bool:
+    """Whether a branch with the embedding exclusions `embed_exclude` embeds its chunks as the
+    branches `store` holds do (a registry row's, an operator entry's; no I/O). The store holds
+    one row of a chunk, so a branch whose exclusions differ keeps rows of its own, as a
+    restricted one does: a chunk one of them leaves unembedded, the other embeds."""
+    rules = sorted(embed_exclude)
+    held = [c for c in registry_repos() if c.org == org and c.content_store == store]
+    routed = {k for k, route in _operator_routes.items() if route == store}
+    held += [
+        c
+        for c in _configured_entries()
+        if (c.org, c.namespace) in routed and (c.org, c.namespace) not in _page_namespaces
+    ]
+    return all(sorted(c.embed_exclude) == rules for c in held)
+
+
 def page_namespaces() -> frozenset[tuple[str, str]]:
     """(org, namespace) of every branch added from the page, removed ones too, and of every
     operator entry retired there (no I/O); empty while self-service is off."""

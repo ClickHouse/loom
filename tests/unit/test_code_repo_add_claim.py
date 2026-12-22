@@ -1,6 +1,5 @@
 """A self-service repository checks its name again under the account claim after the
-remote probe, writes the creator's grant once its entry has landed, and waits on no claim
-inside it."""
+remote probe, writes the creator's grant first, and waits on no claim inside it."""
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -127,12 +126,12 @@ async def test_no_claim_is_waited_on_under_the_account_claim(
         exclude=[],
         remote_head="abc",
     )
-    # The grant after the insert that can fail: a refused add leaves no grant behind.
+    # The grant first: a replica that has not loaded the entry still sees the name in use.
     assert events == [
         "claim",  # the repository branch's
         "claim",  # the namespace's
-        "entry",
         "grant",
+        "entry",
         "ensure sync=False account_held=True",
         "release",
         "release",
@@ -274,13 +273,18 @@ def test_a_stem_whose_namespace_was_cut_at_the_length_limit_is_still_inherited()
 
 
 @pytest.mark.asyncio
-async def test_an_entry_that_fails_to_land_leaves_neither_grant_nor_cleared_links(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("failing", ["tracker links", "grant"])
+async def test_a_failed_tracker_read_or_grant_write_leaves_no_entry_to_retry_against(
+    monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    """The creator's grant and the stale tracker links of a removed namespace of the name are
-    written once the entry has landed: an insert that fails leaves both as they were."""
+    """The stale tracker links are cleared and the creator's admin grant written before the
+    entry, as on main: either failing leaves no entry, so the add is retried, never refused
+    `REPO_EXISTS` with an index its creator cannot manage."""
     monkeypatch.setattr(repo_admin.machines, "require_fleet", AsyncMock())
-    emptied, made = AsyncMock(), AsyncMock()
+    down = AsyncMock(side_effect=RuntimeError("down"))
+    emptied = down if failing == "tracker links" else AsyncMock()
+    made = down if failing == "grant" else AsyncMock()
+    inserted = AsyncMock()
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", emptied)
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
@@ -289,7 +293,7 @@ async def test_an_entry_that_fails_to_land_leaves_neither_grant_nor_cleared_link
         "server.identity.app.registration.namespace_row", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=True))
-    monkeypatch.setattr(repo_admin.reg, "insert_entry", AsyncMock(side_effect=RuntimeError("down")))
+    monkeypatch.setattr(repo_admin.reg, "insert_entry", inserted)
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", made)
     with pytest.raises(RuntimeError, match="down"):
         await repo_admin._register(
@@ -306,5 +310,4 @@ async def test_an_entry_that_fails_to_land_leaves_neither_grant_nor_cleared_link
             exclude=[],
             remote_head="abc",
         )
-    emptied.assert_not_awaited()
-    made.assert_not_awaited()
+    inserted.assert_not_awaited()

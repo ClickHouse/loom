@@ -255,14 +255,17 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
 
 async def settle_operator_routes(ch: Any | None = None) -> None:
     """Decide, once per process, where each operator entry reads its chunk content from, by
-    the data (#5697's rule for an existing index): an entry with chunk rows of its own keeps
+    the data (the rule for an existing index): an entry with chunk rows of its own keeps
     them, one with none reads the repository's store, from its first backfill on. A restricted
     entry, or one another instance indexes, keeps rows of its own. The answer is the same in
     every process (the server's, a worker's, `loom code backfill`'s): an index that exists has
     its rows, so a server that cannot read a store never meets an entry that holds one. Each
     entry is decided by its own read: one whose read fails stays undecided, and its writes
     wait, until the next registry read or its next writer decides it; the others are not held
-    up."""
+    up. Nothing is decided before the registry's first read: its access rows may restrict
+    an entry."""
+    if registry_unread():
+        return
     try:
         await _decide_operator_routes(ch)
     except Exception:  # the next read decides again
@@ -272,7 +275,9 @@ async def settle_operator_routes(ch: Any | None = None) -> None:
 
 
 async def _decide_operator_routes(ch: Any | None) -> None:
+    from server.auth import machines
     from server.code.domain.index import content_stores
+    from server.code.domain.index.repos import embeds_as_store
     from server.code.store.index import content_store
     from server.core.ch import get_client, sequential_reads
 
@@ -287,15 +292,21 @@ async def _decide_operator_routes(ch: Any | None) -> None:
     with sequential_reads():
         for c in todo:
             shares = c.classification != "restricted" and c.indexer != "external"
+            store = content_stores.store_namespace(c.org, c.repo)
+            shares = shares and embeds_as_store(c.org, store, c.embed_exclude)
             try:
                 own = not shares or await content_store.holds_own_rows(ch, c.org, c.namespace)
+                # A new entry shares once every live server reads the shared form, as an add
+                # from the page does; until then it is not decided, and its writes wait.
+                if not own and not await machines.fleet_at(
+                    ch, content_stores.CONTENT_STORE_MIGRATION
+                ):
+                    continue
             except Exception:  # this entry stays undecided; the rest are not
                 logger.warning("code_repos: %s: its route is not decided", c.label, exc_info=True)
                 continue
-            routes[(c.org, c.namespace)] = (
-                "" if own else content_stores.store_namespace(c.org, c.repo)
-            )
-    set_operator_routes(routes)
+            routes[(c.org, c.namespace)] = "" if own else store
+            set_operator_routes(routes)  # the next entry's rules are held against it
 
 
 async def refresh_db_repos(
@@ -398,7 +409,6 @@ async def read_registry(
     if not settings.code_self_service_enabled:
         return True
     try:
-        await settle_operator_routes(ch)
         if pg.enabled():
             await _read_changes(whole=whole)
         else:
@@ -407,6 +417,8 @@ async def read_registry(
             async with _one_read():
                 set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
         _LOADED_AT = time.monotonic()
+        # After the rows: a stored access row that restricts an entry decides its route.
+        await settle_operator_routes(ch)
         return True
     except Exception as e:  # keep the last snapshot, which answers stale
         logger.warning(

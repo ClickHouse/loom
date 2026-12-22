@@ -97,6 +97,10 @@ async def env(ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         from server.core import pg_profile
 
         await pg_profile.require_authority(get_client())
+    from server.core import instances
+
+    # A live server of this build: a new entry shares once the fleet reads the shared form.
+    await instances.beat(get_client())
     work = tmp_path / "repo"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")

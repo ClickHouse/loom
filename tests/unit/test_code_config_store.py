@@ -33,6 +33,10 @@ def _entry(ns: str, **kw: Any) -> dict[str, Any]:
     }
 
 
+async def _ready(*_: Any) -> bool:
+    return True
+
+
 @pytest.fixture
 def configured(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A deployment whose entries are listed, whose registry is read, and whose namespaces in
@@ -49,6 +53,7 @@ def configured(monkeypatch: pytest.MonkeyPatch) -> Any:
         return ns in state["own"]
 
     monkeypatch.setattr(content_store, "holds_own_rows", holds)
+    monkeypatch.setattr("server.auth.machines.fleet_at", _ready)
 
     async def configure(*entries: dict[str, Any], own: tuple[str, ...] = ()) -> dict[str, Any]:
         monkeypatch.setattr(settings, "code_repos_json", json.dumps(list(entries)))
@@ -255,3 +260,131 @@ async def test_a_grant_to_an_end_user_of_a_shared_operator_entry_needs_a_pin(
         await grants._refuse_outside_org_rule(ORG, "code-api-main", "user:alice")
     assert "pin it first" in str(refused.value)
     await grants._refuse_outside_org_rule(ORG, "code-api-dev", "user:alice")  # rows of its own
+
+
+@pytest.mark.parametrize("pg_mode", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_cold_start_decides_the_route_after_the_rows_that_restrict_an_entry(
+    configured, monkeypatch: pytest.MonkeyPatch, pg_mode: bool
+) -> None:
+    """On the first read, with nothing decided, an entry a stored access row restricts keeps
+    rows of its own: the route is decided once the registry's rows are in the snapshot."""
+    restricted = repo_config(
+        org=ORG,
+        namespace="code-api-main",
+        repo=REPO,
+        row_kind="access",
+        classification="restricted",
+    )
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([_entry("code-api-main")]))
+    repos.reset_for_tests()
+    monkeypatch.setattr(reg.pg, "enabled", lambda: pg_mode)
+
+    async def read_changes(**_: Any) -> None:
+        repos.set_registry_repos([restricted], frozenset())
+
+    class _Rows:
+        def __init__(self, _ch: Any = None) -> None:
+            pass
+
+        async def registry_rows(self) -> list[Any]:
+            return []
+
+    monkeypatch.setattr(reg, "_read_changes", read_changes)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", _Rows)
+    monkeypatch.setattr(reg, "_snapshot", lambda _rows: ([restricted], frozenset()))
+
+    assert await reg.read_registry(object())
+    assert repos.content_store_of(ORG, "code-api-main") == ""
+    assert not repos.route_undecided(ORG, "code-api-main")
+    assert configured["asked"] == [], "a restricted entry is not asked"
+
+
+async def test_a_new_entry_shares_only_once_every_live_server_reads_the_shared_form(
+    configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a server of an older build in the fleet, an entry with no rows of its own is not
+    decided, so it writes nothing an older reader would miss; once the fleet is through, the
+    next read decides it shares. An entry with rows of its own is decided at once."""
+    behind = {"fleet": False}
+
+    async def fleet_at(*_: Any) -> bool:
+        return not behind["fleet"]
+
+    behind["fleet"] = True
+    monkeypatch.setattr("server.auth.machines.fleet_at", fleet_at)
+    await configured["configure"](
+        _entry("code-api-main"), _entry("code-api-dev"), own=("code-api-dev",)
+    )
+    assert repos.route_undecided(ORG, "code-api-main")
+    assert repos.content_store_of(ORG, "code-api-dev") == ""
+
+    behind["fleet"] = False
+    await reg.settle_operator_routes(object())
+    assert repos.content_store_of(ORG, "code-api-main") == STORE
+
+
+async def test_an_entry_whose_embedding_exclusions_differ_from_the_store_keeps_rows_of_its_own(
+    configured,
+) -> None:
+    """The store holds one row of a chunk: an entry that leaves other chunks unembedded than
+    the branches the store holds do keeps rows of its own, as a restricted one does."""
+    await configured["configure"](
+        _entry("code-api-main"), _entry("code-api-dev", embed_exclude=["test_*.py"])
+    )
+
+    assert repos.content_store_of(ORG, "code-api-main") == STORE
+    assert repos.content_store_of(ORG, "code-api-dev") == ""
+
+
+async def test_a_branch_added_with_other_embedding_exclusions_keeps_rows_of_its_own(
+    configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app import repo_admin
+
+    sibling = repo_config(
+        org=ORG,
+        namespace="code-api-x",
+        repo=REPO,
+        source="registry",
+        content_store=STORE,
+        embed_exclude=("test_*.py",),
+    )
+    repos.set_registry_repos([sibling], frozenset())
+    monkeypatch.setattr(repo_admin.machines, "require_fleet", _nothing)
+
+    assert await repo_admin._content_store(ORG, REPO, shared=True, embed_exclude=[]) == ""
+    assert (
+        await repo_admin._content_store(ORG, REPO, shared=True, embed_exclude=["test_*.py"])
+        == STORE
+    )
+
+
+async def _nothing(*_: Any, **__: Any) -> None:
+    return None
+
+
+async def test_a_pin_of_a_configuration_entry_is_refused_whatever_rows_it_has(
+    configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A configuration entry's route is read from its data, not from a row a pin could write:
+    pin refuses it, an access row of it included, before anything is copied or marked."""
+    from unittest.mock import AsyncMock
+
+    from server.code.api.models_repos import CodeRepoPinInput
+    from server.code.app import repo_admin
+    from server.code.app.index import store_pin
+
+    await configured["configure"](_entry("code-api-main"))
+    access = repo_config(org=ORG, namespace="code-api-main", repo=REPO, row_kind="access")
+    pin = AsyncMock(return_value=0)
+    monkeypatch.setattr(store_pin, "pin", pin)
+    monkeypatch.setattr(reg, "refresh_db_repos", _nothing)
+    monkeypatch.setattr(repo_admin, "require_code_intel", lambda: None)
+    monkeypatch.setattr(repo_admin, "_require_self_service", lambda: None)
+    monkeypatch.setattr(repo_admin, "_require_same_org", lambda _org: None)
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda *_: access)
+
+    with pytest.raises(ValidationError) as refused:
+        await repo_admin.handle_code_repo_pin(CodeRepoPinInput(org=ORG, namespace="code-api-main"))
+    assert refused.value.to_detail()["code"] == "NOT_A_REPO"
+    pin.assert_not_awaited()

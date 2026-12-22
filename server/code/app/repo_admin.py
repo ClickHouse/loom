@@ -517,9 +517,22 @@ async def _register(
             own = pinned or classification == "restricted" or indexer == "external"
             columns = {
                 **(columns or {}),
-                "content_store": await _content_store(org, repo, shared=not own),
+                "content_store": await _content_store(
+                    org,
+                    repo,
+                    shared=not own,
+                    embed_exclude=(columns or {}).get("embed_exclude", ()),
+                ),
                 "pinned": int(pinned),
             }
+            # Rows a removed namespace of this name left (N-1 clears none; the purge is
+            # detached), emptied only once the name is this caller's.
+            await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
+            # The grant first: a replica that has not loaded the entry yet sees the name in use.
+            if subject:
+                from server.identity.app.registration import grant_self_admin
+
+                await grant_self_admin(org, namespace, subject)
             stored = False
 
             async def _store() -> None:
@@ -557,16 +570,6 @@ async def _register(
                     columns=columns,
                 )
                 stored = True
-                # After the insert that can fail, so that a refused add leaves neither: the
-                # rows a removed namespace of this name left (N-1 clears none; the purge is
-                # detached), emptied once the name is this caller's, and the caller's grant.
-                await _empty_tracker_links(
-                    org, namespace, detail="stale row of a removed namespace"
-                )
-                if subject:
-                    from server.identity.app.registration import grant_self_admin
-
-                    await grant_self_admin(org, namespace, subject)
 
             # To its end within the claims: a put-back is sent only once the take-back ended,
             # and an add cut short once its entry landed keeps the name.
@@ -1566,15 +1569,21 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
-async def _content_store(org: str, repo: str, *, shared: bool) -> str:
+async def _content_store(
+    org: str, repo: str, *, shared: bool, embed_exclude: Sequence[str] = ()
+) -> str:
     """The store a new branch of `repo` reads its chunk content from: its repository's when it
-    `shared`, only once every live server reads the shared form; "" for rows of its own."""
-    if not shared:
+    `shared` and embeds its chunks as the branches there do (`repos.embeds_as_store`), only
+    once every live server reads the shared form; "" for rows of its own."""
+    from server.code.domain.index.repos import embeds_as_store
+
+    store = content_stores.store_namespace(org, repo)
+    if not shared or not embeds_as_store(org, store, embed_exclude):
         return ""
     from server.core.ch import get_client
 
     await machines.require_fleet(get_client(), content_stores.CONTENT_STORE_MIGRATION)
-    return content_stores.store_namespace(org, repo)
+    return store
 
 
 async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
@@ -1724,13 +1733,27 @@ async def handle_code_repo_pin(input: CodeRepoPinInput) -> CodeRepoPinOutput:
     _require_same_org(input.org)
     from server.code.app.index import store_pin
     from server.code.app.index.entry_lock import EntryLockHeld
-    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.domain.index.repos import (
+        operator_routes,
+        page_namespaces,
+        repo_for_namespace,
+        route_undecided,
+    )
 
     await reg.refresh_db_repos(force=True)
     cfg: Any = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
         raise ValidationError(
             f"{quoted_name(input.namespace)} is not a repository index", code="NOT_A_REPO"
+        )
+    key = (input.org, input.namespace)
+    if key not in page_namespaces() and (key in operator_routes() or route_undecided(*key)):
+        # Its route is read from its data, not from a row a pin could write (an access row
+        # included): reads would stay on the store.
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is an entry of the deployment's configuration, "
+            "which code.repo.pin does not take",
+            code="NOT_A_REPO",
         )
     if cfg.pinned:
         raise ValidationError(
