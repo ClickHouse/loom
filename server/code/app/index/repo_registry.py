@@ -216,7 +216,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         row_kind=str(r.get("row_kind") or ""),
         # A branch added from the page copies the vectors of the namespace it came from.
         embed_reuse_from=str(r.get("base_namespace") or ""),
-        indexer=str(r.get("indexer", "local")),
+        indexer=_indexer_of(r),
         **_indexing(r),
     )
 
@@ -232,42 +232,35 @@ async def refresh_db_repos(*, force: bool = False, ch: Any | None = None) -> lis
     return registry_repos()
 
 
-# The rows `_known_indexer` left out, each logged once per process.
+# The rows `_indexer_of` read as external, each logged once per process.
 _unknown_indexer_logged: set[tuple[str, str, str]] = set()
 
 
-def _known_indexer(r: dict[str, Any]) -> bool:
-    """Whether the row's `indexer` is one a build takes. Only a direct write to the table
-    stores another (`code.repo.add` takes `local` or `external`). Read as local, such an
-    entry would be cloned from a remote no add checked, so it is left out, and a warning
-    names it. A maintainer's access row is kept whatever it holds: it builds no entry,
-    and without it the operator entry it restricts would read as standard."""
+def _indexer_of(r: dict[str, Any]) -> str:
+    """The row's `indexer`. Only a direct write to the table stores one `code.repo.add` does
+    not take (`local` or `external`), and such a row reads as `external`, never as `local`:
+    nothing clones a remote no add checked, and the row's access settings still count, an
+    access row's over the operator entry it restricts included. A warning names it once."""
     indexer = str(r.get("indexer", "local"))
-    if indexer in INDEXER_VALUES or r.get("row_kind") == "access":
-        return True
+    if indexer in INDEXER_VALUES:
+        return indexer
     key = (str(r.get("org")), str(r.get("namespace")), indexer)
     # Where diagnostics are not public the line is dropped, and logged at a later read.
     if key not in _unknown_indexer_logged and public_diagnostics():
         _unknown_indexer_logged.add(key)
         logger.warning(
-            "code repo %s/%s left out: its registry row's indexer %s is not local|external",
+            "code repo %s/%s read as external: its registry row's indexer %s is not local|external",
             *map(log_value, key),
         )
-    return False
+    return "external"
 
 
 def _snapshot(rows: list[dict[str, Any]]) -> tuple[list[RepoConfig], frozenset[tuple[str, str]]]:
-    """The entries of the active rows whose indexer a build takes, and the (org,
-    namespace) of the page rows, a row left out included, so no operator entry of its
-    name is listed in its place."""
+    """The entries of the active rows, and the (org, namespace) of the page rows."""
     page = frozenset(
         (str(r["org"]), str(r["namespace"])) for r in rows if r.get("row_kind") == "page"
     )
-    active = [
-        r
-        for r in rows
-        if r.get("active") and r.get("namespace") and r.get("repo") and _known_indexer(r)
-    ]
+    active = [r for r in rows if r.get("active") and r.get("namespace") and r.get("repo")]
     return [row_to_config(r) for r in active], page
 
 

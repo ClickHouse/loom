@@ -2,10 +2,11 @@
 indexes and ships here. The add takes the namespace and indexing fields of the indexer's
 own entry, reads no remote and asks no sandbox, and its row reads as an entry this
 deployment starts no git for, whose shipments code.paths_ingest takes. A registry row of
-another indexer value is left out of the snapshot."""
+another indexer value reads as external."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import uuid
@@ -17,11 +18,13 @@ import server.code.app.index.repo_registry as reg
 import server.code.app.repo_admin as admin
 import server.code.domain.index.repos as repos
 from server.auth.context import set_current_auth
+from server.auth.sharing import PERSONAL_ALIAS
 from server.code.api.models_repos import CodeRepoAddBranchInput, CodeRepoAddInput
 from server.code.app import paths_ingest
 from server.code.app.index import erasing, ingest_pass, sandbox, tier_health
 from server.code.domain.index import path_snapshot
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.principals import personal_name
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
 from tests.unit.claims_fake import FakeLockTable
@@ -151,11 +154,24 @@ async def test_an_external_add_names_its_branch(receiving: Any) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["widgets.main", "acme/widgets", "*", "acl-" + "0" * 24, "crs-" + "a" * 24, "n" * 129],
+    [
+        "widgets.main",
+        "acme/widgets",
+        "*",
+        "acl-" + "0" * 24,
+        "crs-" + "a" * 24,
+        "n" * 129,
+        # Of another alphabet than a new name's.
+        "Widgets_Main",
+        "a b",
+        "-lead",
+        # A collection, a member's personal one and its alias.
+        "col-team",
+        personal_name(ORG, "user:alice"),
+        PERSONAL_ALIAS,
+    ],
 )
-async def test_a_name_an_operator_entry_could_not_take_is_refused(
-    receiving: Any, name: str
-) -> None:
+async def test_a_name_namespace_register_would_refuse_is_refused(receiving: Any, name: str) -> None:
     with pytest.raises(ValidationError) as refused:
         await admin.handle_code_repo_add(_external(index_namespace=name))
     assert refused.value.to_detail()["code"] == "BAD_NAMESPACE"
@@ -266,26 +282,36 @@ def _row(namespace: str, **fields: Any) -> dict[str, Any]:
     }
 
 
-def test_a_row_of_another_indexer_is_left_out_and_named_once(
-    caplog: pytest.LogCaptureFixture,
+def test_a_row_of_another_indexer_reads_as_external_and_is_named_once(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     reg.reset_for_tests()
     rows = [
         _row("code-local", indexer="local"),
         _row("code-shipped", indexer="external"),
         _row("code-odd", indexer="elsewhere"),
-        # An access row builds no entry: it is kept whatever it holds.
-        _row("code-op", indexer="elsewhere", row_kind="access", classification="restricted"),
+        # A maintainer's access row stored before its row_kind was: it reads ''.
+        _row("code-op", indexer="elsewhere", row_kind="", classification="restricted"),
     ]
     with caplog.at_level(logging.WARNING, logger="loom.code_index.repo_registry"):
-        entries, page = reg._snapshot(rows)
+        entries, _page = reg._snapshot(rows)
         reg._snapshot(rows)
-    assert [c.namespace for c in entries] == ["code-local", "code-shipped", "code-op"]
-    assert [c.indexer for c in entries[:2]] == ["local", "external"]
-    # Its name stays the page's: no operator entry of that name is listed in its place.
-    assert (ORG, "code-odd") in page
-    warned = [r.getMessage() for r in caplog.records]
-    assert len(warned) == 1 and "code-odd" in warned[0] and "elsewhere" in warned[0]
+    assert [(c.namespace, c.indexer) for c in entries] == [
+        ("code-local", "local"),
+        ("code-shipped", "external"),
+        ("code-odd", "external"),
+        ("code-op", "external"),
+    ]
+    warned = sorted(r.getMessage() for r in caplog.records)
+    assert len(warned) == 2 and "code-odd" in warned[0] and "elsewhere" in warned[0]
+    # The access row still restricts the operator entry of its namespace.
+    operator = dataclasses.replace(
+        entries[0], namespace="code-op", source="config", classification="standard", public=True
+    )
+    monkeypatch.setattr(repos, "registry_repos", lambda: entries)
+    monkeypatch.setattr(repos, "page_namespaces", frozenset)
+    (served,) = [c for c in repos._with_registry([operator]) if c.namespace == "code-op"]
+    assert (served.classification, served.source) == ("restricted", "config")
     reg.reset_for_tests()
 
 

@@ -313,8 +313,11 @@ A shipment is taken only when its entry's shape matches this one: the repository
 namespace, the branch, `path_prefixes`, `exclude`, `embed_exclude`, `include_contrib`,
 `include_contrib_paths`, `exclude_generated` and `ignore_file`. So the add takes each of
 them as the indexer's own entry has it, `index_namespace` included; a blank
-`index_namespace` is the one a local add would get. A name with `.` or `/`, a name kept for
-mirrors, code stores or single sign-on, and a name already in use in the org are refused.
+`index_namespace` is the one a local add would get. The name takes the rules of any new
+namespace ([what a new name may claim](../../architecture/security.md#what-a-new-name-may-claim)):
+lowercase letters, digits and hyphens, starting with a letter or digit, so the indexer's own
+entry needs a name of that form too. A collection's name, a name kept for mirrors, code
+stores or single sign-on, and a name already in use in the org are refused.
 `code.paths_status` shows the shape the entry holds a shipment to.
 
 ```bash
@@ -327,7 +330,7 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
 Until its first shipment is applied the entry has no index, and `code.index_status` says
 so. `code.repo.add_branch` refuses it with `INDEXED_ELSEWHERE`. A registry row whose
 `indexer` is neither `local` nor `external`, which only a direct write to the table can
-store, is left out of the entries, and the server logs it once.
+store, reads as `external`, so nothing clones it, and the server logs it once.
 
 ## Markdown files as documents
 

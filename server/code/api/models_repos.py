@@ -343,7 +343,7 @@ class CodeRepoAddInput(BaseModel):
     # `contrib/` prefixes indexed while `include_contrib` is off (`contrib/weave`).
     include_contrib_paths: list[str] = Field(default_factory=list, fail_fast=True)
     # The repository's own ignore file, whose patterns are never indexed; '' honours none.
-    # Unset: the deployment's LOOM_CODE_INGEST_IGNORE_FILE (`.loomignore`).
+    # Unset: `.loomignore`.
     ignore_file: str | None = None
     # More branches chosen at add time, each its own index sharing the mirror and
     # inheriting rule, token, git proxy identity, paths and indexing fields; per-branch

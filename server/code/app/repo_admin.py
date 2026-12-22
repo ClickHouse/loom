@@ -30,6 +30,7 @@ from server.auth.grant_claims import (
     to_its_end_within_claims,
 )
 from server.auth.jwt import AuthInfo
+from server.auth.sharing import is_collection
 from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
     CodeRepoAddInput,
@@ -83,7 +84,15 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.listed_names import quoted_name
-from server.core.naming import present
+from server.core.naming import (
+    RESERVED_REFUSED,
+    SSO_NAMESPACE_PREFIX,
+    fits_rule,
+    is_reserved_name,
+    present,
+    reserved_for_sso,
+    sent_name_refusal,
+)
 from server.memory.app.provenance import writer_actor
 from server.observability import degradations
 from server.operations.base import Role
@@ -602,25 +611,20 @@ async def _require_unindexed(org: str, repo: str, git_remote: str, branch: str) 
 
 
 def _refused_name(namespace: str) -> str:
-    """Why an external entry may not take `namespace` ('' when it may): the rules an
-    operator entry's namespace follows (no '.' or '/', since a tier's working tree is
-    `<checkout>.<producer>`), its length, and the names kept for mirrors, code stores,
-    single sign-on and every namespace (`*`)."""
-    from server.core.naming import (
-        RESERVED_REFUSED,
-        SSO_NAMESPACE_PREFIX,
-        WILDCARD_REFUSED,
-        is_reserved_name,
-        reserved_for_sso,
-        sent_name_refusal,
-    )
-
+    """Why an external entry may not take `namespace` ('' when it may). A member names it,
+    so it takes the rules `namespace.register` holds a new name to: the length and the
+    alphabet of a new name (`naming.fits_rule`, which keeps out '.', '/', '*' and `@me`), no
+    collection's prefix, and none of the names kept for mirrors, code stores or single
+    sign-on. A name in use is refused apart (`_namespace_taken`)."""
     if reason := sent_name_refusal("namespace", namespace):
         return reason
-    if "." in namespace or "/" in namespace:
-        return "a repository's namespace may not contain '.' or '/'"
-    if namespace == "*":
-        return WILDCARD_REFUSED
+    if not fits_rule(namespace):
+        return (
+            "a new namespace takes a name of lowercase letters, digits and hyphens, "
+            "starting with a letter or digit (e.g. code-widgets)"
+        )
+    if is_collection(namespace):
+        return "a collection is reached through its grants only and holds no repository"
     if is_reserved_name(namespace):
         return RESERVED_REFUSED
     if reserved_for_sso(namespace):

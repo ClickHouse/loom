@@ -2591,15 +2591,18 @@ in-use read above, less the rows a read or a run leaves and open erasures, which
 namespace and store nothing in it (`namespace_autoregister.refuse_new_name`). A name in use,
 by rows or by a live grant, stays readable, writable and erasable, and a saved default that
 names it stays the default. A name that fits reads nothing more; a registered one is read
-once per process, and a refusal is kept for 30 seconds. A write without a token on a
-single-user server is registered and judged as a signed-in first write is, with the single
-user (`single_user.single_user_subject`, `you`) as owner, or nobody where others reach the
-server, and the single user is granted admin, as `namespace.register` grants it for a name
-it creates (the gate already admits every call without a token there); its namespace is
-never `bench`, whatever its prefix, so the namespace gc never erases it. A write without a
-token on a server with sign-in off and another identity provider, a write with
-`LOOM_NAMESPACE_AUTOREGISTER_ENABLED` off, and one by an op of a plane
-`LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` names, registers nothing and is not judged.
+once per process, and a refusal is kept for 30 seconds. An entry another Loom instance
+indexes, added with `code.repo.add`, takes no `index_namespace` of another alphabet or with
+a collection's prefix (422 `BAD_NAMESPACE`), whatever is stored under it: the add refuses a
+name in use anyway. A write without a token on a single-user server is registered and judged
+as a signed-in first write is, with the single user (`single_user.single_user_subject`,
+`you`) as owner, or nobody where others reach the server, and the single user is granted
+admin, as `namespace.register` grants it for a name it creates (the gate already admits
+every call without a token there); its namespace is never `bench`, whatever its prefix, so
+the namespace gc never erases it. A write without a token on a server with sign-in off and
+another identity provider, a write with `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` off, and one
+by an op of a plane `LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` names, registers nothing and
+is not judged.
 
 On a free name, the first write's row names a person as owner, or nobody
 (`namespace_autoregister.row_owner`). A trusted caller acting for a subject names that
