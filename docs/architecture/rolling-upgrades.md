@@ -14894,13 +14894,17 @@ in ClickHouse as before.
      statement; the stored form is `args['_sha256']` of a `loom.agent_events` row): N
      builds the `args` map of a call without the input fields its op marks as carrying a
      credential, at any depth, without every argument that an op which takes a credential
-     does not declare and no transport reads, and without an undeclared argument whose
-     name marks a credential (`event_args.read_args`). The row of a `policy.check` call
-     reads the arguments of the call it judges the same way, and leaves them out when
-     `operation` names no op, an op whose row keeps no argument or `policy.check` itself,
-     and when they are no object. The map of that row keeps no argument that
-     `policy.check` does not declare and no transport reads, nor an `operation` that is
-     no name: a judged call sent under another name than `args`, or as the value of
+     does not declare, and without an undeclared argument whose name marks a credential
+     (`event_args.read_args`). A key the server reads of any op (the identity keys, the
+     keys the transports read and the mark of a restricted namespace) stays where the op
+     does not declare it, with a value the server reads there: text, a number, a switch
+     or nothing, and the mark as the server writes it. An object or a list under such a
+     key is left out. The row of a `policy.check` call reads the arguments of the call it
+     judges the same way, without those keys where the judged op does not declare them,
+     and leaves the arguments out when `operation` names no op, an op whose row keeps no
+     argument or `policy.check` itself, and when they are no object. The map of that row
+     keeps no argument that `policy.check` does not declare, nor an `operation` that
+     names no op: a judged call sent under another name than `args`, or as the value of
      `operation`, lands there. N-1 digests the whole body, so its digest of a call N
      leaves something out of is another value; for every other call both builds store the
      same digest. Each build writes its own rows and no build rewrites one, so a row N-1

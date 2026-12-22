@@ -721,34 +721,65 @@ def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> di
 _ANY_OP_KEYS = IDENTITY_KEYS | TRANSPORT_KEYS | {_RESTRICTED}
 
 
+def _read_of_any_op(key: Any, value: Any) -> bool:
+    """Whether `value` under `key` is one the server reads there whatever the op declares:
+    under the key of the mark, the mark as `redact_args` writes it; under an identity key
+    or a key the transports read, text, a number, a switch or nothing. Nothing reads an
+    object or a list there, which can be a whole call, credential and all."""
+    if key == _RESTRICTED:
+        return type(value) is int and value == 1
+    return key in _ANY_OP_KEYS and (value is None or isinstance(value, (str, int, float)))
+
+
+def _declared(model: type[BaseModel]) -> frozenset[str]:
+    """The names `model` reads an argument under. A model that keeps undeclared arguments
+    declares none here: nothing says which of them is a credential."""
+    return known_fields(model, include_forbidden=True) or frozenset()
+
+
 def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, Any]:
     """The arguments `raw` of a call that the map of its row is built from, `model` being
     the input model of the op called. Left out: the fields `model` marks as carrying a
     credential, at any depth; every argument `model` does not declare, when it carries a
     credential; and, whatever `model` carries, an argument it does not declare whose name
     marks a credential (`audit.marks_credential`). The last two are where a credential
-    sent under another name than its field's lands; the keys of `_ANY_OP_KEYS` are
-    neither. With no `model`, `raw` as it is."""
+    sent under another name than its field's lands. A key of `_ANY_OP_KEYS` that `model`
+    does not declare stays with a value the server reads there (`_read_of_any_op`), and is
+    left out with any other. With no `model`, `raw` as it is."""
     sent: dict[Any, Any] = without_credentials(model, raw, keep=_ANY_OP_KEYS)
-    known = known_fields(model, include_forbidden=True) if model is not None else None
-    if known is None:
+    if model is None:
         return sent
+    known = _declared(model)
     return {
         key: value
         for key, value in sent.items()
         if key in known
-        or key in _ANY_OP_KEYS
-        or not (isinstance(key, str) and marks_credential(key))
+        or (
+            _read_of_any_op(key, value)
+            if key in _ANY_OP_KEYS
+            else not (isinstance(key, str) and marks_credential(key))
+        )
     }
 
 
 def declared_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
-    """`raw` without every argument `model` does not declare, the keys of `_ANY_OP_KEYS`
-    kept. For a call that holds another call (`policy.check`): what it sends under a name
-    its model does not declare can be that call, credential and all, and no model reads
-    it. A model that keeps undeclared arguments itself declares none here."""
-    known = known_fields(model, include_forbidden=True) or frozenset()
-    return {key: value for key, value in raw.items() if key in known or key in _ANY_OP_KEYS}
+    """`raw` without every argument `model` does not declare, a key of `_ANY_OP_KEYS` kept
+    with a value the server reads there (`_read_of_any_op`). For a call that holds another
+    call (`policy.check`): what it sends under a name its model does not declare can be
+    that call, credential and all, and no model reads it."""
+    known = _declared(model)
+    return {key: value for key, value in raw.items() if key in known or _read_of_any_op(key, value)}
+
+
+def held_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
+    """`read_args` of a call that another call holds (the `args` of a `policy.check`),
+    without the keys of `_ANY_OP_KEYS` that `model` does not declare: the server reads
+    those of the call it serves, never of a call that one holds."""
+    known = _declared(model)
+    return read_args(
+        {key: value for key, value in raw.items() if key in known or key not in _ANY_OP_KEYS},
+        model,
+    )
 
 
 def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
@@ -1401,6 +1432,7 @@ __all__ = [
     "bounded_error",
     "coverage_columns",
     "declared_args",
+    "held_args",
     "marked_request_args",
     "project_args",
     "project_result",

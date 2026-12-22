@@ -1,4 +1,4 @@
-"""The ledger row of a call says nothing of a credential the call carried.
+"""The argument map of a call's ledger row says nothing of a credential the call carried.
 
 `loom.agent_events.args` holds a digest of a call's arguments (`_sha256`) and some of them
 by name. A digest of a body that holds a weak password lets a reader of the ledger test
@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from typing import Annotated, Any, TypedDict
 
 import pytest
-from pydantic import AliasChoices, AliasPath, BaseModel, Field, RootModel
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, RootModel
 
 from server.core import ch as ch_core
 from server.core.credential_fields import carries_credential
@@ -210,8 +210,8 @@ def test_the_row_of_a_dry_run_of_no_op_is_built_without_the_arguments_it_holds(
         )
     ]
     assert rows[0] == rows[1] == rows[2]
-    # An `operation` that is no name is left out too, and nothing else is left to digest.
-    assert ("_sha256" in rows[0]) is isinstance(operation, str)
+    # An `operation` that names no op is left out too, and nothing else is left to digest.
+    assert "_sha256" not in rows[0]
 
 
 @pytest.mark.parametrize(
@@ -219,21 +219,114 @@ def test_the_row_of_a_dry_run_of_no_op_is_built_without_the_arguments_it_holds(
     [
         lambda secret: {"name": "knowledge.source.rotate", "args": {"credential": secret}},
         lambda secret: ["knowledge.source.rotate", {"credential": secret}],
+        lambda secret: secret,
     ],
-    ids=["an-object", "a-list"],
+    ids=["an-object", "a-list", "text-that-names-no-op"],
 )
-def test_the_row_of_a_dry_run_keeps_an_operation_that_is_a_name_alone(
+def test_the_row_of_a_dry_run_keeps_of_an_operation_the_name_of_an_op_alone(
     stored: Callable[[str, dict[str, Any]], dict[str, str]],
     operation: Callable[[str], Any],
 ) -> None:
-    """Fails when the row of a `policy.check` call changes with an `operation` that is no
-    name: the judged call itself can be sent there, and no input model reads it."""
+    """Fails when the row of a `policy.check` call changes with an `operation` that names
+    no op (the judged call itself, or any text, can be sent there, and no input model
+    reads it), or stays the same whichever op it names."""
     own = {"org": "acme", "namespace": "team", "consumer": "sdk"}
     short, longer = (
         stored("policy.check", {**own, "operation": operation(s)}) for s in (SHORT, LONG)
     )
     assert short == longer == stored("policy.check", own)
     assert short["consumer"] == "sdk", "a key the transports read stays"
+    named = [
+        stored("policy.check", {**own, "operation": name})["_sha256"]
+        for name in ("knowledge.source.rotate", "memory.get")
+    ]
+    assert len({short["_sha256"], *named}) == 3
+
+
+# A value nothing reads under a key the server reads of any op: an object or a list under
+# a key the transports read, and under the key of the redaction mark anything but the mark.
+_UNREAD: list[tuple[str, Callable[[str], Any]]] = [
+    ("_restricted", lambda secret: {"name": "eng", "credential": secret}),
+    ("_restricted", lambda secret: secret),
+    ("consumer", lambda secret: {"name": "eng", "credential": secret}),
+    ("traffic_class", lambda secret: [secret]),
+    ("explain", lambda secret: {"credential": secret}),
+    ("idempotency_key", lambda secret: [{"credential": secret}]),
+    ("_idempotency_key", lambda secret: {"credential": secret}),
+]
+# The body of a call of each kind without such a key: one that holds another call, one of
+# an op that takes a credential and one of an op that takes none.
+_BODIES: dict[str, dict[str, Any]] = {
+    "policy.check": {"org": "acme", "namespace": "team", "operation": "knowledge.source.rotate"},
+    "knowledge.source.rotate": {"org": "acme", "namespace": "team", "name": "eng"},
+    "knowledge.source.update": {"org": "acme", "namespace": "team", "name": "eng"},
+}
+
+
+@pytest.mark.parametrize("op_name", list(_BODIES))
+@pytest.mark.parametrize(
+    ("key", "sent"), _UNREAD, ids=[f"{key}-{n}" for n, (key, _) in enumerate(_UNREAD)]
+)
+def test_a_value_nothing_reads_under_a_key_of_any_op_is_left_out(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]],
+    op_name: str,
+    key: str,
+    sent: Callable[[str], Any],
+) -> None:
+    """Fails when the row of a call changes with a value under a key the server reads of
+    any op that nothing reads there: a whole call, credential and all, can be sent as an
+    object or a list under a key the transports read, or under the key of the mark of a
+    restricted namespace."""
+    own = _BODIES[op_name]
+    short, longer = (stored(op_name, {**own, key: sent(s)}) for s in (SHORT, LONG))
+    assert short == longer == stored(op_name, own) and "_sha256" in short
+
+
+def test_the_mark_of_a_restricted_namespace_stays_in_the_map_as_the_server_writes_it() -> None:
+    """Fails when the digest of a call stops covering the mark `redact_args` adds, or
+    covers another value sent under its key."""
+    model = OPERATIONS_BY_NAME["knowledge.source.update"].input_model
+    unmarked = project_args({"name": "eng"}, model)
+    assert project_args({"name": "eng", "_restricted": 1}, model) != unmarked
+    for other in (True, "1", 2, 1.0, [1]):
+        assert project_args({"name": "eng", "_restricted": other}, model) == unmarked
+
+
+@pytest.mark.parametrize("key", ["run_id", "consumer", "idempotency_key", "_restricted"])
+def test_the_row_of_a_dry_run_keeps_no_key_of_any_op_the_call_it_judges_does_not_declare(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]], key: str
+) -> None:
+    """Fails when the row of a `policy.check` call changes with what its `args` hold under
+    an identity key, a key the transports read or the mark, where the judged op does not
+    declare the key: the server reads those of the call it serves, never of one that call
+    holds. A key the judged op declares stays."""
+    op_name, _, rest = _CALLS[2]
+    assert key not in OPERATIONS_BY_NAME[op_name].input_model.model_fields
+
+    def row(held: dict[str, Any]) -> dict[str, str]:
+        body = {"org": "acme", "namespace": "team", "operation": op_name, "args": held}
+        return stored("policy.check", body)
+
+    short, longer, none = (row({**rest, **sent}) for sent in ({key: SHORT}, {key: LONG}, {}))
+    assert short == longer == none and "_sha256" in none
+    assert row({**rest, "org": "other"})["_sha256"] != none["_sha256"]
+
+
+def test_a_model_that_keeps_undeclared_arguments_declares_none_of_them() -> None:
+    """Fails when the map of a call whose input model keeps undeclared arguments changes
+    with an argument whose name marks a credential, or when such a model is read as
+    declaring what it is sent."""
+
+    class _Open(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        name: str = ""
+
+    plain = project_args({"name": "eng"}, _Open)
+    for secret in (SHORT, LONG):
+        assert project_args({"name": "eng", "password": secret}, _Open) == plain
+    assert event_args.declared_args({"name": "eng", "consumer": "sdk"}, _Open) == {
+        "consumer": "sdk"
+    }
 
 
 def test_the_row_of_a_dry_run_of_a_dry_run_is_built_without_the_call_that_one_holds(
