@@ -4746,6 +4746,38 @@ def test_a_hash_import_reads_a_package_json_after_its_byte_order_mark(
     assert _run("has-config", tmp_path, added, "--base", base, "packages/lib").returncode == 0
 
 
+@pytest.mark.parametrize("spec", ["#feature", "@x/lib"], ids=["hash-import", "own-name"])
+@pytest.mark.parametrize(
+    "codec", ["utf-8", "utf-16-le", "utf-16-be"], ids=["utf8", "utf16-le", "utf16-be"]
+)
+def test_an_own_name_import_counts_in_a_source_behind_a_utf16_byte_order_mark(
+    tmp_path: Path, spec: str, codec: str
+) -> None:
+    """`packages/lib`'s `src/use.ts` imports `#feature`, which its `package.json` maps to
+    `./src/index.js`, or `@x/lib`, which it exports as that file, in UTF-8 or in UTF-16
+    behind a byte order mark, little- or big-endian, and its NodeNext config sets
+    `[".native", ""]`. The compiler decodes a source behind a UTF-16 mark as UTF-16
+    (tsc 5.9.3), so adding `src/index.native.ts` moves the import in each encoding, which
+    the config check counts, though no byte pattern spells the import's UTF-16 text."""
+    manifest = {"name": "@x/lib", "type": "module", "exports": {".": "./src/index.js"}}
+    manifest["imports"] = {"#feature": "./src/index.js"}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    options["moduleSuffixes"] = [".native", ""]
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    mark = "" if codec == "utf-8" else "\ufeff"  # U+FEFF, the byte order mark
+    use = f'{mark}import {{ f }} from "{spec}";\nexport {{ f }};\n'
+    (tmp_path / "packages/lib/src/use.ts").write_bytes(use.encode(codec))
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    added = "packages/lib/src/index.native.ts"
+    out = _run("has-config", tmp_path, added, "--base", base, "packages/lib")
+    assert out.returncode == 0, out.stderr
+
+
 # a `package.json` the compiler reads as a config, past a comment and a trailing comma
 _JSONC_LIB = '{ // a comment\n  "name": "@x/lib", "imports": {"#feature": "./src/index.js"},\n}\n'
 

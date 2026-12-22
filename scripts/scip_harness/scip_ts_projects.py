@@ -2600,7 +2600,9 @@ def _naming_themselves(
     output as written, whatever the user's git config sets (`_GREP_AS_WRITTEN`). A
     name in a comment, one that begins another package's, or one a literal begins to
     spell where the grep's text of it ends inside an escape or at a line continuation,
-    counts too, which rebuilds more, never less."""
+    counts too, and a source with a line that begins with a UTF-16 byte order mark, as
+    one the compiler decodes as UTF-16 does, names each of `packages`, as no byte pattern
+    spells its text (`_UTF16_MARKED`), which rebuilds more, never less."""
     specs: dict[str, set[Path]] = {}
     for name, pkg_dir, data in packages:
         imports = ["#"] if isinstance(data.get("imports"), dict) else []
@@ -2614,7 +2616,7 @@ def _naming_themselves(
         ["git", "-C", str(root), "--literal-pathspecs", "grep", "-a", "-o", "-z", "-E", "-f", "-"]
         + _GREP_AS_WRITTEN
         + ["--", *tops],
-        input=pattern.encode(),
+        input=pattern.encode() + _UTF16_MARKED,
         capture_output=True,
         check=False,
         env={**os.environ, "LC_ALL": "C"},  # each byte a character, UTF-8 or not
@@ -2628,6 +2630,9 @@ def _naming_themselves(
     held: dict[str, set[Path]] = {}  # the packages each source names
     for path, text in _grep_matches(proc.stdout):
         if not is_typescript_path(path):  # a source that can import, not its `package.json`
+            continue
+        if text in _UTF16_MARKS:
+            held.setdefault(path, set()).update(d for dirs in specs.values() for d in dirs)
             continue
         value, cut = _literal_value(text)
         hits = {value[:n] for n in range(1, min(len(value), longest) + 1)} & specs.keys()
@@ -2668,6 +2673,12 @@ def _own_name_pattern(specs: Iterable[str]) -> str:
 # what `git grep` writes as it is, whatever the user's config sets: no colour, no line or
 # column, each path from the directory it runs in; `-E` sets the pattern type itself
 _GREP_AS_WRITTEN = ["--no-color", "--no-line-number", "--no-column", "--no-full-name"]
+# the alternative `_naming_themselves` adds to its pattern's: a UTF-16 byte order mark,
+# little- or big-endian, at a line's start, as the first line of a source the compiler
+# decodes as UTF-16 begins (`sys.readFile`, as `scip_ts_paths.decoded` reads a config)
+_UTF16_MARKED = b"|^(\xff\xfe|\xfe\xff)"
+# the text of such a match, as `_grep_matches` reads it
+_UTF16_MARKS = frozenset(map(os.fsdecode, (b"\xff\xfe", b"\xfe\xff")))
 # the quotes a string literal opens with, a template's among them
 _QUOTES = "\"'`"
 # the characters of a name the grep's text of a literal ends at

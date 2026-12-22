@@ -1106,7 +1106,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   them, by every entry where its name does not reach it.
   Where one of the package's own sources holds a literal whose value begins with the
   package's name, or with `#`, its escapes read as the compiler reads them
-  (`"\u0040x/lib"` is `@x/lib`), each config the package holds innermost, whose
+  (`"\u0040x/lib"` is `@x/lib`), or where one begins with a UTF-16 byte order mark, as a
+  source the compiler decodes as UTF-16 does, which the check, reading bytes, counts
+  whatever it holds, each config the package holds innermost, whose
   directory holds it, or whose `include` or `files` reach into it, its own or those its
   `extends` chain gives it, read from the directory of the config that sets them (any
   package, where a config of the chain cannot be read), reaches it so, under its own
