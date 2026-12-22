@@ -2922,6 +2922,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("reply_offset", ""),
         ],
     ),
+    ("code.bisect_candidates", &[("page", "")]),
     ("code.review_brief", &[("order", ""), ("reply_offset", "")]),
     (
         "code.repo.set_documents",
@@ -2945,7 +2946,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("conversation.search", &[("page", "")]),
     ("cost.summary", &[("measures", ""), ("reply_offset", "")]),
-    ("decision.precedents", &[("namespaces", "")]),
+    ("decision.precedents", &[("namespaces", ""), ("page", "")]),
     ("decision.record", &[("depends_on", ""), ("supersedes", "")]),
     (
         "erasure.list",
@@ -3197,6 +3198,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "memory.export_evidence",
         &[("own", "own"), ("reply_offset", "")],
     ),
+    ("memory.demonstrate", &[("page", "")]),
     (
         "memory.for_file",
         &[("include_documents", ""), ("reply_offset", "")],
@@ -3225,6 +3227,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("upstream_key", ""), ("reply_offset", "")],
     ),
     ("ops.capabilities", &[("cursor", "")]),
+    ("procedure.match", &[("page", "")]),
     (
         "run.active",
         &[("my_repos", ""), ("pr_number", ""), ("reply_offset", "")],
@@ -15910,6 +15913,12 @@ pub struct CodeBisectCandidatesInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -15946,6 +15955,7 @@ impl CodeBisectCandidatesInput {
             rescan: None,
             limit: None,
             marks: None,
+            page: None,
             include_per_item: None,
         }
     }
@@ -16051,6 +16061,10 @@ impl CodeBisectCandidatesInput {
     }
     pub fn marks(mut self, marks: bool) -> Self {
         self.marks = Some(marks);
+        self
+    }
+    pub fn page(mut self, page: impl Into<String>) -> Self {
+        self.page = Some(page.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -40731,6 +40745,12 @@ pub struct DecisionPrecedentsInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -40747,6 +40767,7 @@ impl DecisionPrecedentsInput {
             top_k: None,
             with_outcome_only: None,
             namespaces: None,
+            page: None,
             include_per_item: None,
         }
     }
@@ -40784,6 +40805,10 @@ impl DecisionPrecedentsInput {
     }
     pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn page(mut self, page: impl Into<String>) -> Self {
+        self.page = Some(page.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -83814,6 +83839,12 @@ pub struct MemoryDemonstrateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -83832,6 +83863,7 @@ impl MemoryDemonstrateInput {
             namespace_scope: None,
             min_margin: None,
             max_block_chars: None,
+            page: None,
             include_per_item: None,
         }
     }
@@ -83880,6 +83912,10 @@ impl MemoryDemonstrateInput {
     }
     pub fn max_block_chars(mut self, max_block_chars: impl Into<Integer>) -> Self {
         self.max_block_chars = Some(max_block_chars.into());
+        self
+    }
+    pub fn page(mut self, page: impl Into<String>) -> Self {
+        self.page = Some(page.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -113881,6 +113917,12 @@ pub struct ProcedureMatchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -113905,6 +113947,7 @@ impl ProcedureMatchInput {
             tool_boost: None,
             utility_weight: None,
             goal: None,
+            page: None,
             include_per_item: None,
         }
     }
@@ -113985,6 +114028,10 @@ impl ProcedureMatchInput {
     }
     pub fn goal_null(mut self) -> Self {
         self.goal = Some(None);
+        self
+    }
+    pub fn page(mut self, page: impl Into<String>) -> Self {
+        self.page = Some(page.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

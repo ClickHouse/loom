@@ -80,6 +80,7 @@ from typing import Any, Final, NamedTuple
 from pydantic import BaseModel
 
 from server.auth.jwt import AuthInfo
+from server.code.app import search_cursor
 from server.core import escaped_text, evidence, request_work
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.read_envelope import (
@@ -103,7 +104,7 @@ from server.core.read_envelope import (
     with_clamp,
     with_values,
 )
-from server.memory.app import search_pages
+from server.memory.app import procedure, search_pages
 from server.memory.app.loom_search import parked
 from server.memory.domain import prompt_fence
 from server.observability import degradations, metrics
@@ -157,6 +158,21 @@ PARKERS: dict[str, Callable[[Any, AuthInfo | None, BaseModel], ParkFn]] = {
     # and `memory.search` its dropped hits as a page of its own list.
     **{op: parked.parker(op) for op in (*_NOTING_OPS, "conversation.search")},
     "memory.search": search_pages.memory_search_parker,
+    # A code search continues in the ranked pool its units were served from, and a bisect
+    # parks the candidates it left out as references.
+    "code.search": search_cursor.code_search_parker,
+    "code.bisect_candidates": parked.parker("code.bisect_candidates"),
+    # The ops that build each item from a memory search hit park the hits of the items a
+    # cut leaves out as a page of `memory.search`'s format, which their `page` reads.
+    "decision.precedents": search_pages.hit_list_parker(
+        "decision.precedents", "precedents", "query"
+    ),
+    "memory.demonstrate": search_pages.hit_list_parker(
+        "memory.demonstrate", "demonstrations", "query"
+    ),
+    "procedure.match": search_pages.hit_list_parker(
+        "procedure.match", "matches", "situation", procedure.parked_goal_similarity
+    ),
 }
 
 

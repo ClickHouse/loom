@@ -1794,6 +1794,7 @@ type CodeBisectCandidatesInput struct {
 	Rescan             *bool           `json:"rescan,omitempty"`
 	Limit              *int64          `json:"limit,omitempty"`
 	Marks              *bool           `json:"marks,omitempty"`
+	Page               *string         `json:"page,omitempty"`
 	IncludePerItem     json.RawMessage `json:"include_per_item,omitempty"`
 }
 
@@ -7166,6 +7167,7 @@ type DecisionPrecedentsInput struct {
 	TopK            *int64          `json:"top_k,omitempty"`
 	WithOutcomeOnly *bool           `json:"with_outcome_only,omitempty"`
 	Namespaces      *[]string       `json:"namespaces,omitempty"`
+	Page            *string         `json:"page,omitempty"`
 	IncludePerItem  json.RawMessage `json:"include_per_item,omitempty"`
 }
 
@@ -15450,6 +15452,7 @@ type MemoryDemonstrateInput struct {
 	NamespaceScope *string         `json:"namespace_scope,omitempty"`
 	MinMargin      *float64        `json:"min_margin,omitempty"`
 	MaxBlockChars  *int64          `json:"max_block_chars,omitempty"`
+	Page           *string         `json:"page,omitempty"`
 	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
@@ -21186,6 +21189,7 @@ type ProcedureMatchInput struct {
 	ToolBoost          *float64          `json:"tool_boost,omitempty"`
 	UtilityWeight      Optional[float64] `json:"utility_weight,omitempty"`
 	Goal               Optional[string]  `json:"goal,omitempty"`
+	Page               *string           `json:"page,omitempty"`
 	IncludePerItem     json.RawMessage   `json:"include_per_item,omitempty"`
 }
 

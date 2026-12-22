@@ -14660,6 +14660,29 @@ in ClickHouse as before.
      checks N's side, and the mixed-version gate checks that this build serves two items
      and the base build refuses them (`fetch_items_across`).
 
+651. **Continuations of reads that may ask a model** (no migration; wire change;
+     `search_pages.store_page` and the `code.search` pool rows). N names a `cut.next` on
+     a reply-budget cut of `code.search`, `code.bisect_candidates`, `decision.precedents`,
+     `memory.demonstrate` and `procedure.match`, which N-1 cuts with none. A
+     `code.search` cut names the call with the `cursor` of the pool position after the
+     results it kept, in the cursor and pool-row forms N-1 reads, so either build serves
+     that page from the pool; a cut of an answer whose pool held no more than its page
+     stores the pool then, in the same form. N leaves the answer's own `next_cursor` out
+     of a reply whose cut names a `next`; N-1 keeps it. `decision.precedents`,
+     `memory.demonstrate` and `procedure.match` take `page`: a cut parks the hits of the
+     items it left out as a version 2 page, the form N-1's `memory.search` reads, with an
+     `op` key, which N's `memory.search` answers as expired and N-1's serves as one of its
+     own pages, under its page checks. N-1 names `page` in `ignored_args` and searches
+     again, answering the first items again; the SDKs raise `NotAppliedError`. A
+     `code.bisect_candidates` cut parks the candidates it left out as a version 3 list
+     with `code` refs. N-1 names that op's `page` in `ignored_args` and refuses the call,
+     which names no symbol, path, issue, fix or text, with 422 `VALIDATION_FAILED`,
+     running no scan; its searches answer the handle as expired, as they answer a list of
+     another op. Nothing stored needs undoing: the pages and the pool rows expire with
+     their TTLs. `tests/unit/test_code_search_cursor.py`,
+     `tests/unit/test_memory_op_pages.py` and `tests/unit/test_bisect_pages.py` check N's
+     side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
