@@ -1215,3 +1215,64 @@ async def test_pin_takes_an_index_with_rows_of_its_own_and_refuses_a_pinned_one(
     with pytest.raises(ValidationError) as refused:
         await h.handle_code_repo_pin(CodeRepoPinInput(org=ORG, namespace="code-weave"))
     assert refused.value.to_detail()["code"] == "ALREADY_PINNED" and pin.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("snapshot", "row", "refused"),
+    [
+        ("", "crs-x", True),  # a branch the snapshot has as its own rows is shared since
+        ("crs-x", "", False),  # one the snapshot has shared was pinned since
+        ("crs-x", "crs-x", True),
+        ("", "", False),
+    ],
+)
+async def test_whether_a_restriction_needs_a_pin_first_is_read_under_the_claim(
+    snapshot: str, row: str, refused: bool, monkeypatch
+) -> None:
+    from server.code.app import repo_admin as h
+    from server.identity.app import namespace_classification as nc
+
+    cfg = dataclasses.replace(
+        _cfg("code-weave", classification="standard"), source="registry", content_store=snapshot
+    )
+    ch = _CH(
+        {"org": ORG, "namespace": "code-weave", "classification": "standard"},
+        {**_LIVE, "content_store": row},
+    )
+    written: list[str] = []
+
+    async def refresh(*a, **k):
+        return []
+
+    async def upsert(c, **_):
+        written.append(c.namespace)
+
+    async def enforced(*a, **k):
+        return None
+
+    monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "upsert_access", upsert)
+    monkeypatch.setattr(h, "_enforce_access", enforced)
+    monkeypatch.setattr(
+        "server.code.domain.index.repos.repo_for_namespace",
+        lambda org, ns: cfg if ns == "code-weave" else None,
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(nc, "reset", lambda: None)
+    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
+    inp = SimpleNamespace(
+        org=ORG,
+        namespace="code-weave",
+        classification="restricted",
+        join_policy="approval",
+        confirm="",
+    )
+    if refused:
+        with pytest.raises(ValidationError) as pin_first:
+            await h.handle_code_repo_set_access(inp)
+        assert pin_first.value.to_detail()["code"] == "PIN_FIRST"
+        assert written == [] and ch.inserts == [], "refused before anything changed"
+    else:
+        await h.handle_code_repo_set_access(inp)
+        assert written == ["code-weave"]

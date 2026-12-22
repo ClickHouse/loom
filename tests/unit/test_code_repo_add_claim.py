@@ -1,5 +1,6 @@
 """A self-service repository checks its name again under the account claim after the
-remote probe, writes the creator's grant first, and waits on no claim inside it."""
+remote probe, writes the creator's grant once its entry has landed, and waits on no claim
+inside it."""
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -126,12 +127,12 @@ async def test_no_claim_is_waited_on_under_the_account_claim(
         exclude=[],
         remote_head="abc",
     )
-    # The grant first: a replica that has not loaded the entry still sees the name in use.
+    # The grant after the insert that can fail: a refused add leaves no grant behind.
     assert events == [
         "claim",  # the repository branch's
         "claim",  # the namespace's
-        "grant",
         "entry",
+        "grant",
         "ensure sync=False account_held=True",
         "release",
         "release",
@@ -270,3 +271,40 @@ def test_a_stem_whose_namespace_was_cut_at_the_length_limit_is_still_inherited()
     assert len(cut) < len("code-" + stem)  # the stored namespace is the cut one
     assert reg.inherited_stem(_entry("team-b/api", "dev", stem, cut)) == stem
     assert reg.inherited_stem(_entry("team-b/api", "dev", stem, cut + "y")) == ""
+
+
+@pytest.mark.asyncio
+async def test_an_entry_that_fails_to_land_leaves_neither_grant_nor_cleared_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The creator's grant and the stale tracker links of a removed namespace of the name are
+    written once the entry has landed: an insert that fails leaves both as they were."""
+    monkeypatch.setattr(repo_admin.machines, "require_fleet", AsyncMock())
+    emptied, made = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(repo_admin, "_empty_tracker_links", emptied)
+    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
+    monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
+    monkeypatch.setattr("server.code.app.index.erasing.refuse_erased", AsyncMock())
+    monkeypatch.setattr(
+        "server.identity.app.registration.namespace_row", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setattr(repo_admin.reg, "insert_entry", AsyncMock(side_effect=RuntimeError("down")))
+    monkeypatch.setattr("server.identity.app.registration.grant_self_admin", made)
+    with pytest.raises(RuntimeError, match="down"):
+        await repo_admin._register(
+            org="dev",
+            namespace="code-x",
+            repo="o/x",
+            git_remote="https://github.com/o/x",
+            provider="github",
+            branch="main",
+            classification="standard",
+            join_policy="open",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            remote_head="abc",
+        )
+    emptied.assert_not_awaited()
+    made.assert_not_awaited()

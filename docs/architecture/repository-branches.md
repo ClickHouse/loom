@@ -85,6 +85,16 @@ Branch removal and periodic cleanup free a store row once no live member row nam
 
 `code.repo.pin` materializes the branch's chunks in its own namespace, clears `content_store` once the local rows are ready and sets `pinned`, so the branch is not filled into the store again. An index that has rows of its own and is not `pinned` gets the marker alone, with nothing copied, and is then no longer held in the store. The member rows of a pinned branch stay until every serving process reads the branch from its own rows, so a replica with an older view of the registry still reads it whole. The tombstones its member rows hold become tombstones of its own rows, so a repair of the branch that was interrupted still sees what it retired. A shared branch refuses an outside grant and a restriction with `PIN_FIRST`, because both need rows of its own.
 
+### How an operation holds a claim
+
+Every operation that writes a shared branch's member or chunk rows, or its registry row, holds that branch's copy claim (`code_store_copy:<org>/<namespace>`) for the whole operation, taken without waiting through `grants`:
+
+1. One writer. The ingest pass (the poller's and `code.refresh`, on both authorities), `loom code backfill` in every phase, the re-embed and the other command-line writers of a branch's rows, pin, the copy into the store, the removal, the access change and each branch the freeing lets go of take the claim; a second one is refused with `BUSY`, or leaves the branch to the next pass. The store's own lease stays for decisions over the whole store (the freeing, embed recovery). A branch with rows of its own takes none.
+2. A grant is renewed, and its loss stops the work: the block is cancelled and every write of the code store checks every lease the operation holds, not only the innermost, so nothing is written or published after the loss.
+3. The route is part of the grant. What the claim read under it (the store a branch reads from and writes to, `""` for rows of its own) is the route of the writes inside it, never the process's registry snapshot. A write of a shared branch outside a claim, and a write of an operator entry whose route could not be decided, is refused. The decisions that used to be read before the claim (the source's classification when a branch is added, `PIN_FIRST` in the access change, whether the repository still shares in the copy) are read under it.
+4. A refusal comes before any change: the removal checks the legal hold and the write deadline before the card moves, and a registration writes its grant and clears its links after the entry that can fail. Two writers of one store row stay a rule in the data, the vector rank bit.
+5. Each of these has one test for the way it can fail, over every operation that writes: the claim lost in the middle, a pin between the snapshot and the write, a refusal after which nothing changed, and a second writer.
+
 ### Mixed versions and rollback
 
 Branches with rows of their own keep serving while builds N-1 and N overlap under the [rolling-upgrade rules](rolling-upgrades.md). A build that cannot read the store finds no chunks under a shared branch, so every shared branch is pinned or removed before such a build serves. An existing index needs nothing: it is served from its own rows throughout, and rows written by a build that does not copy are newer than the marker, so the next pass of a build that does copies them.
@@ -95,6 +105,9 @@ Branches with rows of their own keep serving while builds N-1 and N overlap unde
 2. When the last shared branch of a repository is removed, what the store holds of an existing index stays as it was. The copy goes on from the marker once a shared branch is added again.
 3. With `--context-callees`, caller names can differ across branches for the same chunk. A shared row keeps the last writer's text.
 4. The freeing relies on ClickHouse applying a DELETE to the parts that exist when it is submitted, and on a writer's two inserts being complete before it goes on.
+5. The freeing finds the store's tables by the vector mapping, and the prefix `code_`: a table the mapping no longer names, or one outside the prefix, is not freed. Keeping the mapped tables after they are unmapped needs a record that does not exist.
+6. A model switch is refused while a shared branch names chunks of the store: its member rows carry the old model.
+7. An operator entry's route is decided once per process, from the data; a first backfill by another process, or a configuration change, is seen after a restart.
 
 ### Example
 

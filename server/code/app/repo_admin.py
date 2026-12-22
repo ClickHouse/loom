@@ -55,7 +55,7 @@ from server.code.app import pr_decisions_state
 from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
-from server.code.app.index.entry_lock import copy_claim
+from server.code.app.index.grants import copy_claim
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain import inheritance
 from server.code.domain import pr_decisions as pd
@@ -354,14 +354,6 @@ async def _register(
                 "content_store": await _content_store(org, repo, shared=not own),
                 "pinned": int(pinned),
             }
-            # Rows a removed namespace of this name left (N-1 clears none; the purge is
-            # detached), emptied only once the name is this caller's.
-            await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
-            # The grant first: a replica that has not loaded the entry yet sees the name in use.
-            if subject:
-                from server.identity.app.registration import grant_self_admin
-
-                await grant_self_admin(org, namespace, subject)
             stored = False
 
             async def _store() -> None:
@@ -399,6 +391,16 @@ async def _register(
                     columns=columns,
                 )
                 stored = True
+                # After the insert that can fail, so that a refused add leaves neither: the
+                # rows a removed namespace of this name left (N-1 clears none; the purge is
+                # detached), emptied once the name is this caller's, and the caller's grant.
+                await _empty_tracker_links(
+                    org, namespace, detail="stale row of a removed namespace"
+                )
+                if subject:
+                    from server.identity.app.registration import grant_self_admin
+
+                    await grant_self_admin(org, namespace, subject)
 
             # To its end within the claims: a put-back is sent only once the take-back ended,
             # and an add cut short once its entry landed keeps the name.
@@ -1260,25 +1262,26 @@ async def _deactivate_branch(
     try:
         # set_access's account claim: it cannot write the row back to life; busy refuses.
         async with AsyncExitStack() as claims:
-            # A copy into the store holds the first: BUSY before any change. The card moves
-            # under it, before the lease the move itself takes.
+            # A copy into the store holds the first: BUSY before any change. Under it, every
+            # refusal that does not need the other claims comes before the card moves, which
+            # is a change: a namespace under legal hold keeps its links, sources and registry
+            # row, so a retry after the release still finds the repository; and past the
+            # registry row a retry finds no repository to purge, so the namespace delete and
+            # the purge's registration after it start with about a minute in hand.
             await claims.enter_async_context(copy_claim(org, namespace))
-            await _take_back_card(cfg)
-            await claims.enter_async_context(sources_lease(org, namespace))
-            await claims.enter_async_context(account_change(org, namespace))
-            # First, under the lock a placement writes under: a namespace under legal hold
-            # keeps its links, sources and registry row, so a retry after the release
-            # still finds the repository.
             await assert_namespace_not_held(org, namespace, removal="code.repo.remove")
-            # Past the registry row a retry finds no repository to purge, so the namespace
-            # delete and the purge's registration after it start with about a minute in
-            # hand. Checked before the first write, so a refused branch keeps its links
-            # and sources.
             left = write_deadline.left_s()
             if left is not None and left <= write_deadline.HANDOFF_BEFORE_DEADLINE_S:
                 raise RequestDeadlineError(
                     "too close to the request's write deadline to retire the repository; retry it"
                 )
+            # The card moves under the copy claim, before the lease the move itself takes.
+            await _take_back_card(cfg)
+            await claims.enter_async_context(sources_lease(org, namespace))
+            await claims.enter_async_context(account_change(org, namespace))
+            # Again, under the lock a placement writes under: a hold placed since the first
+            # check refuses before the first write.
+            await assert_namespace_not_held(org, namespace, removal="code.repo.remove")
             # Once neither refuses the branch, before its first write: a refused branch
             # writes no record, whose replay would erase a namespace the server kept.
             await recorded.enter_async_context(removal)
@@ -1412,6 +1415,29 @@ async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
     return src, stem
 
 
+async def _branch_access(input: CodeRepoAddBranchInput, src: Any) -> tuple[bool, str]:
+    """Whether a branch of `src` is restricted, and its join policy, read now: the entry may be
+    restricted or closed by its directory row alone; the branch is too."""
+    from server.auth.directory import ClassificationUnavailable
+    from server.core.ch import get_client
+    from server.identity.app.namespace_classification import is_restricted
+    from server.identity.domain.join_policy import effective_join_policy
+
+    try:
+        restricted = await is_restricted(input.org, input.namespace)
+    except ClassificationUnavailable:
+        raise BackendUnavailableError(
+            f"the classification of {input.namespace} cannot be read; retry"
+        ) from None
+    # A failed read raises the client's own backend error: nothing is registered.
+    row = await _directory_row(get_client(), input.org, input.namespace)
+    # The row read here may be newer than the classification snapshot.
+    restricted = restricted or (row is not None and row.get("classification") == "restricted")
+    if row is not None and effective_join_policy(row) == "closed":
+        return restricted, "closed"
+    return restricted, "open" if src.public and not restricted else "approval"
+
+
 @pg_registry.landing()
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
     require_code_intel()
@@ -1433,29 +1459,6 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             "`loom code backfill`",
             code="REPO_NOT_INDEXED",
         )
-    from server.auth.directory import ClassificationUnavailable
-    from server.core.ch import get_client
-    from server.identity.app.namespace_classification import is_restricted
-    from server.identity.domain.join_policy import effective_join_policy
-
-    # The entry may be restricted or closed by its directory row alone; the branch
-    # is too. Read before any remote call, so an outage refuses with no traffic.
-    try:
-        restricted = await is_restricted(input.org, input.namespace)
-    except ClassificationUnavailable:
-        raise BackendUnavailableError(
-            f"the classification of {input.namespace} cannot be read; retry"
-        ) from None
-    # A failed read raises the client's own backend error: nothing is registered.
-    row = await _directory_row(get_client(), input.org, input.namespace)
-    # The row read here may be newer than the classification snapshot.
-    restricted = restricted or (row is not None and row.get("classification") == "restricted")
-    if row is not None and effective_join_policy(row) == "closed":
-        join_policy = "closed"
-    elif src.public and not restricted:
-        join_policy = "open"
-    else:
-        join_policy = "approval"
     namespace = reg.namespace_for(src.repo, branch, stem)
     if _indexed(input.org, src.repo, src.git_remote, branch):
         raise ValidationError(f"{src.repo} @ {branch} is already indexed here", code="REPO_EXISTS")
@@ -1477,25 +1480,30 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
     await _require_repo_room(input.org)  # again, after the remote call
-    out = await _register(
-        org=input.org,
-        namespace=namespace,
-        repo=src.repo,
-        git_remote=src.git_remote,
-        # The one the entry's index status gives: normalize_remote raises for most paths.
-        provider=src.provider,
-        branch=branch,
-        classification="restricted" if restricted else src.classification,
-        join_policy=join_policy,
-        github_token=src.github_token,
-        **inherited_rules(src),
-        pinned=input.pinned,
-        remote_head=head,
-        git_proxy_identity=src.git_proxy_identity,
-        base_namespace=src.namespace,
-        name_stem=stem,
-        inherits_trunk_access=_branch_inheritance(src, input.inherits_trunk_access),
-    )
+    # The branch's access is read under the claim `code.repo.set_access` of the source holds:
+    # a restriction of the source lands before the read, and the branch is registered
+    # restricted, or after the registration, which the source's restriction does not touch.
+    async with account_change(input.org, input.namespace):
+        restricted, join_policy = await _branch_access(input, src)
+        out = await _register(
+            org=input.org,
+            namespace=namespace,
+            repo=src.repo,
+            git_remote=src.git_remote,
+            # The one the entry's index status gives: normalize_remote raises for most paths.
+            provider=src.provider,
+            branch=branch,
+            classification="restricted" if restricted else src.classification,
+            join_policy=join_policy,
+            github_token=src.github_token,
+            **inherited_rules(src),
+            pinned=input.pinned,
+            remote_head=head,
+            git_proxy_identity=src.git_proxy_identity,
+            base_namespace=src.namespace,
+            name_stem=stem,
+            inherits_trunk_access=_branch_inheritance(src, input.inherits_trunk_access),
+        )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out
 
@@ -1702,12 +1710,6 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     cfg: Any = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
-    if cfg.content_store and cls == "restricted":
-        raise ValidationError(
-            f"{quoted_name(input.namespace)} shares its repository's chunk content with its other "
-            "branches: pin it first (code.repo.pin)",
-            code="PIN_FIRST",
-        )
     if str(cfg.classification) == "restricted" and cls == "standard":
         _require_confirm(input)  # before any claim; the row read under them may say so too
     ch = get_client()
@@ -1722,6 +1724,17 @@ async def handle_code_repo_set_access(input: Any) -> Any:
         admins_change(input.org, maintainers.repo_claim_key(str(cfg.repo))),
         admins_change(input.org, input.namespace),
     ):
+        # Read under the claim: whether the branch still shares its repository's store, which
+        # a pin or a re-add since the snapshot may have changed. A removed branch is refused
+        # here, before either row is written.
+        current = await reg.live_row(cfg, ch)
+        shares = (current or {}).get("content_store") if cfg.source == "registry" else None
+        if cls == "restricted" and (cfg.content_store if shares is None else shares):
+            raise ValidationError(
+                f"{quoted_name(input.namespace)} shares its repository's chunk content with its "
+                "other branches: pin it first (code.repo.pin)",
+                code="PIN_FIRST",
+            )
         row = await _directory_row(ch, input.org, input.namespace)
         # Restricted by the snapshot or by the row read here, which may be newer.
         was_restricted = "restricted" in (
@@ -1733,8 +1746,6 @@ async def handle_code_repo_set_access(input: Any) -> Any:
         previous_policy = str(
             (row or {}).get("join_policy") or ("open" if cfg.public else "approval")
         )
-        # A removed branch is refused before either row is written.
-        current = await reg.live_row(cfg, ch)
         # The directory row first, which every replica reads now: a restriction cut short
         # after it still stops copies, and the registrar widens no row newer than the
         # access row.
