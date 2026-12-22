@@ -200,16 +200,19 @@ class Terms:
     note: str = ""
 
 
+def looser_terms(spec: Terms, terms: Terms) -> bool:
+    """Whether `terms` let Loom keep more than `spec`: a storage that keeps more, or both
+    bounded and more days. The note is not judged."""
+    spec_rank, rank = _STRICTNESS[spec.storage], _STRICTNESS[terms.storage]
+    if rank != spec_rank:
+        return rank < spec_rank
+    return terms.storage == "bounded" and terms.bounded_days > spec.bounded_days
+
+
 def tighter_terms(spec: Terms, admin: Terms | None) -> Terms:
-    """The stricter of the two: an admin may only tighten. Both bounded: the fewer days."""
-    if admin is None:
-        return spec
-    spec_rank, admin_rank = _STRICTNESS[spec.storage], _STRICTNESS[admin.storage]
-    if admin_rank > spec_rank:
-        return admin
-    if admin_rank == spec_rank and admin.storage == "bounded":
-        return admin if admin.bounded_days < spec.bounded_days else spec
-    return spec
+    """The stricter of the two: an admin may only tighten. Both bounded: the fewer days.
+    An admin's terms as strict as the spec's are kept, with the admin's note."""
+    return spec if admin is None or looser_terms(spec, admin) else admin
 
 
 ClockName = Literal["content", "permissions", "discoverability", "deletion"]

@@ -77,6 +77,43 @@ export interface DataSetView {
   mode: ModeView;
 }
 
+/** Seconds each clock may lag: the tighter of the spec's (or the deployment's) bound and a
+ *  namespace admin's. */
+export interface LagBoundsView {
+  content_s: number;
+  permissions_s: number;
+  discoverability_s: number;
+  deletion_s: number;
+}
+
+/** What the upstream's terms let Loom keep: `allowed`, `bounded` (for `bounded_days`) or
+ *  `forbidden`. */
+export interface TermsView {
+  storage: string;
+  bounded_days: number | null;
+  note: string;
+}
+
+/** The stored qualification report of a worker source's spec, to a namespace admin. */
+export interface QualificationView {
+  stage: string;
+  api_version: string;
+  ran_at: string;
+}
+
+/** A source's contract: its words, bounds, terms and each data set's mode. */
+export interface ContractView {
+  version: number;
+  engine: string;
+  spec_digest: string;
+  words: Record<string, WordView>;
+  lag_bounds: LagBoundsView;
+  terms: TermsView;
+  credential_mode: string;
+  data_sets: DataSetView[];
+  qualification: QualificationView | null;
+}
+
 export interface CatalogItem {
   key: string;
   name: string;
@@ -200,6 +237,10 @@ export interface CatalogCard {
    *  server sent and computes none of them. */
   rate: KnowledgeSourceRate | null;
   cost_30d: CostView | null;
+  /** The contract `mode`, `capabilities` and `data_sets` are read from; null unless
+   *  `fields` names `contract`, on a repository set's card, and when the source's card
+   *  could not be read. */
+  contract: ContractView | null;
   /** The header of a card an earlier page served, carrying this page's items of it. */
   continued?: boolean;
 }

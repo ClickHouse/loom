@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 from server.code.app.search.state import _SearchState
@@ -18,7 +19,7 @@ from server.core.errors import ModelCallRefused
 from server.core.llm_free import reads_llm_free
 from server.llm import customer, endpoint_posture
 from server.llm.traits import is_complete_stop
-from server.memory.domain.rerank_names import BUILTIN_PICK, scored_top
+from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.observability import degradations
 from server.settings import settings
 
@@ -54,13 +55,20 @@ async def _rerank_stage(
         budget.drop("rerank skipped")
         return ranked, frozenset()
     loop = asyncio.get_running_loop()
+    named = False  # whether builtin:local named what it scored as this budget's cut
+
+    def cut_head(scored: str) -> None:  # passed only under a budget
+        nonlocal named
+        named = True
+        budget.drop(f"rerank {scored}")
+
     with code_span("search.rerank", results=min(len(ranked), top)):
         try:
             async with asyncio.timeout(left_s) as cut:
                 if picker is not None:
                     ranked, ordered, said = await _pick_units(picker, query, ranked)
                 else:
-                    ranked, reranked = await _rerank_units(
+                    ranked, ordered = await _rerank_units(
                         rerank_endpoint,
                         query,
                         ranked,
@@ -68,8 +76,13 @@ async def _rerank_stage(
                         top=top,
                         excerpt_chars=chars,
                         left_s=left_s,
+                        # a builtin:local head this budget's deadline shortened, the end
+                        # it set before the rerank timeout and any fixed cut, is the
+                        # budget's cut (`partial_reason`: `rerank first 12 of 30 scored`);
+                        # a head another end shortened is `partly_reranked` in `degraded`
+                        budget_cut=None if budget is None else cut_head,
                     )
-                    ordered, said = (min(len(ranked), top) if reranked else 0), ""
+                    said = ""
         except TimeoutError:
             if budget is not None:
                 budget.drop("rerank cut at the deadline")
@@ -77,9 +90,10 @@ async def _rerank_stage(
     if not ordered and not said:
         # A kept order returned at or past the cut is the deadline's, whichever reranker
         # kept it: a stalled loop can resume a wait past the cut before the cut's timer
-        # runs, which then never fires (builtin:local's slot wait then answers busy).
+        # runs, which then never fires (builtin:local's slot wait then answers busy). One
+        # builtin:local already named as the cut (`cut_head`) is not named twice.
         when = cut.when()
-        if budget is not None and when is not None and loop.time() >= when:
+        if budget is not None and not named and when is not None and loop.time() >= when:
             budget.drop("rerank cut at the deadline")
         if picker is not None:
             work["pick_failed"] = 1  # the call or its reply: the answer is not replayed
@@ -106,20 +120,20 @@ def _rerank_plan(
     """(endpoint, top, excerpt_chars, pick client) of the reranker `_rerank_stage` calls
     for this search, or ("", 0, 0, None) when it has none to call: the request's endpoint
     over the top 50, or the deployment's kind-gated default over its own top and excerpt
-    size when the request names none and the question is prose, either cut to the
-    candidates the reranker orders (`scored_top`: builtin:local's 30), so the units the
-    stage names as ordered are the ones it scored; "none" turns both off. A
-    request's `builtin:pick` is the listwise pick (`_pick_units`) over its own pool, for
-    an issue-shaped query (`issue`) on a deployment that names a pick model; anywhere
-    else it has none to call. Resolved once, before the kind stage, which reads whether
-    there is one."""
+    size when the request names none and the question is prose; "none" turns both off.
+    builtin:local scores at most the first 30 of them, and `_rerank_units` counts the
+    units through the last one the reply scored, all of them for an unscored reorder
+    (`ordered_count`). A request's `builtin:pick` is the listwise pick (`_pick_units`)
+    over its own pool, for an issue-shaped query (`issue`) on a deployment that names a
+    pick model; anywhere else it has none to call. Resolved once, before the kind stage,
+    which reads whether there is one."""
     if rerank_endpoint == "none" or not ranked:
         return "", 0, 0, None
     if rerank_endpoint == BUILTIN_PICK:
         picker = _pick_client(issue=issue)
         return ("", 0, 0, None) if picker is None else (rerank_endpoint, _PICK_POOL, 0, picker)
     if rerank_endpoint:
-        return rerank_endpoint, scored_top(rerank_endpoint, 50), 300, None
+        return rerank_endpoint, 50, 300, None
     return (*_default_rerank(work), None) if prose else ("", 0, 0, None)
 
 
@@ -154,7 +168,7 @@ def _default_rerank(work: dict[str, Any]) -> tuple[str, int, int]:
     work["rerank_default"] = 1
     return (
         endpoint,
-        scored_top(endpoint, max(1, int(settings.code_search_rerank_top))),
+        max(1, int(settings.code_search_rerank_top)),
         max(60, int(settings.code_search_rerank_excerpt_chars)),
     )
 
@@ -168,12 +182,16 @@ async def _rerank_units(
     top: int = 50,
     excerpt_chars: int = 300,
     left_s: float | None = None,
-) -> tuple[list[CodeUnit], bool]:
+    budget_cut: Callable[[str], None] | None = None,
+) -> tuple[list[CodeUnit], int]:
     """Re-order the top-`top` units via the shared rerank service (fail-open).
-    Returns (units, reranked): False when the call failed and the fused
-    order was kept, so the caller can count only real rerank assists. `left_s` is what
-    the request's budget leaves the stage, which cuts the call there."""
-    from server.memory.app.rerank import RerankCandidate, rerank
+    Returns the units and how many of the first ones the reranker ordered
+    (`ordered_count`): 0 when the call failed and the fused order was kept, so the caller
+    counts only real rerank assists, and fewer than `top` when the reranker scored fewer,
+    as builtin:local does past its first 30 or the head its time fits. `left_s` is what
+    the request's budget leaves the stage, which cuts the call there, and `budget_cut`
+    hears a head that budget's deadline shortened, or none it fit (`rerank`)."""
+    from server.memory.app.rerank import RerankCandidate, ordered_count, rerank
 
     head, tail = units[:top], units[top:]
     by_id = {u.unit_id: u for u in head}
@@ -193,33 +211,36 @@ async def _rerank_units(
     try:
         # A search over several namespaces judges the call by each unit's (`u.namespace`).
         with endpoint_posture.carrying(u.namespace for u in head):
-            ordered = await rerank(
+            reranked = await rerank(
                 endpoint=endpoint,
                 prompt_template="",
                 query=query,
                 candidates=candidates,
                 org=org,
                 excerpt_chars=excerpt_chars,
-                # builtin:local's slot judges its turn by its deadline (`_Turns.admit`),
-                # this stage's cut when that is sooner: judged by a later time, a search
-                # the stage then cuts could take the wait from another
+                # builtin:local fits its head to its deadline and its slot judges its turn
+                # by it (`_Turns.admit`), this stage's cut when that is sooner: by a later
+                # time, it would fit a head the stage then cuts, and a search the stage
+                # then cuts could take the wait from another
                 left_s=left_s,
+                budget_cut=budget_cut,
             )
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault
     except Exception as e:  # noqa: BLE001 — fail-open keeps fused order
         degradations.partial("rerank", "input_order_kept", e)
         logger.warning("code.search rerank failed (%s); fused order kept", e)
-        return units, False
-    # The service fails open by handing back the SAME candidate list (a provider error, or a reply
-    # it could not parse — ~1.7% of calls). That is not a rerank: report it as none, so
+        return units, 0
+    # The service fails open by handing back its input (a provider error, or a reply it could
+    # not parse — ~1.7% of calls). That is not a rerank: report it as none, so
     # `inline_rerank_used` counts only orders the model actually produced.
-    if ordered is candidates:
-        return units, False
-    reordered = [by_id[c.memory_key] for c in ordered if c.memory_key in by_id]
+    ordered = ordered_count(candidates, reranked)
+    if not ordered:
+        return units, 0
+    reordered = [by_id[c.memory_key] for c in reranked if c.memory_key in by_id]
     seen = {u.unit_id for u in reordered}
     reordered += [u for u in head if u.unit_id not in seen]
-    return reordered + tail, True
+    return reordered + tail, ordered
 
 
 # ---- the listwise pick -------------------------------------------------------------

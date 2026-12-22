@@ -71,8 +71,9 @@ import {
   Unavailable,
 } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
-import { RowMenu } from "../components/ui/RowMenu";
+import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { EntityIdentityPanel } from "./EntityIdentityPanel";
+import { EntityKindEditor, entityKindNamed, entitySummary } from "./EntityKindEditor";
 import { TermDialog, kindLabel, pastCap, statusWord, termKey } from "../flows/TermDialog";
 import { docsCount, docsText, shortCommit, type DocsTextKey } from "../lib/docsText";
 import { fmtInt } from "../lib/format";
@@ -811,6 +812,8 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const query = findable(useDeferredValue(find).trim());
   // The term the dialog edits: null for a new one, undefined while it is closed.
   const [editing, setEditing] = useState<OntologyEntry | null | undefined>(undefined);
+  // The entity type whose entity kind the editor is open on.
+  const [kindOf, setKindOf] = useState<OntologyEntry | null>(null);
   // A row drawn past Show more: the term "Open {other}" opened.
   const [reveal, setReveal] = useState<string | null>(null);
   // The rows whose status write runs: a row takes one write at a time, the others stay free.
@@ -942,6 +945,10 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const edit = (e: OntologyEntry) => {
     settle();
     setEditing(e);
+  };
+  const editKind = (e: OntologyEntry) => {
+    settle();
+    setKindOf(e);
   };
 
   const act = useCallback(
@@ -1104,6 +1111,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
               expanded={disclosed[termKey(e)] ?? filter === "stale"}
               settled={settled?.key === termKey(e) ? settled : null}
               onEdit={edit}
+              onEditKind={editKind}
               onAct={act}
               onToggle={toggle}
               onConfirmed={confirmed}
@@ -1127,6 +1135,16 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
       )}
       {/* After a list is read: its refs name the repositories a file path can be in. */}
       {data !== null && <TryPrompt scope={identity} entries={entries} onGone={() => heading()?.focus()} />}
+      {kindOf && (
+        <EntityKindEditor
+          scope={identity}
+          term={kindOf}
+          onClose={(saved) => {
+            setKindOf(null);
+            if (saved) refresh();
+          }}
+        />
+      )}
       {editing !== undefined && (
         <TermDialog
           scope={identity}
@@ -1160,6 +1178,7 @@ const TermRow = memo(function TermRow({
   expanded,
   settled,
   onEdit,
+  onEditKind,
   onAct,
   onToggle,
   onConfirmed,
@@ -1176,6 +1195,8 @@ const TermRow = memo(function TermRow({
   /** The confirmation of this term the page has not read the list again after. */
   settled: Settled | null;
   onEdit: (e: OntologyEntry) => void;
+  /** Opens the entity kind editor on an entity type. */
+  onEditKind: (e: OntologyEntry) => void;
   onAct: (e: OntologyEntry, action: RowAction) => void;
   onToggle: (key: string) => void;
   onConfirmed: (e: OntologyEntry, answer: ConfirmAnswer) => void;
@@ -1207,6 +1228,30 @@ const TermRow = memo(function TermRow({
         : e.rejected
           ? ["restore_pending", "ui.structure.restore_pending", "ui.structure.restore_pending_named"]
           : ["restore", "ui.structure.restore", "ui.structure.restore_named"];
+  // An entity type's entity kind, added or edited from the row's menu beside a pending term's
+  // Reject, so the row keeps one inline action. On a type whose name no entity address can
+  // hold, the item is unavailable with that reason: no field of the editor could fix it.
+  const menu: RowMenuItem[] = [
+    ...(e.kind === "entity_type"
+      ? [
+          {
+            label: docsText(e.entity ? "ui.structure.entity_edit" : "ui.structure.entity_add"),
+            reason: registerReason ?? (entityKindNamed(e.name) ? null : docsText("ui.structure.entity_name_invalid")),
+            onSelect: () => onEditKind(e),
+          },
+        ]
+      : []),
+    ...(e.status === "pending"
+      ? [
+          {
+            label: docsText("ui.structure.reject"),
+            reason: registerReason,
+            disabled: busy,
+            onSelect: () => onAct(e, "reject"),
+          },
+        ]
+      : []),
+  ];
   return (
     <li>
       <ListRow
@@ -1224,19 +1269,7 @@ const TermRow = memo(function TermRow({
                 {docsText(label)}
               </BusyButton>
             </Unavailable>
-            {e.status === "pending" && (
-              <RowMenu
-                name={name}
-                items={[
-                  {
-                    label: docsText("ui.structure.reject"),
-                    reason: registerReason,
-                    disabled: busy,
-                    onSelect: () => onAct(e, "reject"),
-                  },
-                ]}
-              />
-            )}
+            {menu.length > 0 && <RowMenu name={name} items={menu} />}
           </div>
         }
       >
@@ -1269,6 +1302,9 @@ const TermRow = memo(function TermRow({
           )}
           {isStale(e) && <Badge text={docsText("ui.label.possibly_stale")} state="warning" size="sm" />}
           {e.delivered && <span className="text-xs text-text-muted">{docsText("ui.structure.delivered")}</span>}
+          {e.kind === "entity_type" && e.entity && (
+            <Badge text={docsText("ui.structure.entity_kind")} state="info" size="sm" />
+          )}
           {relation && e.inverse && (
             <span className="font-mono text-xs text-text-muted">
               {docsText("ui.structure.relation_inverse_shown", { inverse: e.inverse })}
@@ -1288,6 +1324,9 @@ const TermRow = memo(function TermRow({
           )}
         </div>
         {e.description && <p className="m-0 mt-1 whitespace-pre-wrap break-words text-xs">{e.description}</p>}
+        {e.kind === "entity_type" && e.entity && (
+          <p className="m-0 mt-1 break-all font-mono text-xs text-text-muted">{entitySummary(e.entity)}</p>
+        )}
         {e.usage_notes && (
           <p className="m-0 mt-1 whitespace-pre-wrap break-words text-xs">
             <span className="text-text-muted">{docsText("ui.structure.row_notes")}</span> {e.usage_notes}

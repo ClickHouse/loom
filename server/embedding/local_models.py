@@ -378,8 +378,12 @@ def _reranks(alias: str, where: Path) -> None:
     query = "Which file does the image carry?"
     answer, other = "The image carries this model file.", "Rain is forecast for Tuesday."
     batch = local_rerank.batch_for(threads)
-    scores = local_rerank.score(model, query, [other, answer], batch)
-    if len(scores) != 2 or not scores[1] > scores[0]:
+    try:
+        scores = local_rerank.score(model, query, [other, answer], batch)
+    except local_rerank.ScoreCount as e:
+        # the counts stay on the chained ScoreCount: a handler quotes no caught error's text
+        raise ModelFileMismatch(f"builtin:local:{alias} does not answer one score per pair") from e
+    if not scores[1] > scores[0]:
         raise ModelFileMismatch(f"builtin:local:{alias} does not rank the answer first: {scores}")
 
 

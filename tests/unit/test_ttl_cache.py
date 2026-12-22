@@ -524,6 +524,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/knowledge/domain/source_rules.py::occurrence_window": "none: a day and a time zone",
     "server/live/app/engines/clickhouse.py::_decoder": "none: a column type a live source names",
     "server/memory/domain/durable_facts.py::_peer_host_patterns": "none: a setting's value",
+    "server/memory/domain/entity_kinds.py::_key_matcher": "none: an admin's entity kind pattern",
     "server/memory/domain/fact_quality.py::_actor_patterns": "none: a setting's value",
     "server/memory/domain/record_constraints.py::_compiled": "none: an admin's schema pattern",
     "server/operations/arguments.py::known_fields": "none: a model class",

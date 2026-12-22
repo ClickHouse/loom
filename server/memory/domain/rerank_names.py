@@ -26,16 +26,10 @@ BUILTIN_OPENAI = "builtin:openai"
 # lines of the first ranked units, the definitions an issue's fix changes, and says how
 # sure it is (server/code/app/search/rerank.py).
 BUILTIN_PICK = "builtin:pick"
-# not a setting: the candidates builtin:local scores. On one ONNX thread jina-v1-tiny scores
-# 30 dense 300-character excerpts in 2.8 s, so two fit one 8 s timeout and the one waiter
-# (`_Turns`) still runs.
+# not a setting: the most candidates one inference scores. On one ONNX thread
+# jina-v1-tiny scores 30 dense 300-character excerpts in 2.8 s, so two fit one 8 s
+# timeout and the one waiter (`_Turns`) still runs.
 LOCAL_RERANK_TOP = 30
-
-
-def scored_top(endpoint: str, top: int) -> int:
-    """How many of the first `top` candidates the reranker `endpoint` orders: at most
-    LOCAL_RERANK_TOP for `builtin:local[:<alias>]`, all of them for any other."""
-    return min(top, LOCAL_RERANK_TOP) if local_rerank_alias(endpoint) is not None else top
 
 
 def is_builtin(name: str) -> bool:

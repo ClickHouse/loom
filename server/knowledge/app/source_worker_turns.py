@@ -82,7 +82,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
@@ -860,14 +860,9 @@ async def _commit(
             **_absent_state(absent, turn_id, listed_all=input.done and checked),
             **report,
         )
-        if input.qualification is not None:
-            after, answer.qualification = conformance.recorded(
-                after,
-                input.qualification,
-                profile_digest=turn.config.profile_digest,
-                done=input.done,
-                now=now,
-            )
+        after, answer.qualification = _conformance_recorded(
+            after, input, turn.config.profile_digest, now
+        )
         await store.write_state(
             src.org,
             src.namespace,
@@ -886,6 +881,22 @@ async def _commit(
                 await _release(lease_name, turn.holder)
     answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
     return turn, answer
+
+
+def _conformance_recorded(
+    after: dict[str, Any], input: KnowledgeSourceWorkerCommitInput, digest: str, now: datetime
+) -> tuple[dict[str, Any], conformance.Status | Literal[""]]:
+    """`after` with the qualification report and the declared contract the commit carries
+    recorded for the assigned `digest`, and what became of the report ('' for none)."""
+    outcome: conformance.Status | Literal[""] = ""
+    if input.qualification is not None:
+        after, outcome = conformance.recorded(
+            after, input.qualification, profile_digest=digest, done=input.done, now=now
+        )
+    after = conformance.contract_recorded(
+        after, input.contract, profile_digest=digest, done=input.done
+    )
+    return after, outcome
 
 
 def _profile_read(

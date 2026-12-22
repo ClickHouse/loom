@@ -917,7 +917,7 @@ The states of a filtered search:
   "No passage matches." An answer that is missing a part and lists no passage shows its
   count over the notice of what is missing, and neither sentence.
 - **Refused.** The server's words show under the control the refusal is about: the order
-  (`ORDER_RECENT_NEEDS_LEXICAL`, `ORDER_RECENT_NEEDS_A_WORD`), the date range
+  (`ORDER_RECENT_NEEDS_A_WORD`), the date range
   (`DATE_RANGE_EMPTY`) or the query (`TOO_MANY_TOKENS`). The passages on screen stay.
   A search that names live sources takes no filter on stored passages, and its refusal
   shows as the panel's own line.
@@ -928,7 +928,8 @@ The states of a filtered search:
   next page and adds it, takes no second press while the page loads, and is gone after
   the last page. A cursor refused as made for other filters (`CURSOR_FILTERS_CHANGED`)
   starts the list again from its first page. In the other order **Show more** asks for
-  ten more passages, up to a hundred.
+  ten more passages, up to a hundred, or up to the server's `search_top_k_max` once a
+  request past that setting was refused.
 
 An answered search has **Report missing knowledge…** in its status row, with passages or
 with none, which files the search as Recall's button does. A collection's search, the

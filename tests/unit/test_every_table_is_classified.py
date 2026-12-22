@@ -113,7 +113,7 @@ def test_the_review_moved_the_named_tables_into_the_census() -> None:
 # prefixed one (`end_address`, `op_address`) is an item's or an op's.
 _PERSON_ID = re.compile(
     r"(^|_)(emails?(_enc)?|account_id|members|member_ids|participants|assignees|author"
-    r"|author_id|author_login|login|platform_user_id|speaker|speaker_keys|person"
+    r"|author_id|author_login|login|platform_user_id|speaker|speaker_keys|person|person_keys"
     r"|requester|addressed_to)$"
     r"|^addresses?$"
 )

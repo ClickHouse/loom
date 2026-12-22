@@ -173,11 +173,13 @@ async def test_a_candidate_a_scored_reply_left_out_counts_as_unordered(monkeypat
 @pytest.mark.asyncio
 async def test_builtin_local_orders_only_the_head_it_scores(monkeypatch) -> None:
     """Fails when a hit past the first `LOCAL_RERANK_TOP`, which builtin:local leaves in
-    the fused order, counts as one it ordered."""
+    the fused order unscored, counts as one it ordered."""
     from server.memory.domain.rerank_names import LOCAL_RERANK_TOP
 
     async def _head_reversed(**kw: Any) -> list[Any]:
         head = kw["candidates"][:LOCAL_RERANK_TOP]
+        for i, c in enumerate(head):
+            c.rank_score = float(i)
         return head[::-1] + kw["candidates"][LOCAL_RERANK_TOP:]
 
     monkeypatch.setattr(rerank_mod, "rerank", _head_reversed)
