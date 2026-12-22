@@ -1846,7 +1846,9 @@ async def _source_full(src: KnowledgeSource, turn: TurnResult) -> bool:
 
 
 def start_waits(turn: TurnResult, detail: dict[str, Any]) -> None:
-    """The turn's file waits, from the stored ones. A full sync request
+    """The turn's file waits, from the stored ones, and the upstream hold the last turn
+    recorded (`TurnResult.upstream_hold`, `_stored_hold`), which a renewal at this turn's
+    end doubles: every kind reads its stored state here first. A full sync request
     (`sync_now(full=true)`, `loom knowledge sync --full`) retries every waiting
     file, once per request; a retry request (`sync_now(retry=[...])`, or the one a
     recovery records) gives the files given up with its failure classes one more try and

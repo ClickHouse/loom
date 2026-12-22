@@ -681,9 +681,10 @@ def test_a_request_made_after_an_upstream_hold_began_ends_it(
 def test_a_request_the_held_turn_tried_does_not_end_the_renewed_hold(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The held turn keeps the request it read, and the renewal keeps the outage's start:
-    the request is weighed against when the hold was last set, so the next pass skips the
-    source, and a request recorded after the renewal ends the hold."""
+    """The held turn keeps the request it read, and so does its hold (`request_read`): the
+    request waiting is that one, so the next pass skips the source, and a request recorded
+    after the renewal is another, which ends the hold. The renewal keeps the outage's
+    start."""
     asked = _down(monkeypatch, "upstream")
     world.files = [_file("bad1", DOCS, "2026-01-01T00:00:00.000Z")]
     world.file_answers["bad1"] = httpx.Response(503)
