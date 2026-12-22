@@ -382,6 +382,20 @@ async def test_an_untold_view_lists_no_namespace_row_and_no_use(
     assert world["consent_views"] == []
 
 
+async def test_a_failure_noted_earlier_in_the_request_does_not_cut_the_view(
+    world: dict[str, Any],
+) -> None:
+    """Fails when a failure another check noted before the view was read is taken as the
+    view's own: the org admin would be listed as if its view could not be told."""
+    _as(world, "org_admin")
+    whole = [c.credential_id for c in (await _list()).credentials]
+    fail_closed.note_unreadable()  # another check's read, earlier in the request
+    noted = await _list()
+    assert [c.credential_id for c in noted.credentials] == whole
+    assert any(c.owner_scope == "namespace" for c in noted.credentials)
+    assert fail_closed.unreadable()
+
+
 async def test_a_page_walk_visits_the_rows_one_listing_returns(world: dict[str, Any]) -> None:
     _as(world, "writer")
     world["admin_of"] = {"n"}

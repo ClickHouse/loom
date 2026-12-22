@@ -254,18 +254,15 @@ async def _person(auth: AuthInfo | None) -> list[str]:
 
 async def _org_view(auth: AuthInfo | None, org: str) -> org_view.OrgWideView | None:
     """The caller's org-wide view, a platform admin's included; None, cutting nothing,
-    only with auth off. 503 while the org's restricted namespaces cannot be told or a read
-    the view needs failed: never a shorter list."""
+    only with auth off. 503 while the view cannot be told or a read it needs failed: never
+    a shorter list."""
     if auth is None and not settings.auth_actually_required():
         return None
     if auth is None:
         raise AuthInsufficientError(_NOT_A_PERSON)
     view, cut = await org_view.org_wide_view_read(auth, org)
     if view is None or cut:
-        raise BackendUnavailableError(
-            "the restricted namespaces or shared collections of this org cannot be read yet",
-            retryable=True,
-        )
+        raise BackendUnavailableError("your view of this org cannot be read yet", retryable=True)
     return view
 
 

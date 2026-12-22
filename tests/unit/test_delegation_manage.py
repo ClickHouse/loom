@@ -316,6 +316,27 @@ async def test_a_view_a_failed_sharing_read_cut_refuses_and_never_lists_less(
     assert len(world.listed) == len(world.used_asked) == 1
 
 
+async def test_a_view_read_that_raises_keeps_a_failure_noted_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an outage the view's read raises, which its caller answers as 503, drops a
+    failure another check noted earlier in the request, or leaves one noted with none
+    before it."""
+
+    async def outage(auth: AuthInfo, org: str, **_: Any) -> OrgWideView | None:
+        raise BackendUnavailableError("the grant store is away")
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(org_view, "org_wide_view", outage)
+    with pytest.raises(BackendUnavailableError):
+        await org_view.org_wide_view_read(_person(), "acme")
+    assert not fail_closed.unreadable()
+    fail_closed.note_unreadable()  # another check's read, earlier in the request
+    with pytest.raises(BackendUnavailableError):
+        await org_view.org_wide_view_read(_person(), "acme")
+    assert fail_closed.unreadable()
+
+
 # -- the revoke -------------------------------------------------------------------------------
 
 
