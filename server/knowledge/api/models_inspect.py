@@ -27,7 +27,7 @@ from server.knowledge.domain.check_rules import (
     SECTION_BUDGET_BYTES,
 )
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 InspectSeverity = Literal["info", "warning"]
 # not a setting: the wire bound of `decisions_of`, the addresses one removal preview reads
@@ -79,7 +79,7 @@ class CheckTextIn(BaseModel):
     content: str = Field(max_length=CHECK_TEXTS_BYTES_MAX)
 
 
-class KnowledgeInspectInput(ReplyChars, PerItemInput):
+class KnowledgeInspectInput(ReplyResume, PerItemInput):
     """Report a namespace's documents, read-only.
 
     Counts by format, source and revision; the newest live documents with their live chunks,

@@ -1236,6 +1236,15 @@ settings:
   # [restart]
   # jwt_end_user_jwks_refresh_seconds: 300.0
 
+  # `on`: a bot that sends a DPoP proof to /oauth/token gets a token bound to its key
+  # (RFC 9449); `off` binds no new token (a bound one still needs its proof). [live]
+  # auth_sender_constrained_tokens: "off"
+
+  # Transmitters whose session-revoked events end a person's earlier tokens: JSON or
+  # base64 {issuer: {"jwks_url", "audience", "orgs"}}. Empty: /v1/auth/security-events
+  # answers 404. [restart]
+  # auth_security_event_transmitters_json: ""
+
   # Kill switch for restricted namespaces. True requires a token naming the namespace
   # and a live direct grant, except registered-repository viewer reads by a token that
   # wields platform_admin (docs/architecture/security.md, who wields platform_admin).
@@ -4504,6 +4513,11 @@ settings:
   # Cosine similarity a catalogue card's line needs to be a loom_search hit; a card
   # whose name the query names exactly is served whatever its similarity. [live]
   # mcp_loom_search_catalog_min_similarity: 0.3
+
+  # The most a caller's own catalogue card reads of the last 30 days lift a card, as a
+  # share of the best score, among the 20 after the exact names, which stay first. 0 =
+  # off. [live]
+  # search_catalog_usage_prior_weight: 0.0
 
   # loom_search's profile leg: sections the words missed pass by cosine against
   # `label\nvalue` at this hard floor. 0 = lexical only. [restart]

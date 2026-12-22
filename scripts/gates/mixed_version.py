@@ -170,6 +170,10 @@ Then it writes from each build and reads from the other, and checks:
   mode in `applied`, which such a base build refuses; such a base build answers N's page
   of a search by date `page_expired` with no hits, and refuses N's page of a listing with
   no word on `query` (a base build that knows the fields answers as N does);
+- a `knowledge.outline` reply N cuts to its reply budget names the position it reads on
+  from, which N serves from there; a base build whose outline takes no such fields serves
+  the call from the start and names `reply_offset` and `reply_set` in `ignored_args`, so
+  makes the Python SDK raise `NotAppliedError` (a base build that takes them answers as N);
 - N lists `knowledge.get` over MCP as `loom_fetch` and not as
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
@@ -740,6 +744,15 @@ def _answers_past_time(answer: dict[str, Any]) -> bool:
     return isinstance((answer.get("coverage") or {}).get("clock"), str)
 
 
+def outline_resumes(tree: Path) -> bool:
+    """Whether the build at `tree` serves `knowledge.outline` from a position: its outline
+    input takes the resume fields, whatever other bases it has."""
+    models = tree / "server" / "knowledge" / "api" / "models_knowledge.py"
+    return models.is_file() and bool(
+        re.search(r"class KnowledgeOutlineInput\([^)]*\bReplyResume\b", models.read_text())
+    )
+
+
 class Scenario:
     """The checks, each run in both directions between the two builds."""
 
@@ -814,6 +827,7 @@ class Scenario:
         self.search_cursor_across()
         self.parked_pages_across()
         self.catalog_cursor_across()
+        self.continuation_across()
         self.fetch_tool_rename_across()
         self.catalog_section_across()
         self.guarded_writes_across()
@@ -3004,6 +3018,75 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "N-1 and N answer search.query and its memory page")
+
+    def continuation_across(self) -> None:
+        """A `knowledge.outline` reply N cuts to its budget names the call that reads on
+        from a position (`reply_offset`, `reply_set`), which N serves from there. A base
+        build whose outline takes no such fields serves the call from the start and names
+        them in `ignored_args`, which the Python SDK raises as `NotAppliedError`; one that
+        takes them serves it as N does."""
+        base_knows = outline_resumes(self.builds["N-1"].tree)
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        uri = "gate://continued-outline"
+        text = "# Guide\n\n" + "".join(
+            f"## Shift {n:02d}\n\nThe crew of shift {n:02d} opens the north gate.\n\n"
+            for n in range(30)
+        )
+        try:
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+            outline = {**scope, "source_uri": uri}
+            full = self.call("N", "knowledge.outline", outline)
+            budget = len(json.dumps(full, separators=(",", ":"), ensure_ascii=False)) * 2 // 3
+            cut = self.call("N", "knowledge.outline", {**outline, "reply_chars": budget})
+            arguments = ((cut.get("cut") or {}).get("next") or {}).get("arguments") or {}
+            offset = arguments.get("reply_offset")
+            self.check(
+                bool(offset) and bool(arguments.get("reply_set")),
+                "N names the position its cut knowledge.outline reply reads on from",
+            )
+            if not offset:
+                return
+            # A base build may answer other fields of an entry: its path names it.
+            paths = [entry["path"] for entry in full["sections"]]
+            for label in self.builds:
+                page = self.call(label, "knowledge.outline", arguments)
+                ignored = {"reply_offset", "reply_set"} & set(page.get("ignored_args") or [])
+                first = next((entry["path"] for entry in page.get("sections") or []), None)
+                if label == "N" or base_knows:
+                    self.check(
+                        first == paths[offset] and not ignored,
+                        f"{label} serves the outline from the position N named",
+                    )
+                else:
+                    self.check(
+                        first == paths[0] and ignored == {"reply_offset", "reply_set"},
+                        "N-1 serves the outline from the start and names the position in "
+                        "ignored_args",
+                    )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N and N-1 answer knowledge.outline and its continuation")
+            return
+        if not base_knows:
+            self.check(
+                asyncio.run(self.continuation_not_applied(uri, arguments)),
+                "the Python SDK raises NotAppliedError for the position N-1 did not apply",
+            )
+
+    async def continuation_not_applied(self, uri: str, arguments: dict[str, Any]) -> bool:
+        """Whether the Python SDK raises `NotAppliedError` for the `reply_offset` of a
+        continuation sent to N-1."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent, NotAppliedError
+
+        position = {k: arguments[k] for k in ("reply_offset", "reply_set")}
+        base = self.builds["N-1"].url
+        async with Agent(**self.ident, base_url=base, api_key=self.token) as agent:
+            try:
+                await agent.client.knowledge.outline({"source_uri": uri, **position})
+            except NotAppliedError as e:
+                return "reply_offset" in e.fields
+        return False
 
     def parked_page(
         self, op: str, body: dict[str, Any], path: str, token: str

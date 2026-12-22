@@ -140,6 +140,7 @@ _assistant_cost_status: Any = None
 _assistant_first_step: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
+_security_events: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -1012,7 +1013,7 @@ def _init_worker_instruments(meter: Any) -> None:
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
     global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up, _delegation
-    global _jit_orgs_created, _identity_index_skips
+    global _jit_orgs_created, _identity_index_skips, _security_events
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
@@ -1073,6 +1074,21 @@ def _init_auth_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
+    # Pushed security events: a rising `unverifiable` points at a transmitter's keys or
+    # audience that no longer match its configuration.
+    _security_events = meter.create_counter(
+        name="loom.auth.security_events",
+        description=(
+            "Security events a transmitter pushed, by outcome: applied (a session-revoked"
+            " event revoked the person's earlier tokens), ignored (another event type or"
+            " subject format, an email no listed org held here has verified, or a replay),"
+            " unverifiable (refused 400) or unavailable (keys or stores unreadable; answered"
+            " 503, which the transmitter retries)"
+        ),
+        unit="1",
+    )
+    for outcome in SECURITY_EVENT_OUTCOMES:
+        _security_events.add(0, attributes={"outcome": outcome})
     # Deployment-wide and unlabelled: an alert on its hourly increase is the platform's
     # one view of a sign-up flood; refusing on it would let a few addresses stop everyone.
     _orgs_signed_up = meter.create_counter(
@@ -1296,6 +1312,8 @@ def _init_assistant_instruments(meter: Any) -> None:
 
 
 # `authorized_party`: a token that misses one of its end-user issuer's required claims.
+# `dpop_proof_required`: a token bound to a proof key sent without `Authorization: DPoP` and
+# a proof; `dpop_proof_invalid`: its proof refused, or a bearer token sent under DPoP.
 # `bot_flags_pending`: a bot's flag this server does not enforce (503). `grants_only`: a
 # grants-only bot's op or route; `grants_only_read`: its content read, answered as a
 # missing namespace (server/auth/bot_flags.py). `delegation_inactive`: a delegation token
@@ -1314,7 +1332,11 @@ AUTH_REFUSAL_REASONS = (
     "grants_only_read",
     "delegation_inactive",
     "delegation_route",
+    "dpop_proof_required",
+    "dpop_proof_invalid",
 )
+# `loom.auth.security_events`' outcomes.
+SECURITY_EVENT_OUTCOMES = ("applied", "ignored", "unverifiable", "unavailable")
 AUTH_REFUSAL_TRANSPORTS = ("http", "mcp", "scim")
 # The transports of a request metric; anything else is counted as the last.
 TRANSPORTS = ("http", "mcp", "other")
@@ -1458,6 +1480,18 @@ def record_delegation(*, outcome: str) -> None:
         return
     try:
         _delegation.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_security_event(*, outcome: str) -> None:
+    """One tick of `loom.auth.security_events`; `outcome` is one of
+    SECURITY_EVENT_OUTCOMES. Never raises."""
+    if _security_events is None:
+        return
+    try:
+        _security_events.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

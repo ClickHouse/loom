@@ -806,7 +806,7 @@ async def test_a_source_filter_judges_the_documents_leg_by_its_selected_sources(
     incomplete for its state."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app import coverage_sources
-    from server.knowledge.app.knowledge_search import SearchRequest
+    from server.knowledge.app.knowledge_search import SearchRequest, SearchScope
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.knowledge.app.source_access import ReadPlan
     from server.knowledge.app.source_filter import SourceSelection
@@ -828,7 +828,8 @@ async def test_a_source_filter_judges_the_documents_leg_by_its_selected_sources(
     every = finish_coverage(cov, empty=True, view="full")
     assert {s.name for s in every.sources} == {"archive", "wiki"} and not every.complete
     wiki = KnowledgeSource(org=ORG, namespace=HOME, name="wiki", kind="wiki", source_id="id-wiki")
-    selected = dataclasses.replace(plan, selection=SourceSelection.of([wiki]))
+    sourced = SearchScope((HOME,), (), SourceSelection.of([wiki]))
+    selected = dataclasses.replace(plan, source_scope=sourced)
     _, cov = await fanout.search_sections(selected, NO_DEADLINE)
     finished = finish_coverage(cov, empty=True, view="full")
     assert [(s.name, s.state) for s in finished.sources] == [("wiki", "current")]
