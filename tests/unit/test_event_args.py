@@ -714,14 +714,14 @@ def test_an_answer_without_coverage_adds_no_column() -> None:
 
 
 def test_the_fields_a_read_keeps_are_recorded_by_name():
-    out = project_args({"query": "export owner", "fields": ["title", "content"]})
+    out = project_args({"query": "export owner", "fields": ["title", "content"]}, None)
     assert out["fields"] == "title,content"
     # A long list keeps its first names and counts the rest.
-    many = project_args({"fields": [f"f{n}" for n in range(25)]})["fields"]
+    many = project_args({"fields": [f"f{n}" for n in range(25)]}, None)["fields"]
     assert many.endswith(",+5") and many.count(",") == 20
     # Only a list of names is kept: a record write's `fields` maps names to values.
     values = {"fields": {"amount": 42}}
-    assert "fields" not in project_args(values)
+    assert "fields" not in project_args(values, None)
     assert "out_fields" not in project_result(values, op_name="memory.record.write")
 
 
@@ -770,5 +770,5 @@ def test_a_document_read_records_the_span_it_served():
 
 def test_the_live_sources_a_document_search_asks_are_stored_as_their_count():
     sources = [{"namespace": "acme", "name": "tickets"}, {"namespace": "acme", "name": "wiki"}]
-    out = project_args({"query": "export owner", "live_sources": sources})
+    out = project_args({"query": "export owner", "live_sources": sources}, None)
     assert out["live_sources"] == "2" and "tickets" not in json.dumps(out)

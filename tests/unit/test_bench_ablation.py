@@ -120,7 +120,10 @@ class Server:
             if retains_no_payload(op.name):
                 args = {"out_status": "ok", **PRIVATE_MEASURES[op.name](answered)}
             else:
-                args = {**project_args(target), **project_result(answered, op_name=op.name)}
+                args = {
+                    **project_args(target, op.input_model),
+                    **project_result(answered, op_name=op.name),
+                }
             rows.setdefault(meta["prompt_id"], []).append(
                 LedgerRow(
                     ts=f"2026-12-18T10:00:{n:02d}.000Z",
@@ -755,7 +758,7 @@ def _projected(world: World) -> Callable[[list[dict[str, Any]]], list[dict[str, 
             assert op is not None
             row["operation"] = op.name
             row["args"] = {
-                **project_args(target),
+                **project_args(target, op.input_model),
                 **project_result(world.loom_result, op_name=op.name),
             }
         return rows
