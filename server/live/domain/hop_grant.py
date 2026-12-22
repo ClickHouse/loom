@@ -120,13 +120,11 @@ def private_key(pem: str) -> Ed25519PrivateKey:
 
 def issue(claims: HopGrantClaims, *, key: Ed25519PrivateKey) -> str:
     """`claims` signed with `key`. ValueError for a lifetime outside 1 to
-    `MAX_HOP_GRANT_S` seconds, or a grant past its byte bound."""
+    `MAX_HOP_GRANT_S` seconds. Every claim's bound keeps the grant within the byte
+    bound `verify` holds."""
     if not 1 <= claims.exp - claims.iat <= MAX_HOP_GRANT_S:
         raise ValueError(f"a grant lives 1 to {MAX_HOP_GRANT_S} seconds")
-    signed = jwt.encode(claims.model_dump(), key, algorithm=_ALGORITHM)
-    if len(signed) > _MAX_GRANT_BYTES:
-        raise ValueError("the grant is past its byte bound")
-    return signed
+    return jwt.encode(claims.model_dump(), key, algorithm=_ALGORITHM)
 
 
 def verify(token: str, *, key: Ed25519PublicKey, issuer: str, audience: str) -> HopGrantClaims:

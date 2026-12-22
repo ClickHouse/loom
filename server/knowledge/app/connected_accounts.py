@@ -22,7 +22,7 @@ from server.auth import aliases, authz, claims, reach, revocation, scim
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import PENDING_TTL, ClickHouseStore, token_id
-from server.auth.reader_identity import reader_subject, resolve_reader
+from server.auth.reader_identity import resolve_reader, signed_in_subject
 from server.auth.sessions import is_primary_session
 from server.clients._checked_access import CheckedAccess
 from server.clients.connected_oauth import GRANT_REFUSED, Kind, OAuthClient, OAuthError, Tokens
@@ -198,15 +198,8 @@ def _primary(auth: AuthInfo | None) -> AuthInfo:
 
 
 async def own_subject(auth: AuthInfo | None) -> tuple[str, str]:
-    subject = reader_subject(auth)
-    if (
-        auth is None
-        or not subject
-        or auth.org in ("", "*")
-        or auth.issued_at is None
-        or auth.is_service_account
-        or auth.reads_as_creator
-    ):
+    subject = signed_in_subject(auth)
+    if auth is None or auth.issued_at is None or not subject:
         raise no_own_session()
     if auth.expires_at is not None and auth.expires_at <= time.time():
         raise unavailable()

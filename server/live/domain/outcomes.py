@@ -173,8 +173,8 @@ REGISTRATION_REFUSED: Final = (
 )
 CREDENTIAL_UNREADABLE: Final = (
     "Live source {name} is not serving: its stored key could not be read. A namespace "
-    "admin removes the source and adds it again, then pins its new public key and "
-    "audience upstream."
+    "admin adds the source again, which makes a new key, then pins its new public key "
+    "upstream."
 )
 TIME_FORMATS: Final = (
     "Times are now, now-1h (s, m, h, d or w) or an ISO 8601 time with Z or an offset."

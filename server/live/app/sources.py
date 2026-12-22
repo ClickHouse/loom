@@ -469,17 +469,27 @@ def _needs_secret(a: EngineAdapter, c: Candidate) -> bool:
     return c.credential_mode != "obo" and a.needs_secret(c)
 
 
+def _key_opens(sealed: str) -> bool:
+    """Whether an `obo` source's sealed credential opens as the key its grants are signed
+    with."""
+    try:
+        hop_grant.private_key(unseal(CREDENTIAL_PURPOSE, sealed, warn=False))
+    except ValueError:
+        return False
+    return True
+
+
 def _signing_key_pair(kept: SourceRow | None, candidate: Candidate) -> tuple[str, Candidate]:
     """The sealed key of an `obo` source and the candidate with its public half: the kept
-    head's while the source connects to the same upstream, which pinned it, else a new
-    key pair. An upstream the key was not pinned for gets a key of its own, so a grant it
-    is sent never verifies where the source connected before."""
+    head's while the source connects to the same upstream, which pinned it, and the key
+    still opens, else a new key pair. An upstream the key was not pinned for gets a key of
+    its own, so a grant it is sent never verifies where the source connected before."""
     options = json.loads(candidate.engine_json or "{}")
     if (
         kept is not None
         and kept.credential_mode == "obo"
-        and kept.credential_enc
         and checklist.upstream(kept) == checklist.upstream(candidate)
+        and _key_opens(kept.credential_enc)
     ):
         public = json.loads(kept.engine_json or "{}").get(PUBLIC_KEY_FIELD)
         sealed = kept.credential_enc
@@ -663,14 +673,15 @@ async def _rechecked(a: EngineAdapter, head: SourceRow) -> tuple[list[CheckResul
     """The engine's checklist on the stored registration within `CHECKLIST_S`: (results,
     version, objects' description), or why it judged nothing: `_CUT` for a run cut at the
     bound, `_BUSY` for a login refused at the login's connection limit with no connection
-    to borrow (`ConnectionsInUse`). A stored credential that cannot be opened fails the
-    login with no connection."""
+    to borrow (`ConnectionsInUse`). A stored credential, or an `obo` source's key, that
+    cannot be opened fails the login with no connection."""
     c = checklist.candidate_of(head)
-    secret = ""
-    if _needs_secret(a, c):
-        secret = unseal(CREDENTIAL_PURPOSE, head.credential_enc)
-        if not secret:
-            return [checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)], "", ""
+    needed = _needs_secret(a, c)
+    secret = unseal(CREDENTIAL_PURPOSE, head.credential_enc) if needed else ""
+    if (needed and not secret) or (
+        c.credential_mode == "obo" and not _key_opens(head.credential_enc)
+    ):
+        return [checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)], "", ""
     try:
         async with asyncio.timeout(CHECKLIST_S):
             return await a.checklist(c, secret, principal=checklist.SERVICE_PRINCIPAL)
@@ -1380,7 +1391,7 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
     if isinstance(checked, list):
         raise _spec_refusal(checked)
     result = await check(
-        head,
+        registrations.engine_row(head),
         pending,
         deadline=time.monotonic() + APPROVE_CHECK_S,
         principal=principal_of(current_auth()),

@@ -1,4 +1,4 @@
-"""Whom a live leg runs as: a `connected` leg only in its owner's own primary session, an
+"""Whom a live leg runs as: a `connected` leg only in its owner's own sign-in session, an
 `obo` leg only for a person or a bot holding their delegation, and the runner sees that
 answer and a grant signer, never the caller's token."""
 
@@ -10,7 +10,6 @@ import time
 import typing
 from collections.abc import Mapping
 from dataclasses import dataclass
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,10 +23,11 @@ from server.live.app import broker, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import hop_grant
 from server.live.domain.leg_identity import LegIdentity, ReachView, identity_for
-from server.live.domain.model import LegContext, LegFailure, Registration
+from server.live.domain.model import LegContext, LegFailure, Registration, SourceRow
 from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
 from server.settings import settings
 from tests.fixtures.live.audit import audit_rows
+from tests.fixtures.live.clickhouse import source_row
 from tests.fixtures.live.engine import ScriptedEngine
 from tests.fixtures.live.registrations import leg, operation, registration
 from tests.unit.principals import principal
@@ -42,7 +42,7 @@ CONSENT = "c-1"
 @dataclass(frozen=True)
 class Case:
     """A request's bound reach, and how a `connected` leg owned by `OWNER` and an `obo`
-    leg run for it; `token` the caller's token fields beside the owner's primary sign-in
+    leg run for it; `token` the caller's token fields beside the owner's own sign-in
     session's."""
 
     name: str
@@ -88,6 +88,20 @@ CASES: tuple[Case, ...] = (
         token={"creator": OWNER, "parents": ("t-1",)},
     ),
     Case(
+        "a token the owner minted that reads as them",
+        _bound(person=OWNER),
+        _skip("owner"),
+        _skip("identity"),
+        token={"creator": OWNER, "parents": ("t-1",), "reads_as_creator": True},
+    ),
+    Case(
+        "the owner's session with no issue time",
+        _bound(person=OWNER),
+        _skip("owner"),
+        _skip("identity"),
+        token={"issued_at": None},
+    ),
+    Case(
         "another person's own session",
         _bound(person="bob"),
         _skip("owner"),
@@ -130,14 +144,15 @@ def sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _token(subject: str = OWNER, **fields: Any) -> AuthInfo:
-    """`subject`'s primary sign-in session, with `fields` over it."""
+    """`subject`'s own sign-in session, with `fields` over it."""
     fields.setdefault("session_id", "s-1")
+    fields.setdefault("issued_at", int(time.time()))
     return principal("viewer", org=ORG, subject=subject, service_account=False, **fields)
 
 
 def _live(bound: reach.Reach | None, auth: AuthInfo | None = None) -> LiveReach:
     """The broker's reach of a request whose transport bound `bound`, by default for the
-    owner's primary sign-in session."""
+    owner's own sign-in session."""
     auth = auth or _token()
     if bound is None:
         return broker.request_reach(auth)
@@ -218,11 +233,11 @@ async def test_the_person_is_named_once_for_the_connected_account_check_and_the_
         return None
 
     monkeypatch.setattr(connected_accounts, "_standing", standing)
-    auth = _token(EMAIL, issued_at=int(time.time()))
+    auth = _token(EMAIL)
     with reach.bound(_bound(person=EMAIL)):
         assert await connected_accounts.own_subject(auth) == (ORG, OWNER)
         view = await broker.request_reach(auth).view()
-    assert view is not None and view.primary
+    assert view is not None and view.signed_in
     assert directory == [EMAIL]
 
 
@@ -302,6 +317,23 @@ async def test_a_person_who_cannot_be_named_runs_no_leg(
     assert engine.calls["live:docs"] == 0
 
 
+async def test_a_runner_reads_an_obo_row_without_its_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when engine code reads an `obo` row's sealed key, which its login would send
+    upstream as a password: only the broker reads it, to sign the grants."""
+    reg = registration(credential_mode="obo")
+    sealed = seal(CREDENTIAL_PURPOSE, hop_grant.new_key()[0])
+    stored = source_row(reg, credential_mode="obo", credential_enc=sealed)
+
+    async def row(*args: Any, **kw: Any) -> SourceRow:
+        return stored
+
+    monkeypatch.setattr(registrations, "row", row)
+    assert (await registrations.leg_row(reg)).credential_enc == ""
+    assert await registrations.sealed_key(reg) == sealed
+    service = source_row(reg)
+    assert registrations.engine_row(service) is service
+
+
 @pytest.fixture
 def key_pair(monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
     """An `obo` registration's key pair, its private half sealed in the stored row the
@@ -309,10 +341,10 @@ def key_pair(monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
     private, public = hop_grant.new_key()
     sealed = seal(CREDENTIAL_PURPOSE, private)
 
-    async def leg_row(reg: Registration) -> SimpleNamespace:
-        return SimpleNamespace(credential_enc=sealed)
+    async def sealed_key(reg: Registration) -> str:
+        return sealed
 
-    monkeypatch.setattr(registrations, "leg_row", leg_row)
+    monkeypatch.setattr(registrations, "sealed_key", sealed_key)
     return private, public
 
 
@@ -347,10 +379,10 @@ async def test_an_obo_leg_signs_a_new_grant_for_each_request(
 async def test_an_obo_leg_whose_key_cannot_be_read_sends_nothing(
     engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def unsealable(reg: Registration) -> SimpleNamespace:
-        return SimpleNamespace(credential_enc="not-a-sealed-key")
+    async def unsealable(reg: Registration) -> str:
+        return "not-a-sealed-key"
 
-    monkeypatch.setattr(registrations, "leg_row", unsealable)
+    monkeypatch.setattr(registrations, "sealed_key", unsealable)
     reg = registration(credential_mode="obo")
     result = await _run(engine, reg, _live(_bound(person=OWNER)))
     assert (result.state, result.reason) == ("unavailable", "credential")
@@ -360,10 +392,10 @@ async def test_an_obo_leg_whose_key_cannot_be_read_sends_nothing(
 async def test_an_obo_leg_whose_row_the_store_cannot_read_sends_nothing(
     engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def down(reg: Registration) -> SimpleNamespace:
+    async def down(reg: Registration) -> str:
         raise ConnectionError("the store did not answer")
 
-    monkeypatch.setattr(registrations, "leg_row", down)
+    monkeypatch.setattr(registrations, "sealed_key", down)
     result = await _run(engine, registration(credential_mode="obo"), _live(_bound(person=OWNER)))
     # A store blip is no unreadable key: no `credential` reason sends an admin to re-add it.
     assert (result.state, result.reason) == ("unavailable", None)
@@ -373,10 +405,10 @@ async def test_an_obo_leg_whose_row_the_store_cannot_read_sends_nothing(
 async def test_an_obo_leg_on_a_replaced_registration_sends_nothing(
     engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def replaced(reg: Registration) -> SimpleNamespace:
+    async def replaced(reg: Registration) -> str:
         raise LegFailure("unavailable", "registration_refused", breaker=False)
 
-    monkeypatch.setattr(registrations, "leg_row", replaced)
+    monkeypatch.setattr(registrations, "sealed_key", replaced)
     result = await _run(engine, registration(credential_mode="obo"), _live(_bound(person=OWNER)))
     assert (result.state, result.reason) == ("unavailable", "registration_refused")
     assert engine.calls["live:docs"] == 0
@@ -385,9 +417,9 @@ async def test_an_obo_leg_on_a_replaced_registration_sends_nothing(
 async def test_a_headless_obo_leg_reads_no_key(
     engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def never(reg: Registration) -> SimpleNamespace:
+    async def never(reg: Registration) -> str:
         raise AssertionError("a skipped leg reads no key")
 
-    monkeypatch.setattr(registrations, "leg_row", never)
+    monkeypatch.setattr(registrations, "sealed_key", never)
     result = await _run(engine, registration(credential_mode="obo"), _live(_bound(bot=BOT)))
     assert (result.state, result.reason) == ("skipped", "identity")

@@ -41,7 +41,7 @@ KEY = BudgetKey("acme", "connection:conn-1", "notion", "default")
 
 
 def _owner() -> ScriptedReach:
-    """The source owner's primary sign-in session, the one request its legs run for."""
+    """The source owner's own sign-in session, the one request its legs run for."""
     return reach(subject=SOURCE.owner_subject, reader=SOURCE.owner_subject)
 
 

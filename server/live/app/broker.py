@@ -73,7 +73,7 @@ import httpx
 
 from server.auth import reach as auth_reach
 from server.auth.context import principal_of
-from server.auth.reader_identity import bot_name, reader_subject
+from server.auth.reader_identity import bot_name, reader_subject, signed_in_subject
 from server.clients import _vendor, github, linear, upstream_draw
 from server.core import (
     admission,
@@ -493,6 +493,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         principal=principal,
         reader=reader,
         bot=bot,
+        signed_in=signed_in_subject(auth),
         audience=bound.audience.wire(),
         narrowed=bound.narrowed,
         mode=bound.mode,
@@ -920,14 +921,14 @@ async def _signing_key(reg: Registration) -> Ed25519PrivateKey:
     `unavailable` with no reason for a row the store did not answer for, and `credential`
     for a key that cannot be read."""
     try:
-        row = await registrations.leg_row(reg)
+        sealed = await registrations.sealed_key(reg)
     except LegFailure:
         raise
     except Exception as e:  # noqa: BLE001 — a row that cannot be read refuses the leg, never runs it ungranted
         log.warning("live leg %s: its row could not be read: %s", reg.source_id, type(e).__name__)
         raise LegFailure("unavailable", None) from None
     try:
-        return hop_grant.private_key(unseal(CREDENTIAL_PURPOSE, row.credential_enc, warn=False))
+        return hop_grant.private_key(unseal(CREDENTIAL_PURPOSE, sealed, warn=False))
     except ValueError:
         log.warning("live leg %s: its key could not be read", reg.source_id)
         raise LegFailure("unavailable", "credential") from None

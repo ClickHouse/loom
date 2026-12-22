@@ -53,7 +53,12 @@ def native(monkeypatch, request):
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     auth = principal(
-        "viewer", org="org", namespaces=("allowed",), service_account=False, session_id="s-1"
+        "viewer",
+        org="org",
+        namespaces=("allowed",),
+        service_account=False,
+        session_id="s-1",
+        issued_at=int(time.time()),
     )
     kind = getattr(request, "param", "gdrive")
     source = SimpleNamespace(

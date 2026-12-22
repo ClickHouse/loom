@@ -659,8 +659,8 @@ async def test_a_source_whose_checks_are_pending_is_not_serving(
 
 
 def test_an_unreadable_key_says_how_to_fix_it() -> None:
-    """An `obo` source whose sealed key cannot be read is fixed by a remove and an add,
-    whose new key and audience its upstream pins."""
+    """An `obo` source whose sealed key cannot be read is fixed by a re-add, whose new key
+    its upstream pins."""
     result = LegResult(
         id="live:events",
         namespace="team",
@@ -678,8 +678,8 @@ def test_an_unreadable_key_says_how_to_fix_it() -> None:
     assert query._rewrite("events", result) == {
         "text": (
             "Live source events is not serving: its stored key could not be read. A "
-            "namespace admin removes the source and adds it again, then pins its new "
-            "public key and audience upstream."
+            "namespace admin adds the source again, which makes a new key, then pins its "
+            "new public key upstream."
         )
     }
 

@@ -11,7 +11,7 @@ in the gate, and the audience's set is read first only to skip the grant read.
 
 `mode`, `person`, `caller_bot` and `delegation_id` are the bound request's
 (`reach.current()`): whom a `connected` or `obo` leg may run as (`view`,
-`leg_identity.identity_for`), with `reader`, which tells a person's primary sign-in
+`leg_identity.identity_for`), with `signed_in`, which tells a person's own sign-in
 session from their other tokens.
 """
 
@@ -61,6 +61,9 @@ class LiveReach:
     caller_bot: str = ""
     # The consent a delegated bot reads under (`Reach.delegation_id`).
     delegation_id: str = ""
+    # The subject of the caller's own sign-in session (`signed_in_subject`); '' for any
+    # other token, one reading as its creator included.
+    signed_in: str = ""
     # One read per (namespace, role), shared by the legs that ask while it runs.
     _reads: dict[tuple[str, Role], asyncio.Task[bool | None]] = field(
         default_factory=dict, repr=False
@@ -92,7 +95,7 @@ class LiveReach:
 
     async def view(self) -> ReachView | None:
         """Whom the request reads as, for `identity_for`: the person, and whether this is
-        their primary sign-in session (`reader` is the person), compared by login handle,
+        their own sign-in session (`signed_in` is the person), compared by login handle,
         the spelling a connected account's owner is stored under. The bound request reads
         each handle once (`reach.handle`), for its connected-account check too. Built
         once for the request, also when legs ask at once; None when the directory could
@@ -104,7 +107,7 @@ class LiveReach:
     async def _read_view(self) -> ReachView | None:
         try:
             person = await self._handle(self.person)
-            reader = await self._handle(self.reader) if person else ""
+            session = await self._handle(self.signed_in) if person else ""
         except Exception as e:  # noqa: BLE001 — a person who cannot be named runs no leg as them
             log.warning("live reach: the person could not be read: %s", type(e).__name__)
             return None
@@ -114,7 +117,7 @@ class LiveReach:
             bot=self.caller_bot,
             delegation_id=self.delegation_id,
             audience=self.audience,
-            primary=bool(reader) and reader == person,
+            signed_in=bool(session) and session == person,
         )
 
     async def _handle(self, subject: str) -> str:

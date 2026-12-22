@@ -1776,6 +1776,49 @@ async def test_an_obo_key_never_reaches_a_login_and_no_secret_replaces_it(
     assert store.connects[-1]["password"] == "fresh"
 
 
+async def test_an_obo_key_that_no_longer_opens_fails_its_check_and_a_re_add_replaces_it(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    before = json.loads(store.rows[-1]["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    # A key sealed under a root secret this server no longer holds.
+    store.seed(
+        **{k: v for k, v in store.rows[-1].items() if k != "version"}
+        | {"credential_enc": "sealed-under-a-retired-secret"}
+    )
+    connects = len(store.connects)
+    row = await handlers.recheck("acme", "team", "events", notify=False)
+    assert row is not None and row["check_state"] == "refused"
+    [login] = json.loads(row["check_items"])
+    assert (login["code"], login["ok"]) == ("login", False)
+    assert login["sentence"].startswith(checks.CREDENTIAL_UNOPENED)
+    assert len(store.connects) == connects
+    # A re-add makes a new key, never keeps one no leg can sign with.
+    out = await handlers.handle_add(_add(limits={"max_series": 7}))
+    readded = store.rows[-1]
+    private = hop_grant.private_key(unseal(PURPOSE, readded["credential_enc"]))
+    public = json.loads(readded["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    assert hop_grant.public_pem(private.public_key()) == public == out.hop_grant_public_key
+    assert public != before
+
+
+async def test_a_service_source_moved_into_obo_gets_a_new_key_never_its_password(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    store.seed()
+    password = store.rows[-1]["credential_enc"]
+    out = await handlers.handle_add(_add(credential_mode="obo"))
+    moved = store.rows[-1]
+    assert moved["credential_mode"] == "obo" and moved["credential_enc"] != password
+    private = hop_grant.private_key(unseal(PURPOSE, moved["credential_enc"]))
+    public = json.loads(moved["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    assert hop_grant.public_pem(private.public_key()) == public == out.hop_grant_public_key
+    # The move's checklist logs in with no secret: the stored password is never sent.
+    assert [c["password"] for c in store.connects] == [""]
+
+
 async def test_only_a_namespace_admin_sees_the_obo_key(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

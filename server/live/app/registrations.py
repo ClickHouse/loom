@@ -22,7 +22,7 @@ from __future__ import annotations
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Final
 
@@ -106,9 +106,27 @@ async def head(org: str, namespace: str, name: str, *, fresh: bool = False) -> R
     return None if found is None or found.deleted else found.registration()
 
 
+def engine_row(found: SourceRow) -> SourceRow:
+    """`found` as engine code reads it. An `obo` row's sealed credential is the key its
+    grants are signed with, which only the broker opens (`sealed_key`): it comes without
+    it, so no login or upstream request is ever handed the key."""
+    return replace(found, credential_enc="") if found.credential_mode == "obo" else found
+
+
 async def leg_row(reg: Registration) -> SourceRow:
-    """A runner's read of the row `reg` was resolved from: a missing or removed row, or
-    one another write has since replaced, refuses the leg."""
+    """A runner's read of the row `reg` was resolved from, as engine code reads it
+    (`engine_row`): a missing or removed row, or one another write has since replaced,
+    refuses the leg."""
+    return engine_row(await _resolved(reg))
+
+
+async def sealed_key(reg: Registration) -> str:
+    """The sealed key an `obo` registration's grants are signed with: the broker's read of
+    the row `reg` was resolved from, refused as `leg_row` refuses."""
+    return (await _resolved(reg)).credential_enc
+
+
+async def _resolved(reg: Registration) -> SourceRow:
     found = await row(reg.org, reg.namespace, reg.source_name)
     if (
         found is None

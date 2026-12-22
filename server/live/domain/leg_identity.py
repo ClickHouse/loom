@@ -2,13 +2,14 @@
 
 A `service` or `none` leg reads as its registration, for every caller its reach admits. A
 `connected` leg reads one person's own account, so it runs only in that person's own
-primary sign-in session, the check every other reader of a connected account makes
-(`connected_accounts.own_subject`): a token with no sign-in session or one a person minted
-is not that session, a delegation lets a bot read what the person reads in Loom but never
-drive their account, and a trusted caller acting for them names a person without their
-consent. An `obo` leg reads as a person through a grant signed for each call
-(`server.live.domain.hop_grant`), so it runs only when a person stands behind the request
-with their consent: their own primary session, or a bot holding their delegation.
+sign-in session, the check every other reader of a connected account makes
+(`connected_accounts.own_subject`): a token with no sign-in session, one a person minted
+and one reading as its creator are not that session, a delegation lets a bot read what the
+person reads in Loom but never drive their account, and a trusted caller acting for them
+names a person without their consent. An `obo` leg reads as a person through a grant
+signed for each call (`server.live.domain.hop_grant`), so it runs only when a person stands
+behind the request with their consent: their own sign-in session, or a bot holding their
+delegation.
 
 The broker asks before a leg's credential is used, and the leg's runner reads only the
 answer (`LegContext.identity`), never the request's token or reach. Pure.
@@ -66,10 +67,11 @@ class ReachView:
     # The consent a delegated bot reads under.
     delegation_id: str = ""
     audience: str = ""
-    # The person is whom the request reads mirrored documents as (`reader_subject`): in
-    # `own` mode, the person's primary sign-in session. A token with no sign-in session,
-    # one a person minted and one reading as another user are not.
-    primary: bool = False
+    # The request is the person's own sign-in session (`signed_in_subject`, the line
+    # `connected_accounts.own_subject` holds). A token with no sign-in session, one a
+    # person minted, one reading as its creator, a bot's and one reading as another user
+    # are not.
+    signed_in: bool = False
 
 
 def identity_for(mode: CredentialMode, reach: ReachView, *, owner: str) -> LegIdentity:
@@ -77,17 +79,17 @@ def identity_for(mode: CredentialMode, reach: ReachView, *, owner: str) -> LegId
     account's owner, by login handle. First match wins:
 
     - `service`, `none`: runs.
-    - `connected`: runs in the owner's own primary session, with no bot; is skipped with
+    - `connected`: runs in the owner's own sign-in session, with no bot; is skipped with
       `owner` for any other request that carries a person (another person, or the owner
       through another token, a delegation or acting-for), and with `identity` for one that
       carries none.
-    - `obo`: runs in a person's own primary session, with no bot, and for a bot holding a
-      person's delegation; is skipped with `identity` otherwise (a bot alone, a token with
-      no sign-in session, or acting for a person who gave no consent).
+    - `obo`: runs in a person's own sign-in session, with no bot, and for a bot holding a
+      person's delegation; is skipped with `identity` otherwise (a bot alone, another
+      token of the person, or acting for a person who gave no consent).
     """
     if mode not in PERSON_MODES:
         return SERVICE
-    own = reach.mode == "own" and reach.primary and not reach.bot and bool(reach.person)
+    own = reach.mode == "own" and reach.signed_in and not reach.bot and bool(reach.person)
     if mode == "connected":
         if own and reach.person == owner:
             return LegIdentity(run=True, person=owner, audience=reach.audience)
