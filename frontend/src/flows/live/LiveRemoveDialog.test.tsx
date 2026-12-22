@@ -21,6 +21,7 @@ const answer = (over: Partial<LiveRemoveAnswer> = {}): LiveRemoveAnswer => ({
   dry_run: true,
   name: "events",
   operations: 3,
+  cards_retired: 2,
   cards_kept: 0,
   summary: SUMMARY,
   ...over,
@@ -60,7 +61,7 @@ describe("removing a live source", () => {
   // for removal, which the server would answer with the same sentence.
   it("shows a dry run that finds no source with Close alone", async () => {
     const gone = "No live source named events in team; nothing was removed.";
-    remove.mockResolvedValueOnce(answer({ removed: false, operations: 0, summary: gone }));
+    remove.mockResolvedValueOnce(answer({ removed: false, operations: 0, cards_retired: 0, summary: gone }));
     dialog();
     expect(await screen.findByText(gone)).toBeInTheDocument();
     expect(screen.queryByLabelText("Type events to confirm")).toBeNull();

@@ -109,6 +109,7 @@ export interface LiveRemoveAnswer {
   dry_run: boolean;
   name: string;
   operations: number;
+  cards_retired: number;
   cards_kept: number;
   /** The server's sentence of what was, or would be, removed. */
   summary: string;
