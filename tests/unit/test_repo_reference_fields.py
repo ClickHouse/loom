@@ -282,8 +282,9 @@ def _validate(annotation: Any, value: str) -> Any:
 
 
 def test_every_op_field_that_takes_a_repository_reference_reads_it_by_the_one_rule() -> None:
-    """Fails when an op input field named `repo`, `repos`, `repo_name`, `document_repo`,
-    `repository`, `remote`, `git_remote` or `*_repo` reads a URL with its user info and
+    """Fails when an op input field named `repo`, `repos`, `code_repos`, `repo_name`,
+    `document_repo`, `repository`, `remote`, `git_remote` or `*_repo` reads a URL with its
+    user info and
     is not listed in EXCEPTIONS with its reason, when the fields read by the rule are
     not the ones listed in TYPED_FIELDS, or when a listed exception no longer exists."""
     read = {name: _validate(annotation, PLAIN) for name, annotation in FIELDS.items()}
