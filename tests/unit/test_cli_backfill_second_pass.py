@@ -540,22 +540,24 @@ def test_a_run_indexes_the_tip_beside_a_first_index_stopped_after_its_watermark(
     assert store.state["git_head"] == tip
 
 
-def test_a_run_given_the_pin_beside_a_watermark_that_moved_on_indexes_every_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+@pytest.mark.parametrize("watermark", ["c" * 40, "f" * 40], ids=["moved-on", "at-the-pin"])
+def test_a_run_given_the_pin_beside_a_watermark_indexes_every_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, watermark: str
 ) -> None:
-    """A finished index left the pin and its total cursor, and the commit walk moved the
-    watermark past the pin since. A run given the pinned commit indexes every file of
-    it: the cursor belongs to an index the watermark no longer names."""
+    """A finished index left the pin and its total cursor, and the commit walk may have
+    moved the watermark past the pin since. A run given the pinned commit indexes every
+    file of it and drops the pin and the cursor, which belong to a finished index."""
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
     pinned = "f" * 40  # the commit the run is given
     store.state |= {
-        "git_head": "c" * 40,
+        "git_head": watermark,
         "backfill_head:index": pinned,
         "backfill_cursor:index": "450",
     }
     assert _backfill(commit=pinned) == 0
     assert plan["batches"] == _ALL
     assert store.state["backfill_head:index"] == ""
+    assert store.state["backfill_cursor:index"] == ""
     assert store.state["git_head"] == pinned
 
 

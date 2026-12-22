@@ -1248,12 +1248,11 @@ async def _first_index_commit(
     force-push (`bootstrap.first_index_head`). A cursor that counted another tree (one
     an N-1 build left with no pin, or another pin's on a commit the run was given)
     starts it over at `head`. A pin with no cursor beside it counts no file. A pin beside
-    a watermark is one a finished index left, stopped before it cleared them: unless
-    `head` is that commit and the watermark too, the pin and its cursor, which counted
-    the pinned tree's files, are dropped, so that the run indexes every file of `head`
-    and a cursor it leaves resumes as any rerun's. The watermark is read with the pin and
-    the cursor. A run git cannot answer for, about the pin's place on the branch, prints
-    why and returns "": it indexes nothing."""
+    a watermark is one a finished index left, stopped before it cleared them: the pin and
+    its cursor, which counted the pinned tree's files, are dropped, so that the run
+    indexes every file of `head` and a cursor it leaves resumes as any rerun's. The
+    watermark is read with the pin and the cursor. A run git cannot answer for, about the
+    pin's place on the branch, prints why and returns "": it indexes nothing."""
     from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY, first_index_head
 
     with sequential_reads():
@@ -1261,7 +1260,7 @@ async def _first_index_commit(
         pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
         cursor = await repo.get_state(org, ns, CURSOR_KEY)
     if indexed:
-        if pinned and (pinned != head or indexed != head):
+        if pinned:
             # the cursor counted the pinned tree; a run stopped from here resumes on `head`
             if cursor:
                 await repo.set_state(org, ns, CURSOR_KEY, "")
