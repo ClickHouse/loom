@@ -68,7 +68,7 @@ from server.core.errors import (
     OrgSuspendedError,
 )
 from server.core.listed_names import quoted_name
-from server.core.secrets_at_rest import open_sealed, seal, unseal
+from server.core.secrets_at_rest import open_sealed, seal, unseal_or_lost
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.observability import audit
 from server.settings import Settings, settings
@@ -1417,6 +1417,9 @@ async def link_account(request: Request) -> Response:
         or not secrets.compare_digest(binding, held.get("binding", ""))
     ):
         return expired_sign_in()
+    upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, held["upstream_refresh"])
+    if lost:  # nothing can ask the IdP about this sign-in again: it starts over
+        return expired_sign_in()
     email, sign_in = held["email"], held["sign_in"]
     orgs = held.get("orgs", [])
     proven = None
@@ -1436,7 +1439,6 @@ async def link_account(request: Request) -> Response:
             return _link_page(ticket, email, orgs, "That is not the account's password.", 401)
     if await store.take_pending(token_id(ticket)) is None:
         return expired_sign_in()  # the form sent twice: the other one carries on
-    upstream = unseal(UPSTREAM_PURPOSE, held["upstream_refresh"])
     # Before any link or account is written: the page may have been open since before
     # a deactivation, and what it wrote would be reachable but never revoked.
     if refused := await _refused_sign_in(
@@ -1639,10 +1641,12 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
     approved = f.get("decision") == "approve"
     sign_in = pending.get("sign_in", {})
     via = org_connections.Via.from_pending(sign_in)
-    if approved and via.connection_id and await _pending_connection(sign_in) is None:
-        # Changed since the callback: nothing is minted through it.
+    upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, pending["upstream_refresh"])
+    if approved and (lost or (via.connection_id and await _pending_connection(sign_in) is None)):
+        # The sign-in's IdP token does not open, or its connection changed since the
+        # callback: nothing is minted.
         if await store.take_pending(ticket) is not None:
-            await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
+            await revoke_at(sign_in, upstream)
         return expired
     client = {
         "client_id": pending["client_id"],
@@ -1656,7 +1660,7 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
         answer = await _redirect_with_code(
             client,
             (subject, org, namespaces, roles),
-            upstream_refresh=unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]),
+            upstream_refresh=upstream,
             state=pending["mcp_state"],
             since=pending["since"],
             iss=iss,
@@ -1678,7 +1682,7 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
     )
     if answer is not None:
         return answer
-    await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
+    await revoke_at(sign_in, upstream)
     return back_to_client(
         client["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"], iss=iss
     )
@@ -1748,6 +1752,15 @@ def _invalid_grant(description: str = "") -> OAuthError:
 
 def _ended_session_error() -> OAuthError:
     return _invalid_grant("this session has ended; sign in again")
+
+
+def _refuse_lost_upstream(grant: Grant | Device) -> None:
+    """Refuse a spent credential whose stored IdP refresh token does not open
+    (`upstream_lost`): the IdP vouched for its session and nothing can ask it again,
+    whatever the sign-in mode is. Called before any await, so no failure puts the grant
+    back with no token where one was held."""
+    if grant.get("upstream_lost"):
+        raise _invalid_grant("sign in again")
 
 
 class OrgSuspendedGrantError(OAuthError):
@@ -2102,7 +2115,9 @@ async def issue_first_tokens(
     """The first tokens of a code's or a device grant's session, within
     _REFRESH_DEADLINE_S (the issue-in-flight term of _late_issue_s). After
     Loom's own failure or a cancellation, `put_back_credential` returns the
-    spent credential, so the client's retry is no replay."""
+    spent credential, so the client's retry is no replay. A credential whose IdP
+    token does not open is refused and stays spent (`_refuse_lost_upstream`)."""
+    _refuse_lost_upstream(grant)
     try:
         async with asyncio.timeout(_REFRESH_DEADLINE_S):
             return await issue_tokens(grant, client_id, since=since)
@@ -2303,6 +2318,7 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
 
 async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     """The refresh grant's checks and new tokens, once the old token is spent."""
+    _refuse_lost_upstream(grant)  # first: a failure below puts the grant back
     from server.auth.login import refreshed_roles
 
     # exp is always saved as mint time + _REFRESH_TTL.

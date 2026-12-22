@@ -4021,7 +4021,10 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `tracker.source.set_audience`) writes the sealed password its row held: sealed again
   under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it, and as it is
   otherwise. One that neither secret opens stays in the row, and opens again under the
-  secret that sealed it.
+  secret that sealed it. A sign-in session's refresh token from the identity provider is
+  sealed the same way. When it does not open, the session is refused at its next refresh
+  and its owner signs in again, whether single sign-on is on or off, and a sign-in in
+  flight starts again.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
