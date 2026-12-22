@@ -395,14 +395,16 @@ def test_the_longest_key_and_every_allowed_character_claim() -> None:
 
 
 def test_a_key_is_the_callers_own(cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Another subject, the same person through another acting party, or another org
-    claims the same key while it is held; the same caller is refused."""
+    """Another subject, the same person through another acting party or pinned to an end
+    user, or another org claims the same key while it is held; the same caller is
+    refused."""
     held = _caller()
     others = [
         _caller(subject="bob"),
         _caller(impersonated_by="svc-gateway"),
         _caller(act="bot-1"),
         _caller(act="bot-2"),
+        _caller(read_user_id="u-42"),
         _caller(org="globex"),
     ]
 
