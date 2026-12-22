@@ -41,8 +41,8 @@ from server.memory.api.models_loom_search import DecisionQuoteHit
 from server.memory.domain import prompt_fence
 from server.memory.domain.lineage import citation_prefix
 from server.memory.domain.review_state import Confirmation
+from server.observability.assistant_call import assistant_call
 from server.observability.degradations import on_response
-from server.transport.assistant_call import assistant_call
 
 # Ranking and accounting detail the model never acts on. `explanation` is
 # the per-hit provenance note the text block already folds into `why`.
@@ -686,7 +686,7 @@ def lean_knowledge_hits(
     and keeps its namespace unless that is `home_ns` and the hit keeps a `next`."""
     if not isinstance(section, dict):
         return
-    mode = str(bodies or "excerpt")
+    mode = str(bodies or "excerpt")  # unset leans as excerpt: no tags
     for h in section.get("results") or []:
         if not isinstance(h, dict):
             continue
@@ -719,7 +719,7 @@ def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None
     per-turn `msg_id` (the `ref` reads around the turn and the `thread_id` opens the
     thread; 13% of the section's tokens), the `source` and `match` the ranking used,
     `deletable` (the leg never computes it), `ts` to the minute, the home namespace.
-    `bodies="full"` / `"unit"` keep the msg_id."""
+    `bodies="full"` / `"unit"` keep the msg_id; unset leans as excerpt."""
     if not isinstance(section, dict):
         return
     keep_ids = str(bodies or "excerpt") in ("full", "unit")
@@ -861,7 +861,8 @@ def fence_structured(resp: dict[str, Any], agent: str) -> dict[str, Any]:
 def single_channel(resp: dict[str, Any], agent: str) -> dict[str, Any]:
     """Drop the duplicate text block of a `tools/call` answer for a client
     that reads the whole result (`SINGLE_CHANNEL_AGENTS`), keeping the note on the fence
-    that leads a text block which fenced an item (`tool_text`)."""
+    that leads a text block which fenced an item (`tool_text`), whichever block that is:
+    a mirror-marked `loom_search` answer's flag block comes first."""
     if agent not in SINGLE_CHANNEL_AGENTS:
         return resp
     result = resp.get("result")
@@ -873,6 +874,6 @@ def single_channel(resp: dict[str, Any], agent: str) -> dict[str, Any]:
     if any(c.get("type") != "text" for c in content):
         return resp  # images / resources ride only in content
     note = prompt_fence.UNTRUSTED_NOTE
-    fenced = bool(content) and str(content[0].get("text", "")).startswith(note)
+    fenced = any(str(c.get("text", "")).startswith(note) for c in content)
     text = f"{note}\n{STRUCTURED_POINTER}" if fenced else STRUCTURED_POINTER
     return {**resp, "result": {**result, "content": [{"type": "text", "text": text}]}}

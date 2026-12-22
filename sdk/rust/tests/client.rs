@@ -27,6 +27,9 @@ mod network;
 #[path = "call_options/mod.rs"]
 mod call_options;
 
+#[path = "cursor_pages/mod.rs"]
+mod cursor_pages;
+
 #[path = "first_phase/mod.rs"]
 mod first_phase;
 

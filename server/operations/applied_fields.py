@@ -120,7 +120,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # As the add; a server whose card holds no examples answers `card` too, so
     # `ignored_args` alone tells whether `examples` was applied. A server that sets the
     # contract answers it in `contract`. A server a release behind keeps a recording
-    # source's config and names `config` in `ignored_args`.
+    # source's config and names `config` in `ignored_args`. A server that stores a bot
+    # mapping echoes it in `reads_as`, `{}` included.
     "knowledge.source.update": {
         "repo": "",
         "config": "",
@@ -144,7 +145,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "contract",
         "terms": "contract",
         "deletion_lag_action": "contract",
+        "reads_as": "reads_as",
     },
+    # A server a release behind answers the sources of every state and kind, with an
+    # unfiltered `next`, and names `states` and `kinds` in `ignored_args`.
+    "knowledge.source.list_org": {"kinds": "", "states": ""},
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
     # `replaces_linked`. `change_note`, `decisions` and `expected_draft_sha256` change no
@@ -170,13 +175,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind serves the whole text for `chars`, and a read at a past time whole,
     # from the start, whatever position its continuation names: `reply_unit`, which only
     # such a continuation sends, is what it names in `ignored_args`. One before
-    # `machine_authored` serves the text bots and agents wrote, as `include` does.
+    # `machine_authored` serves the text bots and agents wrote, as `include` does, and one
+    # before `fresh` the stored copy alone (a missing document answers no fresh field
+    # either way). A server that reads several documents answers them in `items`.
     "knowledge.get": {
         "chars": "",
         "draft": "",
         "draft_id": "",
+        "fresh": "",
         "include_hidden": "",
         "include_turns": "",
+        "items": "items",
         "lines": "",
         "machine_authored": "",
         "reply_unit": "",

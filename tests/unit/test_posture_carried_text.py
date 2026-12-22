@@ -737,9 +737,81 @@ async def test_a_code_searchs_pick_and_cause_are_judged_by_the_namespace_searche
     assert len(sent) == 2
 
 
+@pytest.fixture
+def bare_code_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """code.search with no fusion signals and no history, card or concept leg: its lexical
+    and vector legs alone rank."""
+    for name, value in {
+        "code_fusion_signals": False,
+        "code_search_pr_leg": "off",
+        "code_search_card_leg": False,
+        "code_search_concept_expand_model": "",
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+
+
+@pytest.mark.usefixtures("bare_code_search")
+async def test_a_code_search_whose_query_embedding_is_held_answers_from_its_lexical_leg(
+    sent, caplog
+) -> None:
+    """code.search embeds its query under the namespace the request is for: a restricted
+    one holds the embedding with nothing sent, and the search answers from its lexical
+    leg, partial, `degraded` naming the vector leg left out, with no log line of the leg's
+    own. An ordinary namespace's query is embedded."""
+    from server.code.app import search as cs
+    from server.code.app.search import vector
+
+    async def search(ns: str) -> Any:
+        with customer.for_org(ORG, namespace=ns):
+            return await cs.search(
+                ChunkRepo(), ORG, ns, query=ISSUE, top_k=4, embedder=_WireEmbedder(sent)
+            )
+
+    with degradations.unit(), caplog.at_level(logging.INFO, logger=vector.logger.name):
+        held = await search("secret")
+        assert _held_note("code_index: vector_leg_dropped")
+    assert sent == [] and {u.unit_id for u in held.units} == {"a1", "a2", "a3", "b1"}
+    assert held.retrieval_work["vector_leg_failed"] == 1 and held.epistemic == "partial"
+    assert [r for r in caplog.records if r.name == vector.logger.name] == []
+    went = await search("code-open")
+    assert "vector_leg_failed" not in went.retrieval_work
+    assert _texts(sent) == [ISSUE]
+
+
+@pytest.mark.usefixtures("bare_code_search")
+async def test_a_code_answer_whose_question_embedding_is_held_answers_from_lexical_evidence(
+    sent, caplog
+) -> None:
+    """code.ask embeds the question under the namespace the request is for: a restricted
+    one holds the embedding with nothing sent, and the answer cites what the lexical leg
+    found, partial and with no cache read, `degraded` naming the question's vector, with
+    no log line of code.ask's own."""
+    from server.code.app import answers
+
+    with (
+        customer.for_org(ORG, namespace="secret"),
+        degradations.unit(),
+        caplog.at_level(logging.INFO, logger=answers.logger.name),
+    ):
+        held = await answers.ask(
+            ChunkRepo(),
+            ORG,
+            "secret",
+            question=ISSUE,
+            embedder=_WireEmbedder(sent),
+            llm=None,
+            search_kwargs={"top_k": 4},
+        )
+        assert _held_note("embedder: question_vector_dropped")
+    assert sent == [] and held.cache == "bypassed" and held.partial
+    assert {c["path"] for c in held.citations} == {"src/a.py", "src/b.py"}
+    assert [r for r in caplog.records if r.name == answers.logger.name] == []
+
+
 async def test_a_code_answer_is_judged_by_the_tracker_its_history_quotes(sent, monkeypatch) -> None:
     """code.ask's history lines carry the bound tracker's record of each numbered item,
-    judged by the tracker namespace the search read them from."""
+    judged by the tracker namespace the search read them from. Held, the answer is the
+    cited evidence's abstain, as for a failed synthesis."""
     from server.code.app import answers
 
     async def no_memory(question: str, asking_org: str) -> answers.MemoryContext:
@@ -747,7 +819,7 @@ async def test_a_code_answer_is_judged_by_the_tracker_its_history_quotes(sent, m
 
     monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
 
-    async def answer(fact: dict[str, Any], read_from: str) -> object:
+    async def answer(fact: dict[str, Any], read_from: str) -> Any:
         ctx = SimpleNamespace(repo=None, org=ORG, ns="code-open", question="q", model="m")
         items = [{"number": 7, "kind": "issue", "tracker": fact}]
         retrieval = SimpleNamespace(
@@ -758,14 +830,19 @@ async def test_a_code_answer_is_judged_by_the_tracker_its_history_quotes(sent, m
         )
         return await answers._grounded_answer(ctx, WireLLM(sent), retrieval, ["#7 is an issue"])
 
+    def held(answered: Any) -> bool:
+        return (answered.abstain, answered.abstain_reason) == (True, "synthesis_unavailable")
+
     with customer.for_org(ORG, namespace="code-open"):
-        with pytest.raises(ModelEndpointInsecure):
-            await answer({"verdict": "a bisected cause"}, "secret")
-        with pytest.raises(ModelEndpointInsecure):  # records with no namespace named
-            await answer({"verdict": "a bisected cause"}, "")
+        with degradations.unit():
+            assert held(await answer({"verdict": "a bisected cause"}, "secret"))
+            assert _held_note("llm: synthesis_skipped")
+        with degradations.unit():  # records with no namespace named
+            assert held(await answer({"verdict": "a bisected cause"}, ""))
+            assert _held_note("llm: synthesis_skipped")
         assert sent == []
-        await answer({}, "secret")  # the history holds no tracker record
-        await answer({"verdict": "a bisected cause"}, "qa-open")
+        assert not held(await answer({}, "secret"))  # the history holds no tracker record
+        assert not held(await answer({"verdict": "a bisected cause"}, "qa-open"))
     assert len(sent) == 2
 
 
@@ -794,7 +871,7 @@ async def test_a_code_answer_quotes_records_judged_by_the_tracker_read_not_the_b
 ) -> None:
     """The binding may change between the search's history read and the synthesis (an
     override refresh, a rebind): the records stay those of the tracker they were read
-    from."""
+    from. Held, the answer is the cited evidence's abstain."""
     from server.code.app import answers
     from server.code.app import search as cs
     from server.tracker.app import binding, facts
@@ -823,7 +900,7 @@ async def test_a_code_answer_quotes_records_judged_by_the_tracker_read_not_the_b
     }.items():
         monkeypatch.setattr(settings, name, value)
 
-    async def ask(read_from: str, rebound_to: str) -> object:
+    async def ask(read_from: str, rebound_to: str) -> Any:
         bound["code-x"] = read_from
         retrieval = await cs.search(
             _Numbered(),
@@ -840,10 +917,11 @@ async def test_a_code_answer_quotes_records_judged_by_the_tracker_read_not_the_b
         return await answers._grounded_answer(ctx, WireLLM(sent), retrieval, history)
 
     with customer.for_org(ORG, namespace="code-x"):
-        with pytest.raises(ModelEndpointInsecure):
-            await ask("secret", rebound_to="qa-open")
-        assert sent == []
-        await ask("qa-open", rebound_to="secret")
+        with degradations.unit():
+            held = await ask("secret", rebound_to="qa-open")
+            assert _held_note("llm: synthesis_skipped")
+        assert (held.abstain_reason, sent) == ("synthesis_unavailable", [])
+        assert (await ask("qa-open", rebound_to="secret")).abstain_reason == ""
     assert len(sent) == 1
 
 
@@ -1370,6 +1448,11 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
     noted = {(ORG, "code-x"), (ORG, "qa-x")}
     assert await carried("loom_code_search", search, lessons, ("qa-x", "tracker")) == noted
     assert await carried("loom_code_search", {"results": []}) == set()
+    # a search's tracker section, which a later page serves with no note
+    found = {"memory": {"results": []}, "tracker": {"mode": "search", "results": items}}
+    assert await carried("loom_search", found) == {unnamed}
+    assert await carried("loom_search", found, ("qa-x", "tracker")) == {(ORG, "qa-x")}
+    assert await carried("loom_search", {"memory": {"results": []}}) == set()
 
     keys = ["gh_item:code-x:117585", "tracker_item:qa-x:117585"]
     record = {"answer": "#117585 is an issue", "source": "record", "memory_keys": keys}
@@ -1403,6 +1486,29 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
     }
     synthesized = {"answer": "An answer.", "source": "synthesized"}
     assert await carried("loom_memory_ask", synthesized) == set()
+
+
+async def test_a_searchs_tracker_section_notes_each_tracker_its_plan_read(monkeypatch) -> None:
+    """The tracker section of `search.query` reads trackers whatever namespace the
+    search addresses: a section with records notes each tracker the plan read for the
+    caller watching, and a search that found none notes nothing."""
+    from server.llm import endpoint_posture
+    from server.memory.app.loom_search import tracker_leg
+
+    record = {"namespace": "qa-x", "kind": "issue", "number": 7, "title": "export crash"}
+    sections: list[dict[str, Any] | None] = [{"mode": "search", "results": [record]}, None]
+
+    async def similar(plan: Any, query: str, top_k: int) -> dict[str, Any] | None:
+        return sections.pop(0)
+
+    monkeypatch.setattr(tracker_leg, "_similar_section", similar)
+    deadline = asyncio.get_running_loop().time() + 30
+    plan = tracker_leg.TrackerSearchPlan(ORG, ("qa-x", "qa-y"), deadline, 8)
+    for scopes in ({(ORG, "qa-x"), (ORG, "qa-y")}, set()):
+        with endpoint_posture.watch_quotes() as quoted:
+            await tracker_leg.tracker_leg("export crash", plan=plan)
+        assert quoted.scopes == scopes
+        assert quoted.records == ({"tracker"} if scopes else set())
 
 
 async def test_two_tool_calls_at_once_keep_their_notes_apart(monkeypatch) -> None:

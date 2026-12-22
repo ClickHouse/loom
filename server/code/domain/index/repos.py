@@ -70,6 +70,9 @@ class RepoConfig:
     git_branch: str
     path_prefixes: tuple[str, ...]
     github_token: str
+    # The stored token is sealed under the sealing root, which the key manager has not
+    # unwrapped in this process: `github_token` is '' until the registry is read again.
+    github_token_unopened: bool = False
     # Every authenticated org principal may read this entry (see
     # settings.code_org_readable). Directory row is registered public too.
     org_readable: bool = False
@@ -649,6 +652,23 @@ def repository_trunk(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConf
     )[0]
 
 
+def under_access(entry: RepoConfig, access: RepoConfig) -> RepoConfig:
+    """Operator entry `entry` under its maintainer's access row: the row's classification
+    and join rule win, and the entry keeps every other field, its token included."""
+    restricted = access.classification == "restricted"
+    return replace(
+        entry,
+        classification=access.classification,
+        public=access.public and not restricted,
+        org_readable=entry.org_readable and not restricted,
+        access_source="registry",
+        # A maintainer's decided value wins; an undecided row leaves the entry's own.
+        inherits_trunk_access=entry.inherits_trunk_access
+        if access.inherits_trunk_access is None
+        else access.inherits_trunk_access,
+    )
+
+
 def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
     """The operator's entries first, then the registry's. An entry whose namespace a
     member added from the page, even one removed since, is skipped: that member's
@@ -684,23 +704,7 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
         if unread:
             c = dataclasses.replace(c, org_readable=False)
         access = rows.get((c.org, c.namespace))
-        if access is None:
-            out.append(c)
-            continue
-        restricted = access.classification == "restricted"
-        out.append(
-            dataclasses.replace(
-                c,
-                classification=access.classification,
-                public=access.public and not restricted,
-                org_readable=c.org_readable and not restricted,
-                access_source="registry",
-                # A maintainer's decided value wins; an undecided row leaves the entry's own.
-                inherits_trunk_access=c.inherits_trunk_access
-                if access.inherits_trunk_access is None
-                else access.inherits_trunk_access,
-            )
-        )
+        out.append(c if access is None else under_access(c, access))
     seen = {(c.org, c.namespace) for c in out}
     extra = [c for c in entries if (c.org, c.namespace) not in seen and c.row_kind != "access"]
     return out + extra
@@ -1104,6 +1108,17 @@ def externally_indexed(cfg: Any) -> bool:
     """Whether another Loom instance builds `cfg`'s index: this deployment then starts
     no git for it. False for no entry."""
     return cfg is not None and getattr(cfg, "indexer", "local") == "external"
+
+
+# Why no repository job of an entry reaches its remote while its token waits.
+TOKEN_UNOPENED = "its stored token opens once the key manager unwraps the sealing root"
+
+
+def token_refusal(cfg: Any) -> str:
+    """Why no job of `cfg` may reach its remote now, '' when one may: its stored token waits
+    for the key manager (`RepoConfig.github_token_unopened`), and a clone or fetch without it
+    would run unauthenticated."""
+    return TOKEN_UNOPENED if getattr(cfg, "github_token_unopened", False) else ""
 
 
 def local_repos() -> list[RepoConfig]:

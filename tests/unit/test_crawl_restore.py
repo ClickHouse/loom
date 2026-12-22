@@ -198,7 +198,9 @@ class _HistoryWorld:
         )
         assert set(params) == {"org", "ns", "name", "limit"}
         assert params["limit"] == settings.knowledge_crawl_registry_scan_limit + 1
-        assert self.scope == (params["org"], params["ns"])
+        # A reseal reads a name's envelopes once without its lease, to tell whether any is
+        # off the seal root, then again under it: `execute` asserts a rewrite holds it.
+        assert self.scope in (None, (params["org"], params["ns"]))
         pairs = sorted(
             {
                 (r["source_id"], r["approval_enc"])

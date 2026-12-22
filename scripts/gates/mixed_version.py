@@ -80,6 +80,13 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves, N refuses `audit_reads_required=bots` with a 409 `fleet_not_ready`
   and stores nothing, and stores it once N-1 stops (skipped where N-1 carries the receipt
   commit's gate migration);
+- a stored value N-1 seals opens on N; N, holding a sealing root, seals under the signing
+  root while N-1 serves, and N-1 opens that value (skipped where N-1 carries the sealing
+  migration); once every live process runs N, a replica holding the root as
+  `LOOM_SEALING_SECRET` seals under it, and one holding it as
+  `LOOM_SEALING_SECRET_PREVIOUS` alone opens that value and still seals under the signing
+  root. Each replica is a process of its build's tree with its server's environment,
+  which reads the fleet from ClickHouse as a server does;
 - N reports `bot_flags: pending`; N-1 registers a bot on N's schema (a refusal fails the
   gate), N lists it with every flag at its default and an empty label, the token each
   build issues it is served by the other, and N replaces it, as N refuses a replace only
@@ -108,6 +115,11 @@ Then it writes from each build and reads from the other, and checks:
   answers it as an op it does not serve (skipped where N-1 declares the op);
 - a consent the person revokes on N stops N-1 taking a token whose parents name it within
   the `effective_within_s` the revoke answers;
+- N registers a bot that declares an identity label, and N-1 serves its own token, never
+  503; a `reads_as` mapping N stores on a mirrored source reads back on N and N-1 lists
+  the source; N-1 names `reads_as` in `ignored_args` beside a discovery switch it sets,
+  and its rewrite of the row drops the mapping, which narrows what a bot reads (skipped
+  where N-1 maps labels on sources);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -192,6 +204,13 @@ Then it writes from each build and reads from the other, and checks:
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
   `loom_fetch` as an unknown tool unless it lists it;
+- N answers a `knowledge.get` whose `items` name two documents with both, in the
+  order named; a base build without `items` refuses it with 422 for want of
+  `source_uri` (a base build with `items` answers as N does);
+- N answers a `knowledge.get` with `fresh` of a document an agent added with its stored
+  text and `fresh_unavailable: no_binding`, over HTTP and as the MCP fetch tool; a base
+  build without `fresh` serves the same text and names `fresh` in `ignored_args` on
+  both;
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is
   not live are stored by neither on N, which answers `outcome: conflict` with
   `current` and the entry `conflict` in `outcomes`; a base build that does not know
@@ -390,6 +409,41 @@ UID_ROLLBACK_CHECK = (
 # again after it: the default of `code_repos_refresh_seconds`, which no build of the gate
 # changes, and one read's own time.
 REGISTRY_WAIT_S = 35.0
+# The sealing root the sealing case gives a process of N: at least 32 bytes, and not the
+# signing root.
+SEALING_ROOT = "mixed-version-gate-sealing-root-" + "1" * 32
+# One sealing step as a process of a build: `seal` takes the target a server of the build
+# takes from the fleet (none on a build before the sealing root) and prints the value
+# sealed; `open` prints what it opens to; `root` prints the root that opens it.
+_SEALING = """
+import asyncio, sys
+from server.core import secrets_at_rest
+
+
+async def take_target():
+    try:
+        from server.auth import sealing
+    except ImportError:
+        return
+    from server.core.ch import get_client
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        await sealing.refresh(ch)
+    finally:
+        await ch.disconnect()
+
+
+step, purpose, value = sys.argv[1:]
+if step == "seal":
+    asyncio.run(take_target())
+    print(secrets_at_rest.seal(purpose, value))
+elif step == "open":
+    print(secrets_at_rest.unseal(purpose, value, warn=False))
+else:
+    print(secrets_at_rest.sealed_root(purpose, value))
+"""
 
 
 _PORTS: list[int] = []
@@ -833,6 +887,7 @@ class Scenario:
         self.document_bound_waits_for_the_fleet()
         self.provenance_waits_for_the_fleet()
         self.required_receipts_wait_for_the_fleet()
+        self.sealed_values_across()
         self.access_lists_wait_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
@@ -842,6 +897,7 @@ class Scenario:
         self.delegation_list_across()
         self.consent_revoke_across()
         self.branch_inheritance_waits_for_the_fleet()
+        self.reads_as_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -862,6 +918,8 @@ class Scenario:
         self.catalog_cursor_across()
         self.continuation_across()
         self.fetch_tool_rename_across()
+        self.fetch_items_across()
+        self.fetch_fresh_across()
         self.catalog_section_across()
         self.guarded_writes_across()
         self.publication_across()
@@ -2095,6 +2153,84 @@ class Scenario:
             print(f"  {e}")
             self.check(False, "N-1 reads what N wrote past the gate")
 
+    def sealing(self, build: str, roots: dict[str, str], step: str, value: str) -> str:
+        """What one `_SEALING` step prints, run as a process of `build`'s tree with its
+        server's environment and the sealing `roots`: a replica of that build so configured,
+        reading the fleet from the gate's ClickHouse as a server does."""
+        srv = self.builds[build]
+        done = subprocess.run(
+            [sys.executable, "-c", _SEALING, step, "qa_sources.password", value],
+            cwd=srv.tree,
+            env={**srv.env(), **roots},
+            capture_output=True,
+            text=True,
+            timeout=CALL_TIMEOUT_S,
+        )
+        if done.returncode:
+            raise AssertionError(f"{build} {step}: exit {done.returncode}\n{done.stderr[-4000:]}")
+        return done.stdout.strip()
+
+    def sealed_values_across(self) -> None:
+        """A stored value N-1 seals opens on N. N, configured with a sealing root, seals
+        under the signing root while N-1 serves, so N-1 opens it (skipped where N-1 carries
+        the sealing migration). Once every live process runs N, a replica holding the root
+        as `LOOM_SEALING_SECRET` seals under it, and one that holds it only as
+        `LOOM_SEALING_SECRET_PREVIOUS`, as the first roll of a new root leaves it, opens
+        that value and still seals under the signing root. N-1 is stopped for that part and
+        started again for the cases after this one."""
+        plain = f"gate-{uuid.uuid4().hex}"
+        current = {"LOOM_SEALING_SECRET": SEALING_ROOT}
+        previous = {"LOOM_SEALING_SECRET_PREVIOUS": SEALING_ROOT}
+        by_base = self.sealing("N-1", {}, "seal", plain)
+        self.check(
+            self.sealing("N", current, "open", by_base) == plain,
+            "N, holding a sealing root, opens a value N-1 sealed",
+        )
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        behind = not any(migrations.glob("*_audit_keys.sql"))
+        if behind:
+            by_new = self.sealing("N", current, "seal", plain)
+            self.check(
+                self.sealing("N", current, "root", by_new) == "jwt",
+                "N, holding a sealing root, seals under the signing root while N-1 serves",
+            )
+            self.check(
+                self.sealing("N-1", {}, "open", by_new) == plain,
+                "N-1 opens a value N sealed while it serves",
+            )
+        else:
+            print("  skip  sealing while N-1 serves: N-1 opens the sealing root")
+        base = self.builds["N-1"]
+        if behind:
+            base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            by_current = self.sealing("N", current, "seal", plain)
+            while (
+                self.sealing("N", current, "root", by_current) != "sealing"
+                and time.monotonic() < deadline
+            ):
+                time.sleep(2)  # until N-1's stop row lands, or its last beat leaves the window
+                by_current = self.sealing("N", current, "seal", plain)
+            self.check(
+                self.sealing("N", current, "root", by_current) == "sealing",
+                "N seals under its sealing root once every live process runs N",
+            )
+            self.check(
+                self.sealing("N", previous, "open", by_current) == plain,
+                "a replica holding the root as LOOM_SEALING_SECRET_PREVIOUS alone opens a "
+                "value sealed under it",
+            )
+            by_previous = self.sealing("N", previous, "seal", plain)
+            self.check(
+                self.sealing("N", current, "root", by_previous) == "jwt",
+                "a replica holding the root as LOOM_SEALING_SECRET_PREVIOUS alone seals under "
+                "the signing root",
+            )
+        finally:
+            if behind:
+                base.start()
+
     def bot_rows_across(self) -> None:
         """A bot N-1 registers reads on N as an unflagged bot, the token each build issues
         it is served by the other, as an unflagged bot's token carries no flag claim, and
@@ -2581,6 +2717,104 @@ class Scenario:
             self.check(got == 200, f"N serves the reader the branch once N-1 stops ({got})")
         finally:
             base.start()
+
+    def reads_as_across(self) -> None:
+        """A bot's identity labels and a source's `reads_as` mapping on a mixed fleet, which
+        needs no gate: every build either applies a mapping or applies none. N registers a
+        bot that declares a label, and N-1 serves the bot's own token, never 503: a label
+        grants nothing N-1 would have to enforce. A mapping N stores on a mirrored source
+        reads back on N, and N-1 lists the source. Sent to N-1 beside a change it knows
+        (`discover_org_wide`), `reads_as` is named in `ignored_args`, and N-1's rewrite of
+        the row drops the mapping, which narrows what a bot reads. The source is retired
+        after the check. Skipped where N-1 maps labels on sources; the bot part is noted,
+        not judged, where N registers no such bot, and the rewrite where N-1 has no
+        discovery switch."""
+        from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, retired
+        from server.knowledge.store import sources as sources_store
+
+        rules = self.builds["N-1"].tree / "server" / "knowledge" / "domain" / "sources.py"
+        known = rules.read_text() if rules.exists() else ""
+        if 'READS_AS = "reads_as"' in known:
+            print("  skip  reads_as: N-1 maps bot labels on sources")
+            return
+        ns = self.ident["namespace"]
+        scope = {"org": self.org, "namespace": ns}
+
+        def post(build: str, op: str, body: dict[str, Any], token: str) -> tuple[int, Any]:
+            r = httpx.post(
+                f"{self.builds[build].url}/v1/{op}",
+                json=body,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            with contextlib.suppress(ValueError):
+                return r.status_code, r.json()
+            return r.status_code, {}
+
+        operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
+        name = f"gate-desk-{uuid.uuid4().hex[:6]}"
+        bot = {
+            "name": name,
+            "org": self.org,
+            "namespace_roles": [f"{ns}=viewer"],
+            "generate_key": True,
+            "reads_as": ["gate"],
+        }
+        status, _ = post("N", "admin/bots.create", bot, operator)
+        if status != 200:
+            print(f"  note  N registers no labelled bot beside this N-1 ({status})")
+        else:
+            token = mint(self.org, ns, role="viewer", subject=f"sa:{name}")
+            served, _ = post("N-1", "knowledge.search", {**scope, "query": "gate"}, token)
+            self.check(served == 200, f"N-1 serves a labelled bot's own token ({served})")
+            post("N", "admin/bots.disable", {"name": name}, operator)
+
+        mapping = {"gate": ("user:desk@example.com",)}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-mapped",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-folder"}],
+            access=MIRRORED_ACCESS,
+            reads_as=mapping,
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        rows = StoreRows(self.ch_port)
+        asyncio.run(sources_store.insert_source(source, ch=rows))
+        named = {**scope, "name": source.name}
+        try:
+            _, shown = post("N", "knowledge.source.inspect", named, self.token)
+            self.check(
+                shown.get("reads_as") == {"gate": ["user:desk@example.com"]},
+                "N shows the mapping it stored to the namespace admin",
+            )
+            status, listed = post("N-1", "knowledge.source.list", scope, self.token)
+            self.check(
+                status == 200 and source.name in {s.get("name") for s in listed["sources"]},
+                f"N-1 lists the mapped source ({status})",
+            )
+            if "DISCOVER_ORG_WIDE" not in known:
+                print("  note  N-1 has no discovery switch to rewrite the mapped source with")
+                return
+            sent = {
+                **named,
+                "discover_org_wide": True,
+                "reads_as": {"gate": ["user:x@example.com"]},
+            }
+            status, wrote = post("N-1", "knowledge.source.update", sent, self.token)
+            self.check(
+                status == 200 and "reads_as" in (wrote.get("ignored_args") or []),
+                f"N-1 names reads_as it does not know in ignored_args ({status})",
+            )
+            _, shown = post("N", "knowledge.source.inspect", named, self.token)
+            self.check(
+                shown.get("discover_org_wide") is True and shown.get("reads_as") is None,
+                "N-1's rewrite of the source drops the mapping",
+            )
+        finally:
+            asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
@@ -3650,6 +3884,104 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers tools/list and tools/call over MCP")
+
+    def fetch_items_across(self) -> None:
+        """`knowledge.get` with `items` naming two documents N added. N answers both, in
+        the order named. A base build without `items` needs `source_uri`, so it refuses
+        the call with 422 and never answers part of it; a base build that has `items`
+        answers as N does."""
+        tree = self.builds["N-1"].tree
+        base_knows = (tree / "server" / "knowledge" / "app" / "fetch_items.py").exists()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        texts = {
+            "gate://fetch-items/a": "The east gate opens at seven.",
+            "gate://fetch-items/b": "The west gate closes at nine.",
+        }
+        try:
+            for uri, text in texts.items():
+                self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
+            return
+        body = {**scope, "items": [{"source_uri": uri} for uri in texts]}
+        for label in self.builds:
+            if label == "N-1" and not base_knows:
+                status, _ = self.answer(label, "knowledge.get", body)
+                self.check(status == 422, f"N-1 refuses knowledge.get with items alone ({status})")
+                continue
+            try:
+                out = self.call(label, "knowledge.get", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers knowledge.get with items")
+                continue
+            items = out.get("items") or []
+            self.check(
+                [str(i.get("content") or "") for i in items] == list(texts.values()),
+                f"{label} answers knowledge.get with both items, in the order named",
+            )
+
+    def fetch_fresh_across(self) -> None:
+        """`knowledge.get` with `fresh` of a document N added, which no source sync wrote,
+        over HTTP and as the MCP fetch tool (by the name the build lists). N serves its
+        text with `fresh_unavailable: no_binding`; a base build without `fresh` serves the
+        text alone and names the field in `ignored_args`, which the SDKs raise as not
+        applied."""
+        tree = self.builds["N-1"].tree
+        base_knows = (tree / "server" / "knowledge" / "app" / "fresh_reads.py").exists()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        uri, text = "gate://fetch-fresh/a", "The north gate opens at eight."
+        try:
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
+            return
+        for label in self.builds:
+            try:
+                out = self.call(label, "knowledge.get", {**scope, "source_uri": uri, "fresh": True})
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers knowledge.get with fresh")
+                continue
+            self.check(out.get("content") == text, f"{label} serves the stored text with fresh")
+            if label == "N-1" and not base_knows:
+                self.check(
+                    "fresh" in (out.get("ignored_args") or []),
+                    "N-1 names fresh in ignored_args",
+                )
+                continue
+            self.check(
+                out.get("fresh_unavailable") == "no_binding",
+                f"{label} answers fresh_unavailable: no_binding for an added document",
+            )
+        arguments = {"namespace": scope["namespace"], "source_uri": uri, "fresh": True}
+        for label, build in self.builds.items():
+            try:
+                listed = build.mcp(self.token, "tools/list", {}).get("tools") or []
+                names = {str(tool.get("name")) for tool in listed}
+                name = "loom_fetch" if "loom_fetch" in names else "loom_knowledge_get"
+                out = build.mcp(self.token, "tools/call", {"name": name, "arguments": arguments})
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers the MCP fetch tool with fresh")
+                continue
+            body = out.get("structuredContent") or {}
+            self.check(
+                out.get("isError") is False and text in str(body.get("content") or ""),
+                f"{label} serves the stored text over MCP with fresh",
+            )
+            if label == "N-1" and not base_knows:
+                self.check(
+                    "fresh" in (body.get("ignored_args") or []),
+                    "N-1 names fresh in ignored_args over MCP",
+                )
+                continue
+            self.check(
+                body.get("fresh_unavailable") == "no_binding",
+                f"{label} answers fresh_unavailable: no_binding over MCP",
+            )
 
     def catalog_section_across(self) -> None:
         """`search.query` over the gate's namespace, and `knowledge.get` of the

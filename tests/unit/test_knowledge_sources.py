@@ -137,6 +137,16 @@ class _Store:
     async def insert_source(self, src: KnowledgeSource) -> None:
         self.rows[(src.org, src.namespace, src.name)] = src
 
+    async def retire_mapped(self, org: str, names: list[str]) -> int:
+        mapped = [
+            s
+            for (o, n, _), s in self.rows.items()
+            if o == org and n in names and not s.active and s.reads_as
+        ]
+        for src in mapped:
+            await self.insert_source(domain.retired(src, src.pending_delete))
+        return len(mapped)
+
     async def read_states(
         self, org: str, ns: str, names: dict[str, str], **_: Any
     ) -> dict[str, Any]:
@@ -305,8 +315,8 @@ def _unmarked(fake: _Store, name: str) -> dict[str, str]:
     out of it: a removal adds the mark and leaves the rest of the state as it was."""
     state = dict(fake.states[name])
     detail = json.loads(state["detail"])
-    assert domain.removal_mark(state["detail"], fake.rows[(ORG, NS, name)].source_id) is not None
-    del detail[domain.REMOVAL_MARK]
+    mark = detail.pop(domain.REMOVAL_MARK)
+    assert domain.removal_mark(mark, fake.rows[(ORG, NS, name)].source_id) is not None
     return {**state, "detail": json.dumps(detail)}
 
 
@@ -460,7 +470,9 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     # Counted by the list from the source's held values, and when read from its waits;
     # never stored.
     counted = {"held_now", "failed_counts"}
-    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted
+    # Judged by the list from the stored state, as the org-wide list judges it.
+    judged = {"health", "last_success_age_s", "lag_bound_s"}
+    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | judged
     assert set(sync) == shown and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only | derived)
     # A source that is not assigned is in none of the list's counts.
@@ -2278,6 +2290,23 @@ def test_a_namespace_erasure_retires_the_sources_of_every_namespace(fake: _Store
         f"knowledge-source-sync:{ORG}/team-a/design-decks",
         f"knowledge-source-sync:{ORG}/team-b/design-decks",
     ]
+
+
+def test_a_namespace_erasure_clears_the_mapping_an_inactive_row_kept(fake: _Store) -> None:
+    """Fails when an inactive row that still holds a reads_as mapping, as a build that
+    does not know the key leaves a retired assigned row, keeps it past the erasure."""
+    from server.erasure.app import saga_steps
+
+    asyncio.run(app.handle_knowledge_source_add(_add(namespace="team-a")))
+    key = (ORG, "team-a", "kept")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[(ORG, "team-a", "design-decks")],
+        name="kept",
+        active=False,
+        reads_as={"desk": ("user:ann@example.com",)},
+    )
+    assert asyncio.run(saga_steps._step_retire_knowledge_sources_by_ns(ORG, ["team-a"])) == 2
+    assert fake.rows[key].reads_as == {} and not fake.rows[key].active
 
 
 def _turn(name: str, namespace: str = "team-a") -> str:

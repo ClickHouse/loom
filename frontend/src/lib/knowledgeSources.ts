@@ -38,8 +38,9 @@ export interface KnowledgeSourceSync {
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
   /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
-   *  upstream_budget_unavailable · dependency_hold; "" = never run. A source assigned to a worker subject also
-   *  answers importing · needs_reconnect · blocked · revoked. */
+   *  upstream_budget_unavailable · dependency_hold · upstream_disabled · credential_unavailable;
+   *  "" = never run, or released by a passing check or probe and not synced since. A source
+   *  assigned to a worker subject also answers importing · needs_reconnect · blocked · revoked. */
   status: string;
   /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */
   reason?: string;
@@ -167,6 +168,47 @@ export interface KnowledgeSourceSync {
   links_capped?: number;
   /** Links the relation registry refused in the last turn, by reason. */
   links_refused?: Record<string, number>;
+  /** With `upstream_disabled`: the upstream's reason code, what an admin of the upstream does
+   *  and when Loom recorded it; null or absent otherwise. */
+  disabled?: UpstreamDisabled | null;
+  /** The source's last probe; null before one and for a source not shown to every reader of
+   *  its namespace, absent from an older server. */
+  probe?: SyncProbe | null;
+  /** How current its copies are, by the rule a read's coverage and the catalogue card use:
+   *  current · behind · not_syncing · paused · unknown. Only the namespace's source list
+   *  sends it, for a source shown to every reader of its namespace: null or absent
+   *  otherwise and from an older server. */
+  health?: string | null;
+  /** Seconds since its last successful pass, or since it was registered when none has
+   *  succeeded; null when no time is known. Only the namespace's source list sends it. */
+  last_success_age_s?: number | null;
+  /** The age its copies may reach before it stops reading current; null with none. Only
+   *  the namespace's source list sends it. */
+  lag_bound_s?: number | null;
+}
+
+/** How a source's last probe ended. A later server may send another. */
+export type ProbeStatus = "ok" | "failed" | "timeout" | "unconfigured" | "skipped";
+
+/** A source's last probe: a passing check that released it, or a scheduled probe while its
+ *  last pass failed or its upstream API is turned off. */
+export interface SyncProbe {
+  /** A `ProbeStatus`, or a status a later server sends. */
+  status: string;
+  /** When it ended, ISO UTC. */
+  at: string;
+  /** The probes in a row that failed or timed out; a passing one resets it. */
+  failures: number;
+  /** A fixed code: credential_invalid, credential_refused, unreachable, rate_limited,
+   *  budget_unavailable and the others; "" for none. Never upstream text. */
+  reason: string;
+}
+
+/** An upstream whose admin turned its API off: no sync runs until an admin acts. */
+export interface UpstreamDisabled {
+  reason: string;
+  action: string;
+  at: string;
 }
 
 /** The link counts of a source's last turn as Coverage lists them, the registry's
@@ -2195,7 +2237,16 @@ export function syncBadge(
   const cut = cutLine(sync, credentialMode);
   switch (sync.status) {
     case "":
-      return { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
+      // A source a passing check released from a turned-off API has synced before.
+      return sync.last_synced_at
+        ? { text: "Sync requested", tone: "muted", tip: "The next sync writes the source's state." }
+        : { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
+    case "upstream_disabled":
+      return {
+        text: "Upstream API turned off",
+        tone: "danger",
+        tip: sync.disabled?.action || "An admin of the upstream account must turn the API back on.",
+      };
     case "importing":
       return { text: "Importing", tone: "muted", tip: cut || "First import in progress." };
     case "needs_reconnect":
@@ -2258,6 +2309,12 @@ export function syncBadge(
         tone: "warn",
         tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
       };
+    case "credential_unavailable":
+      return {
+        text: "Waiting to sync",
+        tone: "warn",
+        tip: "The deployment's key manager has not answered, so Loom could not open the source's credential and read nothing; the next pass tries again.",
+      };
     case "credential_revoked": {
       // Both times come with the status: the deletion date is derived from the first.
       const since = listTimeTitle(sync.revoked_since);
@@ -2303,6 +2360,34 @@ export function syncBadge(
       return { text: sync.status, tone: "warn", tip: sync.error || sync.status };
   }
 }
+
+/** A sync block no turn has written: what `statusBadge` fills in around a status. */
+export const BLANK_SYNC: KnowledgeSourceSync = {
+  requested_at: "",
+  last_synced_at: "",
+  status: "",
+  documents_seen: 0,
+  changed: 0,
+  removed: 0,
+  unconverted: 0,
+  unconverted_reasons: {},
+  skipped: 0,
+  error: "",
+};
+
+/** `syncBadge` for a caller that holds a status and a few of the block's fields, not a
+ *  whole sync block. */
+export function statusBadge(status: string, extra: Partial<KnowledgeSourceSync> = {}): SyncBadge {
+  return syncBadge({ ...BLANK_SYNC, ...extra, status });
+}
+
+/** The statuses whose badge tip says what to do or when the next try is: a row shows the
+ *  tip in place of the raw error, which is a code or the upstream's words. */
+export const TIP_LINE_STATUSES: ReadonlySet<string> = new Set([
+  "upstream_disabled",
+  "dependency_hold",
+  "upstream_budget_unavailable",
+]);
 
 /** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped · 2 held by a
  *  suite"; "" before a first turn. The source's details list the held files. */

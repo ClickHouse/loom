@@ -9,17 +9,27 @@ a mirrored folder source and an owner's worker copy have their own turn module
 state keeps.
 
 A pass reads the active sources and drops those whose namespace is inactive. The
-mirrored sources go first, starting work during the first quarter of the pass under
-their own document bound (`_sync_mirrored`), up to
-`knowledge_source_worker_turn_concurrency` worker copy turns at once and each native one
-alone; the namespace sources then have the rest of the pass. Among the namespace sources,
-those a namespace's admin asked to sync (`sync_now`) go first, the rest from where the
-previous pass stopped. Each source's turn holds the source's own lease, so two copies of
-the worker never sync it at once.
+retirements of removed sources and the mirrored sources are deployment-wide
+(`leader.runs_deployment_part`): they run on the workers pod that holds a fresh
+deployment lease, and in every process where the sync is not sharded. The mirrored
+sources go first, starting work during the first quarter of the pass under their own
+document bound (`_sync_mirrored`), up to `knowledge_source_worker_turn_concurrency`
+worker copy turns at once and each native one alone; the namespace sources then have the
+rest of the pass. Each workers pod (the leader alone without Postgres) runs up to
+`knowledge_source_sync_concurrency` namespace source turns at once: those a namespace's
+admin asked to sync (`sync_now`) first, then the rest, on a workers pod the sources it
+ranks highest first (`shards.rank`) and elsewhere in the registry's order, from where its
+previous pass stopped. Each turn takes its source's lease without waiting, so no source
+runs two turns at once, and on a workers pod a source turned within half the sync
+interval is left to the pod that turned it: the pass leaves it out of its order
+(`_turned_lately`, on the states it read at its start), and a turn whose fresh read finds
+it so starts nothing (`NotDue`).
 
 A turn lists the source's files: every file on its first turn, when asked (`full`) and
 once `knowledge_source_sync_full_interval_seconds` have passed since the last full
-listing; otherwise those changed after the stored stamp. A file whose stored copy has
+listing; otherwise those changed after the stored stamp. The files are handled newest
+first, so a turn cut at its document bound leaves the oldest for the next, which lists
+again: an edit moves its file to the front. A file whose stored copy has
 the listed revision, and whose chunks are those of its version or of its revision, is
 skipped without a fetch, unless a full listing finds a native document whose stored text
 still holds its pictures' bytes and that the sync state has not recorded as checked at
@@ -44,7 +54,7 @@ and on a full sync request. What fails for every file stays the turn's: the toke
 exchange, the listing, a 401, a rate limit, an extractor whose capabilities cannot be
 read. A file whose extractor service a job or turn of this process found down waits out
 that service's hold with no fetch, and the turn goes on with the other files
-(`_fetchable`).
+(`_settled_before_fetch`).
 
 The source and the address are read again before each write. A source removed or
 replaced during its turn stops the turn, which records nothing. A document another
@@ -91,20 +101,23 @@ read time is given up on at once). Each decision's writes run whole with their a
 row, and the run stops writing before the next one once the pass is stopped or the
 source's lease is lost.
 
-`knowledge_source_sync_documents_per_pass` bounds the files fetched, documents
-retired and documents mined for namespace sources in one pass. Mirrored sources
-have the separate `knowledge_source_mirror_documents_per_pass` bound.
+`knowledge_source_sync_documents_per_turn` bounds the files one turn of a namespace
+source fetches and the documents it retires; every turn has its own. The pass's
+retirement of removed sources and its mining share one more of the same size. Mirrored
+sources have the separate `knowledge_source_mirror_documents_per_pass` bound.
 
 A sync request for a namespace source also leaves a marker
 (`store.source_requests`), from which the `knowledge_source_requests` worker starts
 the same turn within a minute (`source_requests`, `_prompt_start`): a prompt turn. It
 holds the same lease, writes as the same actor and records the same state; it mines
-nothing, which stays with the pass. A pass's turn clears the marker of the source it
-starts on, so one request starts one turn. A verified change notification leaves the
-same marker (`source_push.request_sync`); one that arrives during the turn its request
-started renews the request when the turn ends, and a turn that served a request and
-found nothing to write holds the next prompt turn for a sync interval
-(`_settle_request`).
+nothing: the source's next turn in a pass mines what it wrote, and a prompt turn does not
+make that turn wait half a sync interval on a workers pod (`_turned_lately`), so the
+next pass to reach the source runs it. A pass's turn clears
+the marker of the source it starts on, so one request starts one turn. A verified change
+notification leaves the same marker (`source_push.request_sync`); one that arrives during
+the turn its request started renews the request when the turn ends, and a turn that
+served a request and found nothing to write holds the next prompt turn for a sync
+interval (`_settle_request`).
 """
 
 from __future__ import annotations
@@ -133,18 +146,18 @@ from collections.abc import (
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, Any, TypeGuard
+from typing import TYPE_CHECKING, Any, TypeGuard, overload
 from uuid import UUID
 
 from server.auth import machines
 from server.auth.directory import ClassificationUnavailable
-from server.clients import gdrive, upstream_draw
+from server.clients import _vendor, gdrive, upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
-from server.code.app.index import repo_registry
+from server.code.app.index import repo_registry, shards
 from server.code.app.index.pass_budget import PassBudget, rotate_to
 from server.code.domain.index.repos import require_registry_read
 from server.core import leases, org_quota, org_registry, source_context, upstream_budget
-from server.core.ch import get_client, query_tag, sequential_reads
+from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import (
     ChecksRequiredError,
@@ -156,6 +169,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
+from server.core.secrets_at_rest import SealingUnavailable
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.identity.app import namespace_classification
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
@@ -176,6 +190,7 @@ from server.knowledge.app import (
     screening,
     source_controls,
     source_draw,
+    source_freshness,
     source_gate,
     suite_checks,
     suppression,
@@ -216,22 +231,30 @@ from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recor
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
     CHECKS_HELD_RECORDED,
+    CREDENTIAL_UNAVAILABLE,
     CUT_DOCUMENTS,
     CUT_RATE_LIMITED,
     CUT_READER_BOUND,
     CUT_TIME,
+    DISABLED_ACTION,
+    FIRST_FULL_KEY,
     GDRIVE_MIME_TYPES,
     GDRIVE_ROLLING_MIGRATION,
+    LAST_OK_AT,
+    SEALING_UNAVAILABLE,
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
+    UPSTREAM_DISABLED,
     KnowledgeSource,
     checks_held_in,
     dependency_hold_of,
+    disabled_error,
     follow_item,
     governed,
     has_home,
     home,
     include_in,
+    is_assigned,
     is_worker_source,
     json_object,
     mines,
@@ -247,7 +270,7 @@ from server.knowledge.domain.sources import (
     stale_walk_keys,
     turn_lease_name,
 )
-from server.knowledge.domain.sync_health import FAILING
+from server.knowledge.domain.sync_health import FAILING, disabled_released, ok_stamp
 from server.knowledge.store import document_purge, documents
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as store
@@ -256,7 +279,7 @@ from server.llm import customer
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit, cost_accumulator, metrics
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import leader, pass_context
 from server.workers.holds import Held, hold_seconds
 from server.workers.status import set_worker_identity
 
@@ -299,13 +322,15 @@ _MIN_MINE_S = 60.0  # not a setting: a small document's read and support check
 # finish in any pass: the sync before the leg rarely takes more than a quarter of the
 # read time.
 _FULL_READ_SHARE = 0.75  # not a setting: a bound on how much of a pass one document may need
-# not a setting: the Slack token lanes of one pass in flight at once (`_slack_block`).
-SLACK_TOKEN_LANES = 16
-# How long a lane turn waits for the namespace's sources lease, at its start and its
-# state write: up to 16 lanes of one namespace start together, and their turns' budgets
-# all end at the pass's start window, so their state writes queue together.
-# not a setting: sized to SLACK_TOKEN_LANES turns queueing on one lease
-SLACK_LANE_LEASE_WAIT_S = 30.0
+# Seconds a concurrent turn's start and its state write wait for the namespace's sources
+# lease, which every process that syncs takes: up to knowledge_source_sync_concurrency
+# turns of one namespace on each of them start together, and their state writes queue on
+# it too. A start still waiting then leaves its source to a later pass (`StartBusy`); a
+# state write fails its turn.
+TURN_STATE_LEASE_WAIT_S = 30.0  # not a setting: each holder reads or writes a few rows
+# On a workers pod, a source turned less than this share of the sync interval ago is
+# skipped: another pod (or a leader of the previous build) ran it.
+_DUE_SHARE = 0.5  # not a setting: the pods' passes interleave within one interval
 # Uploaded files the extractor reads from their bytes, by the store's type.
 _FORMAT_OF_MIME = {
     GDRIVE_MIME_TYPES["pdf"]: "pdf",
@@ -329,6 +354,16 @@ _HELD: Held[tuple[str, str]] = Held()
 
 class SourceGone(Exception):
     """The source was removed or replaced during its turn: the turn stops."""
+
+
+class NotDue(Exception):
+    """The source's last turn is younger than half the sync interval, or held its upstream
+    past now: no turn starts."""
+
+
+class StartBusy(Exception):
+    """The namespace's sources lease stayed busy past the turn's wait at its start: no turn
+    starts, nothing is written, and a later pass turns the source."""
 
 
 class NoPromptTurn(Exception):
@@ -514,6 +549,9 @@ class TurnResult:
     # The newest revision the listing returned, capped at the listing's start.
     newest: str = ""
     full: bool = False
+    # The turn began a walk that lists the source in full over many turns (a Slack
+    # channel's): like a full turn, it starts a full listing (`changes_from`).
+    walk_began: bool = False
     # A kind's own bookkeeping, written into the sync state as it is.
     kind_state: dict[str, Any] = field(default_factory=dict)
     # A mirrored source's mirror, once its turn knows it: the state the turn derived
@@ -541,7 +579,7 @@ class TurnResult:
     # The hold the turn set, as the sync state records it; None when it set none.
     dependency_hold: dict[str, Any] | None = None
     # Whether a hold stopped the turn's fetches: any but an extractor service's, which
-    # only the files routed to that service wait out (`_fetchable`).
+    # only the files routed to that service wait out (`_settled_before_fetch`).
     hold_stops: bool = False
     # The links the turn's writes stored, tombstoned, refused and cut at the per-item cap.
     links: LinkTally = field(default_factory=LinkTally)
@@ -554,16 +592,38 @@ class TurnResult:
     rolling: rolling.Clock | None = None
     rolling_written: list[str] = field(default_factory=list)
     rederived: int = 0
+    # {reason, action, at}, as the sync state records it: set by `end_disabled`, with
+    # the status `upstream_disabled`, and only then.
+    disabled: dict[str, str] | None = None
+    # When the turn started, ISO UTC: a first full listing's start (`changes_from`).
+    started_at: str = ""
+    # The request worker ran the turn (`_sync_one` with `prompt`), which mines nothing.
+    prompt: bool = False
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
         stays, and a turn-wide status (a rate limit, a refused credential) replaces it.
         An extractor service's hold, which holds only the files routed to it, is no
-        turn-wide status: a plain failure replaces it (`set_dependency_hold`)."""
+        turn-wide status: a plain failure replaces it (`set_dependency_hold`). Nothing
+        replaces `upstream_disabled` (`end_disabled`)."""
         self.complete = False
+        if self.disabled is not None:
+            return
         route_held = self.status == "dependency_hold" and not self.hold_stops
         if not self.error or status != "failed" or route_held:
             self.status, self.error = status, error
+
+    def end_disabled(self, reason: str) -> None:
+        """The upstream answered that its API is turned off, with `reason`: the turn ends
+        `upstream_disabled` whatever it ended before, so no surface sends an admin to
+        rotate a credential that works. The first answer's record stays."""
+        self.complete = False
+        if self.disabled is None:
+            # A request's stamp: only an admin's act after the answer releases the
+            # source, and a request the turn read is before it.
+            at = source_ops._request_stamp()
+            self.disabled = {"reason": reason, "action": DISABLED_ACTION, "at": at}
+            self.status, self.error = UPSTREAM_DISABLED, disabled_error(reason)
 
     def answered(self) -> None:
         """An item was fetched and written: the dependencies its write exercised
@@ -589,9 +649,10 @@ class TurnResult:
         set stays, except that one which `stops` the turn replaces one that does not. A
         hold that `stops` (any but an extractor service's) ends the turn's fetches
         (`_fetches_stopped`), so the streak that led to it is over; an extractor
-        service's holds only the files routed to it (`_fetchable`), and never replaces a
-        plain failure of the turn's own: the turn ends `failed` with that failure's
-        error, and its hold is recorded but not read, as beside a turn-wide status."""
+        service's holds only the files routed to it (`_settled_before_fetch`), and never
+        replaces a plain failure of the turn's own: the turn ends `failed` with that
+        failure's error, and its hold is recorded but not read, as beside a turn-wide
+        status."""
         self.complete = False
         self.streak = 0
         if self.dependency_hold is None or (stops and not self.hold_stops):
@@ -696,6 +757,13 @@ class PassResult:
     # An org whose every turn was left out counts only in a leg that ran for it (mining
     # the documents it stored before, say).
     refused_orgs: set[str] = field(default_factory=set)
+    # Sources this process left to another copy: one held the source's turn lease, turned
+    # it within half the sync interval on a workers pod (`_turned_lately`), held its
+    # upstream after the pass read the source (`_upstream_held` on `_turn_start`'s fresh
+    # read), or held the namespace's sources lease past the turn's wait at its start
+    # (`StartBusy`). Each counts neither way: the sync leg serves its org only through
+    # another source (`run_sync`).
+    left_to_others: set[str] = field(default_factory=set)
     # The pass bound stopped the pass before every source, or every file of one, was
     # handled; `cut_reason` is which of its two bounds did first (CUT_DOCUMENTS or
     # CUT_TIME). Set by `cut_on` alone.
@@ -714,10 +782,10 @@ class PassResult:
 
 @dataclass
 class Pass:
-    """What every turn of one pass shares: the time and document budget, per
-    uploaded format whether an extractor serves it (None: its service could not be
-    read this pass, yet answered its check), and the source workers that gave a watch
-    call no answer."""
+    """What every turn of one pass shares: the time budget, per uploaded format whether an
+    extractor serves it (None: its service could not be read this pass, yet answered its
+    check), and the source workers that gave a watch call no answer. `left` is a turn's own
+    document budget (`_turn_pass`), or the pass's for its retirements and mining."""
 
     budget: PassBudget
     left: int
@@ -728,10 +796,6 @@ class Pass:
     # deadline or for a failed connection: no later turn of the pass sends them one, so a
     # worker that hangs costs the pass one deadline and not one a source.
     unwatched: set[UUID] = field(default_factory=set)
-    # Whether every live replica keeps a rolling source's window
-    # (`GDRIVE_ROLLING_MIGRATION`), read once a pass by the first rolling turn; None
-    # before.
-    rolling_at: bool | None = None
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time
@@ -767,17 +831,23 @@ async def run_sync(
     `namespace`, and `only` one source by name). `full` records a full sync request
     for each (`source_ops.request_full_sync`), as `sync_now(full=true)` does. While an
     embedder or store outage holds this process (`dependency_holds`), the pass stops after
-    its retirements (`_held`): it reads no source, registry or state, and no turn,
-    mirrored leg or mining starts. A source whose upstream its last turn held waits out
-    the hold unless a sync request other than the one that turn read was recorded
-    (`_upstream_held`). A file whose extractor service is held waits for it while the
+    its retirements (`_held`): it reads no source, registry or state, no turn, mirrored
+    leg or mining starts, and the freshness it last published stands. A source whose
+    upstream its last turn held waits out the hold unless a sync request other than the
+    one that turn read was recorded (`_upstream_held`, judged again on the state its turn
+    reads fresh), and one whose upstream turned its API off waits for an admin
+    (`disabled_released`). A file whose extractor service is held waits for it while the
     turns go on, and the pass keeps its interval, which by default outlasts a service's
-    longest hold (`failures.HOLD_MAX_S`)."""
+    longest hold (`failures.HOLD_MAX_S`). A pass over every source publishes their
+    freshness from the states it read (`source_freshness.publish`). The mining leg reads
+    only the sources whose turn ran on this process."""
     result = PassResult()
-    run = Pass(budget=_budget(), left=int(settings.knowledge_source_sync_documents_per_pass))
-    # An admin's delete request goes first, before the backlog of changed files and
-    # before anything that reads the code registry.
-    await _retire_removed_sources(run, result, org=org, namespace=namespace, only=only)
+    run = Pass(budget=_budget(), left=int(settings.knowledge_source_sync_documents_per_turn))
+    deployment_wide = leader.runs_deployment_part()
+    if deployment_wide:
+        # An admin's delete request goes first, before the backlog of changed files and
+        # before anything that reads the code registry.
+        await _retire_removed_sources(run, result, org=org, namespace=namespace, only=only)
     # Nothing a tenant does fails a retirement (it deletes Loom's own copies, with no
     # credential), so it is judged against the orgs it retired for alone, held pass or not.
     result.retiring.note("retirement", set())
@@ -793,44 +863,99 @@ async def run_sync(
     if only:
         found = [s for s in found if s.name == only]
     if found:
-        # The repository tags come from the registry: refresh it once per pass, and
-        # stop the pass (RegistryUnread) while it has never been read.
+        # The repository tags come from the registry: refresh it once per pass (cached per
+        # code_repos_refresh_seconds, on every pod whose turns read it), and stop the pass
+        # (RegistryUnread) while it has never been read.
         await repo_registry.refresh_db_repos()
         require_registry_read()
-    usable = await _usable(found)
-    # The orgs the pass serves: the sync and mining notes count against them.
-    orgs = {s.org for s in usable}
+    active = await _active(found)
+    ready = await _usable(active)
+    # A pod without the deployment lease leaves the mirrored sources and the delete
+    # requests to the lease's holder (`_holder_work`).
+    usable = ready if deployment_wide else [s for s in ready if not _mirrored(s)]
+    serving = usable  # the sources whose orgs the sync note counts against
     if full:
         for src in usable:
             await source_ops.request_full_sync(src)
-    states = await _states(usable)
+    # One read serves the turns' order and every active source's freshness, and each
+    # state's detail is decoded once for all of them.
+    details = {
+        key: json_object(state.get("detail", "")) for key, state in (await _states(active)).items()
+    }
+    if not org and not only:
+        _publish_freshness(active, details)
     now = utc_now()  # the clock the holds are stamped with
-    held_back = {_cursor_of(s) for s in usable if _upstream_held(states, s, now)}
-    usable = [s for s in usable if _cursor_of(s) not in held_back]
+    held_back = {_cursor_of(s) for s in usable if _upstream_held(_detail_of(details, s), now)}
+    usable = [s for s in usable if _cursor_of(s) not in held_back and _released(details, s)]
     mirrored = [s for s in usable if _mirrored(s)]
     if mirrored:
         # Until a third of the pass's start window; the namespace sources then have the
         # rest of the pass's own budget, and their document bound is their own.
-        await _sync_mirrored(mirrored, states, run.budget, result)
-    usable = [s for s in usable if not _mirrored(s)]
-    asked = sorted(
-        (s for s in usable if _requested(states, s)),
-        key=lambda s: _requested(states, s),
-    )
-    rest = [s for s in usable if not _requested(states, s)]
-    order = asked + rotate_to(rest, pass_context.resume_cursor(), key=_cursor_of)
+        await _sync_mirrored(mirrored, details, run.budget, result)
+    order, rest, lately = _queue([s for s in usable if not _mirrored(s)], details)
+    result.left_to_others |= lately
     result.sources = len(order) + len(mirrored)
-    await _sync_order(order, len(asked), rest, run, result)
-    orgs -= result.refused_orgs - set(result.turns.ran)  # see `PassResult.refused_orgs`
-    result.turns.note("sync", orgs)
+    turned = await _sync_order(order, rest, run, result)
+    # Orgs whose every turn was left out of the tally (`PassResult.refused_orgs`).
+    left_out = result.refused_orgs - set(result.turns.ran)
+    # The sync serves the orgs with a source the pass did not leave to another copy, those
+    # the bound left for the next pass included; the mining, which reads only the sources
+    # this process turned (another pod mines its own), those sources' orgs.
+    synced = {s.org for s in serving if _cursor_of(s) not in result.left_to_others}
+    result.turns.note("sync", synced - left_out)
     if (hold := dependency_holds.held_shared()) is not None:
         return _held(result, hold)
-    await _extract_pending(order, run, result)
-    result.mining.note("mining", orgs, unit="documents", least=_LEAST_TRIES)
-    # A source an upstream hold kept out turns again at the next pass, not the idle one.
-    if not order and not mirrored and not result.retired and not held_back:
+    await _extract_pending(turned, run, result)
+    result.mining.note(
+        "mining", {s.org for s in turned} - left_out, unit="documents", least=_LEAST_TRIES
+    )
+    # A source an upstream hold kept out turns again at the next pass, not the idle one, and
+    # so does one another copy turned lately. Nor is a pass idle that left work to the
+    # deployment lease's holder: its loop runs on should the lease move to this pod, and its
+    # next pass, which then takes the work, comes an interval later, not an idle interval.
+    # Asked last, since the delete requests cost a read.
+    busy = order or mirrored or result.retired or held_back or lately
+    if not busy and (deployment_wide or not await _holder_work(ready, details)):
         pass_context.mark_idle()
     return result
+
+
+def _queue(
+    usable: list[KnowledgeSource], details: dict[str, dict[str, Any]]
+) -> tuple[list[KnowledgeSource], list[KnowledgeSource], set[str]]:
+    """The namespace sources' turn order, the ranking it rotates through, and the sources
+    left to another copy, by each one's sync detail in `details`. The sources asked for go
+    first, the oldest request first, then the rest from the pass's resume cursor: a workers
+    pod starts the sources it ranks highest (`shards.rank`), and one process keeps the
+    registry's order, which a change of leader leaves as it was. On a workers pod a source
+    another copy turned lately is left out before its leases are taken (`_turned_lately`);
+    `_turn_start` judges the rest again on the state it reads fresh. The rotation runs over
+    the whole ranking, so the cursor keeps its place."""
+
+    def requested(src: KnowledgeSource) -> str:
+        return _requested(_detail_of(details, src))
+
+    asked = sorted(filter(requested, usable), key=requested)
+    rest = list(itertools.filterfalse(requested, usable))
+    if leader.runs_shards():
+        # The rendezvous hash of this pod's member name and the source id: each pod starts
+        # the sources it ranks highest, so pods rarely reach for the same source's lease.
+        member = shards.host()
+        rest.sort(key=lambda s: shards.rank(member, s.source_id), reverse=True)
+    lately = {_cursor_of(s) for s in rest if _turned_lately(_detail_of(details, s))}
+    rotated = rotate_to(rest, pass_context.resume_cursor(), key=_cursor_of)
+    return asked + [s for s in rotated if _cursor_of(s) not in lately], rest, lately
+
+
+async def _holder_work(ready: list[KnowledgeSource], details: dict[str, dict[str, Any]]) -> bool:
+    """Whether a deployment-wide leg has work this process leaves to the deployment lease's
+    holder: a mirrored source among `ready` that does not wait for an admin (`_released`,
+    which leaves the holder's pass idle too), or a removed source whose documents an admin
+    asked to retire and which this build retires (`_retire_removed_sources`). A mirrored
+    source whose upstream is held counts: the holder's pass does not idle on it either."""
+    if any(_mirrored(s) and _released(details, s) for s in ready):
+        return True
+    return any(served(s) for s in await store.pending_delete_sources())
 
 
 def _held(result: PassResult, hold: dependency_holds.Hold) -> PassResult:
@@ -843,15 +968,34 @@ def _held(result: PassResult, hold: dependency_holds.Hold) -> PassResult:
     return result
 
 
-def _upstream_held(states: dict[str, dict[str, str]], src: KnowledgeSource, now: datetime) -> bool:
-    """Whether the source's last turn held its upstream past `now` and the sync request
-    waiting is the one that turn read (`_upstream_kept`), none included: any other request
-    ends the hold. A held turn keeps the request it read, so that request never ends the
-    hold it led to, and one recorded during the turn, before the hold was set, does. The
-    hold is never longer than `failures.HOLD_MAX_S`, so the source turns again within a
-    pass or two. Read from the namespace row, which a mirrored source's turn writes the
-    hold to as well (`_write_mirrored_state`)."""
-    detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
+def _publish_freshness(active: list[KnowledgeSource], details: dict[str, dict[str, Any]]) -> None:
+    """Publish the sources' freshness for the gauges; a failure stops nothing."""
+    try:
+        source_freshness.publish(active, details, datetime.now(UTC))
+    except Exception as e:  # noqa: BLE001 — freshness telemetry must not stop the sync pass
+        log.debug("knowledge_source_sync: freshness not published: %s", e)
+
+
+def _detail_of(details: dict[str, dict[str, Any]], src: KnowledgeSource) -> dict[str, Any]:
+    """The source's sync-state detail as the pass decoded it; {} without a state."""
+    return details.get(_cursor_of(src)) or {}
+
+
+def _released(details: dict[str, dict[str, Any]], src: KnowledgeSource) -> bool:
+    """Whether no upstream API its admin turned off keeps the source waiting for an admin
+    (`disabled_released`). Such a source does not keep the pass from going idle: only an
+    admin's act turns it again."""
+    return disabled_released(_detail_of(details, src), src.updated_at)
+
+
+def _upstream_held(detail: dict[str, Any], now: datetime) -> bool:
+    """Whether the source's last turn, by its sync detail, held its upstream past `now` and
+    the sync request waiting is the one that turn read (`_upstream_kept`), none included:
+    any other request ends the hold. A held turn keeps the request it read, so that request
+    never ends the hold it led to, and one recorded during the turn, before the hold was
+    set, does. The hold is never longer than `failures.HOLD_MAX_S`, so the source turns
+    again within a pass or two. Read from the namespace row, which a mirrored source's turn
+    writes the hold to as well (`_write_mirrored_state`)."""
     hold = _stored_hold(detail)
     if hold is None or hold.until <= now:
         return False
@@ -860,44 +1004,46 @@ def _upstream_held(states: dict[str, dict[str, str]], src: KnowledgeSource, now:
 
 
 async def _sync_order(
-    order: list[KnowledgeSource],
-    asked: int,
-    rest: list[KnowledgeSource],
-    run: Pass,
-    result: PassResult,
-) -> None:
-    """Each namespace source's turn in `order`, its first `asked` requested, one at a
-    time, except that each run of consecutive Slack sources of the rest turns in token
-    lanes (`_slack_block`). Once a bound is reached nothing more starts, and the cursor
-    names the first source of `order` that did not start, so every source turns once
-    per sweep of the rotation. Once a turn set a shared dependency's hold, nothing more
-    starts either, and the cursor names the next source."""
-    i = 0
-    while i < len(order):
-        src = order[i]
-        if dependency_holds.held_shared() is not None:
-            pass_context.set_cursor(_cursor_of(src))
-            return
-        if bound := run.cut_by():
-            pass_context.set_cursor(_cursor_of(src))
-            result.cut_on(bound)
-            return
-        if i >= asked and src.kind == "slack":
-            end = _slack_run_end(order, i)
-            if await _slack_block(order[i:end], _after(order, end, rest), run, result):
+    order: list[KnowledgeSource], rest: list[KnowledgeSource], run: Pass, result: PassResult
+) -> list[KnowledgeSource]:
+    """Each source's turn in `order`, up to knowledge_source_sync_concurrency at once, each
+    with its own document budget (`_turn_pass`). Once the pass's time is spent nothing more
+    starts, and the cursor names the first source that did not start, so every source
+    turns once per sweep of the rotation. Once a turn set a shared dependency's hold,
+    nothing more starts either, and the cursor names the next source. The sources whose
+    turn ran to an end on this process, in `order` whichever ended first, for the mining
+    leg."""
+    turned: set[str] = set()
+
+    async def one(src: KnowledgeSource) -> None:
+        turn = await _sync_one(src, _turn_pass(run), result, lease_wait_s=TURN_STATE_LEASE_WAIT_S)
+        if turn is not None:
+            turned.add(_cursor_of(src))
+
+    async def starts(turns: InFlight) -> None:
+        for i, src in enumerate(order):
+            await turns.room()
+            if turns.error is not None or dependency_holds.held_shared() is not None:
+                pass_context.set_cursor(_cursor_of(src))
                 return
-            i = end
-            continue
-        # A pass cancelled inside this source resumes at the next one.
-        pass_context.set_cursor(_cursor_of(_after(order, i + 1, rest)))
-        turn = await _sync_one(src, run, result)
-        if turn is not None and turn.cut and not turn.documents_seen and i > asked:
-            # Out of time before any file, on what earlier sources left: the next pass
-            # starts here. The first of the rest moves on instead, so one slow source never
-            # holds the others back; a requested source goes first anyway.
-            pass_context.set_cursor(_cursor_of(src))
-            return
-        i += 1
+            if run.budget.exhausted():  # which checks for a stop
+                pass_context.set_cursor(_cursor_of(src))
+                result.cut_on(CUT_TIME)
+                return
+            # A source in flight counts as started: a pass cancelled inside it resumes at
+            # the next one.
+            pass_context.set_cursor(_cursor_of(_after(order, i + 1, rest)))
+            turns.start(one(src))
+
+    await InFlight(int(settings.knowledge_source_sync_concurrency)).run(starts)
+    return [s for s in order if _cursor_of(s) in turned]
+
+
+def _turn_pass(run: Pass) -> Pass:
+    """A turn's own document budget over the pass's shared time budget, formats,
+    pass id and unwatched workers: `replace` is shallow, so those are the same objects,
+    and a number on `Pass` is the turn's own."""
+    return dataclasses.replace(run, left=int(settings.knowledge_source_sync_documents_per_turn))
 
 
 def _after(order: list[KnowledgeSource], i: int, rest: list[KnowledgeSource]) -> KnowledgeSource:
@@ -905,76 +1051,9 @@ def _after(order: list[KnowledgeSource], i: int, rest: list[KnowledgeSource]) ->
     return order[i] if i < len(order) else (rest or order)[0]
 
 
-def _slack_run_end(order: list[KnowledgeSource], i: int) -> int:
-    """The first index after `i` whose source is not a Slack source."""
-    end = i + 1
-    while end < len(order) and order[end].kind == "slack":
-        end += 1
-    return end
-
-
-async def _slack_block(
-    block: list[KnowledgeSource], after: KnowledgeSource, run: Pass, result: PassResult
-) -> bool:
-    """Turn a run of Slack sources in lanes, one per token, at most `SLACK_TOKEN_LANES`
-    at once: a lane turns its token's sources one after another (they share its pacing
-    and its Retry-After), lanes of other tokens side by side. Every lane finished before
-    it returns, so no other kind's turn runs beside one. True when a bound stopped the
-    pass, or a shared dependency's hold stopped it, before a source of the block started;
-    the cursor then names the first of them."""
-    from server.knowledge.app.source_sync_slack import lane_of
-
-    lanes: dict[str, list[KnowledgeSource]] = {}
-    for src in block:
-        lanes.setdefault(lane_of(src), []).append(src)
-    started: set[str] = set()
-
-    def mark() -> None:
-        # A source in flight counts as started, as the sequential loop sets the cursor
-        # past a source before its turn.
-        first = next((s for s in block if _cursor_of(s) not in started), after)
-        pass_context.set_cursor(_cursor_of(first))
-
-    async def starts(turns: InFlight) -> None:
-        for lane in lanes.values():
-            await turns.room()
-            if (
-                turns.error is not None
-                or run.cut_by()
-                or dependency_holds.held_shared() is not None
-            ):
-                return
-            turns.start(_slack_lane(lane, run, result, started, mark))
-
-    mark()
-    await InFlight(SLACK_TOKEN_LANES).run(starts)
-    if all(_cursor_of(s) in started for s in block):
-        return False
-    if bound := run.cut_by():
-        result.cut_on(bound)
-        return True
-    return dependency_holds.held_shared() is not None
-
-
-async def _slack_lane(
-    lane: list[KnowledgeSource],
-    run: Pass,
-    result: PassResult,
-    started: set[str],
-    mark: Callable[[], None],
-) -> None:
-    """One token's Slack turns, one after another, until a bound is reached."""
-    for src in lane:
-        if run.cut_by() or dependency_holds.held_shared() is not None:
-            return
-        started.add(_cursor_of(src))
-        mark()
-        await _sync_one(src, run, result, lease_wait_s=SLACK_LANE_LEASE_WAIT_S)
-
-
 async def _sync_mirrored(
     mirrored: list[KnowledgeSource],
-    states: dict[str, dict[str, str]],
+    details: dict[str, dict[str, Any]],
     whole: PassBudget,
     result: PassResult,
 ) -> None:
@@ -991,8 +1070,7 @@ async def _sync_mirrored(
     )
 
     def synced_at(src: KnowledgeSource) -> str:
-        detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
-        return str(detail.get("last_synced_at") or "")
+        return str(_detail_of(details, src).get("last_synced_at") or "")
 
     order = _in_turn(mirrored, synced_at)
     turns = InFlight(settings.knowledge_source_worker_turn_concurrency)
@@ -1035,14 +1113,16 @@ async def _start_mirrored(
     order: list[KnowledgeSource], run: Pass, result: PassResult, turns: InFlight
 ) -> None:
     """Start each mirrored turn in order. Once the phase is out of time, stopped, a turn
-    raised or a shared dependency is held, none starts; those in flight finish before the
-    phase ends."""
+    raised, a shared dependency is held or the deployment lease went stale
+    (`leader.runs_deployment_part`), none starts; those in flight finish before the phase
+    ends."""
 
     def stopped() -> bool:
         return (
             turns.error is not None
             or run.budget.exhausted()  # which checks for a stop
             or dependency_holds.held_shared() is not None
+            or not leader.runs_deployment_part()  # the deployment lease went stale
         )
 
     for src in order:
@@ -1065,17 +1145,26 @@ async def _start_mirrored(
         turns.start(_sync_one(src, run, result))
 
 
-async def _usable(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
-    """The sources a pass syncs: those whose namespace is active, of the sources this
-    build serves and the mirrored ones its worker writes (worker copies among them), the
-    latter only while auth is on, and a slack source of private channels only while it
-    may be read (`_readable`)."""
+def _syncable(src: KnowledgeSource) -> bool:
+    """Whether a pass syncs `src`: a source this build serves, or a mirrored one its
+    worker writes (worker copies among them) while auth is on."""
     # With auth off there is no reader a mirror's lists could be checked against.
-    mirrors_on = settings.auth_actually_required()
-    syncable = [s for s in found if served(s) or (_mirrored(s) and mirrors_on)]
-    syncable = [s for s in syncable if await _readable(s)]
-    inactive = await store.inactive_namespaces(sorted({(s.org, s.namespace) for s in syncable}))
-    return [s for s in syncable if (s.org, s.namespace) not in inactive]
+    return served(src) or (_mirrored(src) and settings.auth_actually_required())
+
+
+async def _active(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
+    """The sources of active namespaces whose freshness a pass publishes: those it syncs
+    (`_syncable`) and those assigned to a worker subject."""
+    kept = [s for s in found if _syncable(s) or is_assigned(s)]
+    inactive = await store.inactive_namespaces(sorted({(s.org, s.namespace) for s in kept}))
+    return [s for s in kept if (s.org, s.namespace) not in inactive]
+
+
+async def _usable(active: list[KnowledgeSource]) -> list[KnowledgeSource]:
+    """The sources a pass syncs of those of active namespaces (`_active`): those it syncs
+    (`_syncable`), a slack source of private channels only while it may be read
+    (`_readable`)."""
+    return [s for s in active if _syncable(s) and await _readable(s)]
 
 
 async def _readable(src: KnowledgeSource) -> bool:
@@ -1112,8 +1201,8 @@ async def _states(found: list[KnowledgeSource], *, maps: bool = False) -> dict[s
     return {source_key(*key): state for key, state in states.items()}
 
 
-def _requested(states: dict[str, dict[str, str]], src: KnowledgeSource) -> str:
-    detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
+def _requested(detail: Mapping[str, Any]) -> str:
+    """When a sync of the source was asked for, by its sync detail; '' when none was."""
     return str(detail.get("requested_at") or "")
 
 
@@ -1146,6 +1235,7 @@ async def _source_turn(src: KnowledgeSource, worker: str = WORKER) -> AsyncItera
             customer.for_org(src.org, namespace=src.namespace),
             pipeline_actor(SYNC_WORKER_ACTOR),
             query_tag(_source_tag(src, worker)),
+            _vendor.watching(),
         ):
             yield lease
 
@@ -1162,7 +1252,7 @@ class _TurnOutcome:
 @contextlib.contextmanager
 def _turn_row(src: KnowledgeSource, worker: str) -> Iterator[_TurnOutcome]:
     """The sync turn's source turn and its one ledger row, written at its end whatever it
-    spent, with the turn's own spend alone (a Slack lane's turn runs beside others) under
+    spent, with the turn's own spend alone (a concurrent turn runs beside others) under
     its source and turn id, and with how it ended: the caller sets the outcome it yields
     from the turn's result, and a raise sets the exception's name. Entered once
     `_turn_start` read the registration, for a pass's turn and a prompt turn alike, so
@@ -1225,23 +1315,80 @@ async def _turn_start(
     order the turns: another copy's turn, a request or an update may have written
     since, and a turn run on the older copy would write its waits and bookkeeping
     back over them. SourceGone when the source was removed or replaced since the pass
-    read it; OverloadedError when the sources lease stays busy past its wait. A pass's
+    read it; NotDue when a namespace source was turned within half the interval
+    (`_turned_lately`) or its upstream is held (`_upstream_held`), each judged on this
+    fresh read; StartBusy when the sources lease stays busy past its wait. A pass's
     turn of a source the request worker serves clears the source's pending marker: the
     turn serves the request, which then starts no second one."""
-    async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
+    async with contextlib.AsyncExitStack() as held:
+        try:
+            await held.enter_async_context(
+                source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s)
+            )
+        except OverloadedError as e:
+            raise StartBusy(_cursor_of(src)) from e
         with sequential_reads():
             if prompt:
                 return await _prompt_start(src)
             fresh = await _registered(src)
             if fresh is None:
                 raise SourceGone(_cursor_of(src))
-            states = await store.read_states(
-                src.org, src.namespace, {src.name: fresh.source_id}, maps=True
-            )
+            state = await _due_state(src, fresh)
             marked = served(fresh) and await request_markers.read(src.org, src.namespace, src.name)
             if marked and not await source_ops.erasure_open(src.org, src.namespace):
                 await request_markers.write(src.org, src.namespace, src.name, pending=False)
-    return fresh, states.get(src.name) or {}
+    return fresh, state
+
+
+async def _due_state(src: KnowledgeSource, fresh: KnowledgeSource) -> dict[str, str]:
+    """The source's sync state with its maps by document, read fresh under the sources
+    lease once the turn is judged due on it (`_require_due`). The pass judged it on an
+    older read, and another copy's turn may have ended since; a mirrored source is always
+    due. On a workers pod, where a turn often ends so (its source turned by another pod
+    this pass), the detail is judged on a read of its own first, so only a turn that runs
+    reads the maps by document, up to a megabyte; elsewhere one read serves both."""
+    ids = {src.name: fresh.source_id}
+
+    async def read(*, maps: bool) -> dict[str, str]:
+        states = await store.read_states(src.org, src.namespace, ids, maps=maps)
+        return states.get(src.name) or {}
+
+    if _mirrored(fresh):
+        return await read(maps=True)
+    if leader.runs_shards():
+        _require_due(src, await read(maps=False))
+        return await read(maps=True)
+    state = await read(maps=True)
+    _require_due(src, state)
+    return state
+
+
+def _require_due(src: KnowledgeSource, state: Mapping[str, str]) -> None:
+    """NotDue when the namespace source's sync state shows it turned within half the
+    interval on a workers pod (`_turned_lately`), or its upstream held (`_upstream_held`):
+    a turn that held its upstream is not called again within the hold."""
+    detail = json_object(state.get("detail", ""))
+    if _turned_lately(detail) or _upstream_held(detail, utc_now()):
+        raise NotDue(_cursor_of(src))
+
+
+def _turned_lately(detail: Mapping[str, Any]) -> bool:
+    """Whether a pass's turn leaves the source to the pod that turned it: on a workers pod
+    that runs sync turns (`leader.runs_shards`), the source's last turn ended within half
+    the sync interval, no sync was asked for, and its last turn was neither held by a
+    dependency (a held source turns once its hold ends; a hold stored beside another
+    status is not read, `dependency_hold_of`) nor a prompt turn (which mined nothing: the
+    pass's turn mines what it wrote). Elsewhere one process syncs, whose passes reach a
+    source an interval apart, and `loom knowledge sync` turns it whatever its last turn. A
+    last turn whose time cannot be read is not recent."""
+    if not leader.runs_shards() or detail.get("requested_at") or dependency_hold_of(detail):
+        return False
+    synced = detail.get("last_synced_at")  # every build's turn writes it
+    if synced == detail.get("prompt_synced_at"):
+        return False  # a prompt turn's (`_record_turn`), or no turn's
+    at = parse_iso_aware(synced)
+    within_s = _DUE_SHARE * float(settings.knowledge_source_sync_interval_seconds)
+    return at is not None and (utc_now() - at).total_seconds() < within_s
 
 
 async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str, str]]:
@@ -1297,9 +1444,10 @@ async def _sync_turn(
     worker = REQUEST_WORKER if prompt else WORKER
     try:
         async with _source_turn(src, worker):
-            # A start that fails (a busy sources lease) ends the turn here: no turn
-            # runs on the pass's older copy, and nothing is written.
+            # A start that fails ends the turn here: no turn runs on the pass's older
+            # copy, and nothing is written.
             src, state = await _turn_start(src, prompt=prompt, wait_s=lease_wait_s)
+            started_at = _now_iso()
             with _turn_row(src, worker) as outcome:
                 # Every upstream call of the turn draws from the source's budget, waiting
                 # out a refusal until the pass's end: a turn runs past the pass's start
@@ -1314,8 +1462,18 @@ async def _sync_turn(
                         )
                         return None
                     await resolve_uncharged(src, turn)
+                turn.started_at, turn.prompt = started_at, prompt
                 _budget_ending(src, turn, draws)
                 await _end_turn(src, state, gate, turn, wait_s=lease_wait_s)
+                if turn.disabled is not None:
+                    log.warning(
+                        "knowledge_source_sync: %s/%s/%s upstream disabled (%s); no turn "
+                        "until an admin acts or a probe passes",
+                        src.org,
+                        src.namespace,
+                        src.source_id,
+                        turn.disabled["reason"],
+                    )
                 if _mirrored(src) and turn.mirror:
                     # A mirror's copies are retagged in its private scope, never by the
                     # governance pass, under bounds of their own from the turn's end.
@@ -1324,9 +1482,18 @@ async def _sync_turn(
                 outcome.error_code = turn.status if _turn_failed(src, turn) else ""
     except leases.LeaseBusy:
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
+        result.left_to_others.add(_cursor_of(src))
         return None
     except SourceGone:
         log.info("knowledge_source_sync: %s was removed before its turn", _cursor_of(src))
+        return None
+    except (NotDue, StartBusy) as e:
+        # Turned within half the interval or its upstream held (NotDue), or other turns
+        # held the namespace's sources lease past the start's wait (StartBusy).
+        log.debug(
+            "knowledge_source_sync: %s does not turn now (%s)", _cursor_of(src), type(e).__name__
+        )
+        result.left_to_others.add(_cursor_of(src))
         return None
     except NoPromptTurn:
         raise  # the request worker's to read: its marker waits, or is no longer pending
@@ -1404,12 +1571,19 @@ async def _kind_turn(
         turn.block(b)  # nothing listed, fetched, written or retired
     except SourceGone:
         raise
+    except SealingUnavailable:
+        # The deployment's key manager, not the source: the tally counts it.
+        turn = TurnResult()
+        turn.fail(CREDENTIAL_UNAVAILABLE, SEALING_UNAVAILABLE)
     except Exception as e:  # noqa: BLE001 — recorded as the source's failed turn
         if not _mirrored(src):
             log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
         turn = TurnResult()
         turn.fail("failed", type(e).__name__)
     turn.links = links
+    if (off := _vendor.disabled()) is not None:
+        # A kind's handler may have taken the answer as an item's own refusal.
+        turn.end_disabled(off)
     return turn, gate
 
 
@@ -1644,7 +1818,7 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
 
         return source_sync_mirror.turn
     if not served(src):
-        # `_usable` keeps such a source out; reaching here is a bug, never a folder turn.
+        # `_syncable` keeps such a source out; reaching here is a bug, never a folder turn.
         raise ValueError(f"this build does not sync a {src.access} {src.kind!r} source")
     kind = src.kind
     if kind == "linear":
@@ -1743,7 +1917,7 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: Pass) -> TurnR
     turn = TurnResult()
     turn.full = full_listing_due(state)
     start_waits(turn, detail)
-    await rolling_turn(src, detail, run, turn)
+    await rolling_turn(src, detail, turn)
     async with purging(src, turn):
         await _folder_turn(src, detail, state.get("state_value", ""), run, turn)
     return turn
@@ -1819,21 +1993,18 @@ ROLLING_PURGE_PER_TURN = 200  # not a setting: addresses whose replaced versions
 _HEAD_UNREAD = 0
 
 
-async def rolling_turn(
-    src: KnowledgeSource, detail: Mapping[str, Any], run: Pass, turn: TurnResult
-) -> None:
+async def rolling_turn(src: KnowledgeSource, detail: Mapping[str, Any], turn: TurnResult) -> None:
     """The turn's clock (`turn.rolling`) and its sync-state keys for a rolling source
     (`rolling.rolling_of`), with the stored purge queue, once every live replica keeps
-    the window (`GDRIVE_ROLLING_MIGRATION`, read once a pass; an unread fleet starts
-    nothing); `rolling.cleared` for a source that is no longer rolling."""
+    the window (`GDRIVE_ROLLING_MIGRATION`, kept by the process's fleet cache and not
+    read per turn; an unread fleet starts nothing); `rolling.cleared` for a source that
+    is no longer rolling."""
     window = rolling.rolling_of(src)
     if window is None:
         if detail.get(rolling.SINCE_KEY):
             turn.kind_state.update(rolling.cleared())
         return
-    if run.rolling_at is None:
-        run.rolling_at = await machines.fleet_at(get_client(), GDRIVE_ROLLING_MIGRATION)
-    if not run.rolling_at:
+    if not await machines.fleet_at_cached(GDRIVE_ROLLING_MIGRATION):
         return
     turn.rolling, keys = rolling.clock(
         detail,
@@ -2081,10 +2252,10 @@ async def open_listing(
     fields: str = gdrive.LISTED,
     check_items: bool = True,
 ) -> tuple[Credential, gdrive_items.Listing, list[dict[str, Any]]] | None:
-    """A folder turn's token, listing and listed files with valid ids, after checking
-    (with `check_items`) that the account still sees every item; None when the turn
-    must write nothing (a credential that does not open, a failed listing, the pass
-    running out), with the reason on `turn`."""
+    """A folder turn's token, listing and listed files with valid ids, newest first
+    (`newest_first`), after checking (with `check_items`) that the account still sees every
+    item; None when the turn must write nothing (a credential that does not open, a failed
+    listing, the pass running out), with the reason on `turn`."""
     try:
         credential = await source_ops.credential_for(
             src,
@@ -2119,7 +2290,22 @@ async def open_listing(
         return None
     files = [f for f in listing.files if gdrive.valid_file_id(str(f.get("id") or ""))]
     turn.documents_seen = len(files)
-    return token, listing, files
+    return token, listing, newest_first(files)
+
+
+@overload
+def newest_first[T: Mapping[str, Any]](items: Iterable[T]) -> list[T]: ...
+@overload
+def newest_first[T](items: Iterable[T], *, key: Callable[[T], Mapping[str, Any]]) -> list[T]: ...
+def newest_first(
+    items: Iterable[Any], *, key: Callable[[Any], Mapping[str, Any]] = lambda item: item
+) -> list[Any]:
+    """Listed items by their revision time, newest first: the `modifiedTime` of each item,
+    or of the listed metadata `key` gives for it, an item without one last and ties in
+    listing order. Every kind's turn handles its items in this order: a turn cut at its
+    document bound has written the newest, and its next turn, which lists again, starts at
+    the newest it did not write, so an item edited meanwhile moves to the front."""
+    return sorted(items, key=lambda item: str(key(item).get("modifiedTime") or ""), reverse=True)
 
 
 def vendor_failure(turn: TurnResult, e: gdrive.VendorError) -> None:
@@ -2619,7 +2805,7 @@ async def sync_item(
     run: Pass,
     turn: TurnResult,
     fetch_and_write: Callable[[], Awaitable[str]],
-    before_fetch: Callable[[], Awaitable[bool]] | None = None,
+    before_fetch: Callable[[], Awaitable[str]] | None = None,
     *,
     refetch: bool = False,
     address_prefix: str = "https://",
@@ -2635,7 +2821,8 @@ async def sync_item(
     source's bound is held back (`_source_full`), unfetched; one at an
     address another writer holds, or the source's exclusion list names, is skipped (a
     list that cannot be read fails the turn and stops the listing); `before_fetch` (a
-    kind's own checks) may settle it; then it costs one of the pass bound and
+    kind's own checks) may settle it, answering how ('' when it does not, `stop` when
+    the turn must stop listing); then it costs one of the pass bound and
     `fetch_and_write` runs, answering `written`, `unchanged` (fetched again and nothing
     to write), `skipped`, `waiting`, `given_up` or `stop`; only a new item `written`
     takes room under the bound. A written item that moved to a new address has its old
@@ -2706,10 +2893,10 @@ async def sync_item(
         turn.skipped += 1
         _forget_held(turn, file_id)
         return True
-    if before_fetch is not None and not await before_fetch():
+    if before_fetch is not None and (settled := await before_fetch()):
         # The check keeps the file's books: it drops the record of a file it settles
         # and leaves that of one whose check failed the turn, which no stamp passes.
-        return True
+        return settled != "stop"
     if _fetches_stopped(run, turn):
         return False
     if (kept := await _rechecked(src, f, uri, prior, turn, meta)) is not None:
@@ -2734,7 +2921,7 @@ def _fetches_stopped(run: Pass, turn: TurnResult) -> bool:
     holds the turn, its own hold or a shared one another turn or job of the process
     confirmed (`dependency_holds.held_shared`), which every fetch would fail on, in this
     leg or a later one. An extractor service's hold stops no fetch: only the files routed
-    to it wait (`_fetchable`). The next turn lists the items left."""
+    to it wait (`_settled_before_fetch`). The next turn lists the items left."""
     if bound := run.cut_by():
         turn.mark(TurnMark.PASS_BOUND, bound=bound)
         return True
@@ -2870,7 +3057,7 @@ async def sync_file(
     stored_content_sha256 = (
         prior["stored_content_sha256"] if reconvert and not rederive and prior else ""
     )
-    before_fetch = functools.partial(_fetchable, f, run, turn)
+    before_fetch = functools.partial(_settled_before_fetch, f, run, turn)
 
     async def fetch_and_write() -> str:
         # Read last, once the pass bound let the fetch go ahead.
@@ -2909,20 +3096,24 @@ def _given_up(turn: TurnResult, file_id: str, revision: str) -> bool:
     return _spent(entry) and entry[0] == revision
 
 
-async def _fetchable(f: dict[str, Any], run: Pass, turn: TurnResult) -> bool:
-    """Whether a file goes on to its fetch; one that does not is counted here, at no
-    fetch and none of the bound. A file whose extractor service a job or turn of this
-    process found down waits out that hold, with no fetch and no pass charged: the turn
-    stays incomplete and keeps its record, so the next turn lists it again."""
+async def _settled_before_fetch(f: dict[str, Any], run: Pass, turn: TurnResult) -> str:
+    """How a file was settled before its fetch, counted here at no fetch and none of the
+    bound: '' when it goes on to its fetch, `stop` once the upstream answered that its
+    API is turned off (`_stopped_disabled`), so no other file is fetched, else
+    `settled`. A file whose extractor service a job or turn of this process found down
+    waits out that hold, with no fetch and no pass charged: the turn stays incomplete
+    and keeps its record, so the next turn lists it again."""
+    if _stopped_disabled(turn):
+        return "stop"
     if (held := _service_held(f)) is not None:
         turn.set_dependency_hold(held.record(), stops=False)
-        return False
+        return "settled"
     try:
         if not await _servable(f, run):
             turn.waits.pop(str(f["id"]), None)
             turn.unconverted_for("no_extractor")
             _forget_held(turn, str(f["id"]))
-            return False
+            return "settled"
     except extractors.ExtractorUnavailable as e:
         # The service its format is routed to cannot be read: the whole format waits,
         # the turn's, not this file's. The file whose read failed asks its check
@@ -2941,12 +3132,12 @@ async def _fetchable(f: dict[str, Any], run: Pass, turn: TurnResult) -> bool:
             turn.set_dependency_hold(hold.record(), stops=False)
         else:
             turn.fail("failed", f"extractor_unavailable: {fmt}: {e}"[:200])
-        return False
+        return "settled"
     if _over_size(f):
         give_up(f, turn, "too_large")  # the listing says so
         _forget_held(turn, str(f["id"]))
-        return False
-    return True
+        return "settled"
+    return ""
 
 
 async def _fetch_and_write(
@@ -2977,8 +3168,9 @@ async def _fetch_and_write(
             turn.fail("credential_invalid", client_error(e))
             return "stop"
         if e.refused:
-            # The store refuses this one file (a download turned off, an API not
-            # enabled): the others go on.
+            # The store refuses this one file (a download turned off, a deck whose slides
+            # API is off: `_converted`): the others go on. The listing's own API turned
+            # off stops the turn instead (`give_up`).
             return give_up(f, turn, f"http_{e.status}")
         # A 5xx, a timeout, an answer that is not JSON: this file may fetch next time.
         return wait(f, turn, vendor_reason(e), client_error(e))
@@ -3130,10 +3322,23 @@ def _forget_held(turn: TurnResult, file_id: str) -> None:
     turn.checks_released.discard(file_id)
 
 
+def _stopped_disabled(turn: TurnResult) -> bool:
+    """Whether the upstream answered in this turn that an API the turn watches is turned
+    off (a request to an API only some items need is not watched: `_vendor.unwatched`):
+    the turn then ends `upstream_disabled` (`stop`), and no item is charged or recorded."""
+    if (off := _vendor.disabled()) is None:
+        return False
+    turn.end_disabled(off)
+    return True
+
+
 def give_up(f: dict[str, Any], turn: TurnResult, reason: str) -> str:
     """A file refused for good: unconverted now, and recorded as given up on its
     revision, so later passes skip it without a fetch or any of the bound until it
-    changes or `start_waits` grants a retry."""
+    changes or `start_waits` grants a retry. `stop`, recording nothing, once the
+    upstream answered that its API is turned off (`_stopped_disabled`)."""
+    if _stopped_disabled(turn):
+        return "stop"
     turn.waits[str(f["id"])] = [str(f.get("modifiedTime") or ""), failures.GIVE_UP_PASSES, reason]
     turn.unconverted_for(reason)
     return "given_up"
@@ -3168,7 +3373,10 @@ def wait(
     (`resolve_uncharged`), and `failures.STREAK` of them in a row stop the fetches for
     that check at once (`stop`, which `streak_checked` answers); `service` names the extractor
     service an extractor failure came from, the one that check asks, and `sent` whether
-    its call reached it. Any other is charged now (`_charge`)."""
+    its call reached it. Any other is charged now (`_charge`). `stop`, recording nothing,
+    once the upstream answered that its API is turned off (`_stopped_disabled`)."""
+    if _stopped_disabled(turn):
+        return "stop"
     if (draws := upstream_draw.current()) is not None and draws.unavailable:
         turn.fail(BUDGET_UNAVAILABLE, BUDGET_UNAVAILABLE)
         return "stop"
@@ -3237,9 +3445,9 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
     an upload or export whose format an extractor service declares. ExtractorUnavailable
     when the service its format is routed to could not be read: down is not the
     same as not serving the format. It names the service (`url`) for the read that
-    failed alone, which `_fetchable` checks; a later file of the format whose read's
-    failure the pass kept (its service answered that check) finds it with no service
-    named."""
+    failed alone, which `_settled_before_fetch` checks; a later file of the format whose
+    read's failure the pass kept (its service answered that check) finds it with no
+    service named."""
     mime = str(f.get("mimeType") or "")
     if mime in (GDRIVE_MIME_TYPES["docs"], GDRIVE_MIME_TYPES["slides"]):
         return True
@@ -3293,7 +3501,10 @@ async def _converted(token: Credential, f: dict[str, Any]) -> _Fetched:
         fmt = "transcript" if transcripts.is_drive_transcript_markdown(content) else "markdown"
         return _Fetched(content, fmt)
     if mime == GDRIVE_MIME_TYPES["slides"]:
-        deck = await gdrive.presentation(token, file_id, max_bytes=max_bytes)
+        # A project turns the slides API on apart from the one the listing and the probe
+        # call: its answer that the API is off refuses this deck alone, and stops no turn.
+        with _vendor.unwatched():
+            deck = await gdrive.presentation(token, file_id, max_bytes=max_bytes)
         return _Fetched(convert.presentation_markdown(deck), "slides")
     if exported := _EXPORTED.get(mime):
         cap = min(max_bytes, gdrive.SHEETS_EXPORT_MAX_BYTES)
@@ -3801,6 +4012,7 @@ def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again
 def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     """What a turn did, into the sync state `detail` it is written with; the turn takes
     back how many files that state holds for a required regression suite."""
+    ok_at = _ok_at(detail, turn, now)
     detail.update(
         last_synced_at=now,
         status=turn.status,
@@ -3819,10 +4031,24 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         paused_until=turn.paused_until,
         **turn.links.detail(),
     )
+    if ok_at:
+        detail[LAST_OK_AT] = ok_at
     if turn.status == "ok" and turn.complete:
-        # When every copy was last confirmed current, for a kind without a finer clock; a
-        # turn that fails or stops short keeps the last one.
+        # When every copy was last confirmed current, for a kind without a finer clock;
+        # a turn that fails or stops short keeps the last one.
         detail["last_complete_at"] = now
+    if turn.disabled is not None:
+        detail["disabled"] = turn.disabled
+    else:
+        detail.pop("disabled", None)
+    # While it equals `last_synced_at`, the last turn was a prompt turn, which mined nothing,
+    # so a pass's turn is due (`_turned_lately`). A pass's turn drops it; one of a build
+    # that does not know it moves `last_synced_at` past it.
+    if turn.prompt:
+        detail["prompt_synced_at"] = now
+    else:
+        detail.pop("prompt_synced_at", None)
+    _date_first_full(detail, turn, now)
     if turn.dependency_hold is not None:
         detail["dependency_hold"] = turn.dependency_hold
     else:
@@ -3859,6 +4085,27 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     turn.checks_held_total = checks_held_in(detail)[1]
 
 
+def _date_first_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
+    """When the source's first full listing started (`changes_from`) and when the first
+    one that completed ended (`first_full_at`), each set once in the sync state `detail`,
+    before the turn's kind state joins it. A kind that lists in full over many turns starts
+    the listing at the turn that begins its walk, which a Slack walk marks `walk_began` and
+    recording discovery makes a full turn, and records the listing's end in its own state:
+    a new `full_listed_at` there completes a full listing too."""
+    if (turn.full or turn.walk_began) and turn.started_at:
+        detail.setdefault("changes_from", turn.started_at)
+    walked = turn.kind_state.get("full_listed_at")
+    if (turn.full and turn.complete) or (walked and walked != detail.get("full_listed_at")):
+        detail.setdefault(FIRST_FULL_KEY, now)
+
+
+def _ok_at(stored: Mapping[str, Any], turn: TurnResult, now: str) -> str:
+    """When the source's last ok turn ended, once `turn`, ending at `now`, is recorded
+    over the sync state `stored`: `now` for an ok turn, else the stored time
+    (`ok_stamp`). It dates the source's freshness: every turn stamps `last_synced_at`."""
+    return now if turn.status == "ok" else ok_stamp(stored)
+
+
 async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:
     """A mirrored source's own sync state: under its mirror and id, so a source added
     again under the name starts afresh and the namespace's erasure takes it with the
@@ -3880,20 +4127,28 @@ async def _write_mirrored_state(
     the mirror. A turn that failed before it knew its mirror, or that raised (its
     result is then a fresh one), writes the codes only: the mirror row keeps what the
     last turn that returned recorded. The namespace row also keeps when a turn last
-    read a resource early on a change notice (`HINTED_AT`), and since when a slack
-    source's oldest channel waits for its notice (`PENDING_OLDEST`), each a time and
-    nothing else, until a turn records another. It keeps the upstream hold the turn
-    recorded too, the dependency and its times, so a pass skips the source as it skips a
-    namespace source (`_upstream_held`). A source that holds no follow item as registered
-    now (`unfollowed`) keeps its follow keys cleared in both rows."""
+    read a resource early on a change notice (`HINTED_AT`), since when a slack source's
+    oldest channel waits for its notice (`PENDING_OLDEST`), and when a turn last ended ok
+    (`LAST_OK_AT`), each a time and nothing else, until a turn records another, and the
+    `disabled` record of a turn that ended `upstream_disabled`. It keeps the upstream
+    hold the turn recorded too, the dependency and its times, so a pass skips the source
+    as it skips a namespace source (`_upstream_held`). A source that holds no follow item
+    as registered now (`unfollowed`) keeps its follow keys cleared in both rows."""
     now = _now_iso()
     stored = json_object(current.get("detail", ""))
     kept = (*REQUEST_KEYS, HINTED_AT, PENDING_OLDEST)
     shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
     asked = json_object(read.get("detail", "")).get("requested_at")
+    ok_at = _ok_at(stored, turn, now)
     shown.update(last_synced_at=now, status=turn.status)
     if (held := _upstream_kept(turn, asked)) is not None:
         shown["dependency_hold"] = held
+    if ok_at:
+        shown[LAST_OK_AT] = ok_at
+    if turn.disabled is not None:
+        # The scheduler reads it from this row (`disabled_released`): a reason code, the
+        # admin action and a time, nothing about what the mirror holds.
+        shown["disabled"] = turn.disabled
     if HINTED_AT in turn.kind_state:
         shown[HINTED_AT] = turn.kind_state[HINTED_AT]
     if PENDING_OLDEST in turn.kind_state:
@@ -3951,6 +4206,8 @@ async def _retire_removed_sources(
         if bound := run.cut_by():
             result.cut_on(bound)
             return
+        if not leader.runs_deployment_part():
+            return  # the deployment lease went stale: its next holder retires the rest
         try:
             async with _source_turn(src):
                 await _retire_all(src, run, result)
@@ -4574,6 +4831,7 @@ __all__ = [
     "hold_for_checks",
     "index_with_room",
     "mirror_state",
+    "newest_first",
     "open_listing",
     "ours",
     "require_current",

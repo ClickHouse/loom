@@ -20864,7 +20864,7 @@
         "catalog": {
          "prog": "loom sources catalog",
          "usage": null,
-         "description": "Each source's catalogue card in the namespaces you read (knowledge.catalog): its name, kind\nand type, the mode it is read at, how current it is, the documents you may read and the\nfirst sentence of its description, a line when its examples failed or its fields are no\nlonger provided, and for a namespace admin its spend over 30 days and its upstream\nbudget; then the repository document sets and each namespace's largest pushed sets.\n--lint adds, for a namespace admin, the findings on each card's texts: `refuse` keeps a\ntext from being saved or served, `advise` does not. --source and --kind keep the sources\nnamed. --json prints the operation's answers as one JSON array, one answer per page read,\neach card with only the parts this command prints, or a refusal's code and detail. A card\nlists no items, except with --json and one --source: that card then lists the items you\nmay see, each followed channel included, and an item's `key` is the KEY that\n`loom knowledge source update --item-description` and `--item-tag` take.\n\n  loom sources catalog --namespace eng\n  loom sources catalog --namespace eng --kind slack --lint\n\nExit 0 when the cards printed; 1 when the server refused, did not answer, or with --lint a\ncard holds a refusing finding or the findings were not returned (they are shown to\nnamespace admins only); 2 for flags that do not go together.\n",
+         "description": "Each source's catalogue card in the namespaces you read (knowledge.catalog): its name, kind\nand type, the mode it is read at, how current it is, the documents you may read and the\nfirst sentence of its description, a line when its examples failed or its fields are no\nlonger provided, a line per data set advised to move to another mode, and for a namespace\nadmin its spend over 30 days and its upstream budget; then the repository document sets\nand each namespace's largest pushed sets. An admin applies a move with\n`loom call knowledge.source.update`, sending the move's `to` (under --json) as the data\nset's value in `modes`; on a rolling Drive source, which refuses `modes`, sending its\n`to.days` as `kind_options:='{\"rolling_days\": N}'`.\n--lint adds, for a namespace admin, the findings on each card's texts: `refuse` keeps a\ntext from being saved or served, `advise` does not. --source and --kind keep the sources\nnamed. --json prints the operation's answers as one JSON array, one answer per page read,\neach card with only the parts this command prints, or a refusal's code and detail. A card\nlists no items, except with --json and one --source: that card then lists the items you\nmay see, each followed channel included, and an item's `key` is the KEY that\n`loom knowledge source update --item-description` and `--item-tag` take.\n\n  loom sources catalog --namespace eng\n  loom sources catalog --namespace eng --kind slack --lint\n\nExit 0 when the cards printed; 1 when the server refused, did not answer, or with --lint a\ncard holds a refusing finding or the findings were not returned (they are shown to\nnamespace admins only); 2 for flags that do not go together.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -21418,7 +21418,7 @@
             "set-spec": {
              "prog": "loom live source set-spec",
              "usage": null,
-             "description": "Store a live source's spec, its named operations, for approval\n(live.source.set_spec). It prints the spec's digest, what approving it adds, changes and\nremoves, the hosts approving it lets the live broker reach, and the command that approves\nit. Nothing serves until a namespace admin approves that digest. Needs a namespace admin.\n\n  loom live source set-spec --namespace analytics --name events --spec-file spec.json\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A --spec-file that is not a JSON object also exits 2.\n",
+             "description": "Store a live source's spec, its named operations, for approval\n(live.source.set_spec). It prints the spec's digest, what approving it changes operation by\noperation (who may run it and what it runs first, each before and after), the hosts\napproving it lets this live source reach, and the command that approves it. Nothing serves\nuntil a namespace admin approves that digest. Needs a namespace admin.\n\n  loom live source set-spec --namespace analytics --name events --spec-file spec.json\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A --spec-file that is not a JSON object also exits 2.\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -21877,7 +21877,7 @@
             "list": {
              "prog": "loom live source list",
              "usage": null,
-             "description": "List the namespace's live sources (live.source.list): each with its engine, whether it\nserves and when it was last checked, its host and login to a namespace admin, and each\noperation you may call with its probe state.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
+             "description": "List the namespace's live sources (live.source.list): each with its engine, whether it\nserves and when its checks last passed, its host and login to a namespace admin, and each\noperation you may call with its probe state. A namespace admin also reads the spec a\nsource waits to approve: who set it, what approving it changes and the command that\napproves it.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -27590,7 +27590,7 @@
         "ls": {
          "prog": "loom docs ls",
          "usage": null,
-         "description": "`loom docs ls | cat | grep`: the stored documents read as files, with the stored session.\n\n  loom docs ls [<prefix>] [--tag T ... | --all-tags T ...] [--no-tag T ...] [--since DATE]\n      [--until DATE] [--order ingested|recent] [--in NS ...] [-l] [--json]\n  loom docs cat <address> [--lines A:B | --lines A: | --lines A | --turns] [-n] [--json]\n  loom docs cat <address> [--chars A:B | --chars A:] [--reply-chars N] [--json]\n  loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]\n\n`ls` calls `knowledge.list`, `cat` calls `knowledge.get` and `grep` calls `knowledge.grep`;\n`loom call <op> --help` lists every field.\n\nA path is a document's source_uri, or `knowledge:<namespace>/<source_uri>` when the command\nreads more than one namespace (`--in`); `cat` reads either, and without --namespace a file\nof the current checkout as its repository's document. `cat -n` and `grep` print a line\nas `path:line:text`; `grep` prints a context line as `path-line-text` and `--` between\ngroups of lines that do not touch. A path may hold ':' (`https://…`): split a line at the\nfirst `:<digits>:`. On a terminal, a character that is not printable is shown escaped;\npiped output is the text as stored.\n\n`ls` keeps the documents that carry a tag (`--tag`: any one of them, `--all-tags`: every\none) and leaves out those that carry a `--no-tag` tag. `--since` and `--until` keep the\ndocuments dated in a range; a day (`YYYY-MM-DD`) is read in UTC. A subfolder counts the\ndocuments that pass the filters. `--order` lists every document under the folder, at any\ndepth, newest first and with no subfolder: by the time Loom wrote it (`ingested`) or by\nthe document's date (`recent`). `loom call knowledge.list` reaches `include_superseded`\nand `property_equals`.\n\n`cat --chars` prints characters A to B of the text (from 0, B exclusive; `A:` to the end).\n`--reply-chars N` asks for answers of at most N characters and reads the text one page at\na time, following each answer's `cut.next`, with or without --chars; --json then prints\nthe list of every page's answer. Neither takes --lines, -n or --turns. A read that stops\nshort (a page cut with no `cut.next`, a document changed between two pages, a\ncontinuation the server ignores) prints what it read, then on standard error the\ncharacter it stopped at, and exits 2.\n\n`cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the\nturn starts in the recording, its UTC time and link) and then its text indented by two\nspaces, followed for an uploaded transcript by a `low confidence:` line naming the words\nits vendor scored low; the stored text is unchanged.\n\n`ls` exits 1 when the folder holds nothing, `cat` when the document holds no line in the\nrange or, with --turns, no turn, `grep` when no line matched; `cat` exits 2 when the\ndocument does not exist or you cannot read it (for a deleted document another one\nreplaces, after naming that one or, with --json, printing the answer), and every command\nwhen the server does not support what it asked.\n`loom knowledge`, in the server package, manages the documents' sources and schema checks.\n",
+         "description": "`loom docs ls | cat | grep`: the stored documents read as files, with the stored session.\n\n  loom docs ls [<prefix>] [--tag T ... | --all-tags T ...] [--no-tag T ...] [--since DATE]\n      [--until DATE] [--order ingested|recent] [--in NS ...] [-l] [--json]\n  loom docs cat <address>... [--lines A:B | --lines A: | --lines A | --turns] [-n] [--fresh]\n      [--json]\n  loom docs cat <address>... [--chars A:B | --chars A:] [--reply-chars N] [--fresh] [--json]\n  loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]\n\n`ls` calls `knowledge.list`, `cat` calls `knowledge.get` and `grep` calls `knowledge.grep`;\n`loom call <op> --help` lists every field.\n\nA path is a document's source_uri, or `knowledge:<namespace>/<source_uri>` when the command\nreads more than one namespace (`--in`); `cat` reads either, and without --namespace a file\nof the current checkout as its repository's document. `cat -n` and `grep` print a line\nas `path:line:text`; `grep` prints a context line as `path-line-text` and `--` between\ngroups of lines that do not touch. A path may hold ':' (`https://…`): split a line at the\nfirst `:<digits>:`. On a terminal, a character that is not printable is shown escaped;\npiped output is the text as stored.\n\n`ls` keeps the documents that carry a tag (`--tag`: any one of them, `--all-tags`: every\none) and leaves out those that carry a `--no-tag` tag. `--since` and `--until` keep the\ndocuments dated in a range; a day (`YYYY-MM-DD`) is read in UTC. A subfolder counts the\ndocuments that pass the filters. `--order` lists every document under the folder, at any\ndepth, newest first and with no subfolder: by the time Loom wrote it (`ingested`) or by\nthe document's date (`recent`). `loom call knowledge.list` reaches `include_superseded`\nand `property_equals`.\n\n`cat --chars` prints characters A to B of the text (from 0, B exclusive; `A:` to the end).\n`--reply-chars N` asks for answers of at most N characters and reads the text one page at\na time, following each answer's `cut.next`, with or without --chars; --json then prints\nthe list of every page's answer. Neither takes --lines, -n or --turns. A read that stops\nshort (a page cut with no `cut.next`, a document changed between two pages, a\ncontinuation the server ignores) prints what it read, then on standard error the\ncharacter it stopped at, and exits 2.\n\n`cat` with several addresses reads them in one call (`knowledge.get` with `items`), each\nin its own namespace, and prints each document's text under a `==> <address> <==` line,\nas `head` does with several files; --lines, --chars and -n apply to each. It reads every\ndocument to its end, whatever --reply-chars the answers come in, and --json prints one\narray of the documents' answers in the order named. A document that does not exist or\nthat you cannot read is named on standard error, and one whose read stopped short is\nnamed with where it stopped; either makes `cat` exit 2, as with one address. The\naddresses are read in one org: a file of a checkout whose repository is in another org\nthan the other addresses is refused. --turns reads one address.\n\n`cat --fresh` also reads each document from its source now, through the source's own\ncredential, with its first page; it prints and exits as `cat` does without it, and\nseveral addresses are read in one call. After the stored text it says on standard error,\nfor each document, when its source was read and whether the document changed\n(`<address>: fresh: read <time>, changed`), or the state of one no longer present there,\nor why its source was not read (`<address>: fresh unavailable: no_binding` for a\ndocument no source sync wrote); --json prints each answer's `fresh`. Nothing read from a\nsource is stored, and no source's text is printed. --turns takes no --fresh.\n\n`cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the\nturn starts in the recording, its UTC time and link) and then its text indented by two\nspaces, followed for an uploaded transcript by a `low confidence:` line naming the words\nits vendor scored low; the stored text is unchanged.\n\n`ls` exits 1 when the folder holds nothing, `cat` when the document holds no line in the\nrange (with several addresses, when none of them does) or, with --turns, no turn, `grep`\nwhen no line matched; `cat` exits 2 when a document does not exist or you cannot read it\n(for a deleted document another one replaces, after naming that one or, with --json,\nprinting the answer), and every command when the server does not support what it asked.\n`loom knowledge`, in the server package, manages the documents' sources and schema checks.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -27867,7 +27867,7 @@
         "cat": {
          "prog": "loom docs cat",
          "usage": null,
-         "description": "`loom docs ls | cat | grep`: the stored documents read as files, with the stored session.\n\n  loom docs ls [<prefix>] [--tag T ... | --all-tags T ...] [--no-tag T ...] [--since DATE]\n      [--until DATE] [--order ingested|recent] [--in NS ...] [-l] [--json]\n  loom docs cat <address> [--lines A:B | --lines A: | --lines A | --turns] [-n] [--json]\n  loom docs cat <address> [--chars A:B | --chars A:] [--reply-chars N] [--json]\n  loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]\n\n`ls` calls `knowledge.list`, `cat` calls `knowledge.get` and `grep` calls `knowledge.grep`;\n`loom call <op> --help` lists every field.\n\nA path is a document's source_uri, or `knowledge:<namespace>/<source_uri>` when the command\nreads more than one namespace (`--in`); `cat` reads either, and without --namespace a file\nof the current checkout as its repository's document. `cat -n` and `grep` print a line\nas `path:line:text`; `grep` prints a context line as `path-line-text` and `--` between\ngroups of lines that do not touch. A path may hold ':' (`https://…`): split a line at the\nfirst `:<digits>:`. On a terminal, a character that is not printable is shown escaped;\npiped output is the text as stored.\n\n`ls` keeps the documents that carry a tag (`--tag`: any one of them, `--all-tags`: every\none) and leaves out those that carry a `--no-tag` tag. `--since` and `--until` keep the\ndocuments dated in a range; a day (`YYYY-MM-DD`) is read in UTC. A subfolder counts the\ndocuments that pass the filters. `--order` lists every document under the folder, at any\ndepth, newest first and with no subfolder: by the time Loom wrote it (`ingested`) or by\nthe document's date (`recent`). `loom call knowledge.list` reaches `include_superseded`\nand `property_equals`.\n\n`cat --chars` prints characters A to B of the text (from 0, B exclusive; `A:` to the end).\n`--reply-chars N` asks for answers of at most N characters and reads the text one page at\na time, following each answer's `cut.next`, with or without --chars; --json then prints\nthe list of every page's answer. Neither takes --lines, -n or --turns. A read that stops\nshort (a page cut with no `cut.next`, a document changed between two pages, a\ncontinuation the server ignores) prints what it read, then on standard error the\ncharacter it stopped at, and exits 2.\n\n`cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the\nturn starts in the recording, its UTC time and link) and then its text indented by two\nspaces, followed for an uploaded transcript by a `low confidence:` line naming the words\nits vendor scored low; the stored text is unchanged.\n\n`ls` exits 1 when the folder holds nothing, `cat` when the document holds no line in the\nrange or, with --turns, no turn, `grep` when no line matched; `cat` exits 2 when the\ndocument does not exist or you cannot read it (for a deleted document another one\nreplaces, after naming that one or, with --json, printing the answer), and every command\nwhen the server does not support what it asked.\n`loom knowledge`, in the server package, manages the documents' sources and schema checks.\n",
+         "description": "`loom docs ls | cat | grep`: the stored documents read as files, with the stored session.\n\n  loom docs ls [<prefix>] [--tag T ... | --all-tags T ...] [--no-tag T ...] [--since DATE]\n      [--until DATE] [--order ingested|recent] [--in NS ...] [-l] [--json]\n  loom docs cat <address>... [--lines A:B | --lines A: | --lines A | --turns] [-n] [--fresh]\n      [--json]\n  loom docs cat <address>... [--chars A:B | --chars A:] [--reply-chars N] [--fresh] [--json]\n  loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]\n\n`ls` calls `knowledge.list`, `cat` calls `knowledge.get` and `grep` calls `knowledge.grep`;\n`loom call <op> --help` lists every field.\n\nA path is a document's source_uri, or `knowledge:<namespace>/<source_uri>` when the command\nreads more than one namespace (`--in`); `cat` reads either, and without --namespace a file\nof the current checkout as its repository's document. `cat -n` and `grep` print a line\nas `path:line:text`; `grep` prints a context line as `path-line-text` and `--` between\ngroups of lines that do not touch. A path may hold ':' (`https://…`): split a line at the\nfirst `:<digits>:`. On a terminal, a character that is not printable is shown escaped;\npiped output is the text as stored.\n\n`ls` keeps the documents that carry a tag (`--tag`: any one of them, `--all-tags`: every\none) and leaves out those that carry a `--no-tag` tag. `--since` and `--until` keep the\ndocuments dated in a range; a day (`YYYY-MM-DD`) is read in UTC. A subfolder counts the\ndocuments that pass the filters. `--order` lists every document under the folder, at any\ndepth, newest first and with no subfolder: by the time Loom wrote it (`ingested`) or by\nthe document's date (`recent`). `loom call knowledge.list` reaches `include_superseded`\nand `property_equals`.\n\n`cat --chars` prints characters A to B of the text (from 0, B exclusive; `A:` to the end).\n`--reply-chars N` asks for answers of at most N characters and reads the text one page at\na time, following each answer's `cut.next`, with or without --chars; --json then prints\nthe list of every page's answer. Neither takes --lines, -n or --turns. A read that stops\nshort (a page cut with no `cut.next`, a document changed between two pages, a\ncontinuation the server ignores) prints what it read, then on standard error the\ncharacter it stopped at, and exits 2.\n\n`cat` with several addresses reads them in one call (`knowledge.get` with `items`), each\nin its own namespace, and prints each document's text under a `==> <address> <==` line,\nas `head` does with several files; --lines, --chars and -n apply to each. It reads every\ndocument to its end, whatever --reply-chars the answers come in, and --json prints one\narray of the documents' answers in the order named. A document that does not exist or\nthat you cannot read is named on standard error, and one whose read stopped short is\nnamed with where it stopped; either makes `cat` exit 2, as with one address. The\naddresses are read in one org: a file of a checkout whose repository is in another org\nthan the other addresses is refused. --turns reads one address.\n\n`cat --fresh` also reads each document from its source now, through the source's own\ncredential, with its first page; it prints and exits as `cat` does without it, and\nseveral addresses are read in one call. After the stored text it says on standard error,\nfor each document, when its source was read and whether the document changed\n(`<address>: fresh: read <time>, changed`), or the state of one no longer present there,\nor why its source was not read (`<address>: fresh unavailable: no_binding` for a\ndocument no source sync wrote); --json prints each answer's `fresh`. Nothing read from a\nsource is stored, and no source's text is printed. --turns takes no --fresh.\n\n`cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the\nturn starts in the recording, its UTC time and link) and then its text indented by two\nspaces, followed for an uploaded transcript by a `low confidence:` line naming the words\nits vendor scored low; the stored text is unchanged.\n\n`ls` exits 1 when the folder holds nothing, `cat` when the document holds no line in the\nrange (with several addresses, when none of them does) or, with --turns, no turn, `grep`\nwhen no line matched; `cat` exits 2 when a document does not exist or you cannot read it\n(for a deleted document another one replaces, after naming that one or, with --json,\nprinting the answer), and every command when the server does not support what it asked.\n`loom knowledge`, in the server package, manages the documents' sources and schema checks.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -27896,6 +27896,7 @@
             "reply_chars",
             "numbered",
             "turns",
+            "fresh",
             "include_hidden"
            ]
           }
@@ -28000,10 +28001,10 @@
            "default": null,
            "const": null,
            "choices": null,
-           "nargs": null,
+           "nargs": "+",
            "type": null,
            "required": true,
-           "help": "a source_uri, or knowledge:<namespace>/<source_uri>",
+           "help": "a source_uri, or knowledge:<namespace>/<source_uri>; several are read in one call, each printed under a ==> address <== line",
            "metavar": null
           },
           {
@@ -28083,6 +28084,21 @@
           },
           {
            "option_strings": [
+            "--fresh"
+           ],
+           "dest": "fresh",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "also read each document from its source now and say, after the stored text, whether it changed",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--include-hidden"
            ],
            "dest": "include_hidden",
@@ -28101,7 +28117,7 @@
         "grep": {
          "prog": "loom docs grep",
          "usage": null,
-         "description": "`loom docs ls | cat | grep`: the stored documents read as files, with the stored session.\n\n  loom docs ls [<prefix>] [--tag T ... | --all-tags T ...] [--no-tag T ...] [--since DATE]\n      [--until DATE] [--order ingested|recent] [--in NS ...] [-l] [--json]\n  loom docs cat <address> [--lines A:B | --lines A: | --lines A | --turns] [-n] [--json]\n  loom docs cat <address> [--chars A:B | --chars A:] [--reply-chars N] [--json]\n  loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]\n\n`ls` calls `knowledge.list`, `cat` calls `knowledge.get` and `grep` calls `knowledge.grep`;\n`loom call <op> --help` lists every field.\n\nA path is a document's source_uri, or `knowledge:<namespace>/<source_uri>` when the command\nreads more than one namespace (`--in`); `cat` reads either, and without --namespace a file\nof the current checkout as its repository's document. `cat -n` and `grep` print a line\nas `path:line:text`; `grep` prints a context line as `path-line-text` and `--` between\ngroups of lines that do not touch. A path may hold ':' (`https://…`): split a line at the\nfirst `:<digits>:`. On a terminal, a character that is not printable is shown escaped;\npiped output is the text as stored.\n\n`ls` keeps the documents that carry a tag (`--tag`: any one of them, `--all-tags`: every\none) and leaves out those that carry a `--no-tag` tag. `--since` and `--until` keep the\ndocuments dated in a range; a day (`YYYY-MM-DD`) is read in UTC. A subfolder counts the\ndocuments that pass the filters. `--order` lists every document under the folder, at any\ndepth, newest first and with no subfolder: by the time Loom wrote it (`ingested`) or by\nthe document's date (`recent`). `loom call knowledge.list` reaches `include_superseded`\nand `property_equals`.\n\n`cat --chars` prints characters A to B of the text (from 0, B exclusive; `A:` to the end).\n`--reply-chars N` asks for answers of at most N characters and reads the text one page at\na time, following each answer's `cut.next`, with or without --chars; --json then prints\nthe list of every page's answer. Neither takes --lines, -n or --turns. A read that stops\nshort (a page cut with no `cut.next`, a document changed between two pages, a\ncontinuation the server ignores) prints what it read, then on standard error the\ncharacter it stopped at, and exits 2.\n\n`cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the\nturn starts in the recording, its UTC time and link) and then its text indented by two\nspaces, followed for an uploaded transcript by a `low confidence:` line naming the words\nits vendor scored low; the stored text is unchanged.\n\n`ls` exits 1 when the folder holds nothing, `cat` when the document holds no line in the\nrange or, with --turns, no turn, `grep` when no line matched; `cat` exits 2 when the\ndocument does not exist or you cannot read it (for a deleted document another one\nreplaces, after naming that one or, with --json, printing the answer), and every command\nwhen the server does not support what it asked.\n`loom knowledge`, in the server package, manages the documents' sources and schema checks.\n",
+         "description": "`loom docs ls | cat | grep`: the stored documents read as files, with the stored session.\n\n  loom docs ls [<prefix>] [--tag T ... | --all-tags T ...] [--no-tag T ...] [--since DATE]\n      [--until DATE] [--order ingested|recent] [--in NS ...] [-l] [--json]\n  loom docs cat <address>... [--lines A:B | --lines A: | --lines A | --turns] [-n] [--fresh]\n      [--json]\n  loom docs cat <address>... [--chars A:B | --chars A:] [--reply-chars N] [--fresh] [--json]\n  loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]\n\n`ls` calls `knowledge.list`, `cat` calls `knowledge.get` and `grep` calls `knowledge.grep`;\n`loom call <op> --help` lists every field.\n\nA path is a document's source_uri, or `knowledge:<namespace>/<source_uri>` when the command\nreads more than one namespace (`--in`); `cat` reads either, and without --namespace a file\nof the current checkout as its repository's document. `cat -n` and `grep` print a line\nas `path:line:text`; `grep` prints a context line as `path-line-text` and `--` between\ngroups of lines that do not touch. A path may hold ':' (`https://…`): split a line at the\nfirst `:<digits>:`. On a terminal, a character that is not printable is shown escaped;\npiped output is the text as stored.\n\n`ls` keeps the documents that carry a tag (`--tag`: any one of them, `--all-tags`: every\none) and leaves out those that carry a `--no-tag` tag. `--since` and `--until` keep the\ndocuments dated in a range; a day (`YYYY-MM-DD`) is read in UTC. A subfolder counts the\ndocuments that pass the filters. `--order` lists every document under the folder, at any\ndepth, newest first and with no subfolder: by the time Loom wrote it (`ingested`) or by\nthe document's date (`recent`). `loom call knowledge.list` reaches `include_superseded`\nand `property_equals`.\n\n`cat --chars` prints characters A to B of the text (from 0, B exclusive; `A:` to the end).\n`--reply-chars N` asks for answers of at most N characters and reads the text one page at\na time, following each answer's `cut.next`, with or without --chars; --json then prints\nthe list of every page's answer. Neither takes --lines, -n or --turns. A read that stops\nshort (a page cut with no `cut.next`, a document changed between two pages, a\ncontinuation the server ignores) prints what it read, then on standard error the\ncharacter it stopped at, and exits 2.\n\n`cat` with several addresses reads them in one call (`knowledge.get` with `items`), each\nin its own namespace, and prints each document's text under a `==> <address> <==` line,\nas `head` does with several files; --lines, --chars and -n apply to each. It reads every\ndocument to its end, whatever --reply-chars the answers come in, and --json prints one\narray of the documents' answers in the order named. A document that does not exist or\nthat you cannot read is named on standard error, and one whose read stopped short is\nnamed with where it stopped; either makes `cat` exit 2, as with one address. The\naddresses are read in one org: a file of a checkout whose repository is in another org\nthan the other addresses is refused. --turns reads one address.\n\n`cat --fresh` also reads each document from its source now, through the source's own\ncredential, with its first page; it prints and exits as `cat` does without it, and\nseveral addresses are read in one call. After the stored text it says on standard error,\nfor each document, when its source was read and whether the document changed\n(`<address>: fresh: read <time>, changed`), or the state of one no longer present there,\nor why its source was not read (`<address>: fresh unavailable: no_binding` for a\ndocument no source sync wrote); --json prints each answer's `fresh`. Nothing read from a\nsource is stored, and no source's text is printed. --turns takes no --fresh.\n\n`cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the\nturn starts in the recording, its UTC time and link) and then its text indented by two\nspaces, followed for an uploaded transcript by a `low confidence:` line naming the words\nits vendor scored low; the stored text is unchanged.\n\n`ls` exits 1 when the folder holds nothing, `cat` when the document holds no line in the\nrange (with several addresses, when none of them does) or, with --turns, no turn, `grep`\nwhen no line matched; `cat` exits 2 when a document does not exist or you cannot read it\n(for a deleted document another one replaces, after naming that one or, with --json,\nprinting the answer), and every command when the server does not support what it asked.\n`loom knowledge`, in the server package, manages the documents' sources and schema checks.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -28354,7 +28370,7 @@
         "search": {
          "prog": "loom docs search",
          "usage": null,
-         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--date modified|created] [--folder PREFIX ...] [--source NAME ...]\n      [--exact TEXT [--whole]] [--order relevance|recent]\n      [--machine-authored demote|include|exclude] [--cursor C] [--rerank NAME]\n      [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS] [--org O]\n      [--server URL] [--profile P] [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search '' --exact x-ab-12 --whole --order recent\n  loom docs search 'release notes' --source wiki --source drive --date created --since 2026-12-01\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --rerank none\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'refund policy' --machine-authored exclude\n  loom docs search 'token validation' brute_force=true --explain\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, when the item was created at its source, the source the copy was synced\nfrom with its kind and when it was last confirmed current, the source's grade when an\nadmin graded it, and the source's link. A passage of a meeting or chat adds a line of who\nspeaks in it, where its first cited turn starts in the recording and when, in UTC. Then,\nindented, the first lines of the passage. `--explain` adds a line of the hit's scores. An\naddress of another namespace is `knowledge:<namespace>/<source_uri>`, which `loom docs\ncat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or the\nexact scan (brute force) with why an indexed namespace was scanned, what ranked the\nwords, and the reranker, or the server's sentence for a reranker it skipped (`Rerank\nskipped: timed out.`), when the fused order was served instead. `--rerank` names the\nreranker (a builtin or an endpoint an admin configured; `none` turns the default off).\n`brute_force=true` ranks by the exact scan where a namespace has an index. A page\nordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now. When the answer is not complete (a source behind, a part of the search that\ncould not run), or the search asked for a record time, what it did not cover and its\nsummary are printed on standard error, also with `--json`.\n`--machine-authored` places the passages bots and agents wrote: `demote` (the server's\ndefault) after the rest, `include` where they rank, `exclude` not at all.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last; `--date created` compares them with when each item\nwas created at its source, leaving out a document whose source does not say. `--order\nrecent` lists by words alone in any mode, and the server names that in its answer. By\ndefault the search also reads your other namespaces: `namespace_scope=this` keeps to\n`--namespace` and, for a collection, the collections inside it, and `namespaces=<ns>`\nnames the others to read. `loom docs grep` matches a pattern line by line and ranks\nnothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
+         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--date modified|created] [--folder PREFIX ...] [--source NAME ...]\n      [--exact TEXT [--whole]] [--order relevance|recent]\n      [--machine-authored demote|include|exclude] [--cursor C] [--rerank NAME]\n      [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS] [--org O]\n      [--server URL] [--profile P] [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search '' --exact x-ab-12 --whole --order recent\n  loom docs search 'release notes' --source wiki --source drive --date created --since 2026-12-01\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --rerank none\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'refund policy' --machine-authored exclude\n  loom docs search 'token validation' brute_force=true --explain\n  loom docs search 'token validation' snippet_chars=300 fields=title fields=content format=table\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, when the item was created at its source, the source the copy was synced\nfrom with its kind and when it was last confirmed current, the source's grade when an\nadmin graded it, and the source's link. A passage of a meeting or chat adds a line of who\nspeaks in it, where its first cited turn starts in the recording and when, in UTC. Then,\nindented, the first lines of the passage. `--explain` adds a line of the hit's scores. An\naddress of another namespace is `knowledge:<namespace>/<source_uri>`, which `loom docs\ncat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or the\nexact scan (brute force) with why an indexed namespace was scanned, what ranked the\nwords, and the reranker, or the server's sentence for a reranker it skipped (`Rerank\nskipped: timed out.`), when the fused order was served instead. `--rerank` names the\nreranker (a builtin or an endpoint an admin configured; `none` turns the default off).\n`brute_force=true` ranks by the exact scan where a namespace has an index. A page\nordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now. When the answer is not complete (a source behind, a part of the search that\ncould not run), or the search asked for a record time, what it did not cover and its\nsummary are printed on standard error, also with `--json`.\n`--machine-authored` places the passages bots and agents wrote: `demote` (the server's\ndefault) after the rest, `include` where they rank, `exclude` not at all.\n`snippet_chars=N` cuts each passage around the match, `fields=<name>` keeps those fields\nof each hit, and `format=table` has the server send the hits as a table, which prints as\nthe hits it holds; `--json` prints the answer as it came.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last; `--date created` compares them with when each item\nwas created at its source, leaving out a document whose source does not say. `--order\nrecent` lists by words alone in any mode, and the server names that in its answer. By\ndefault the search also reads your other namespaces: `namespace_scope=this` keeps to\n`--namespace` and, for a collection, the collections inside it, and `namespaces=<ns>`\nnames the others to read. `loom docs grep` matches a pattern line by line and ranks\nnothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -49654,7 +49670,7 @@
             "check": {
              "prog": "loom knowledge source check",
              "usage": null,
-             "description": "Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). Exit 0 only when the source was reached: 1 when it was not, or when the server refused or did not answer; 2 when the command line is wrong.",
+             "description": "Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written but the release of a source whose upstream API was turned off (knowledge.source.check). Exit 0 only when the source was reached: 1 when it was not, or when the server refused or did not answer; 2 when the command line is wrong.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -55827,7 +55843,7 @@
             },
             {
              "dest": "check",
-             "help": "Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). Exit 0 only when the source was reached: 1 when it was not, or when the server refused or did not answer; 2 when the command line is wrong.",
+             "help": "Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written but the release of a source whose upstream API was turned off (knowledge.source.check). Exit 0 only when the source was reached: 1 when it was not, or when the server refused or did not answer; 2 when the command line is wrong.",
              "metavar": "check"
             },
             {
@@ -58211,7 +58227,7 @@
        "choices_help": [
         {
          "dest": "sync",
-         "help": "Run one sync pass over a repository namespace's document sources now: list each source's changed files (every file with --full), write the changed ones as documents and retire those a full listing no longer has, then mine each document written since it was last mined for decisions (model calls, within LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE of the namespace's cost cap), bounded like a worker pass by LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS; run it again to go on. Leaves a manual knowledge_source_sync row in loom.worker_status. Exits 1 when a source's turn or a document's extraction failed.",
+         "help": "Run one sync pass over a repository namespace's document sources now: list each source's changed files (every file with --full), write the changed ones as documents and retire those a full listing no longer has, then mine each document written since it was last mined for decisions (model calls, within LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE of the namespace's cost cap), each source's turn bounded, as in a worker pass, by LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN; run it again to go on. Leaves a manual knowledge_source_sync row in loom.worker_status. Exits 1 when a source's turn or a document's extraction failed.",
          "metavar": "sync"
         },
         {
@@ -60150,12 +60166,23 @@
            "description": null,
            "dests": [
             "help",
+            "to_sealing_root",
             "dry_run",
-            "check"
+            "check",
+            "check_open"
            ]
           }
          ],
-         "mutually_exclusive": [],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "check",
+            "check_open"
+           ]
+          }
+         ],
          "arguments": [
           {
            "option_strings": [
@@ -60171,6 +60198,21 @@
            "type": null,
            "required": false,
            "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--to-sealing-root"
+           ],
+           "dest": "to_sealing_root",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Refuse unless the target is the sealing root (exit 2)",
            "metavar": null
           },
           {
@@ -60200,20 +60242,102 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Write nothing; exit 1 while a value, or a sign-in in flight, opens only with LOOM_JWT_SECRET_PREVIOUS",
+           "help": "Write nothing; exit 1 while a value, or a sign-in in flight, opens only with a root other than the current seal root",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--check-open"
+           ],
+           "dest": "check_open",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Write nothing; exit 1 while a stored value opens under neither LOOM_SEALING_SECRET nor LOOM_SEALING_SECRET_PREVIOUS",
+           "metavar": null
+          }
+         ]
+        },
+        "rotate": {
+         "prog": "loom secrets rotate",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.secrets:_cmd_rotate"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "audit_key"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audit-key"
+           ],
+           "dest": "audit_key",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": true,
+           "help": "Rotate the audit key",
            "metavar": null
           }
          ]
         }
        },
        "aliases_of": {
-        "reseal": "loom secrets reseal"
+        "reseal": "loom secrets reseal",
+        "rotate": "loom secrets rotate"
        },
        "choices_help": [
         {
          "dest": "reseal",
-         "help": "Seal again under LOOM_JWT_SECRET what only LOOM_JWT_SECRET_PREVIOUS opens.",
+         "help": "Seal again under the current seal root (the sealing root once one is configured, else LOOM_JWT_SECRET) what another root opens.",
          "metavar": "reseal"
+        },
+        {
+         "dest": "rotate",
+         "help": "Make a new audit key. A compromised sealing root needs this rotation too.",
+         "metavar": "rotate"
         }
        ]
       }
@@ -66380,6 +66504,7 @@
             "acting_for",
             "delegation",
             "redirect_uri",
+            "reads_as",
             "replace",
             "clear_flags"
            ]
@@ -66703,6 +66828,21 @@
            "required": false,
            "help": "With --delegation: where a person who answers is sent back, an https URL (repeatable, at most 10); a consent link names one of them exactly",
            "metavar": "URL"
+          },
+          {
+           "option_strings": [
+            "--reads-as"
+           ],
+           "dest": "reads_as",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "An identity label a namespace admin may map, on a mirrored source, to principals its lists name (repeatable, at most 16)",
+           "metavar": "LABEL"
           },
           {
            "option_strings": [
@@ -74994,7 +75134,7 @@
     },
     {
      "dest": "secrets",
-     "help": "Credentials and signing keys stored sealed in the deployment's stores.",
+     "help": "Credentials, signing keys and the audit key stored sealed in the deployment's stores.",
      "metavar": "secrets"
     },
     {

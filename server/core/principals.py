@@ -30,6 +30,14 @@ ID_PATTERN = r"[a-z0-9][a-z0-9._@-]{0,127}"
 _ID = re.compile(ID_PATTERN)
 
 
+# An identity label a bot declares (`reads_as`), which a namespace administrator maps, on
+# a mirrored source, to principals the source's lists name; at most READS_AS_MAX_LABELS
+# on a bot and in a source's mapping.
+READS_AS_LABEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+READS_AS_LABEL_RULE = "lower-case letters, digits, '.', '_' or '-', at most 64 characters"
+READS_AS_MAX_LABELS = 16  # not a setting: the bot and mapping wire contract
+
+
 def is_principal_id(ident: str) -> bool:
     """Whether `ident` is a well-formed principal id (lowercase, as `_ID`)."""
     return _ID.fullmatch(ident) is not None

@@ -204,10 +204,10 @@ matches only a call with `include_scoped: true` (their sections are below).
 ```
 
 `memory.results` holds the matching rows, the last written first.
-`content_excerpt` is the row's value as text, cut to its first 200 characters.
-`similarity` is between 0.5 and 0.9, higher for a row that shares more words
-with the query. `candidates_total` is the number of results. With no matching
-row:
+`content_excerpt` is the row's value as text, cut to its first 1,200
+characters. `similarity` is between 0.5 and 0.9, higher for a row that shares
+more words with the query. `candidates_total` is the number of results. With
+no matching row:
 
 ```json
 {

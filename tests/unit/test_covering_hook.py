@@ -6,16 +6,20 @@ escaping of every line an agent reads."""
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 import pytest
 
 from server.code.app import memory_links
 from server.code.domain.anchor import Definition
+from server.code.domain.index.repo_documents import KIND_TAG
 from server.code.store.index import CodeRepo
 from server.core import pg
+from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.app import covering, document_rules
 from server.knowledge.app.covering import HookDocuments
+from server.knowledge.domain.covering_rank import tokens
 from server.knowledge.domain.document_review import NO_RULES
 from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256, spans_json
 from server.knowledge.domain.mark_notes import BRANCH_FIX_ONCE, ServedMark, ServedPlace
@@ -23,6 +27,8 @@ from server.knowledge.domain.section_split import body_sha256, hashed_sections
 from server.knowledge.store import documents, pg_documents
 from server.knowledge.store.documents import SectionSlice
 from server.knowledge.store.pg_documents import Head
+from server.memory.domain import prompt_fence
+from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, fence_untrusted
 from server.operations.base import Role
 from tests.unit._covering_world import ORG, RID, SESSION, TRUNK, World, indexed, page_document
 from tests.unit._hook_world import (
@@ -33,6 +39,7 @@ from tests.unit._hook_world import (
     BILLING_LINE,
     NOTE,
     PATH,
+    copied_hook_world,
     hook_world,
     stale,
 )
@@ -403,6 +410,131 @@ async def test_marks_of_a_repository_document_read(monkeypatch: pytest.MonkeyPat
     assert row.section_sha256 == indexed(AUTH_TEXT, {("Token validation",): "tv"})[1]["tv"]
     assert row.checkout.changes.startswith("    docs/specs/auth.md › Token validation: your")
     assert got.rows == [] and got.header == ""
+
+
+NONCE = "0a1b2c3d"
+_FIELD = "the file `text_owner.repo_path` names"
+_FENCE = re.compile(r"<<data (\w+) ([0-9a-f]{8})>>\s(.*?)\s<</data \2>>", re.S)
+
+
+def _data(label: str, text: str) -> str:
+    return f"<<data {label} {NONCE}>>\n{text}\n<</data {NONCE}>>"
+
+
+def _on_line(label: str, text: str) -> str:
+    """`text` fenced on a printed line, under the nonce drawn from it."""
+    nonce = prompt_fence.new_nonce(text)
+    return f"<<data {label} {nonce}>> {text} <</data {nonce}>>"
+
+
+@pytest.mark.asyncio
+async def test_a_copied_document_s_printed_lines_carry_its_path_and_title_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over MCP (a budget that fences copied text), the lines a reader prints of a copied
+    document's rows with no `text_owner` beside them (line, short line, pointer, note,
+    checkout and edit lines) follow the field they name its file by with the path, fenced;
+    a copied page's line follows with the title its location leaves out, fenced; the text
+    shown is fenced, each under a nonce drawn from what it fences, so a second read prints
+    the same lines; and the documents header leads with the markers sentence. The row's
+    location, which its `text_owner` rides beside, names the file by the field alone, and
+    each row names its class, so a reply fences its `text_owner.repo_path`, `local_path`
+    and title. Fails with the rows built from the owner as it is (`_Doc.owner`) or their
+    printed lines naming the field with no path."""
+    copied_hook_world(monkeypatch)
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        got = await _hook()
+        assert await _hook() == got
+    nearest, shown = got.rows
+    path = " (text_owner.repo_path: " + _on_line("repo_path", "docs/specs/auth.md") + ")"
+    assert nearest.location == f"{_FIELD} › Token validation"
+    assert nearest.line == f"  - {_FIELD} › Token validation (describes validateToken){path}"
+    assert nearest.short_line == f"  - {_FIELD} › Token validation{path}"
+    assert nearest.pointer == f"    Read it in your checkout: {_FIELD} › Token validation{path}"
+    assert nearest.note.endswith(f"fix {_FIELD} in code-widgets and commit){path}")
+    assert nearest.checkout is not None
+    printed = [
+        nearest.line,
+        nearest.short_line,
+        nearest.pointer,
+        nearest.note,
+        nearest.checkout.changes,
+        nearest.checkout.predates,
+    ]
+    assert all(line.endswith(path) for line in printed if _FIELD in line)
+    assert not [line for line in printed if "docs/specs/auth.md" in _FENCE.sub("", line)]
+    assert shown.location == "[specs/billing.md] › Rounding"
+    title = " (title: " + _on_line("title", "Billing spec") + ")"
+    assert shown.line == f"  - [specs/billing.md] › Rounding (covers src/**){title}"
+    assert "Billing spec" not in _FENCE.sub("", shown.substituted + shown.short_line)
+    body = "    Amounts are rounded half to even, to the cent, before tax is added."
+    nonce = prompt_fence.new_nonce(body)
+    assert shown.text == f"<<data content {nonce}>>\n{body}\n<</data {nonce}>>"
+    assert got.header == f"{UNTRUSTED_NOTE}\nDocs covering src/auth/token.ts (Loom):"
+    (sym,) = got.anchored
+    (section,) = sym.sections
+    assert section.source_class == "imported"
+    assert section.edit_line.startswith(f"{_FIELD} › Token validation describes validateToken")
+    assert section.edit_line.endswith(path) and section.edit_line_short.endswith(path)
+    fenced, _ = fence_untrusted([r.model_dump() for r in got.rows], NONCE)
+    assert fenced[0]["text_owner"]["repo_path"] == _data("repo_path", "docs/specs/auth.md")
+    assert fenced[0]["local_path"] == _data("local_path", "docs/specs/auth.md")
+    assert fenced[1]["title"] == _data("title", "Billing spec")
+    assert fence_untrusted(section.model_dump(), NONCE)[0]["text_owner"]["repo_path"] == (
+        _data("repo_path", "docs/specs/auth.md")
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_copied_row_the_budget_leaves_out_costs_the_kept_rows_no_markers_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over MCP, the documents header leads with the markers sentence only when a row the
+    budget keeps fences: a budget that keeps the trusted nearest row and not the copied
+    page after it prints the row under the plain header, and one that keeps both without
+    the sentence but neither with it keeps the trusted row alone. Fails with the sentence
+    decided from every row, kept or not, which costs about 65 tokens and leaves the
+    trusted row out of both."""
+    hook_world(
+        monkeypatch,
+        documents=[
+            page_document(AUTH, namespace=TRUNK, tags=[KIND_TAG], actor="worker:repo-documents"),
+            page_document(BILLING, title="Billing spec", source_class="external"),
+        ],
+    )
+    header = "Docs covering src/auth/token.ts (Loom):"
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        whole = await _hook(budget=10_000)
+        assert whole.header == f"{UNTRUSTED_NOTE}\n{header}"
+        nearest, copied = whole.rows
+        rows = [nearest.line, nearest.note]
+        both = [*rows, copied.line, *([copied.note] if copied.note else [])]
+        assert tokens(UNTRUSTED_NOTE) > tokens("\n".join(both)) - tokens("\n".join(rows))
+        for lines in (rows, both):
+            got = await _hook(budget=tokens("\n".join([header, *lines])))
+            assert [r.source_uri for r in got.rows] == [AUTH]
+            assert got.header == header and UNTRUSTED_NOTE not in got.rendered
+
+
+@pytest.mark.asyncio
+async def test_the_file_hook_s_rows_of_a_copied_document_are_fenced_over_http_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rows the file hook reads over HTTP, which it prints as served and
+    nothing else fences, name a copied document's file or title outside a fence: they
+    are the rows MCP serves. The row's own fields keep the path and title as written;
+    `knowledge.covering` over HTTP names them in its locations (`test_knowledge_covering_op`)."""
+    copied_hook_world(monkeypatch)
+    http = await _hook()
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        assert await _hook() == http
+    nearest, shown = http.rows
+    assert (nearest.location, nearest.text_owner.repo_path) == (
+        f"{_FIELD} › Token validation",
+        "docs/specs/auth.md",
+    )
+    assert (shown.location, shown.title) == ("[specs/billing.md] › Rounding", "Billing spec")
+    assert http.header == f"{UNTRUSTED_NOTE}\nDocs covering src/auth/token.ts (Loom):"
 
 
 @pytest.mark.asyncio

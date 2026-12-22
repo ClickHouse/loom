@@ -17,12 +17,15 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import OrgFree, connect_code_plane, connect_declared, reads, writes
 from server.cli.code_run import (
+    _fetch_entry,
     _held_refresh_lease,
     _identity,
     _local_entry,
     _note,
     _refresh_lease_lost,
     _repo_cfg,
+    _require_remote_read,
+    _require_token,
     code_command,
 )
 
@@ -57,6 +60,7 @@ async def _register_after_init(cfg: Any) -> None:
 
 
 async def _init(args: argparse.Namespace) -> int:
+    from server.code.app.index.gitrepo import shown_remote
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
@@ -67,6 +71,8 @@ async def _init(args: argparse.Namespace) -> int:
         from server.code.domain.index.state import CLONE_TIMED_OUT
         from server.settings import settings
 
+        await _require_remote_read(cfg)
+        _require_token(cfg, "cloned")
         print(
             f"cloning {cfg.git_remote} -> {git_dir} (bare; waits for a clone already running, "
             f"then at most {settings.code_bootstrap_clone_timeout_s:.0f}s, "
@@ -84,7 +90,7 @@ async def _init(args: argparse.Namespace) -> int:
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     repo = CodeRepo()
-    await repo.set_state(org, ns, "repo_remote", cfg.git_remote)
+    await repo.set_state(org, ns, "repo_remote", shown_remote(cfg))
     await repo.set_state(org, ns, "repo_branch", cfg.git_branch)
     print(f"seeded code_index_state for ({org}, {ns})")
     await _register_after_init(cfg)
@@ -125,12 +131,14 @@ async def _reconcile(args: argparse.Namespace) -> int:
         await connect_declared(get_client(), org_free=reads("reads"))
         await _stale_at_head(CodeRepo(), cfg, args)
         return 0
-    # Before the connect and the lease: a heal refused for its embedder records no org and
-    # waits for no refresh.
+    # Before the connect and the lease: a heal refused for its embedder, or for an entry
+    # added by path that is not read here, records no org and waits for no refresh.
     embedder = get_embedder()
     if "fake" in embedder.model_name:
         print("refusing to heal with the fallback embedder; set OPENAI_API_KEY", file=sys.stderr)
         return 2
+    if not args.no_fetch:
+        await _require_remote_read(cfg)
     await connect_declared(get_client(), orgs=(cfg.org,))
     repo = CodeRepo()
     try:
@@ -151,13 +159,7 @@ async def _stale_at_head(repo: Any, cfg: Any, args: argparse.Namespace) -> tuple
     from server.code.app.index.reconcile import find_stale_paths
 
     if not args.no_fetch:
-        await gitrepo.fetch(
-            cfg.git_dir,
-            cfg.git_remote,
-            cfg.git_branch,
-            token=cfg.github_token,
-            proxy_identity=cfg.git_proxy_identity,
-        )
+        await _fetch_entry(cfg, cfg.git_dir)
     head = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
     found = await find_stale_paths(
         repo,

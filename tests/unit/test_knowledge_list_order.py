@@ -211,6 +211,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> Any:
             "version": 10,
             "revision": 0,
             "title": uri,
+            "source_class": "",
             "tags": [],
             "ingested_at": _at(written).replace(tzinfo=UTC),
             "dated_at": _at(source_date or written),
@@ -224,6 +225,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> Any:
         unread=False,
         discovery_sources={(MIRRORS[ns], SIDS[ns]): ns for ns in MIRRORS},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         current=lambda _item: True,
     )
 

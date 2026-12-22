@@ -56,6 +56,7 @@ from server.identity.app.namespace_autoregister import NewNameRefused
 from server.memory.app import read_receipts
 from server.memory.app.receipt_commit import ReceiptsUnavailable
 from server.observability import capture_consent, genai, invocation, otel
+from server.observability.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import (
     ASSISTANT_CONSUMER,
@@ -96,8 +97,8 @@ from server.transport.arg_feedback import (
     refused_result,
     tool_error,
 )
-from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.transport.lean_results import (
+    STRUCTURED_READERS,
     fit_for_assistant,
     keep_coverage,
     lean_result,
@@ -118,6 +119,7 @@ from server.transport.mcp_defaults import (
 )
 from server.transport.mcp_identity import (
     _caller_defaults,
+    _client_name_to_agent,
     acting_org,
     filled_org,
     note_default_namespace,
@@ -535,6 +537,7 @@ async def _call_tool(
         stamped_run,
         toolset,
         schema_profile,
+        fenced_structured=_client_name_to_agent(client_name) in STRUCTURED_READERS,
     )
     with ExitStack() as slots:
         slots.callback(request_work.drop_policy_call)  # the call ends with this block
@@ -1471,6 +1474,9 @@ class _AdmittedCall:
     # The connection's URL selectors, `?toolset=` and `?schema_profile=`.
     toolset: str | None = None
     schema_profile: str | None = None
+    # The client hands its model `structuredContent` (`lean_results.STRUCTURED_READERS`),
+    # which `fence_structured` fences after the fit: the fit measures that half fenced.
+    fenced_structured: bool = False
 
     def listing(self) -> Listing:
         """What the call's connection can call: the continuations of its result name
@@ -1479,9 +1485,10 @@ class _AdmittedCall:
 
     def reads_by_address(self) -> bool:
         """Whether the connection's listing tells the reader that a document hit without
-        `next` is read whole by its address, as the `loom_search` description does past
-        its first paragraph: a compact-shaped profile sends that paragraph alone
-        (`mcp_schemas.compact_description`), so its hits keep their `next`."""
+        `next` is read whole by its address, as every `loom_search` description does past
+        its first paragraph (`mcp_descriptions.READ_BY_ADDRESS`): a compact-shaped profile
+        sends that paragraph alone (`mcp_schemas.compact_description`), so its hits keep
+        their `next`."""
         from server.settings import settings
 
         profile = resolve_schema_profile(self.schema_profile, settings.mcp_schema_profile)

@@ -125,6 +125,20 @@ class KeyringUnavailable(AuthUnavailable):
     `jwt_revocation_max_stale_seconds`, so a retired kid may not be known."""
 
 
+class SealingRootUnavailable(KeyringUnavailable):
+    """The token's signing key may be sealed under the sealing root, which the key manager
+    has not unwrapped in this process (`server.auth.sealing`): the keyring is read again
+    once it answers."""
+
+    retry_after_s = 30
+
+    def __init__(self, kid: str) -> None:
+        super().__init__(
+            f"signing key {kid!r} does not open until the key manager unwraps the sealing "
+            "root; retry shortly"
+        )
+
+
 def _key_fingerprint(key: Any) -> str:
     value = key.encode() if isinstance(key, str) else key
     if not isinstance(value, bytes):
@@ -236,6 +250,10 @@ class AuthorizationClaims:
     creator: str = ""
     # Explicit personal-agent or answer token; delegation never inherits this claim.
     reads_as_creator: bool = False
+    # The answer token of a bot's own token: its tool calls read mirrored lists through the
+    # labels the bot's row declares, as that token does (`reader_identity.bot_name`).
+    # Delegation never inherits this claim.
+    reads_as_bot: bool = False
     # `ceiling_bound` claim: the token's own roles bound every read of its creator's, a
     # code repository's included, which a delegated token otherwise reads through its
     # creator's grant alone (`authz._check_delegated`). Set for a strict bot acting for a
@@ -410,6 +428,7 @@ def mint_token(
     parent_iats: list[int] | None = None,
     creator: str | None = None,
     reads_as_creator: bool = False,
+    reads_as_bot: bool = False,
     session_protection: bool = False,
     answer_mirrors: bool = False,
     saves_to: str | None = None,
@@ -499,6 +518,7 @@ def mint_token(
     if reads_as_creator:
         payload["reads_as_creator"] = True
     for name, value in (
+        ("reads_as_bot", reads_as_bot),
         ("session_protection", session_protection),
         ("answer_mirrors", answer_mirrors),
         ("ceiling_bound", ceiling_bound),
@@ -558,6 +578,8 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         if algorithm not in keyring.ALGORITHMS or not isinstance(token_kid, str):
             raise TokenError(f"token alg {algorithm!r} is not one of {keyring.ALGORITHMS}")
         candidates = keyring.verification_keys(token_kid, algorithm)
+        if not candidates and keyring.awaits_sealing_root(token_kid):
+            raise SealingRootUnavailable(token_kid)
         if not candidates:
             raise TokenError(f"token kid {token_kid!r} has no {algorithm} key")
     else:
@@ -641,6 +663,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         parent_iats=tuple(_parent_iats(decoded)),
         creator=_creator_claim(decoded),
         reads_as_creator=_bool_claim(decoded, "reads_as_creator"),
+        reads_as_bot=_bool_claim(decoded, "reads_as_bot"),
         session_protection=_bool_claim(decoded, "session_protection"),
         answer_mirrors=_bool_claim(decoded, "answer_mirrors"),
         ceiling_bound=_bool_claim(decoded, "ceiling_bound"),
@@ -684,7 +707,8 @@ def open_artifact(token: str, *, audience: str, allow_expired: bool = False) -> 
     that is malformed, signed by no key of this deployment, for another audience or by
     another issuer, and with reason `expired` past its `exp` unless `allow_expired`, which
     returns it and leaves the caller to compare `exp` with its clock; KeyringUnavailable
-    while the keyring cannot tell a retired key."""
+    while the keyring cannot tell a retired key, or while its key waits for the sealing
+    root."""
     from server.auth import keyring
 
     if not keyring.loaded() or keyring.stale():
@@ -697,6 +721,8 @@ def open_artifact(token: str, *, audience: str, allow_expired: bool = False) -> 
     if algorithm not in keyring.ALGORITHMS or not isinstance(kid, str):
         raise TokenError(f"alg {algorithm!r} is not one of {keyring.ALGORITHMS}")
     keys = keyring.verification_keys(kid, algorithm)
+    if not keys and keyring.awaits_sealing_root(kid):
+        raise SealingRootUnavailable(kid)
     if not keys:
         raise TokenError(f"kid {kid!r} has no {algorithm} key")
     try:
@@ -842,6 +868,7 @@ async def _read_ahead(token: str) -> tuple[OrgIssuer, Any] | None:
 # Claims an end-user token may not carry: its identity is the user, nothing more.
 _NOT_FOR_END_USERS = (
     "answer_mirrors",
+    "reads_as_bot",
     "namespaces",
     "ns_write",
     "ns_roles",

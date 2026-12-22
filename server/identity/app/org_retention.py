@@ -17,7 +17,11 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.core.errors import (
+    BackendUnavailableError,
+    LoomServerError,
+    PreconditionFailedError,
+)
 from server.core.retention_stamps import EPOCH, read_time
 from server.identity.api.models_org_retention import (
     OrgRetentionInput,
@@ -82,7 +86,7 @@ async def handle_org_set_retention(input: OrgSetRetentionInput) -> OrgRetentionO
         out.retention_applies_by = await retention_admission.applies_by(
             ch, input.org, lowers=lowers, lengthens=lengthens
         )
-    except (ClickHouseError, OSError):
+    except (ClickHouseError, OSError, LoomServerError):
         out.retention_applies_by = None  # the change is written; only the estimate is missing
     return out
 

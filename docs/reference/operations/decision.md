@@ -228,6 +228,6 @@ The discussion decisions of `namespace` that wait for a person, newest item firs
 | `participant_items` | `int` | Of `total`, those from meetings and Slack conversations you took part in (matched by your verified emails); 0 with marked_wrong. |
 | `older_total` | `int` | When a window is set and the first page holds nothing: about how many decisions the same filters select outside the window (window_days 0 lists them); 0 otherwise. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
-| `degraded` | `list[str]` | Reads that failed and what they left out, as "<plane>: <effect>" notes. |
+| `degraded` | `list[str]` | Reads that failed and what they left out, as "&lt;plane>: &lt;effect>" notes. |
 
 <!-- prettier-ignore-end -->

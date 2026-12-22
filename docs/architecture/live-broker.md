@@ -373,7 +373,9 @@ caller's log holds none of its names, and `leg_states` leaves the row out.
 deployment from these rows: its outcomes over the last day, and its breaker, open when
 any live process's last transition opened it (a process that stopped beating is left
 out). A private leg's row holds no outcome and is left out. Legs in flight are per process
-and not served.
+and not served. `live.source.list` keeps a namespace's states for 15 seconds in each
+process, half the dashboard's 30-second poll, so tabs open on one namespace share a read; a
+read that fails is not kept and is noted `leg_states_unread`.
 
 ## Reach
 
@@ -503,7 +505,12 @@ answers the item's current state (`server/live/app/fresh.py`). `fresh.item_of` n
 copy a document row is (`server.core.fresh.FreshItem`): the row must be one a source's
 sync wrote, under the source's tag, or for a mirrored copy under its registration's
 `source-id:` tag and address. `fresh.verify` reads it in one `verify` leg and answers
-`Fresh`, or `FreshUnavailable` with the reason none was read.
+`Fresh`, or `FreshUnavailable` with the reason none was read. `changed` compares the
+item's revision with the copy's; for a copy written without one, the text is asked for
+and its hash compared with the copy's, and no text is answered. `knowledge.get` with `fresh`
+runs one for each document it serves, once the copy is authorized
+(`server/knowledge/app/fresh_reads.py`,
+[reading a document from its source now](../features/knowledge.md#reading-a-document-from-its-source-now)).
 
 Each kind registers one reader (`server/knowledge/app/read_item.py`):
 
@@ -549,8 +556,11 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
   verified identity, the list's owner and the source's group evidence within
-  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A caller with no
-  verified identity passes only a list open to anyone. A connected source's list also
+  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A bot reading on
+  its own token passes as the principals the source's `reads_as` mapping names for its
+  labels, as a mirror read admits it
+  ([who may read](document-sources.md#who-may-read)). Any other caller with no verified
+  identity passes only a list open to anyone. A connected source's list also
   admits its owner, whose own account read it, even when the store withholds the share
   list; any other withheld list, and evidence that cannot be read, admit nobody.
   Otherwise the answer is `no_access` with every other field empty. A mirrored or
@@ -994,7 +1004,10 @@ range that leaves out its start, and answers a too-wide range's `rewrite` with `
 more audit subject field. Ad hoc SQL adds no column: an earlier build refuses a call with
 `source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
 keeps the stored switch on its re-add, so turn a source's switch on once every replica
-runs this build.
+runs this build. A `live.source.list` whose `fields` names a column an earlier build does
+not serve, such as a namespace admin's `breaker`, `rate` or `pending`, is refused there
+with 422 naming it in `unknown_fields`; the dashboard's Health → Sources then reads the
+list again with every column, which that build answers without the column.
 
 A live source's cards add no table: the schema cards are knowledge documents and the
 catalogue lines are rows of the catalogue index. An earlier build has no live provider,

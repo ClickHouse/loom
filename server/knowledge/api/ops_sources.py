@@ -94,6 +94,9 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     # Whose messages a chat source keeps out of its copies is an admin's choice too.
     if input.exclude_authors is not None:
         named.append("exclude_authors")
+    # Which bots read a mirrored source's documents is a namespace admin's choice.
+    if input.reads_as is not None:
+        named.append("reads_as")
     return tuple(named)
 
 

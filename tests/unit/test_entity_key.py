@@ -18,6 +18,7 @@ import pytest
 from server import boot
 from server.cli import secrets as cli_secrets
 from server.core import keyed_hash, leases, sealed_keys
+from server.core.sealed_columns import STORED
 from server.core.secrets_at_rest import seal
 from server.memory.app import entity_key
 from server.settings import settings
@@ -121,7 +122,7 @@ async def test_a_row_sealed_under_the_previous_root_loads_and_its_reseal_keeps_t
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A root rotation: the row opens with LOOM_JWT_SECRET_PREVIOUS only, the reseal's
-    rewrite of the row (its `SEALED` entry) opens with the new root alone, and the key,
+    rewrite of the row (its `STORED` entry) opens with the new root alone, and the key,
     and so every hash, is the same before and after."""
     monkeypatch.setattr(settings, "jwt_secret", "old-root")
     old_row = seal(PURPOSE, "cd" * 32)
@@ -132,7 +133,7 @@ async def test_a_row_sealed_under_the_previous_root_loads_and_its_reseal_keeps_t
     before = keyed_hash.match_key("acme", "ticket", "BILL")
     assert hashes_as(bytes.fromhex("cd" * 32))
     [(column, path, purpose)] = [
-        (c, p, u) for t, c, p, u, _ in cli_secrets.SEALED if t == entity_key.KEY.table
+        (c.column, c.path, c.purpose) for c in STORED if c.table == entity_key.KEY.table
     ]
     resealed, opens = cli_secrets._resealed_value(old_row, path, purpose)
     assert column == "sealed" and opens and resealed is not None
@@ -160,9 +161,9 @@ async def test_boot_logs_a_key_that_does_not_load_and_serves_on(
 
 
 def test_the_reseal_rewrites_the_key_row_under_the_drawing_lease() -> None:
-    sealed = {table: purpose for table, _col, _path, purpose, _x in cli_secrets.SEALED}
+    sealed = {c.table: c.purpose for c in STORED}
     assert sealed["loom.entity_hash_key"] == PURPOSE
-    assert cli_secrets._KEYS["loom.entity_hash_key"] == ("id",)
+    assert cli_secrets._keys("loom.entity_hash_key") == ("id",)
     assert cli_secrets._LEASED["loom.entity_hash_key"] is cli_secrets._entity_key_lease
 
 

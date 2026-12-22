@@ -549,10 +549,10 @@ you name, search it once per arm and pass, and compare the reports:
   --compare /tmp/kr_baseline.json /tmp/kr_rerank_1.json
 ```
 
-An arm that names no reranker sends `rerank: "none"`, whatever the deployment default, and
-an arm whose answers contradict what it sent fails. A reranked search calls the server's
-`llm_model` once. The named namespace is kept: the ingest prints the `loom namespaces-gc`
-command that erases it.
+An arm on `knowledge.search` that leaves `rerank` out sends `rerank: "none"`, whatever the
+deployment default, and an arm whose answers contradict what it sent fails. A reranked
+search calls the server's `llm_model` once. The named namespace is kept: the ingest prints
+the `loom namespaces-gc` command that erases it.
 
 `--compare` reads reports and asks no server. The first report is the baseline and each
 other one a pass of the treatment. It prints every report's metrics, overall and by query
@@ -570,11 +570,15 @@ knob both carry in `params` (`--arm-field rerank`), or a runtime setting changed
 the two runs under equal `params` (`--arm-setting search_fusion_weights`). A setting arm
 needs each run to record the setting's value in force (`--setting`, with an admin token),
 and the gate refuses two runs that record one value or none, so a change that never
-reached the server cannot pass. Per query class it judges the treatment's nDCG@10
-non-inferior at -3 points by the paired bootstrap
-([the verdict](./methodology.md#the-verdict)). A class under 300 queries is `unresolved`,
-so the committed fixture is a smoke test; evidence takes a labelled set with 300 queries
-in each class, such as a BEIR set. The exit code is 0 only when every class passes:
+reached the server cannot pass. A field arm needs both reports to carry the knob's value
+in `params` (`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without
+one, `none` when the arm leaves it out): a run that left the knob out, or sent it blank
+or null, ran at the op's default, which may be the other arm's value, and its report is
+refused. Per query class the gate judges the treatment's nDCG@10 non-inferior at -3
+points by the paired bootstrap ([the verdict](./methodology.md#the-verdict)). A class
+under 300 queries is `unresolved`, so the committed fixture is a smoke test; evidence
+takes a labelled set with 300 queries in each class, such as a BEIR set. The exit code is
+0 only when every class passes:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
@@ -591,16 +595,24 @@ PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
 `--op search.query`, on either harness, asks `search.query` for its knowledge section
 alone and scores that section's hits as an agent gets them: under the similarity floor,
 and with `literal` at that op's default unless the arm sets it. An arm sets only the knobs
-`search.query` takes, its floor `min_similarity` among them. The op takes no reranker, so
-the section reranks as the deployment does by default: the report counts the reranked
-answers in `reranked` and records the reranker in force
+`search.query` takes, its floor `min_similarity` and `rerank` among them.
+`beir_knowledge.py` sends `collapse_sections: false` on `knowledge.search` and leaves it
+at its default on `search.query`.
+
+An arm that leaves `rerank` out reranks the section as the deployment does by default: the
+report counts the reranked answers in `reranked` and records the reranker in force
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
-the gate refuses a pair whose reranker changed between the arms. On either op the report
-counts in `literal_ran` the queries whose literal passes ran (the knowledge leg's
-`literal` in `coverage` reads `first` or `none`), and a query whose passes failed
-(`dropped`) fails the run, so no report scores a failed pass as a ranking without one. A
-default of `search.query`, such as `literal`, is judged on two such reports of one ingest
-(SciFact holds 300 judged test queries):
+the gate refuses a pair whose reranker changed between the arms. An arm that names a
+reranker, or `none`, fails the run when the answers say otherwise, as on
+`knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
+(`--param rerank=none` on the baseline, or the reranker in force): a baseline that leaves
+`rerank` out runs at the deployment default, which may be the treatment's reranker.
+
+On either op the report counts in `literal_ran` the queries whose literal passes ran
+(the knowledge leg's `literal` in `coverage` reads `first` or `none`), and a query whose
+passes failed (`dropped`) fails the run, so no report scores a failed pass as a ranking
+without one. A default of `search.query`, such as `literal`, is judged on two such
+reports of one ingest (SciFact holds 300 judged test queries):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch scifact
@@ -1490,8 +1502,9 @@ counts. The driver refuses a run whose counts in any org are not the planned one
 carries:
 
 - `scan`: the pass's read of every active source (`seconds`, and the `rows` it read) and
-  its choice of the sources it syncs from them (`select_seconds`, and the `usable` sources
-  it kept), which is what the registrations no pass serves cost it.
+  its choice of the sources of active namespaces from them, whose states it reads, those
+  it syncs and those assigned to a worker (`select_seconds`, and the `active` sources it
+  kept), which is what the registrations no pass serves cost it.
 - `errors`: the pass's failed source turns, which a fault can cause and the pass records
   in its own result. They are figures, not harness errors.
 - `timed_out`: the pass ran past its bound and was cancelled; its `errors` reads 0, and the

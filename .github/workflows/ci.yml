@@ -406,7 +406,7 @@ jobs:
           done
           uvx --python "$PYTHON_VERSION" --from "$coverage_package" coverage lcov -o "$RUNNER_TEMP/python.lcov"
       - name: Report Python changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
+        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
         with:
           component: Python server and SDK
           report: ${{ runner.temp }}/python.lcov
@@ -812,6 +812,10 @@ jobs:
       # A Secret name `--set` types as a number reaches Kubernetes as a string, and `0` is a name.
       - name: Secret name
         run: python3 -m scripts.gates.helm_secret_name
+      # The sealing root reaches the release and hook Secrets, is guarded on every other route,
+      # rolls the pods, and the reseal Job retries exit 2 and ends on exit 3.
+      - name: sealing
+        run: python3 -m scripts.gates.helm_sealing
       # What the extractor's pods can be reached by and reach, read off the render.
       - name: extractor isolation
         run: python3 scripts/gates/helm_extractor_isolation.py
@@ -949,7 +953,7 @@ jobs:
       - name: Collect dashboard unit coverage
         run: npm run test -- --coverage --testTimeout=10000
       - name: Report dashboard changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
+        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
         with:
           component: Dashboard
           working-directory: frontend
@@ -1756,6 +1760,7 @@ jobs:
           tests/integration/test_auth_attempts_pg.py
           tests/integration/test_oauth_signin_state_pg.py
           tests/integration/test_signing_keys_pg.py
+          tests/integration/test_audit_keys_pg.py
           tests/integration/test_service_accounts_pg.py
           tests/integration/test_bot_flags.py
           tests/integration/test_namespace_invites_pg.py
@@ -2010,6 +2015,7 @@ jobs:
           tests/integration/test_conversation_saved_messages_live_ch.py
           tests/integration/test_conversation_unsave_message_live_ch.py
           tests/integration/test_knowledge_source_lists_pg.py
+          tests/integration/test_source_sync_pods.py
           tests/integration/test_conversation_saves_pg.py
           tests/integration/test_context_offloads_pg.py
           tests/integration/test_record_schemas_pg.py
@@ -2651,7 +2657,7 @@ jobs:
       - name: Report Rust SDK changed-line coverage
         if: steps.rust-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
+        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
         with:
           component: Rust SDK
           working-directory: sdk/rust
@@ -2716,7 +2722,7 @@ jobs:
       - name: Report TypeScript SDK changed-line coverage
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
+        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
         with:
           component: TypeScript SDK
           working-directory: sdk/typescript
