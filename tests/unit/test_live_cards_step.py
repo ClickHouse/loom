@@ -32,6 +32,7 @@ import pytest
 from server.auth.context import current_auth
 from server.core import background, leases
 from server.core.errors import ChecksRequiredError, QuotaExceededError, SecretRefusedError
+from server.core.secrets_at_rest import seal
 from server.knowledge.app import screening, writes
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.sources import LIVE_CARDS_ACTOR
@@ -40,10 +41,12 @@ from server.live.app import cards as live_cards
 from server.live.app import registrations
 from server.live.app import sources as handlers
 from server.live.domain import cards as schema_cards
+from server.live.domain import hop_grant
 from server.live.domain.cards import ColumnValues
 from server.live.domain.model import SourceRow
 from server.live.store import remote_clickhouse
 from server.live.store import specs as spec_store
+from server.live.store.sources import CREDENTIAL_PURPOSE
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
 from server.workers import pass_context
@@ -51,8 +54,9 @@ from tests.fixtures.live.clickhouse import clickhouse_registration, source_row
 from tests.unit.test_live_recheck import Told, _ready, told  # noqa: F401 — fixture reuse
 from tests.unit.test_live_sources import Store, store  # noqa: F401 — fixture reuse
 
-# The real retirement, which the world's fixture replaces.
+# The real retirement and value reads, which the world's fixture replaces.
 _RETIRE = live_cards._retire
+_READ_VALUES = live_cards.read_values
 KEY = ("acme", "team", "events")
 CLAIM = "live.cards/acme/team/events"
 REMOVING = "live.cards.removing/acme/team/events"
@@ -625,6 +629,46 @@ async def test_value_reads_end_at_their_bound(monkeypatch: pytest.MonkeyPatch) -
             "region": ColumnValues(("eu", "us"), sampled=True),
         }
     }
+
+
+async def test_an_obo_sources_value_reads_are_never_handed_its_key(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a cards run hands its value reads an `obo` row's signing key, which the
+    login would send upstream as a password: engine code reads the row without it."""
+    from server.live.app.engines import clickhouse as ch_engine
+
+    sealed = seal(CREDENTIAL_PURPOSE, hop_grant.new_key()[0])
+    stored = _row(
+        credential_mode="obo",
+        credential_enc=sealed,
+        attested_objects=["db.t00"],
+        value_columns=["db.t00.id"],
+    )
+    world.row = stored
+    handed: list[SourceRow] = []
+    logins: list[str] = []
+
+    async def read_values(row: SourceRow) -> dict[str, dict[str, ColumnValues]]:
+        handed.append(row)
+        return await _READ_VALUES(row)
+
+    async def pin(row: SourceRow, host: str | None = None) -> registrations.Pinned:
+        return registrations.Pinned(host or row.host, "203.0.113.7", "")
+
+    async def client(target: Any, *, password: str, **_: Any) -> Any:
+        logins.append(password)
+        return object()
+
+    monkeypatch.setattr(live_cards, "read_values", read_values)
+    monkeypatch.setattr(registrations, "pin", pin)
+    monkeypatch.setattr(remote_clickhouse, "client", client)
+    monkeypatch.setattr(ch_engine, "_CLIENTS", ch_engine._Clients())
+    assert await live_cards.run_cards(*KEY) is True
+    assert [r.credential_enc for r in handed] == [""]
+    # A row with no key opens no client, so nothing logs in, and the stored row keeps it.
+    assert logins == []
+    assert world.row is stored and stored.credential_enc == sealed
 
 
 # ---- the re-check that starts a run

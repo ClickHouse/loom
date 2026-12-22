@@ -625,7 +625,8 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
                 header = await specs.header(org, ns, name, row.active_spec)
                 with customer.for_org(org, namespace=ns):
                     if values is None:
-                        values = await read_values(row)
+                        # Engine code never holds an `obo` row's signing key.
+                        values = await read_values(registrations.engine_row(row))
                     out = await refresh_schema_cards(
                         row,
                         header,

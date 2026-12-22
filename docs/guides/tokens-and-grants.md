@@ -911,7 +911,10 @@ classification cannot be read, access is denied.
   unlike the memberships `admin.users` leaves out, a registration is the operator's
   configuration and admits no bot there by itself. `/v1/admin/bots.list` lists a platform
   admin the bots of the orgs that admit it, and `loom bot list` an operator on the host
-  the bots of every org.
+  the bots of every org. An org admin's `/v1/admin/bots.list` lists its own org's bots
+  with each role, mapping and use cut to its view, so a restricted namespace it cannot
+  read is not named; the dashboard reads a bot's delegations from `delegation.list`
+  (scope `org`), cut the same way.
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever

@@ -144,6 +144,7 @@ REASON_WORDS: Final = {
     "budget": "too many live calls at once",
     "registration_refused": "its checks failed",
     "reach_unverified": "access could not be verified",
+    "credential": "its stored key could not be read",
     "upstream_error": "the source answered with an error",
     "mapping_changed": "its tool changed and needs approval",
     "owner": "another person's connected account",
@@ -512,7 +513,8 @@ class Coverage(BaseModel):
         return {k: data[k] for k in keys if k in data}
 
 
-# An input bound, not policy: `user:` and an address of 254 characters, with room.
+# not a setting: the wire bound of a read's `audience`, `user:` and an address of 254
+# characters, with room.
 AUDIENCE_MAX_CHARS: Final = 320
 
 
