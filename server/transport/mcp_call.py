@@ -54,6 +54,7 @@ from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import home_namespace, search_home
 from server.identity.app.namespace_autoregister import NewNameRefused
 from server.memory.app import read_receipts
+from server.memory.app.receipt_commit import ReceiptsUnavailable
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import (
@@ -97,6 +98,7 @@ from server.transport.arg_feedback import (
 )
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.transport.lean_results import (
+    STRUCTURED_READERS,
     fit_for_assistant,
     keep_coverage,
     lean_result,
@@ -117,6 +119,7 @@ from server.transport.mcp_defaults import (
 )
 from server.transport.mcp_identity import (
     _caller_defaults,
+    _client_name_to_agent,
     acting_org,
     filled_org,
     note_default_namespace,
@@ -534,6 +537,7 @@ async def _call_tool(
         stamped_run,
         toolset,
         schema_profile,
+        fenced_structured=_client_name_to_agent(client_name) in STRUCTURED_READERS,
     )
     with ExitStack() as slots:
         slots.callback(request_work.drop_policy_call)  # the call ends with this block
@@ -593,10 +597,12 @@ async def _handled_within_budget(
 ) -> dict[str, Any]:
     """The handler and its response under the call's reply budget, which binds the handler,
     the fit and the receipts, which wait for the fitted reply. A handler error, and a reply
-    that does not fit its budget once its post-handler rows are written, answer as the
-    handler's failure (`_handler_failed`); a success's telemetry and ledger row follow the
-    fit, so a refused reply counts in no search metric, as over HTTP, and the row records
-    the cut."""
+    that does not fit its budget or whose receipts must be committed first and were not
+    once its post-handler rows are written, answer as the handler's failure
+    (`_handler_failed`); a success's telemetry and ledger row follow the fit, so a refused
+    reply counts in no search metric, as over HTTP, and the row records the cut. Either
+    row's time counts the commit of the receipts the call held (`held_commit_ms`), as a
+    direct read's counts the commit inside its handler."""
     op, arguments, auth, request_id = call.op, call.arguments, call.auth, call.request_id
 
     def failed(e: BaseException, elapsed_ms: int) -> dict[str, Any]:
@@ -634,8 +640,9 @@ async def _handled_within_budget(
         mentor_hint = _mentor_hint(op.name, arguments, result, call.mcp_session_id, namer)
         try:
             response = await _success_response(call, result, elapsed_ms, idem, mentor_hint)
-        except ReplyBudgetTooSmallError as e:
-            return failed(e, elapsed_ms)
+        except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as e:
+            return failed(e, elapsed_ms + read_receipts.held_commit_ms())
+        elapsed_ms += read_receipts.held_commit_ms()
     _record_success_telemetry(call, result)
     _emit_success(op, arguments, elapsed_ms, request_id, result)
     return response
@@ -1467,6 +1474,9 @@ class _AdmittedCall:
     # The connection's URL selectors, `?toolset=` and `?schema_profile=`.
     toolset: str | None = None
     schema_profile: str | None = None
+    # The client hands its model `structuredContent` (`lean_results.STRUCTURED_READERS`),
+    # which `fence_structured` fences after the fit: the fit measures that half fenced.
+    fenced_structured: bool = False
 
     def listing(self) -> Listing:
         """What the call's connection can call: the continuations of its result name

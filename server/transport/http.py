@@ -67,6 +67,7 @@ from server.identity.app.me_callers import route_operation
 from server.identity.app.namespace_autoregister import NewNameRefused
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app import read_receipts
+from server.memory.app.receipt_commit import ReceiptsUnavailable
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_client,
@@ -921,8 +922,10 @@ async def _finish_success(
     post-handler rows, which keep its full shape; the body fitted to the call's reply
     budget and the receipts of what it carries; then the ledger row (which ticks the
     request metrics and records the cut), the retrieval-quality metrics and the op.ok log
-    line. A body that does not fit its budget is refused with its ledger row. Returns the
-    response body."""
+    line. A body that does not fit its budget is refused with its ledger row, and so is a
+    read whose receipts must be committed before the reply and were not. Either row's time
+    counts the commit of the receipts the call held (`held_commit_ms`), as a direct read's
+    counts the commit inside its handler. Returns the response body."""
     request_id, raw_body, auth, identity = call.request_id, call.raw_body, call.auth, call.identity
     from server.observability import metrics as _metrics
 
@@ -948,20 +951,25 @@ async def _finish_success(
         fitted = await fit_answer(
             op, result, response_body, input_obj=payload, auth=auth, measure=HTTP_MEASURE
         )
-    except ReplyBudgetTooSmallError as refused:
+        response_body = fitted.payload
+        # Before the reply: a read that must commit its receipts first is refused when
+        # they cannot be committed.
+        await read_receipts.flush_deferred(response_body, dropped=fitted.dropped, kept=fitted.kept)
+    except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as refused:
         _emit_event(
             op,
             request_id,
             raw_body,
-            elapsed_ms,
+            elapsed_ms + read_receipts.held_commit_ms(),
             success=False,
             error_code=refused.code,
             error=refused,
         )
         detail = handler_failure_detail(refused.to_detail(), refused.status_code, op.idempotent)
-        raise HTTPException(refused.status_code, detail=detail) from refused
-    response_body = fitted.payload
-    read_receipts.flush_deferred(response_body, dropped=fitted.dropped, kept=fitted.kept)
+        raise HTTPException(
+            refused.status_code, detail=detail, headers=refused.headers()
+        ) from refused
+    elapsed_ms += read_receipts.held_commit_ms()
 
     _emit_event(
         op,

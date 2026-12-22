@@ -41,12 +41,12 @@
 // last moments before the caller's deadline.
 //
 // Side effects, all in $TMPDIR: the shared repository cache
-// (lib/repo-scope.mjs); per-session denial budgets for the read-window cap,
-// symbol greps and tracker searches, and the whole files whose lookup gave no
-// declarations, with why (sessionStatePath "shunt-cap"); the session's
-// answered calls (sessionStatePath "code-answers"); the committed part of a
-// checkout's local set and the server's changed paths ("code-local",
-// "code-changed"); and the event spool.
+// (lib/repo-scope.mjs); per-session denial budgets (the read-window cap,
+// symbol greps and each tracker search query's denial) and the whole files
+// whose lookup gave no declarations, with why (sessionStatePath
+// "shunt-cap"); the session's answered calls (sessionStatePath
+// "code-answers"); the committed part of a checkout's local set and the
+// server's changed paths ("code-local", "code-changed"); and the event spool.
 
 import crypto from "node:crypto";
 import fs from "node:fs";

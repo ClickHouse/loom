@@ -6,7 +6,8 @@ config refusal, 3 when the store cannot be reached, 4 when `serve` stopped becau
 platform's event stream ended rather than on a stop signal; any other error that ends
 `serve` is raised. A refusal never prints a value from the config file. `serve` runs one
 replica until a stop signal; its log lines are JSON either way, so `--json` changes only
-how a refusal at start prints.
+how a refusal at start prints. `preview` prints a platform payload, which is JSON either
+way; `--json` prints it on one line.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import sys
 from collections.abc import Sequence
 from typing import Any
 
-from loom_chat_app import app, config, intake, store
+from loom_chat_app import adapters, app, config, intake, inventory, store
 from loom_chat_app.store.base import Store, StoreUnavailable
 
 
@@ -36,7 +37,26 @@ def _parser() -> argparse.ArgumentParser:
     forget = commands.add_parser("forget", help="delete a person's turns and feedback rows")
     forget.add_argument("--person", required=True, help="the person's platform member id")
     forget.add_argument("--workspace", help="only this workspace (default: every one)")
+    preview = commands.add_parser(
+        "preview", help="print the payload an adapter posts for a message entry"
+    )
+    preview.add_argument("entry", help="the message entry id")
+    preview.add_argument("--adapter", help="the adapter (default: the config's)")
+    preview.add_argument(
+        "--var",
+        action="append",
+        default=[],
+        type=_var,
+        help="a var as k=v, in place of its example",
+    )
     return parser
+
+
+def _var(text: str) -> tuple[str, str]:
+    name, sep, value = text.partition("=")
+    if not sep or not name:
+        raise argparse.ArgumentTypeError("a var is k=v")
+    return name, value
 
 
 def _limit(text: str) -> int:
@@ -98,6 +118,23 @@ async def _forget(turns: Store, platform: str, args: argparse.Namespace, out: _O
     return 0
 
 
+def _preview(adapter: str, args: argparse.Namespace, out: _Out) -> int:
+    if adapter not in adapters.names():
+        out.fail(f"no adapter {adapter}", {"error": "no_adapter", "adapter": adapter})
+        return 1
+    try:
+        body = inventory.preview(adapter, args.entry, dict(args.var))
+    except inventory.InventoryError as e:
+        out.fail(str(e), {"error": "no_entry_or_var", "entry": args.entry})
+        return 1
+    print(
+        json.dumps(body, sort_keys=True)
+        if out.as_json
+        else json.dumps(body, indent=2, sort_keys=True)
+    )
+    return 0
+
+
 async def _run(cfg: config.ChatAppConfig, args: argparse.Namespace, out: _Out) -> int:
     turns = store.for_config(cfg)
     await turns.open()
@@ -121,8 +158,13 @@ def _serve(cfg: config.ChatAppConfig) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     out = _Out(args.json)
+    if args.command == "preview" and args.adapter:
+        # Needs no config, credential or network call.
+        return _preview(args.adapter, args, out)
     try:
         cfg = config.load(config.path_from(args.config))
+        if args.command == "preview":
+            return _preview(cfg.platform.adapter, args, out)
         if args.command == "serve":
             return _serve(cfg)
         return asyncio.run(_run(cfg, args, out))

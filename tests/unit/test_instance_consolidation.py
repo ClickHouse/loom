@@ -3939,6 +3939,53 @@ async def test_a_document_a_required_suite_holds_is_counted_and_the_import_goes_
     assert counted == ["documents_checks_required", "documents"]
 
 
+async def test_a_live_sources_schema_card_is_left_out_and_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bundle carries no live source, and only the target's cards writer writes at a
+    card's address: a card is counted `documents_of_live_sources`, never sent to the
+    write that would refuse it, and the documents after it land."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.knowledge.app import writes
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("documents") as sink:
+        for uri in ("live-card:events:db.events", "runbook.md"):
+            sink.write({"org": "acme", "namespace": "notes", "source_uri": uri, "content": uri})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
+    landed: list[str] = []
+    counted: list[str] = []
+
+    async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
+        return False
+
+    async def upsert(
+        body: Any,
+        *,
+        review_route: str = "",
+        hidden: Any = None,
+        rewrite: bool = False,
+        author_kind: str | None = None,
+    ) -> None:
+        landed.append(body.source_uri)
+
+    monkeypatch.setattr(imp, "_held_uri", held)
+    monkeypatch.setattr(imp, "_for", lambda d: nullcontext())
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    run: Any = SimpleNamespace(
+        bundle=Bundle.open(tmp_path / "b"),
+        ch=None,
+        by_source={("acme", "notes"): NsDecision("acme", "notes", "acme", "team", "merge")},
+        count=lambda d, what, n=1: counted.append(what),
+    )
+    await imp._documents(run)
+    assert landed == ["runbook.md"]
+    assert counted == ["documents_of_live_sources", "documents"]
+
+
 async def test_a_held_document_leaves_its_address_to_a_later_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

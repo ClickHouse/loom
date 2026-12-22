@@ -552,7 +552,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `requires_approval` | `bool \| None` | `None` | Read only under `inherit`: when true, every self-join, viewer included, waits for an admin. |
 | `join_policy` | `Literal['inherit', 'open', 'approval', 'closed'] \| None` | `None` | How the namespace is joined. |
 | `retrieval_defaults` | `NamespaceRetrievalDefaults \| None` | `None` | The retrieval knobs an unpinned memory.search on this namespace runs with (mode, k, auto_touch, include_tags, bodies, reinforcement_weight). |
-| `rerank_endpoint` | `str \| None` | `None` | Optional reranker for memory.search: "builtin:openai[:<model>]", "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (a URL is refused); empty ⇒ cosine + entity_boost.… |
+| `rerank_endpoint` | `str \| None` | `None` | Optional reranker for memory.search: "builtin:openai[:&lt;model>]", "builtin:cohere[:&lt;model>]", "builtin:local[:&lt;alias>]" or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (a URL is refused); empty ⇒ cosine + entity_boost.… |
 | `rerank_prompt_template` | `str \| None` | `None` | Text forwarded as `prompt_template` in every call to `rerank_endpoint`. |
 | `classify_endpoint` | `str \| None` | `None` | Classifier for memory.set(classify=True): https at a public address (or a host in LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS), no credentials; while the gateway is required its host must be in LOOM_INFERENCE_GATEWAY_HOSTS, and at a listed gateway… |
 | `classify_prompt_template` | `str \| None` | `None` | Text forwarded as `prompt_template` in every call to `classify_endpoint`. |
@@ -623,14 +623,14 @@ Register an entity type or relation verb for a namespace.
 | `name` | `str` | required | The name the extractor should prefer; registering it again replaces the entry. |
 | `description` | `str` | `''` | Free text on what the name means, at most 4000 characters (a stored description is accepted back unchanged whatever its length); the extraction prompt shows an accepted entity type's first 160 characters, and agents its first 160 when the… |
 | `usage_notes` | `str \| None` | `None` | Operational facts agents are told in full with the entry: units, canonical filters, the other sense of the word. |
-| `code_refs` | `list[str] \| None` | `None` | Up to 8 refs to the code that implements the term, each '<repo>:<path>#<Symbol>' (repo optional when the namespace has one repository; symbol optional). |
+| `code_refs` | `list[str] \| None` | `None` | Up to 8 refs to the code that implements the term, each '&lt;repo>:&lt;path>#&lt;Symbol>' (repo optional when the namespace has one repository; symbol optional). |
 | `transitive` | `bool \| None` | `None` | relation_verb only: A r B and B r C imply A r C. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned']` | `'accepted'` | `accepted` names are read by the extractor; `pending` ones are on file only; `tombstoned` retires a name. |
 | `cardinality` | `Literal['', 'one', 'many']` | `''` | relation_verb and attribute. "one": a subject holds ONE current object — a newer value closes the older interval on write (employer, location, status). "many": never auto-closed, even if the seed list would ("addresses" the verb vs the… |
 | `inverse` | `str \| None` | `None` | The relation's name as read from the other end: '' for none, its own name if symmetric. |
-| `direction` | `str \| None` | `None` | '' (links stored as stated) or '<from type>-><to type>'; a link stated the other way round is stored this way. |
+| `direction` | `str \| None` | `None` | '' (links stored as stated) or '&lt;from type>->&lt;to type>'; a link stated the other way round is stored this way. |
 | `authority_class` | `Literal['', 'strong', 'lead'] \| None` | `None` | '' lets the source's trust policy decide; `lead` keeps every link a lead; `strong` makes a declared link strong without a policy entry. |
-| `from_types` | `list[str] \| None` | `None` | Endpoint types allowed at the from end: item, item:<kind>, entity or entity:<kind>; [] allows any. |
+| `from_types` | `list[str] \| None` | `None` | Endpoint types allowed at the from end: item, item:&lt;kind>, entity or entity:&lt;kind>; [] allows any. |
 | `to_types` | `list[str] \| None` | `None` | Endpoint types allowed at the to end, as from_types. |
 | `attributes` | `list[RelationAttributeIn] \| None` | `None` | Typed attributes a link of this relation carries, at most knowledge_relation_attributes_max. |
 | `aliases` | `list[str] \| None` | `None` | Other spellings of the name. |
@@ -827,7 +827,7 @@ Show which team vocabulary terms a prompt, or a read of a file, would give an ag
 | `prompt` | `str` | `''` | The prompt to try, at most 2000 characters. |
 | `file_path` | `str` | `''` | A repository-relative path an agent reads; empty for none. |
 | `repo` | `str` | `''` | The repository of file_path, any form --repo takes; empty: the namespace's one repository you can read. |
-| `seen` | `list[str]` | *(computed)* | Entry ids ('<kind>/<name>') already delivered in this session, left out of both blocks, at most 200. |
+| `seen` | `list[str]` | *(computed)* | Entry ids ('&lt;kind>/&lt;name>') already delivered in this session, left out of both blocks, at most 200. |
 | `entry` | `TryEntry \| None` | `None` | An entry as an edit would leave it, rendered without saving anything: its line, its per-file line and their tokens. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 

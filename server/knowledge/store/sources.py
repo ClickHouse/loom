@@ -94,6 +94,7 @@ from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     PASSED_STATUSES,
+    READS_AS,
     STATE_KEY_PREFIX,
     SYNC_STATE_CONSUMER,
     SYNC_STATE_COPY,
@@ -110,6 +111,7 @@ from server.knowledge.domain.sources import (
     state_key,
     stored_config,
     stored_items,
+    stored_reads_as,
     worker_source_marker,
 )
 from server.knowledge.store import pg_source_retirements, pg_sources, source_retirements
@@ -352,28 +354,35 @@ def _kind_options(native: dict[str, Any]) -> dict[str, Any]:
     return dict(stored) if isinstance(stored, dict) else {}
 
 
-# The sources whose stored rate_budget did not read, each logged once an hour: every list,
-# turn and card reads the row again.
-_UNREAD_RATE_BUDGETS: TtlCache[str, bool] = TtlCache(
-    3600.0, name="knowledge.unread_rate_budgets", maxsize=1024
+# The (option, source id) pairs whose stored value did not read, each logged once an hour:
+# every list, turn, card and read plan reads the row again.
+_UNREAD_OPTIONS: TtlCache[tuple[str, str], bool] = TtlCache(
+    3600.0, name="knowledge.unread_source_options", maxsize=1024
 )
+
+
+def _unread_option(row: dict[str, Any], option: str, consequence: str) -> None:
+    """Log that `row`'s stored `option` does not read, and what that leaves, once an hour
+    per source; never the value."""
+    key = (option, str(row.get("source_id") or ""))
+    if key not in _UNREAD_OPTIONS:
+        _UNREAD_OPTIONS.put(key, True)
+        log.warning(
+            "knowledge source %s/%s: its stored %s does not read; %s",
+            log_value(str(row.get("namespace") or "")),
+            log_value(str(row.get("name") or "")),
+            option,
+            consequence,
+        )
 
 
 def _rate_budget(row: dict[str, Any], native: dict[str, Any]) -> dict[str, Any]:
     """A native row's declared rate as stored; one that does not read back is none, so no
     draw runs at a rate nobody declared, and inspect answers none."""
     found = rate_budget.parsed(native.get("rate_budget"))
-    if found is not None:
-        return found
-    source_id = str(row.get("source_id") or "")
-    if source_id not in _UNREAD_RATE_BUDGETS:
-        _UNREAD_RATE_BUDGETS.put(source_id, True)
-        log.warning(
-            "knowledge source %s/%s: its stored rate_budget does not read; none applies",
-            log_value(str(row.get("namespace") or "")),
-            log_value(str(row.get("name") or "")),
-        )
-    return {}
+    if found is None:
+        _unread_option(row, "rate_budget", "none applies")
+    return found or {}
 
 
 def _source(row: dict[str, Any]) -> KnowledgeSource:
@@ -397,7 +406,13 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         config = options_in(kind, legacy_config)
         # A row an older build wrote holds its items in its config alone.
         items = stored_items(raw_items) or items_from_config(kind, legacy_config)
-    native = json_object(str(row.get("options_json") or "")) if history is None else {}
+    # Parsed once: the discovery switch and the mapping are read from a worker row's too.
+    stored = json_object(str(row.get("options_json") or ""))
+    native = stored if history is None else {}
+    # A mapping that does not read back maps nothing, so no bot reads through it.
+    mapping = stored_reads_as(stored)
+    if mapping is None:
+        _unread_option(row, READS_AS, "it maps nothing")
     return KnowledgeSource(
         org=str(row.get("org") or ""),
         namespace=str(row.get("namespace") or ""),
@@ -427,7 +442,9 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         kind_options=_kind_options(native),
         rate_budget=_rate_budget(row, native),
         # Every mode keeps it in the same column, a worker row in its history bytes.
-        discover_org_wide=discovers_org_wide(str(row.get("options_json") or "")),
+        discover_org_wide=discovers_org_wide(stored),
+        reads_as=mapping or {},
+        reads_as_unread=mapping is None,
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -979,6 +996,7 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             **({"repo": src.repo} if src.repo else {}),
             **({"kind_options": src.kind_options} if src.kind_options else {}),
             **({"rate_budget": src.rate_budget} if src.rate_budget else {}),
+            **({READS_AS: src.reads_as} if src.reads_as else {}),
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True
@@ -1404,20 +1422,45 @@ def _row(src: KnowledgeSource, raw: dict[str, str]) -> dict[str, Any]:
     }
 
 
+# A row whose stored options hold a reads_as mapping: a native row's own options, or a
+# worker row's history options, the same column.
+_HOLDS_MAPPING = "JSONHas(options_json, 'reads_as')"
+
+
 async def retire_frozen(org: str, namespaces: list[str], *, ch: _CHClient | None = None) -> int:
     """In Postgres mode, the namespace erasure's ClickHouse leg: each row of `namespaces`
     the first boot copied into Postgres and left here that is still active or holds a
-    credential, written retired (`domain.retired`) as on a ClickHouse-only deployment, so a
-    Postgres restore that copies them again finds them retired. How many."""
+    credential or a reads_as mapping, written retired (`domain.retired`) as on a
+    ClickHouse-only deployment, so a Postgres restore that copies them again finds them
+    retired. How many."""
+    sealed = "credential_enc != '' OR secret_enc != '' OR approval_enc != ''"
+    return await _retire_where(org, namespaces, f"(active OR {sealed} OR {_HOLDS_MAPPING})", ch=ch)
+
+
+async def retire_mapped(org: str, namespaces: list[str], *, ch: _CHClient | None = None) -> int:
+    """On ClickHouse, the namespace erasure's pass after its sources are retired: each
+    inactive row of `namespaces` whose options still hold a reads_as mapping, as a build
+    that does not know the key leaves the row of an assigned source it retires, written
+    retired (`domain.retired`). How many."""
+    return await _retire_where(org, namespaces, f"NOT active AND {_HOLDS_MAPPING}", ch=ch)
+
+
+async def _retire_where(
+    org: str, namespaces: list[str], condition: str, *, ch: _CHClient | None
+) -> int:
+    """Each row of `namespaces` that `condition` holds for, written retired, its
+    `pending_delete` kept. How many."""
     if not namespaces:
         return 0
     client = ch or _default_client()
-    rows = await client.query_all(
-        f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
-        "AND (active OR credential_enc != '' OR secret_enc != '' OR approval_enc != '')",
-        params={"org": org, "names": namespaces},
-    )
+    # A decision statement: a row this listing misses keeps what the erasure clears.
+    with decision_reads():
+        rows = await client.query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
+            f"AND {condition}",
+            params={"org": org, "names": namespaces},
+        )
     written = []
     for row in rows:
         src = retired(_source(row), bool(row.get("pending_delete")))

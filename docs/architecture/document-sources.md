@@ -93,6 +93,37 @@ A sources lease busy past its wait ends the turn before it starts: nothing is wr
 the pass counts the source as failed, and the next pass tries again. A mirrored source's
 own state row is read where its turn reads it, under the mirror.
 
+**A pass a dependency outage holds.** While the process holds the embedder or a store
+([a dependency that is down](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)),
+a sync pass starts no turn, mirrored or not, and one that the hold met midway starts no
+further turn and mines nothing; the request worker starts no prompt turn either. The
+pass marks itself behind, so the next one runs after
+`LOOM_KNOWLEDGE_SOURCE_SYNC_HELD_INTERVAL_SECONDS` (60 s; 10 to 300), not the sync
+interval or the idle interval: the first turn after the dependency recovers starts at
+most the hold's longest backoff (300 s) plus that wait after it. An extractor service
+the process holds stops no turn: a file whose format is routed to it waits with no
+fetch, its turn ends `dependency_hold` with every other file handled, and the pass keeps
+the sync interval: a hold lasts at most 300 s, under the interval's default of 900 s, so
+the next pass fetches the file. A source whose upstream did not answer holds itself
+(`sync.dependency_hold`) and is skipped until its hold ends or a sync request other than
+the one the held turn read is recorded, while the pass goes on with the other sources.
+The hold keeps that request (`request_read`, empty for none): a held turn keeps the
+request it read, so that request never ends the hold it led to, and one recorded during
+the turn, before the hold was set, does. A call that finds a full request waiting that
+already covers it records none (`sources.request_over`), so it does not end the hold;
+`sync_now` with `full`, and a configuration change that asks for a sync
+(`sources.request_for_change`), always record one. A mirrored source is skipped the same
+way: its turn writes the hold to its namespace row as well as under the mirror. A held
+turn ends `dependency_hold`, which reads as passed, not failing, and records no item's
+try.
+
+**A source whose upstream turned its API off.** A turn that meets the upstream's answer
+that its admin turned the API off ends at once `upstream_disabled`, a failing status, and
+charges no item. The pass skips the source until an admin updates it or asks for a sync
+after that answer, or a passing check of the API the turns call clears the status with a
+request recorded
+([an upstream that turned its API off](failure-and-recovery.md#source-freshness-and-an-upstream-that-turned-its-api-off)).
+
 A sync request's `requested_at` is stamped to the microsecond, with the fraction always
 written. A turn that completes clears the request it read at its start, compared by
 equality, so a request recorded during the turn has another stamp and waits for the
@@ -1604,10 +1635,12 @@ whatever their flat roles. The rows it may show are those of the caller's org-wi
 mirror. A synced page adds that scope's terms to the registry read, which keeps the org's
 active rows outside the reserved and inactive namespaces, after the last page's
 `(namespace, name)`, in that order. A live page keeps the org's leg states
-(`broker.leg_states`) whose namespace the scope admits and is active, one row per name: a
-registration removed and added again under its name has a leg state per source id, and its
-row sums their outcomes and shows the worse breaker. Both apply the scope on every page, so
-a cursor carries a position and no grant.
+(`broker.leg_states`) of the registrations that stand (`registrations.rows`), read beside
+the scope check, whose namespace the scope admits and is active. A source removed, or
+removed and added again under its name, keeps its old id's legs in the audit; its row shows
+only the standing registration's, as the namespace's `live.source.list` shows them and the
+broker keys its breaker. Both apply the scope on every page, so a cursor carries a position
+and no grant.
 
 The cursor is the last row's `(namespace, name)` under the server's MAC, bound to the op,
 the org and `rows` (`encode_bound_key`): one minted for another org or the other table
@@ -1618,8 +1651,8 @@ namespace the caller administers also shows its budget, as `knowledge.source.lis
 it to that admin: its rate (`sync_health.rate_view`, so every surface names the same pause
 instant), and a `paused` state while that pause runs, which coverage and the card do not
 read. A failed budget read answers null rates, with a `degraded` note when a row of the
-page would have shown one; a failed live read answers no live rows, with a note. A failed
-state read fails the call.
+page would have shown one; a failed read of the leg states or the registrations answers
+no live rows, with a note. A failed state read fails the call.
 
 ## Items and links
 
@@ -2942,11 +2975,42 @@ A token reads as one person, for both the `owner` entry and the emails, or as no
   reads as the person;
 - the assistant's answer token, delegated from the caller's for that answer alone,
   carries a reads-as claim that the bridge sets at delegation to the person the caller's
-  token reads as, or to nobody, and reads as that; the check never infers it from the
-  token's `jti` or consumer, and no token delegated from it reads as anyone;
-- every other token (a service account made for tools, CI or a team, a bot, an end-user
-  token, whatever their `creator`) and a request sent on behalf of another person
+  token reads as, or to nobody, and reads as that; asked on a registered bot's own token
+  (next), it carries `reads_as_bot` instead and reads through the bot's mappings as that
+  token does; the check never infers either from the token's `jti` or consumer, and no
+  token delegated from it reads as anyone;
+- a registered bot's own token (`sa:<name>`, no agent's, acting for nobody, made from no
+  other token, on a server that requires sign-in) reads as the principals a source's
+  `reads_as` mapping names for the identity labels the bot's row declares (below), on
+  that source's copies only, and as nobody elsewhere;
+- every other token (a service account made for tools, CI or a team, an end-user token,
+  whatever their `creator`) and a request sent on behalf of another person
   (`X-Loom-On-Behalf-Of`) reads as nobody, so it sees only `anyone` documents.
+
+A bot reads through a mapping as follows. Its row declares identity labels
+(`loom bot create --reads-as LABEL`, `reads_as` on `/v1/admin/bots.create`), read from
+the row by `bot_flags.for_subject` and never from the token, so a replace that changes
+them reaches the bot's next token at once on the replica that saved it and within
+`LOOM_GRANT_CACHE_TTL_SECONDS` elsewhere. A namespace administrator maps a label, on one
+mirrored source shared by the namespace or assigned to a worker subject, to
+`user:<email>` and `group:<name>` principals (`knowledge.source.update` with `reads_as`,
+stored in the source's options). A copy of that source admits the bot when its list names
+a mapped email, or a mapped group whose members row of the source is current and not
+deleted, whoever its members are: the mapping says the bot reads as the group, and the
+row says the group still exists upstream. A source assigned to a worker subject reads no
+membership, so its mapped groups admit nobody. The bot is never admitted as a list's
+owner or through a domain; an `anyone` list admits it as it admits every reader. A
+delegation token of the bot, its agents' tokens and a bot acting for a person read no
+mapping and cost no row read. A token alone cannot tell a bot from another service
+account, such as a self-signup agent's, so each `sa:` token on its own costs one memoised
+row read; the registry's options are read only when an active bot holds the name and
+declares a label. An unread bot row fails the leg with `knowledge: mirror_unread` for any
+such token, and a stored mapping that does not read maps nothing. Search
+and listing narrow their candidates for such a bot to `anyone`, `group` when a source
+maps a group, and the mapped emails; the strict check per source still decides. A fresh
+read of a cited copy checks the list it reads now for the bot the same way. Only a
+mirrored source holds a mapping: an assignment that switches a source to namespace
+access drops it, and a retired row keeps none.
 
 The check fails closed. A stale listing, an `unread` list, an unexpanded or stale group,
 a link-only permission, a permission the store marks deleted (its address may now belong
@@ -4313,6 +4377,16 @@ statements and census keys against these, and its tests pin each one:
   beats into the same `loom.instances` reports a schema version below the migration that
   adds the columns, or no heartbeat has been read, as rule 49 of
   [rolling upgrades](rolling-upgrades.md) does for a source's items.
+- **A bot reads through no mapping on N-1.** N-1 ignores `reads_as` on
+  `knowledge.source.update` and names it in `ignored_args`, its rewrite of a shared
+  source drops the stored mapping, and it ignores an answer token's `reads_as_bot` claim:
+  there a bot and the answers to its own token read as nobody, which reads less. N-1's
+  retirement of a source assigned to a worker subject copies the history bytes, so its
+  inactive row keeps the mapping. A namespace erasure N runs clears it
+  (`store.retire_mapped`, and under the Postgres authority the retirement statement). One
+  N-1 runs does not, and no census counts the key, so the emails and group names of a
+  mapping stay in the inactive rows of a namespace N-1 erased: erase that namespace again
+  once N serves.
 - **Rollback and restores.** N-1 has no mirror leg, but its gate admits a wildcard admin
   token that names a mirror, its org-wide reads (insights, usage, cost, the analytics
   export) include `acl-` rows, and nothing on N-1 ages the lists. N reports the

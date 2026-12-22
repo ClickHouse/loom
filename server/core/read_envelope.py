@@ -936,6 +936,9 @@ class ReplyBudget:
     bound_by: BoundBy | None = None
     # The call's `reply_chars` when a lower bound won; the reply names the clamp.
     clamped_from: int | None = None
+    # Whether the transport fences copied text and adds the note on the markers (MCP, for
+    # every client); a handler that fits its own answer measures it fenced only then.
+    fences_copied_text: bool = False
 
     @property
     def cut_reason(self) -> CutReason:

@@ -162,7 +162,10 @@ async def test_a_hold_lasts_a_deadline_past_the_recorded_second(
 
 @pytest.mark.parametrize(
     ("lease", "says"),
-    [("scip_entry:o/code-a", "entry lock"), ("code_refresh:o/code-a", "code.refresh")],
+    [
+        ("scip_entry:o/code-a", "entry lock"),
+        ("code_refresh:o/code-a", "the refresh lease of 'code-a' is held"),
+    ],
 )
 async def test_a_lease_on_the_namespace_refuses_the_purge(
     world: _World, lease: str, says: str

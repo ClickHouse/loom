@@ -31,6 +31,7 @@ from server.core.read_envelope import (
     LegCoverage,
     RerankLeg,
     TrimmedReason,
+    current_budget,
     fanout_leg,
     present_coverage,
     rerank_leg,
@@ -508,7 +509,9 @@ async def dressed_hits(
     if marked is not None:
         # `apply` moves a lowered hit in relevance order alone.
         order = "recent" if keep_order else "relevance"
-        top = hit_marks.apply(top, found, marked, order=order, rules=rules)
+        # Over MCP a copied repository path is named by its field, which the reply fences.
+        fenced = current_budget().fences_copied_text
+        top = hit_marks.apply(top, found, marked, order=order, rules=rules, fenced=fenced)
         hit_marks.note_lowered(top)
     else:
         for hit in top:

@@ -1,8 +1,9 @@
 """The dashboard's `knowledge.catalog` types are the server's: each interface in
 frontend/src/api/catalog.ts names the fields of its server model, and
-`frontend/src/api/catalog.fixture.json`, a viewer's and a namespace admin's page written
-from the server models, type-checks against those interfaces (`catalog.test.ts`) and feeds
-the Catalogue's tests. `LOOM_UPDATE_CATALOG_FIXTURE=1` writes the file again.
+`frontend/src/api/catalog.fixture.json`, a viewer's and a namespace admin's page and a live
+source's card written from the server models, type-checks against those interfaces
+(`catalog.test.ts`) and feeds the Catalogue's tests. `LOOM_UPDATE_CATALOG_FIXTURE=1` writes
+the file again.
 
 The pages' values are picked to exercise each part of a card; what turns on who reads it
 (the admin parts, what a reader is sent of a mirrored source) and the defaults the server
@@ -23,7 +24,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from server.core.read_envelope import Envelope
+from server.core.read_envelope import Envelope, NextCall
 from server.knowledge.api.models_catalog import (
     CardLifecycle,
     CardLintFinding,
@@ -40,6 +41,9 @@ from server.knowledge.api.models_catalog import (
     KnowledgeSourceRate,
     LagBoundsView,
     LinkPatternView,
+    LiveCardView,
+    LiveOperationView,
+    LiveParamView,
     ModeView,
     PendingItem,
     ProbeView,
@@ -307,10 +311,65 @@ def _page(*, admin: bool) -> KnowledgeCatalogOutput:
     )
 
 
+def _live() -> CatalogCard:
+    """A live source's card, as its provider builds it: one operation, whose parameters
+    fill every field, with its last probe and its call, and its one table's schema card."""
+    live = RungView(name="live")
+    address = f"{NS}/events/errors_by_service"
+    return CatalogCard(
+        type="registration",
+        name="events",
+        namespace=NS,
+        kind="live_clickhouse",
+        engine="native",
+        owner="namespace",
+        state="current",
+        description="Error events of the acme services.",
+        date_kind="event",
+        mode=ModeView(computed=live, capability_ceiling=live, terms_ceiling=live),
+        quality_tier="live",
+        live=LiveCardView(
+            source_name="events",
+            engine="clickhouse",
+            active_spec="9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            operations=[
+                LiveOperationView(
+                    id="errors_by_service",
+                    address=address,
+                    kind="query",
+                    title="Errors by service",
+                    description="Error counts of each service over a window.",
+                    params=[
+                        LiveParamView(
+                            name="start",
+                            type="datetime",
+                            required=True,
+                            max_range_s=86400.0,
+                            pair="end",
+                            description="The window's start, included.",
+                        ),
+                        LiveParamView(name="level", type="enum", values=["error", "fatal"]),
+                    ],
+                    columns=[("service", "String"), ("errors", "UInt64")],
+                    probe_state="failing",
+                    probed_at=AT,
+                    probe_reason="TimeoutError",
+                    example=NextCall(
+                        op="live.query",
+                        arguments={"calls": [{"op": address, "params": {"start": "now-1h"}}]},
+                    ),
+                )
+            ],
+            schema_cards=["live-card:events:db.errors"],
+        ),
+    )
+
+
 def _written() -> dict[str, Any]:
     return {
         "viewer": _page(admin=False).model_dump(mode="json"),
         "admin": _page(admin=True).model_dump(mode="json"),
+        "live": _live().model_dump(mode="json"),
     }
 
 
@@ -429,6 +488,9 @@ MIRRORED: dict[str, type[BaseModel]] = {
     "CostView": CostView,
     "CardLintFinding": CardLintFinding,
     "SourceCardSummary": SourceCardSummary,
+    "LiveParamView": LiveParamView,
+    "LiveOperationView": LiveOperationView,
+    "LiveCardView": LiveCardView,
     "CatalogCard": CatalogCard,
     "PushedSet": PushedSet,
 }

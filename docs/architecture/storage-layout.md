@@ -986,19 +986,20 @@ rebuilds the ClickHouse table from the head without `github_token_enc` and excha
 in. It leaves out the rows of an org whose deletion has passed its Postgres batches,
 which that deletion would no longer delete. A Postgres restored to before the step passed
 copies from that mirror: a row the head lacks comes back with no token, and an active
-entry's key is logged so its token is entered again. Until the step has passed every
-statement on the head refuses, since it would find the registry empty.
+entry's key is logged so the entry is added again with its token. Until the step has passed
+every statement on the head refuses, since it would find the registry empty.
 
 Every process keeps a snapshot of the registry, its fetch tokens unsealed, and reads it
 again every `code_repos_refresh_seconds` and after each of its own writes. Under the
-Postgres authority a registry write, and org deletion's batch that deletes an org's rows,
-sets the org's `code_repos_changes` row in its own transaction to a `change_seq` taken under
-one advisory lock held to the commit, as `loom.orgs` does (`server/core/org_registry.py`),
-so the seqs commit in order. A process reads the whole head once, after taking as its cursor
-the largest seq committed, and from then on reads only the orgs whose seq passed it, one
-read at a time, replacing those orgs' entries and keeping every other org's as built. The
-deletion keeps the org's row, so a process that reads after it drops the org's entries and
-tokens.
+Postgres authority a registry write, org deletion's batch that deletes an org's rows, and
+`loom secrets reseal` for each org whose token it seals again, each set the org's
+`code_repos_changes` row, in the transaction that writes its rows, to a `change_seq` taken
+under one advisory lock held to the commit, as `loom.orgs` does
+(`server/core/org_registry.py`), so the seqs commit in order. A process reads the whole
+head once, after taking as its cursor the largest seq committed, and from then on reads
+only the orgs whose seq passed it, one read at a time, replacing those orgs' entries and
+keeping every other org's as built. The deletion keeps the org's row, so a process that
+reads after it drops the org's entries and tokens.
 
 A rebuild swaps in a complete table and never empties the live one. Every projection of
 a Postgres head that is not journaled (the mirrors, `agent_runs`, `operator_edges`,
