@@ -439,10 +439,12 @@ stored, cached or logged. It never carries a Loom token. Its claims:
 
 An add of an `obo` registration makes its key pair: the private key is sealed as the
 registration's credential, and a re-add keeps it, so the key the upstream pinned stays
-valid. The key is the server's, never a caller's secret: the add takes no credential for
-an `obo` registration, no checklist login is handed the key, and `live.source.rotate`
-refuses one, whose new key comes from a remove and an add. A re-add that moves a
-registration to another mode makes a new key, or asks for that mode's credential.
+valid. The key is the server's, never a caller's secret: an add that sends a credential
+for an `obo` registration is refused, no checklist login is handed the key, and
+`live.source.rotate` refuses one. A new key comes from a remove and an add, which also
+gives the registration a new `source_id`, so the upstream pins the new public key and the
+new audience. A re-add that moves a registration to another mode makes a new key, or asks
+for that mode's credential.
 `live.source.list` shows a namespace admin the public key (`hop_grant_public_key`,
 PEM) and the issuer (`hop_grant_issuer`); other readers see neither. The upstream accepts
 a grant that is signed by that key with `alg` `EdDSA`, carries that issuer and its own

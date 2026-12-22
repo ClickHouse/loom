@@ -914,6 +914,19 @@ async def test_a_connected_source_under_an_audience_reads_not_permitted(
     assert got == FreshUnavailable(reason="not_permitted") and upstream.calls == 0
 
 
+async def test_the_owner_acting_through_a_bot_reads_not_permitted(
+    upstream: _Upstream, connected: KnowledgeSource
+) -> None:
+    """The owner check passes, but the broker runs a connected leg only in the owner's own
+    session: the leg it skips with `owner` reads `not_permitted`."""
+    with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
+        got = await _verify(
+            _mirrored_item(), reader="alice@example.com", mode="strict", bot="sa:helper"
+        )
+    assert got == FreshUnavailable(reason="not_permitted")
+    assert upstream.calls == 0
+
+
 @pytest.mark.parametrize(
     "access",
     [

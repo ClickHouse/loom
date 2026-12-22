@@ -122,7 +122,12 @@ _CHANGED = "the source changed while it was checked; nothing was stored; send it
 _CHANGED_UNDER_CHECK = "the source changed while it was checked; nothing was stored; check it again"
 _OBO_ROTATE = (
     "an obo source holds the key its grants are signed with, not a credential: remove the "
-    "source and add it again for a new key, then pin its new public key upstream"
+    "source and add it again for a new key, then pin its new public key and its new "
+    "audience (urn:loom:live:<source_id>) upstream"
+)
+_OBO_CREDENTIAL = (
+    "an obo source takes no credential: Loom makes the key its grants are signed with; "
+    "leave credential out"
 )
 
 
@@ -550,6 +555,8 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         raise ValidationError(f"`{refused[0]}` is not an option of a {engine} source")
     merged = _merged(input, sent, live, a)
     candidate = _candidate(merged, a, engine, sent=sent)
+    if candidate.credential_mode == "obo" and merged.credential is not None:
+        raise ValidationError(_OBO_CREDENTIAL)
     # The switch keeps its own rule: left out, it keeps the stored role, which the merge
     # would read back as a bool; sent as null, it takes its default, off. Refused before
     # any connection.

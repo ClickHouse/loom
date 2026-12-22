@@ -1713,12 +1713,17 @@ async def test_an_obo_key_never_reaches_a_login_and_no_secret_replaces_it(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _obo_engine(monkeypatch)
-    await handlers.handle_add(_first(credential_mode="obo"))
+    # A sent credential is refused, never dropped: an `obo` source holds only its key.
+    e = await _refusal(handlers.handle_add(_first(credential_mode="obo")))
+    assert isinstance(e, ValidationError) and e.message == handlers._OBO_CREDENTIAL
+    assert store.rows == [] and store.connects == []
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
     sealed = store.rows[-1]["credential_enc"]
     hop_grant.private_key(unseal(PURPOSE, sealed))
+    e = await _refusal(handlers.handle_add(_add(credential="s3cret")))
+    assert isinstance(e, ValidationError) and e.message == handlers._OBO_CREDENTIAL
     await handlers.recheck("acme", "team", "events", notify=False)
-    # The add and the check log in with no secret: the sent one is no `obo` credential,
-    # and the key is never a password.
+    # The add and the check log in with no secret: the key is never a password.
     assert [c["password"] for c in store.connects] == ["", ""]
     e = await _refusal(handlers.handle_rotate(_rotate(credential="admin-secret")))
     assert isinstance(e, ValidationError) and e.message == handlers._OBO_ROTATE

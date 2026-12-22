@@ -66,7 +66,7 @@ class ReachView:
     audience: str = ""
 
 
-def identity_for(mode: CredentialMode, reach: ReachView, *, owner: str = "") -> LegIdentity:
+def identity_for(mode: CredentialMode, reach: ReachView, *, owner: str) -> LegIdentity:
     """How a leg of credential mode `mode` runs for `reach`; `owner` is a `connected`
     account's owner, by login handle. First match wins:
 

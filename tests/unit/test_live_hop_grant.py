@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives import serialization
 
 from server.live.domain import hop_grant
 from server.live.domain.hop_grant import HopGrantClaims, HopGrantRefused
+from tests.unit.clock_fake import ManualClock
 
 ISSUER = "urn:loom:loom"
 AUDIENCE = "urn:loom:live:src-1"
@@ -155,9 +156,12 @@ def test_the_lifetime_bound_is_the_source_workers(monkeypatch: pytest.MonkeyPatc
 
 
 def test_a_signer_draws_a_new_jti_and_ends_with_the_legs_deadline(
-    key_pair: tuple[Any, Any],
+    key_pair: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     key, public = key_pair
+    # The leg's deadline is read on a clock that stands still, so the time left is exact.
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(hop_grant.time, "monotonic", clock.monotonic)
 
     def signer(left_s: float) -> hop_grant.Signer:
         return hop_grant.Signer(
@@ -169,7 +173,7 @@ def test_a_signer_draws_a_new_jti_and_ends_with_the_legs_deadline(
             audience="",
             operation="events@d/recent",
             request_id="req-1",
-            deadline=time.monotonic() + left_s,
+            deadline=clock.t + left_s,
         )
 
     sign = signer(5.5)

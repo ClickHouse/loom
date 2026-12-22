@@ -1,12 +1,14 @@
 """The one path of every live leg: reach, cache, in-flight shares, breaker, deadline, upstream
 budget, span and one audit row each.
 
-`run(legs, deadline, reach)` classifies every leg first (the caller's reach on the leg's
-namespace and the operation's audience, whom a `connected` or `obo` leg may run as:
-`leg_identity.identity_for`, whether the registration serves:
-`registrations.serving_state`, which refuses a registered upstream whose last passing
-check is past its maximum age), all reads at once, then starts every admitted leg in the
-same loop turn. Each leg then:
+`run(legs, deadline, reach)` classifies every leg first, all reads at once:
+
+- the caller's reach on the leg's namespace and the operation's audience;
+- whom a `connected` or `obo` leg may run as (`leg_identity.identity_for`);
+- whether the registration serves (`registrations.serving_state`), which refuses a
+  registered upstream whose last passing check is past its maximum age.
+
+It then starts every admitted leg in the same loop turn, and each leg:
 
 - answers from this process's cache when its operation has a cache time and an entry of
   the same call, by the same principal set, is younger than the leg's serve bound (the
@@ -479,24 +481,26 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
     except Exception as e:  # noqa: BLE001 — a token that cannot be read refuses every leg
         log.warning("live reach: the token could not be read: %s", type(e).__name__)
         return LiveReach(org=auth.org, subject="", principal="", unreadable=True)
-    live = LiveReach(
+    bound = auth_reach.current()
+    reads_as: dict[str, Any] = (
+        {}
+        if bound is None
+        else {
+            "audience": bound.audience.wire(),
+            "narrowed": bound.narrowed,
+            "mode": bound.mode,
+            "person": bound.person,
+            "caller_bot": bound.bot,
+            "delegation_id": bound.delegation_id,
+        }
+    )
+    return LiveReach(
         org=auth.org,
         subject=auth.subject,
         principal=principal,
         reader=reader_subject(auth),
         bot=bot_name(auth),
-    )
-    bound = auth_reach.current()
-    if bound is None:
-        return live
-    return replace(
-        live,
-        audience=bound.audience.wire(),
-        narrowed=bound.narrowed,
-        mode=bound.mode,
-        person=bound.person,
-        caller_bot=bound.bot,
-        delegation_id=bound.delegation_id,
+        **reads_as,
     )
 
 
@@ -918,7 +922,7 @@ async def _signing_key(reg: Registration) -> Ed25519PrivateKey:
     `credential` for a key that cannot be read."""
     try:
         row = await registrations.leg_row(reg)
-        return hop_grant.private_key(unseal(CREDENTIAL_PURPOSE, row.credential_enc))
+        return hop_grant.private_key(unseal(CREDENTIAL_PURPOSE, row.credential_enc, warn=False))
     except LegFailure:
         raise
     except Exception as e:  # noqa: BLE001 — a key that cannot be read refuses the leg, never runs it ungranted
