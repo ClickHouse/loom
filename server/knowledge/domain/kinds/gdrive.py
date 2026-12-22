@@ -68,14 +68,13 @@ ROLLING_REDERIVE = OptionSpec(
 )
 
 
-def check(merged: Mapping[str, Any]) -> None:
-    """ValueError for a window past the terms' ceiling on a source without a terms
-    attestation."""
+def check(merged: Mapping[str, Any]) -> str | None:
+    """The refusal of a window past the terms' ceiling on a source without a terms
+    attestation; None for any other options."""
     days = merged.get(rolling.DAYS_KEY)
     if type(days) is int and days > rolling.CEILING_DAYS and not rolling.attested(merged):
-        raise ValueError(
-            f"{rolling.DAYS_KEY}: {days} is past this source's {rolling.CEILING_DAYS}-day limit"
-        )
+        return f"{rolling.DAYS_KEY}: {days} is past this source's {rolling.CEILING_DAYS}-day limit"
+    return None
 
 
 SPEC = KindSpec(

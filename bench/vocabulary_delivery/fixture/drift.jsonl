@@ -1,7 +1,10 @@
 // Drift cases of bench/vocabulary_delivery: edits to the invented service in fixture/repo, applied in this order,
 // one commit each. `expect` is the state the docs' quiet-change rule gives (docs/features/team-vocabulary.md),
-// written by hand: quiet reads current, changed, renamed and missing flag the term. A case with `steps` runs
-// them on one ref; `members_before` names members its stale ref must list at the confirmed commit.
+// written by hand: quiet reads current, changed, renamed and missing flag the term, and unresolved reads
+// unresolved, which flags nothing. A case with `steps` runs them on one ref; `members_before` names members
+// its stale ref must list at the confirmed commit. On every lane the follow names the successor of a
+// definition under 30 tokens only under a related name (`successor._kin`): each lane without a grammar holds
+// a rename to a related name, which reads renamed, and one to an unrelated name, which reads unresolved.
 {"id": "py-docstring", "lane": "python", "ref": "orders/models.py#Customer", "edit": {"path": "orders/models.py", "find": "\"\"\"A person or company that placed a paid order.\"\"\"", "replace": "\"\"\"A person or company that placed at least one paid order.\"\"\""}, "expect": "quiet"}
 {"id": "py-comment", "lane": "python", "ref": "orders/models.py#PaymentHold", "edit": {"path": "orders/models.py", "find": "# counted from the authorization", "replace": "# counted from the card authorization"}, "expect": "quiet"}
 {"id": "py-member-body", "lane": "python", "ref": "orders/models.py#Order", "edit": {"path": "orders/models.py", "find": "self.status = \"shipped\"", "replace": "self.status = \"in transit\""}, "expect": "quiet"}
@@ -30,13 +33,15 @@
 {"id": "sql-column-added", "lane": "sql", "ref": "db/schema.sql#invoices", "edit": {"path": "db/schema.sql", "find": "    amount_cents BIGINT NOT NULL\n);\n\nCREATE TABLE ledger_entries", "replace": "    amount_cents BIGINT NOT NULL,\n    currency TEXT NOT NULL DEFAULT 'EUR'\n);\n\nCREATE TABLE ledger_entries"}, "expect": "changed"}
 {"id": "sql-column-retype", "lane": "sql", "ref": "db/schema.sql#ledger_entries", "edit": {"path": "db/schema.sql", "find": "    amount_cents BIGINT NOT NULL,\n    currency TEXT NOT NULL\n);", "replace": "    amount_cents NUMERIC(18, 2) NOT NULL,\n    currency TEXT NOT NULL\n);"}, "expect": "changed"}
 {"id": "sql-rename", "lane": "sql", "ref": "db/schema.sql#payment_holds", "edit": {"path": "db/schema.sql", "find": "CREATE TABLE payment_holds (", "replace": "CREATE TABLE card_holds ("}, "expect": "renamed"}
+{"id": "sql-rename-unrelated", "lane": "sql", "ref": "db/schema.sql#tax_rates", "edit": {"path": "db/schema.sql", "find": "CREATE TABLE tax_rates (", "replace": "CREATE TABLE levies ("}, "expect": "unresolved"}
 {"id": "sql-move", "lane": "sql", "ref": "db/audit.sql#audit_events", "edit": {"rename": ["db/audit.sql", "db/audit_log.sql"]}, "expect": "quiet"}
 {"id": "sql-delete", "lane": "sql", "ref": "db/legacy.sql#legacy_carts", "edit": {"delete": "db/legacy.sql"}, "expect": "missing"}
 {"id": "proto-comment", "lane": "proto", "ref": "api/orders.proto#Order", "edit": {"path": "api/orders.proto", "find": "// the buyer", "replace": "// the customer who pays"}, "expect": "quiet"}
 {"id": "proto-reformat", "lane": "proto", "ref": "api/orders.proto#OrderLine", "edit": {"path": "api/orders.proto", "find": "  int32 quantity = 3;", "replace": "  int32   quantity   =   3;"}, "expect": "quiet"}
 {"id": "proto-field-added", "lane": "proto", "ref": "api/orders.proto#ShipmentEvent", "edit": {"path": "api/orders.proto", "find": "  string carrier = 2;\n", "replace": "  string carrier = 2;\n  string tracking_code = 3;\n"}, "expect": "changed"}
 {"id": "proto-field-retype", "lane": "proto", "ref": "api/orders.proto#RefundRequest", "edit": {"path": "api/orders.proto", "find": "  int64 amount_cents = 2;", "replace": "  string amount_cents = 2;"}, "expect": "changed"}
-{"id": "proto-rename", "lane": "proto", "ref": "api/orders.proto#HoldNotice", "edit": {"path": "api/orders.proto", "find": "message HoldNotice {", "replace": "message HoldAlert {"}, "expect": "renamed"}
+{"id": "proto-rename", "lane": "proto", "ref": "api/orders.proto#HoldNotice", "edit": {"path": "api/orders.proto", "find": "message HoldNotice {", "replace": "message PaymentHoldNotice {"}, "expect": "renamed"}
+{"id": "proto-rename-unrelated", "lane": "proto", "ref": "api/orders.proto#StockAlert", "edit": {"path": "api/orders.proto", "find": "message StockAlert {", "replace": "message ReorderSignal {"}, "expect": "unresolved"}
 {"id": "proto-move", "lane": "proto", "ref": "api/events.proto#StockEvent", "edit": {"rename": ["api/events.proto", "api/stock_events.proto"]}, "expect": "quiet"}
 {"id": "proto-delete", "lane": "proto", "ref": "api/legacy.proto#LegacyCart", "edit": {"delete": "api/legacy.proto"}, "expect": "missing"}
 {"id": "prisma-comment", "lane": "prisma", "ref": "prisma/schema.prisma#Coupon", "edit": {"path": "prisma/schema.prisma", "find": "// whole percent off", "replace": "// whole percent off the order"}, "expect": "quiet"}
@@ -44,15 +49,18 @@
 {"id": "prisma-field-retype", "lane": "prisma", "ref": "prisma/schema.prisma#Warehouse", "edit": {"path": "prisma/schema.prisma", "find": "  capacity Int\n", "replace": "  capacity BigInt\n"}, "expect": "changed"}
 {"id": "prisma-field-added", "lane": "prisma", "ref": "prisma/schema.prisma#Region", "edit": {"path": "prisma/schema.prisma", "find": "model Region {\n  id   Int    @id\n  name String\n", "replace": "model Region {\n  id   Int    @id\n  name String\n  code String\n"}, "expect": "changed"}
 {"id": "prisma-rename", "lane": "prisma", "ref": "prisma/schema.prisma#Carrier", "edit": {"path": "prisma/schema.prisma", "find": "model Carrier {", "replace": "model ShippingCarrier {"}, "expect": "renamed"}
+{"id": "prisma-rename-unrelated", "lane": "prisma", "ref": "prisma/schema.prisma#Locker", "edit": {"path": "prisma/schema.prisma", "find": "model Locker {", "replace": "model PickupPoint {"}, "expect": "unresolved"}
 {"id": "prisma-delete", "lane": "prisma", "ref": "prisma/legacy.prisma#LegacyCart", "edit": {"delete": "prisma/legacy.prisma"}, "expect": "missing"}
 {"id": "graphql-comment", "lane": "graphql", "ref": "graphql/schema.graphql#Review", "edit": {"path": "graphql/schema.graphql", "find": "# one to five stars", "replace": "# one to five whole stars"}, "expect": "quiet"}
 {"id": "graphql-reformat", "lane": "graphql", "ref": "graphql/schema.graphql#Basket", "edit": {"path": "graphql/schema.graphql", "find": "type Basket {\n  id: ID!\n  items: [String!]!\n", "replace": "type Basket {\n  id : ID!\n\n  items : [ String! ]!\n"}, "expect": "quiet"}
 {"id": "graphql-field-added", "lane": "graphql", "ref": "graphql/schema.graphql#Voucher", "edit": {"path": "graphql/schema.graphql", "find": "  code: String!\n}", "replace": "  code: String!\n  expiresAt: String\n}"}, "expect": "changed"}
 {"id": "graphql-field-retype", "lane": "graphql", "ref": "graphql/schema.graphql#Payment", "edit": {"path": "graphql/schema.graphql", "find": "  amountCents: Int!", "replace": "  amountCents: Float!"}, "expect": "changed"}
-{"id": "graphql-rename", "lane": "graphql", "ref": "graphql/schema.graphql#Wishlist", "edit": {"path": "graphql/schema.graphql", "find": "type Wishlist {", "replace": "type SavedList {"}, "expect": "renamed"}
+{"id": "graphql-rename", "lane": "graphql", "ref": "graphql/schema.graphql#Wishlist", "edit": {"path": "graphql/schema.graphql", "find": "type Wishlist {", "replace": "type SavedWishlist {"}, "expect": "renamed"}
+{"id": "graphql-rename-unrelated", "lane": "graphql", "ref": "graphql/schema.graphql#GiftNote", "edit": {"path": "graphql/schema.graphql", "find": "type GiftNote {", "replace": "type Dedication {"}, "expect": "unresolved"}
 {"id": "graphql-delete", "lane": "graphql", "ref": "graphql/legacy.graphql#LegacyCart", "edit": {"delete": "graphql/legacy.graphql"}, "expect": "missing"}
 {"id": "md-text", "lane": "markdown", "ref": "docs/runbook.md#Escalation", "edit": {"path": "docs/runbook.md", "find": "when a settlement run fails twice.", "replace": "when a settlement run fails three times."}, "expect": "changed"}
-{"id": "md-heading-rename", "lane": "markdown", "ref": "docs/runbook.md#Refund window", "edit": {"path": "docs/runbook.md", "find": "## Refund window", "replace": "## Refund period"}, "expect": "renamed"}
+{"id": "md-heading-rename", "lane": "markdown", "ref": "docs/runbook.md#Refund window", "edit": {"path": "docs/runbook.md", "find": "## Refund window", "replace": "## Refund window for returns"}, "expect": "renamed"}
+{"id": "md-heading-rename-unrelated", "lane": "markdown", "ref": "docs/runbook.md#Chargebacks", "edit": {"path": "docs/runbook.md", "find": "## Chargebacks", "replace": "## Disputed payments"}, "expect": "unresolved"}
 {"id": "md-file-ref", "lane": "markdown", "ref": "docs/faq.md", "edit": {"path": "docs/faq.md", "find": "Store credit cannot be paid out in cash.", "replace": "Store credit is never paid out in cash."}, "expect": "quiet"}
 {"id": "md-move", "lane": "markdown", "ref": "docs/onboarding.md#First week on the order service", "edit": {"rename": ["docs/onboarding.md", "docs/first-week.md"]}, "expect": "quiet"}
 {"id": "md-delete", "lane": "markdown", "ref": "docs/retired.md#Old returns", "edit": {"delete": "docs/retired.md"}, "expect": "missing"}

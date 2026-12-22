@@ -2122,47 +2122,59 @@ TypeScript, JavaScript, Go, Java, Rust, C and C++):
 | `own_hash`       | a container's tokens, each member as one placeholder       | a member's body edit, a rename or retype of a member |
 | `member_prints`  | each member's name and fingerprint                         | an edit to another member                            |
 | `members_sig`    | each direct member's name and head, in source order        | a member's body edit                                 |
+| `head_hash`      | `sig_hash`, but a Go type's tokens before what it lists    | a body edit, a rename, a Go type's fields or methods |
 
 `member_lines` keeps the line each of those members is named on, for a reviewer. The
 members print also lists members the other prints leave out, as stored links and anchors
-hold those: a Go struct's fields and an interface's methods (its type has no body and no
-own print), a Rust tuple struct's fields (named by their index), a TypeScript interface's
-properties and its index, call and construct signatures, the members of a TypeScript,
-Java, Rust or C++ enum, and the declarations after a Java enum's constants. A member's
-head there ends before the body of the function a TypeScript field is bound to
-(`close = (r) => {`), and holds a Rust variant's fields. A member with no name token to
-single out (a tuple struct's field, a call signature, a bare TypeScript enum member) has
-every token as its head.
+hold those: a Go struct's fields and an interface's methods and type sets, embedded ones
+included (its type has no body and no own print), a Rust tuple struct's fields (named by
+their index), a TypeScript interface's properties and its index, call and construct
+signatures, the members of a TypeScript, Java, Rust or C++ enum, and the declarations
+after a Java enum's constants. A member's head there ends before the body of the function
+a TypeScript field is bound to (`close = (r) => {`), and holds a Rust variant's fields. A
+member with no name token to single out (a tuple struct's field, a call signature, a bare
+TypeScript enum member, a Go embedded field or type set) has every token as its head.
 
 Memory links and document anchors store and compare `body_hash`, `sig_hash`,
 `doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
-names. They do not read `members_sig` or `member_lines`, so those change no stored link or
-anchor. `members_sig` tells a container whose member was renamed, retyped or given other
-parameters from one whose member bodies changed, which the own print cannot: it writes
-every member as the same placeholder.
+names. They do not read `members_sig`, `member_lines` or `head_hash`, so those change no
+stored link or anchor. A Go struct or interface has no body, so its `sig_hash` covers the
+fields, methods and type sets its type lists; `head_hash` stops before them, so a follower
+that compares it with `members_sig` reads a field renamed as a change of the members, not
+of the head. `members_sig` tells a container whose member was renamed, retyped or given
+other parameters from one whose member bodies changed, which the own print cannot: it
+writes every member as the same placeholder.
 
-A language without a grammar has no parse to print from. Memory links and document
-anchors print a definition there by its whole text, so any edit to it, a comment
-included, changes its body, head and docstring-blind prints for them.
-`code.domain.symbol_prints` prints such a definition from its lines, under
-`PRINTS_VERSION`, for a follower that checks `has_grammar`; memory links and document
-anchors do not call it. One scan per language blanks its comments (`COMMENT_SYNTAX`: `--`
-and a dbt model's `{# #}` for SQL, `//` and `/* */` for C#, Kotlin, proto and Prisma, `#`
-for GraphQL and Ruby, …) and skips its strings. The prints come from what is left: the
-text, the text with its whitespace folded, the head with the name written `_`, the text
-with each direct child definition written as its name and head, and those children
-alone. A head runs from the definition's first line through the attribute and annotation
-lines before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a
-parameter list stays open over, and stops at the body: `{`, `=>`, or `=` after the
-parameter list (`fun total() = a + b`). Where it names, nests and ends is read outside
-strings, so `@GetMapping("/orders")` is an annotation over `fun orders(...)`, not the
-line naming it. A SQL function's or procedure's head runs through its parameters and
-what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a ClickHouse function's parameters
-follow its `AS` (`AS (x, k) -> k * x`), so its head runs to the `->`. Any other SQL head
-and a Markdown head is its first line, as a SQL table's `(` opens its columns. A proto or
-Prisma field, a C# auto-property and a GraphQL field other than a root operation type's
-are not definitions in the index, so they stay in the container's own text. A language
-with no comment syntax there (Markdown, plain text) only has its whitespace folded.
+A language without a grammar has no parse to print from. Memory links and document anchors
+print a definition there by its whole text, so any edit to it, a comment included, changes
+its body, head and docstring-blind prints for them. `code.domain.symbol_prints` prints
+such a definition from its lines, under `PRINTS_VERSION`, for a follower that checks
+`has_grammar`; memory links and document anchors do not call it. One scan per language
+blanks its comments (`COMMENT_SYNTAX`: `--` and a dbt model's `{# #}` for SQL, `//` and
+`/* */` for C#, Kotlin, proto and Prisma, `#` for GraphQL and Ruby, …) and skips its
+strings. The prints come from what is left: the text, the text with its whitespace folded,
+the head, the text with each direct child definition written as its name and head, and
+those children alone. Every print but the text writes the definition's own name `_`, so a
+definition renamed with no other edit keeps them. Where whitespace beside punctuation is
+layout (SQL, proto, Thrift, Prisma, FlatBuffers, GraphQL, C#, Kotlin, PHP, Jsonnet, HCL)
+every print but the text drops it outside strings, so `id : ID!` prints as `id:ID!`, and
+keeps a space between two operator characters (`i++ + j` is not `i + ++j`). A string ends
+at its line, so the text of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body
+and the lines of a multi-line string after its first lose the spaces too. Ruby, the
+shell, Swift, Scala, YAML and markup keep them, as a space there can separate arguments
+or tokens (`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head
+runs from the definition's first line through the attribute and annotation lines before
+the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list
+stays open over, and stops at the body: `{`, `=>`, or `=` after the parameter list
+(`fun total() = a + b`). Where it names, nests and ends is read outside strings, so
+`@GetMapping("/orders")` is an annotation over `fun orders(...)`, not the line naming it.
+A SQL function's or procedure's head runs through its parameters and what it returns, to
+`AS`, `IS`, `BEGIN` or `$$`; a ClickHouse function's parameters follow its `AS`
+(`AS (x, k) -> k * x`), so its head runs to the `->`. Any other SQL head and a Markdown
+head is its first line, as a SQL table's `(` opens its columns. A proto or Prisma field, a
+C# auto-property and a GraphQL field other than a root operation type's are not
+definitions in the index, so they stay in the container's own text. A language with no
+comment syntax there (Markdown, plain text) only has its whitespace folded.
 
 ## The code hook
 

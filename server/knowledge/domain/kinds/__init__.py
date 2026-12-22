@@ -92,11 +92,9 @@ def parse_kind_options(
                 f"kind_options.{key}: {found.expects}", reason="kind_options"
             ) from None
     found_spec = SPECS.get(kind)
-    if found_spec is not None and found_spec.check is not None:
-        try:
-            found_spec.check(out)
-        except ValueError as e:
-            raise BadConfigError(f"kind_options.{e}", reason="kind_options") from None
+    refused = found_spec.check(out) if found_spec and found_spec.check else None
+    if refused is not None:
+        raise BadConfigError(f"kind_options.{refused}", reason="kind_options")
     return out
 
 
