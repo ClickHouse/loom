@@ -686,7 +686,7 @@ def lean_knowledge_hits(
     and keeps its namespace unless that is `home_ns` and the hit keeps a `next`."""
     if not isinstance(section, dict):
         return
-    mode = str(bodies or "excerpt")
+    mode = str(bodies or "excerpt")  # unset leans as excerpt: no tags
     for h in section.get("results") or []:
         if not isinstance(h, dict):
             continue
@@ -719,7 +719,7 @@ def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None
     per-turn `msg_id` (the `ref` reads around the turn and the `thread_id` opens the
     thread; 13% of the section's tokens), the `source` and `match` the ranking used,
     `deletable` (the leg never computes it), `ts` to the minute, the home namespace.
-    `bodies="full"` / `"unit"` keep the msg_id."""
+    `bodies="full"` / `"unit"` keep the msg_id; unset leans as excerpt."""
     if not isinstance(section, dict):
         return
     keep_ids = str(bodies or "excerpt") in ("full", "unit")

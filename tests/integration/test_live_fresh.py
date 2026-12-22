@@ -100,7 +100,6 @@ async def test_a_trashed_page_reads_gone_and_asks_its_sync(
             stored_revision="2026-02-01T09:00:00.000Z",
             stored_sha256="",
             mirrored=False,
-            range=None,
             source_uri=uri,
         )
         got = await fresh.verify(item, reach(org=org), deadline=time.monotonic() + 10)

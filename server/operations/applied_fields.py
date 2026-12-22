@@ -172,12 +172,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind serves the whole text for `chars`, and a read at a past time whole,
     # from the start, whatever position its continuation names: `reply_unit`, which only
     # such a continuation sends, is what it names in `ignored_args`. One before
-    # `machine_authored` serves the text bots and agents wrote, as `include` does. A server
-    # that reads several documents answers them in `items`.
+    # `machine_authored` serves the text bots and agents wrote, as `include` does, and one
+    # before `fresh` the stored copy alone (a missing document answers no fresh field
+    # either way). A server that reads several documents answers them in `items`.
     "knowledge.get": {
         "chars": "",
         "draft": "",
         "draft_id": "",
+        "fresh": "",
         "include_hidden": "",
         "include_turns": "",
         "items": "items",

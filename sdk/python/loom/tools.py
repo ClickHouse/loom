@@ -448,8 +448,8 @@ class AgentTools:
                 body["if_match_sha256"] = _str(a, "if_match_sha256")
             return await call("memory.update", body)
         if name == "loom_recall":
-            # Unpinned, a large top_k serves excerpts (above 15 by default)
-            # and drops each hit's explanation.
+            # Pinned: the stored clip with no ranking terms, whatever the namespace's
+            # search defaults, and from a server a release behind too.
             body = {"query": _str(a, "query"), "bodies": "full", "explain": False}
             if a.get("top_k") not in (None, ""):  # unset: the server's default
                 body["top_k"] = _bounded("loom_recall", a, "top_k")

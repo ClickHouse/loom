@@ -8436,6 +8436,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "chars": "",
         "draft": "",
         "draft_id": "",
+        "fresh": "",
         "include_hidden": "",
         "include_turns": "",
         "items": "items",
@@ -20037,6 +20038,7 @@ class CatalogCard(TypedDict, total=False):
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     cost_30d: NotRequired[Optional["CostView"]]
     live: NotRequired[Optional["LiveCardView"]]
+    mode_advice: NotRequired[Optional["ModeAdvice"]]
     continued: NotRequired[bool]
 
 
@@ -20228,6 +20230,21 @@ class LiveParamView(TypedDict, total=False):
     max_range_s: NotRequired[Optional[float]]
     pair: NotRequired[Optional[str]]
     description: NotRequired[str]
+
+
+class ModeAdvice(TypedDict, total=False):
+    computed_at: Required[str]  # date-time as ISO-8601 text
+    window_days: Required[int]
+    moves: NotRequired[list["ModeMove"]]
+
+
+class ModeMove(TypedDict, total=False):
+    data_set: Required[str]
+    current: Required["RungView"]
+    to: Required["RungView"]
+    reasons: NotRequired[list[str]]
+    signals: NotRequired[Optional[dict[str, float]]]
+    applicable: NotRequired[bool]
 
 
 class PushedSet(TypedDict, total=False):
@@ -21451,6 +21468,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     chars: NotRequired[Optional["CharRange"]]
     reply_unit: NotRequired[Optional[Literal["chars", "passages"]]]
     fields: NotRequired[Optional[list[str]]]
+    fresh: NotRequired[bool]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -21501,6 +21519,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     chars: NotRequired[Optional["CharRange"]]
     reply_unit: NotRequired[Optional[Literal["chars", "passages"]]]
     fields: NotRequired[Optional[list[str]]]
+    fresh: NotRequired[bool]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -21517,6 +21536,14 @@ class KnowledgeGetOutput(TypedDict, total=False):
     range: NotRequired[Optional["TextRange"]]
     complete: NotRequired[Optional[bool]]
     evidence: NotRequired[Optional[Literal["complete", "partial"]]]
+    fresh: NotRequired[Optional["Fresh"]]
+    fresh_unavailable: NotRequired[
+        Optional[
+            Literal[
+                "no_binding", "rate_limited", "deadline", "unavailable", "not_permitted", "excluded"
+            ]
+        ]
+    ]
     found: Required[bool]
     source_uri: Required[str]
     title: NotRequired[Optional[str]]
@@ -21587,6 +21614,19 @@ class TextRange(TypedDict, total=False):
     char_end: Required[int]
     line_start: NotRequired[Optional[int]]
     line_end: NotRequired[Optional[int]]
+
+
+class Fresh(TypedDict, total=False):
+    "The item's current state. A `no_access` answer holds nothing else."
+
+    read_at: Required[str]  # date-time as ISO-8601 text
+    changed: Required[bool]
+    state: Required[Literal["present", "gone", "moved", "no_access", "unknown"]]
+    revision: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
+    status: NotRequired[Optional[str]]
+    title: NotRequired[Optional[str]]
+    permalink: NotRequired[Optional[str]]
 
 
 class SyncedFrom(TypedDict, total=False):
@@ -21686,6 +21726,14 @@ class FetchItemOut(TypedDict, total=False):
     range: NotRequired[Optional["TextRange"]]
     complete: NotRequired[Optional[bool]]
     evidence: NotRequired[Optional[Literal["complete", "partial"]]]
+    fresh: NotRequired[Optional["Fresh"]]
+    fresh_unavailable: NotRequired[
+        Optional[
+            Literal[
+                "no_binding", "rate_limited", "deadline", "unavailable", "not_permitted", "excluded"
+            ]
+        ]
+    ]
     found: NotRequired[Optional[bool]]
     source_uri: Required[str]
     title: NotRequired[Optional[str]]
@@ -39926,7 +39974,8 @@ class SearchQueryInput(TypedDict, total=False):
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
-    bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
+    bodies: NotRequired[Optional[Literal["full", "excerpt", "none", "unit"]]]
+    body_budget_tokens: NotRequired[Optional[int]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
     live_deadline_ms: NotRequired[Optional[int]]
@@ -39994,7 +40043,8 @@ class SearchQueryBody(TypedDict, total=False):
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
-    bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
+    bodies: NotRequired[Optional[Literal["full", "excerpt", "none", "unit"]]]
+    body_budget_tokens: NotRequired[Optional[int]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
     live_deadline_ms: NotRequired[Optional[int]]

@@ -1265,8 +1265,9 @@ def _sources_leg(
     rolling: Any = None,
 ) -> None:
     """The sources leg answers `tally`, the rolling leg `rolling`, the catalogue leg
-    `catalog` and the opt-out leg `optout` (empty tallies by default); each records its
-    stop time in `seen`, and the first three their pass reads in `shared`."""
+    `catalog`, the opt-out leg `optout` (empty tallies by default) and the advice leg an
+    empty tally; each records its stop time in `seen`, and the first three their pass reads
+    in `shared`."""
 
     def leg(answer: Any) -> Any:
         async def run_once(*, stop_at: float, reads: Any, **refresh: float) -> Any:
@@ -1294,6 +1295,13 @@ def _sources_leg(
 
     monkeypatch.setattr(source_governance.attribution_optout, "optout_leg", optout_leg)
 
+    async def advice_leg(_reads: Any, *, stop_at: float) -> Any:
+        if seen is not None:
+            seen.append(stop_at)
+        return source_governance.mode_advice.Tally()
+
+    monkeypatch.setattr(source_governance.mode_advice, "run_pass", advice_leg)
+
 
 def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[float] = []
@@ -1316,7 +1324,8 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         pass_context.clear()
     # The sources leg first, then the rolling leg, the release leg, and the catalogue leg
     # over the same pass's reads, its refresh phase stopping at its own share before its
-    # retags'; the opt-out leg last, to the pass's deadline.
+    # retags'; the opt-out leg to the pass's deadline, and the advice leg last, a
+    # namespace's reads and write before it.
     assert seen == [
         100.0 + 600.0 * 0.5,
         100.0 + 600.0 * 0.7,
@@ -1324,6 +1333,7 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         100.0 + 600.0 * 0.85,
         100.0 + 600.0 * 0.95,
         100.0 + 600.0,
+        100.0 + 600.0 - 300.0,
     ]
     sources_reads, rolling_reads, catalog_reads = reads
     assert isinstance(sources_reads, source_governance.source_governance.PassReads)
@@ -1359,6 +1369,8 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "index_refreshed": 0,
         "optout_namespaces": 0,
         "optout_rewritten": 0,
+        "advice_namespaces": 0,
+        "advice_moves": 0,
     }
     spec = worker_spec(source_governance.WORKER)
     assert next_interval_seconds(spec, ctx, partial=True) == 30

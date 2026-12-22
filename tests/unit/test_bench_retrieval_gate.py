@@ -120,9 +120,71 @@ def test_an_arm_field_pair_differs_in_that_field_alone() -> None:
     same = _report(_scores(3, 0.5), params={"rerank": "off", "search_mode": "hybrid"})
     with pytest.raises(SystemExit, match="do not differ in rerank"):
         gate(base, same, arm_field="rerank")
+    # The server strips `rerank`, so a padded copy of the baseline's value is the same arm.
+    padded = _report(_scores(3, 0.5), params={"rerank": "off ", "search_mode": "hybrid"})
+    with pytest.raises(SystemExit, match="do not differ in rerank"):
+        gate(base, padded, arm_field="rerank")
     moved = _report(_scores(3, 0.5), instrument={**INSTRUMENT, "embedding_dim": 16})
     with pytest.raises(SystemExit, match="not one measurement: they differ on embedding_dim"):
         gate(_report(_scores(3, 0.5)), moved, arm_field="rerank")
+
+
+@pytest.mark.parametrize(
+    ("arm", "named", "unnamed"),
+    [
+        pytest.param("literal", {"literal": "auto"}, {}, id="literal-left-out"),
+        pytest.param("rerank", {"rerank": "builtin:openai"}, {"rerank": ""}, id="rerank-empty"),
+        pytest.param("rerank", {"rerank": "builtin:openai"}, {"rerank": " "}, id="rerank-blank"),
+        pytest.param(
+            "min_similarity", {"min_similarity": 0.3}, {"min_similarity": None}, id="floor-null"
+        ),
+    ],
+)
+@pytest.mark.parametrize("side", ["baseline", "treatment", "baseline and treatment"])
+def test_a_report_that_names_no_value_for_the_field_arm_is_refused(
+    side: str, arm: str, named: dict[str, Any], unnamed: dict[str, Any]
+) -> None:
+    """Fails when a report that left the arm's knob out, or sent it blank or null, is
+    judged: on `search.query` a left-out `literal`, a blank `rerank` and a null
+    `min_similarity` run at the default, which may be the value the other arm named, so a
+    treatment that changed nothing could pass. The refusal names each such report, so only
+    its run is repeated."""
+    sides = {
+        "baseline": (unnamed, named),
+        "treatment": (named, unnamed),
+        "baseline and treatment": (unnamed, unnamed),
+    }
+    pair = [_report(_scores(300, 0.5), params=p) for p in sides[side]]
+    with pytest.raises(SystemExit, match=f"^{side}: no {arm} value; run again with --param"):
+        gate(*pair, arm_field=arm)
+
+
+def test_two_reports_that_name_no_value_in_different_ways_are_refused() -> None:
+    """Fails when a `rerank` left out and one sent empty count as two arms: both runs
+    rank with the deployment's reranker on `search.query`, though the values differ."""
+    pair = [_report(_scores(300, 0.5), params=p) for p in ({}, {"rerank": ""})]
+    with pytest.raises(SystemExit, match="^baseline and treatment: no rerank value"):
+        gate(*pair, arm_field="rerank")
+
+
+@pytest.mark.parametrize(
+    ("arm", "one", "other"),
+    [
+        pytest.param("min_similarity", 0, 0.3, id="floor-zero"),
+        pytest.param("narrow_spans", False, True, id="false"),
+        pytest.param("prefer", [], ["recent"], id="empty-list"),
+    ],
+)
+def test_a_falsy_value_a_report_names_is_an_arm(arm: str, one: Any, other: Any) -> None:
+    """Fails when a value a report named is refused for being falsy: `min_similarity` 0
+    turns the floor off, `narrow_spans` false and `prefer` [] are values of their own, and
+    each pair is judged."""
+    (verdict,) = gate(
+        _report(_scores(300, 0.5), params={arm: one}),
+        _report(_scores(300, 0.5), params={arm: other}),
+        arm_field=arm,
+    )
+    assert verdict.verdict == "pass"
 
 
 WEIGHTS = "search_fusion_weights"
@@ -144,13 +206,24 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
         gate(base, {**treated, "params": _arm(literal="auto")}, arm_setting=WEIGHTS)
     with pytest.raises(SystemExit, match="do not differ in search_fusion_weights"):
         gate(base, _report(_scores(300, 0.5), settings=_weights("")), arm_setting=WEIGHTS)
-    with pytest.raises(SystemExit, match="does not record search_fusion_weights"):
+    with pytest.raises(SystemExit, match="^treatment: no recorded search_fusion_weights"):
         gate(base, _report(_scores(300, 0.5)), arm_setting=WEIGHTS)
+    with pytest.raises(SystemExit, match="^baseline and treatment: no recorded"):
+        gate(_report(_scores(300, 0.5)), _report(_scores(300, 0.5)), arm_setting=WEIGHTS)
     moved = _report(
         _scores(300, 0.5), settings=_weights('{"lexical": 1.2}', search_fusion_rrf_k=30)
     )
     with pytest.raises(SystemExit, match="search_fusion_rrf_k"):
         gate(base, moved, arm_setting=WEIGHTS)
+    # The server strips the default reranker's name, so a padded copy is the same arm.
+    setting = "knowledge_search_rerank_default"
+    named, padded = ({setting: "builtin:openai"}, {setting: "builtin:openai "})
+    with pytest.raises(SystemExit, match=f"do not differ in {setting}"):
+        gate(
+            _report(_scores(300, 0.5), settings=named),
+            _report(_scores(300, 0.5), settings=padded),
+            arm_setting=setting,
+        )
 
 
 def test_a_setting_arm_prints_the_value_each_run_recorded(

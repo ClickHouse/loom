@@ -22,8 +22,6 @@ from server.identity.domain.credentials import (
     UseKind,
 )
 
-_CURSOR_MAX = 1024  # not a setting: the wire bound on a cursor of a scope, org, row source and key
-
 
 class CredentialUse(BaseModel):
     kind: UseKind = Field(
@@ -136,9 +134,9 @@ class CredentialsListInput(BaseModel):
     limit: int = Field(
         100, ge=1, le=500, description="At most this many rows, 1 to 500; default 100."
     )
-    cursor: str | None = Field(
-        None, max_length=_CURSOR_MAX, description="The previous page's next_cursor."
-    )
+    # No length bound of its own: a cursor holds its row's key, and a key can name a subject,
+    # which no rule bounds; the request body's cap bounds it as it does every field.
+    cursor: str | None = Field(None, description="The previous page's next_cursor.")
 
 
 class CredentialsListOutput(BaseModel):
