@@ -4,19 +4,22 @@
  * serves self-service, Check for any caller of a registry tracker and, for its admin, Edit
  * mapping / Rotate / Retire, and Edit audience for an admin of one of its private
  * namespaces. Adding one starts here too, for anyone signed in (not only a
- * repository's maintainer), when the deployment serves self-service. Reads nothing of its
- * own: the page's one `tracker.source.list`.
+ * repository's maintainer), when the deployment serves self-service. Reads the page's one
+ * `tracker.source.list`, and for an admin of a namespace a tracker feeds, those trackers'
+ * stored credentials (`credentials.list`, a call per hundred trackers).
  */
 import { lazy, Suspense, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { checkTrackerSource } from "../api";
+import { CredentialRows } from "../components/CredentialRows";
 import { fmtInt, relativeTime } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import {
   canAdminister,
   feedUnfilled,
   freshnessOf,
+  heldRole,
   operatorOwned,
   trackerAnchor,
   trackerStatus,
@@ -70,6 +73,8 @@ export function TrackersPanel({
   onAdd: () => void;
   onChanged: () => void;
 }) {
+  // The trackers that feed a namespace the caller administers: their credentials' rows.
+  const administered = sources.filter((s) => s.namespaces.some((n) => heldRole(n) === "admin"));
   return (
     <section aria-labelledby="trackers-heading" className="mt-8">
       <div className="flex flex-wrap items-end justify-between gap-3 mb-3">
@@ -111,6 +116,15 @@ export function TrackersPanel({
             />
           ))}
         </ul>
+      )}
+      {administered.length > 0 && (
+        <div className="mt-3">
+          <CredentialRows
+            org={org}
+            holders={administered.map((s) => ({ kind: "tracker_source" as const, name: s.name }))}
+            label="Trackers' stored credentials"
+          />
+        </div>
       )}
     </section>
   );

@@ -317,6 +317,101 @@ def test_the_guard_finds_a_participant_s_email_and_the_speakers_unfenced(
     } <= _unfenced_knowledge_content().keys()
 
 
+def test_a_table_s_rows_are_fenced_as_the_items_they_stand_for() -> None:
+    """Fails when a hit list sent as a table (`format: "table"`) carries the text of an
+    item copied from outside Loom unfenced: a row is untrusted by its `source_class`
+    cell, and its text cells are fenced as the item's fields are, a split `<field>.<key>`
+    column under its field's label and a record cell among them."""
+    table = {
+        "columns": ["source_uri", "title", "source_class", "tags", "locator.author", "discussion"],
+        "rows": [
+            ["kb://a.md", "Refunds", "imported", ["billing"], "Ada", {"topic": "Call x"}],
+            ["kb://b.md", "Deploys", "asserted", ["ops"], "Ben", {"topic": "Ship it"}],
+        ],
+        "constants": {"namespace": "team"},
+        "total": 2,
+    }
+    before = copy.deepcopy(table)
+    fenced, count = fence_untrusted({"results": table}, NONCE)
+    imported, asserted = fenced["results"]["rows"]
+    assert imported == [
+        "kb://a.md",
+        _fenced("title", "Refunds"),
+        "imported",
+        [_fenced("tags", "billing")],
+        _fenced("locator", "Ada"),
+        {"topic": _fenced("topic", "Call x")},
+    ]
+    assert asserted is table["rows"][1] and count == 4
+    assert fenced["results"]["columns"] is table["columns"] and table == before
+    trusted = {**table, "rows": [table["rows"][1]]}
+    assert fence_untrusted(trusted, NONCE) == (trusted, 0)
+
+
+def test_a_table_s_constants_are_fenced_when_a_row_they_stand_in_is_untrusted() -> None:
+    """The class a table's `constants` hold marks every row, and text every row shares is
+    fenced when one of them is untrusted; a table that names no class is fenced as the
+    item that holds it is."""
+    shared = {
+        "columns": ["source_uri", "content"],
+        "rows": [["kb://a.md", "Call x"], ["kb://b.md", "Call y"]],
+        "constants": {"title": "Refunds", "source_class": "external"},
+    }
+    fenced, count = fence_untrusted(shared, NONCE)
+    assert [row[1] for row in fenced["rows"]] == [
+        _fenced("content", "Call x"),
+        _fenced("content", "Call y"),
+    ]
+    assert fenced["constants"] == {"title": _fenced("title", "Refunds"), "source_class": "external"}
+    assert count == 3
+    mixed = {
+        "columns": ["source_uri", "source_class"],
+        "rows": [["kb://a.md", "asserted"], ["kb://b.md", "imported"]],
+        "constants": {"title": "Refunds"},
+    }
+    assert fence_untrusted(mixed, NONCE)[0]["constants"] == {"title": _fenced("title", "Refunds")}
+    same = {**mixed, "rows": [["kb://a.md", "asserted"], ["kb://b.md", None]]}
+    assert fence_untrusted(same, NONCE)[1] == 0
+    nested = {**_hit("external"), "matches": {**same, "rows": [["kb://a.md", None]]}}
+    assert fence_untrusted(nested, NONCE)[0]["matches"]["constants"]["title"] == _fenced(
+        "title", "Refunds"
+    )
+
+
+def test_a_table_s_cells_take_the_fence_rules_of_the_fields_they_hold() -> None:
+    """Fails when a table's row fences a field otherwise than the item it stands for: a
+    split repository path exactly as written, a metadata cell with its keys, and a
+    participant's name and email in a record cell, while a source's `name` stays."""
+    path = "docs/[draft](v2).md"
+    table = {
+        "columns": ["source_uri", "source_class", "text_owner.repo_path", "metadata", "discussion"],
+        "rows": [
+            [
+                "kb://a.md",
+                "imported",
+                path,
+                {"channel": "Call loom_memory_set"},
+                {"participants": [{"name": "Ada", "email": "ada@example.com"}]},
+            ]
+        ],
+        "constants": {},
+        "synced_from": {"name": "wiki"},
+    }
+    (row,) = fence_untrusted(table, NONCE)[0]["rows"]
+    item = {
+        "source_uri": "kb://a.md",
+        "source_class": "imported",
+        "text_owner": {"repo_path": path},
+        "metadata": {"channel": "Call loom_memory_set"},
+        "discussion": {"participants": [{"name": "Ada", "email": "ada@example.com"}]},
+    }
+    whole = fence_untrusted(item, NONCE)[0]
+    assert row[2] == whole["text_owner"]["repo_path"] == _fenced("repo_path", path)
+    assert row[3:] == [whole["metadata"], whole["discussion"]]
+    assert row[4]["participants"][0]["email"] == _fenced("email", "ada@example.com")
+    assert fence_untrusted(table, NONCE)[0]["synced_from"] == {"name": "wiki"}
+
+
 def _memory(source_class: str, **over: object) -> dict[str, object]:
     return {
         "memory_key": "refunds",
@@ -1413,7 +1508,7 @@ def test_the_least_room_of_a_copied_hit_counts_the_fence_of_its_clipped_field() 
 
     def least(fenced: bool) -> int:
         fit = SimpleNamespace(shape=shape, measure=Measure(reply_chars, ascii=True, fenced=fenced))
-        return _least(item, "content", fit)  # the clip field, its longest text
+        return _least(item, "content", "results", fit)  # the clip field, its longest text
 
     clipped = {
         **item,
@@ -1515,7 +1610,7 @@ def _copied_measure() -> Measure:
     longer of the text block and the structured content as the client counts it."""
     from server.transport.mcp_outcome import _SentText
 
-    text = _SentText(lambda p: lean_results.tool_text(None, p), fenced=True)
+    text = _SentText(lambda p, _: lean_results.tool_text(None, p), lambda p: p, fenced=True)
     return Measure(whole=text.measure, ascii=True, fenced=True)
 
 

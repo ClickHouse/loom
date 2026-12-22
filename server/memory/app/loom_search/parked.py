@@ -82,6 +82,7 @@ from server.knowledge.api.models_conversations import (
     ConversationSearchOutput,
     _ConversationHit,
 )
+from server.knowledge.api.models_docset import shaping_arguments
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
 from server.knowledge.app import hit_copies
 from server.knowledge.app.conversations import read_turns_around
@@ -424,20 +425,23 @@ _VALIDATED_BY: Final[Mapping[str, tuple[str, ...]]] = {
 }
 
 
-def _next(op: str, input: BaseModel, handle: str) -> NextCall:
-    """The call that reads the page `handle`: the handle, the budget, and what any build
-    validates the call by (the query, every field the op's input requires and the op's
-    `_VALIDATED_BY`). The list holds the first call's other arguments."""
+def _next(op: str, input: Asked, handle: str) -> NextCall:
+    """The call that reads the page `handle`: the handle, the budget, how the transport
+    shapes the hits (`fields`, a table) and what any build validates the call by (the
+    query, every field the op's input requires and the op's `_VALIDATED_BY`). The list
+    holds the first call's other arguments."""
     required = [name for name, field in type(input).model_fields.items() if field.is_required()]
     named = ("org", "namespace", "query", *required, *_VALIDATED_BY.get(op, ()), "reply_chars")
     sent = input.model_dump(mode="json", include=set(named))
     # A query may be empty: a search ordered by date that names a literal needs no word.
     arguments = {name: sent[name] for name in named if sent.get(name) is not None}
+    if isinstance(input, (SearchInput, KnowledgeSearchInput)):
+        arguments.update(shaping_arguments(input))
     return NextCall(op=op, arguments={"page": handle, **arguments})
 
 
 async def park(
-    *, op: str, auth: AuthInfo | None, input: BaseModel, result: Any, kept: int, dropped: int
+    *, op: str, auth: AuthInfo | None, input: Asked, result: Any, kept: int, dropped: int
 ) -> NextCall | None:
     """Park the `dropped` items a cut left out after the first `kept` of `result`, the
     handler's answer to `input`, and return the call that reads them; None when none of
@@ -553,6 +557,8 @@ def parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
     keeps the listing's own continuation (`knowledge.cut`), which names its next documents."""
 
     def factory(result: Any, auth: AuthInfo | None, input: BaseModel) -> Any:
+        assert isinstance(input, Asked)  # `PARKERS` names a parker for the searches alone
+
         async def park_dropped(dropped: list[Any], kept: int) -> NextCall | None:
             note = getattr(result, "_recent", None)
             if not isinstance(note, RecentNote) or not isinstance(input, SearchInput):

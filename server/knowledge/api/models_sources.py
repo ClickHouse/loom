@@ -58,6 +58,7 @@ from server.knowledge.domain.slack import EXCLUDE_AUTHOR_RE, EXCLUDE_AUTHORS_MAX
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
+from server.knowledge.domain.source_probe_state import ProbeStatus
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.sources import (
     MAX_BACKFILL_DAYS,
@@ -835,6 +836,31 @@ class KnowledgeSourceDisabled(BaseModel):
     at: str = Field(..., description="When Loom recorded the disabled answer, ISO UTC.")
 
 
+class ProbeOut(BaseModel):
+    """A document source's last probe (`source_probe_state.ProbeRecord`)."""
+
+    status: ProbeStatus = Field(
+        ...,
+        description="How the probe ended: ok, failed, timeout (past its bound), unconfigured "
+        "(the source's kind has no probe) or skipped (it told nothing of whether the upstream "
+        "works: the budget refused it, the upstream throttled it or the budget's store did "
+        "not answer).",
+    )
+    at: str = Field(..., description="When the probe ended, ISO UTC.")
+    failures: int = Field(
+        0,
+        ge=0,
+        description="The failed and timed-out probes since the last passing probe or the "
+        "last turn that ended ok, whichever is later.",
+    )
+    reason: str = Field(
+        "",
+        description="A fixed code: credential_invalid, credential_refused, unreachable, "
+        "unknown_user, upstream_disabled, timeout, rate_limited, budget_unavailable or "
+        "kind_unsupported; '' for a passing probe. Never upstream text.",
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -852,14 +878,14 @@ class KnowledgeSourceSync(BaseModel):
     # so nothing was sent; the next pass retries), dependency_hold (a dependency did not
     # answer, so the pass stopped and charged no item: see `dependency_hold`),
     # upstream_disabled (the upstream's admin turned its API off: no turn runs until an
-    # admin updates the source, asks for a sync or a check of the upstream API passes;
-    # `disabled` names what to do), or blocked while Loom cannot read what governs the
-    # source's documents (nothing is fetched, written or deleted until it can); for a
-    # source assigned to a worker subject ok, importing (the listing goes on in the next
-    # sync pass), failed (retried by itself), needs_reconnect, blocked or
+    # admin updates the source, asks for a sync, or a check or scheduled probe of the
+    # upstream API passes; `disabled` names what to do), or blocked while Loom cannot read
+    # what governs the source's documents (nothing is fetched, written or deleted until it
+    # can); for a source assigned to a worker subject ok, importing (the listing goes on
+    # in the next sync pass), failed (retried by itself), needs_reconnect, blocked or
     # upstream_disabled (a person must act, then ask for a sync) or revoked (access was
     # withdrawn at the provider: assign the source again); '' = never run, or released by
-    # a passing check and not synced since.
+    # a passing check or probe and not synced since.
     status: str = ""
     # Why the source is `blocked`: retention_unreadable, exclusion_rules_unreadable,
     # holds_unreadable or suppression_unreadable for a source whose copies live in the
@@ -1204,6 +1230,12 @@ class KnowledgeSourceSync(BaseModel):
         default=None,
         description="With status upstream_disabled: the reason, what an admin does and when "
         "it was recorded; null otherwise.",
+    )
+    probe: ProbeOut | None = Field(
+        default=None,
+        description="The source's last probe: a passing check that released it from "
+        "upstream_disabled, or a scheduled probe while its last turn failed or its upstream "
+        "API is turned off; null before one.",
     )
     failed_counts: FailedCountsOut | None = Field(
         default=None,

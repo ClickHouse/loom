@@ -259,6 +259,12 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="audit_verifier_behind_interval_seconds",
     ),
     _Worker(
+        "credential_upkeep",
+        "server.identity.workers.credential_upkeep",
+        None,
+        3600,
+    ),
+    _Worker(
         "adoption_telemetry",
         "server.insights.workers.adoption_telemetry",
         "adoption_telemetry_enabled",
@@ -904,6 +910,17 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
     ),
     _Worker(
+        "knowledge_source_probes",
+        "server.knowledge.workers.source_probes",
+        "knowledge_source_sync_enabled",
+        # A fixed pass interval: each pass reads source_probe_interval_seconds, which a
+        # runtime update changes, and probes the sources it makes due; it reads the
+        # candidates only once one of them can be due.
+        60,
+        # probes start for 45 s and each ends within the probe timeout's ceiling
+        max_pass_attr="MAX_PASS_S",
+    ),
+    _Worker(
         "knowledge_source_retire",
         "server.knowledge.workers.source_retirements",
         None,
@@ -1327,6 +1344,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
     "recalibration": "probes the embedder for one deployment-wide row",
     "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",
+    "credential_upkeep": "counts the deployment's overdue credentials; writes no org's rows",
     "retention_reconcile": "sets table TTLs, which delete by age",
     "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
     "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",
@@ -1563,6 +1581,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.store_check.run_lane",
     ),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
+    # probes upstreams with an org's credentials: the pass takes `refused`, and each source
+    # is checked with org_registry.takes_work when the candidates are read
+    "knowledge_source_probes": _picks(
+        "server.knowledge.app.scheduled_probes.run_once",
+        "server.knowledge.app.scheduled_probes._candidates",
+    ),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),
