@@ -828,8 +828,9 @@ async def _settle_paths(
                 healed.no_source_paths[:5],
             )
         # No build reads a name that is not UTF-8, so no row of one waits for a read
-        failed = [*healed.failed_paths, *healed.no_source_paths]
-        left = {p for p in failed if "\ufffd" not in p}
+        odd = {p for p in healed.no_source_paths if "\ufffd" in p}
+        unnamed = odd - await gitrepo.names_at(cfg.git_dir, head, odd)
+        left = {*healed.failed_paths, *healed.no_source_paths} - unnamed
         if healed.partial:
             return sorted(left.union(present[healed.attempted :] or present, gone))
     done: set[str] = set()

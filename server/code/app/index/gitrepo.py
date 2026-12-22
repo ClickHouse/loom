@@ -941,6 +941,16 @@ async def tree_blobs_at(
     return await _stream_tree_blobs(git_dir, tuple(listing), wanted, timeout_s=timeout_s)
 
 
+async def names_at(git_dir: str, rev: str, paths: Iterable[str]) -> set[str]:
+    """The `paths` that name a file at `rev` as they are spelled. A listing decodes a name that
+    is not UTF-8 to one with U+FFFD, which no read finds; a name may also hold that character."""
+    asked = sorted(set(paths))
+    named: set[str] = set()
+    for i in range(0, len(asked), TREE_PATHSPEC_MAX):
+        named.update(await tree_blobs_at(git_dir, rev, asked[i : i + TREE_PATHSPEC_MAX]))
+    return named
+
+
 async def _stream_tree_blobs(
     git_dir: str, args: tuple[str, ...], wanted: set[str], *, timeout_s: float | None
 ) -> dict[str, str]:

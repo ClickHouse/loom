@@ -237,9 +237,10 @@ class _Run:
             )
         if recorded is not None:
             _count_record(self.counters, recorded)
-        elif source is None and not _is_repair(self.args) and "\ufffd" not in path:
+        elif source is None and not _is_repair(self.args):
             # `ls_tree` lists it as a blob. Not a name that is not UTF-8: no build reads one.
-            add_counters(self.counters, {NO_SOURCE: 1})
+            if "\ufffd" not in path or await gitrepo.names_at(self.cfg.git_dir, self.head, [path]):
+                add_counters(self.counters, {NO_SOURCE: 1})
         return path, source
 
     async def one(self, reads: Any, path: str, source: bytes) -> None:

@@ -510,6 +510,57 @@ async def test_a_rewind_to_an_oversize_file_keeps_no_row_of_the_commit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["x.py", "x\ufffd.py"])
+async def test_a_failed_write_of_a_settle_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """U+FFFD is a character a UTF-8 name may hold, not only what a broken one decodes to."""
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", _CAP)
+    work = tmp_path / "work"
+    a = _commit(work, {**_LIBS, name: _LONG["x.py"]})
+    b = _commit(work, {name: _SHORT["x.py"]})
+    git(work, "reset", "-q", "--hard", a)
+    store = _Store()
+    await _index(store, work, a, *sorted({**_LIBS, name: ""}))
+    await _round_of(store, work, a, b)
+    await _abandon(store, a, f"{a}..{b}:1")
+    row = await _row(store)
+    store.fail_inserts_into = "code_files"
+    await _settle(store, work, a)
+    assert await _row(store) == row
+    store.fail_inserts_into = ""
+    await _settle(store, work, a)
+    assert _live(store) == await _fresh(work, a, {**_LIBS, name: ""})
+    assert await _row(store) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settler", ["settle", "backfill"])
+async def test_a_file_the_mirror_lacks_holds_the_row_whatever_its_name(
+    tmp_path: Path, settler: str
+) -> None:
+    name = "x\ufffd.py"
+    work = tmp_path / "work"
+    a = _commit(work, {name: A["x.py"]})
+    b = _commit(work, {name: B["x.py"]})
+    git(work, "reset", "-q", "--hard", a)
+    store = _Store()
+    await _index(store, work, a, name)
+    await _round_of(store, work, a, b)
+    await _abandon(store, a, f"{a}..{b}:1")
+    row = await _row(store)
+    blob = git(work, "rev-parse", f"{a}:{name}").strip()
+    (work / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    if settler == "settle":
+        await _settle(store, work, a)
+    else:
+        run = _backfill_run(store, work, a, abandoned=row)
+        await run.source(name)
+        await code_backfill._clear_abandoned(run, code_backfill._unread(0, run.counters))
+    assert await _row(store) == row
+
+
+@pytest.mark.asyncio
 async def test_a_failed_retire_of_an_oversize_file_keeps_its_file_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
