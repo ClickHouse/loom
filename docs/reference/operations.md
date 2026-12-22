@@ -156,7 +156,7 @@ Fields for every `admin` op: [operations/admin.md](operations/admin.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`admin.users`](operations/admin.md#adminusers) | The org's users, each with their namespace grants, last activity and whether they are an org or platform admin; for the org's admins. | org_admin | idempotent, no replay | no |  |
+| [`admin.users`](operations/admin.md#adminusers) | The org's users, each with their namespace grants, last activity and whether they are an org or platform admin; for the org's admins. | org_admin | idempotent, no replay | hidden |  |
 
 ### agents
 
@@ -439,9 +439,9 @@ Fields for every `extraction_policy` op: [operations/extraction_policy.md](opera
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`extraction_policy.clear`](operations/extraction_policy.md#extraction_policyclear) | Remove the scope's policy. | org_admin | idempotent | no | yes |
+| [`extraction_policy.clear`](operations/extraction_policy.md#extraction_policyclear) | Remove the scope's policy. | org_admin | idempotent | hidden | yes |
 | [`extraction_policy.get`](operations/extraction_policy.md#extraction_policyget) | The scope's policy and the one its extractions run under: the org's admin reads either scope, an admin of a namespace reads that namespace's. | viewer | read | no |  |
-| [`extraction_policy.set`](operations/extraction_policy.md#extraction_policyset) | Set the scope's policy, replacing the one it held. | org_admin | idempotent | no | yes |
+| [`extraction_policy.set`](operations/extraction_policy.md#extraction_policyset) | Set the scope's policy, replacing the one it held. | org_admin | idempotent | hidden | yes |
 
 ### facts
 
@@ -847,9 +847,9 @@ Fields for every `ops` op: [operations/ops.md](operations/ops.md).
 | [`ops.capabilities`](operations/ops.md#opscapabilities) | Identity is optional: a client discovers the surface with whatever token it holds (role check only; no namespace is addressed). | viewer | read | yes |  |
 | [`ops.health`](operations/ops.md#opshealth) | Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts, op mix, procedure plane, workers) and report each as ok, warn or fail. | org_admin | idempotent | hidden |  |
 | [`ops.incidents`](operations/ops.md#opsincidents) | Whether Loom is degraded now, from its checks, providers, workers and calls. | viewer | read | no |  |
-| [`ops.projection_failures.list`](operations/ops.md#opsprojection_failureslist) | List recorded projection failures: derived rows (embeddings, graph edges, summaries) a write could not produce. | org_admin | idempotent | no |  |
-| [`ops.projection_failures.resolve`](operations/ops.md#opsprojection_failuresresolve) | Mark projection failures resolved by id without retrying them. | org_admin | idempotent | no | yes |
-| [`ops.projection_failures.retry`](operations/ops.md#opsprojection_failuresretry) | Retry open projection failures for a namespace, optionally one projection kind. | org_admin | idempotent | no | yes |
+| [`ops.projection_failures.list`](operations/ops.md#opsprojection_failureslist) | List recorded projection failures: derived rows (embeddings, graph edges, summaries) a write could not produce. | org_admin | idempotent | hidden |  |
+| [`ops.projection_failures.resolve`](operations/ops.md#opsprojection_failuresresolve) | Mark projection failures resolved by id without retrying them. | org_admin | idempotent | hidden | yes |
+| [`ops.projection_failures.retry`](operations/ops.md#opsprojection_failuresretry) | Retry open projection failures for a namespace, optionally one projection kind. | org_admin | idempotent | hidden | yes |
 
 ### org
 
@@ -861,23 +861,23 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | [`org.admin.remove`](operations/org.md#orgadminremove) | Remove an org admin of the org, ending its tokens that carry the role; the org's last org admin is refused (409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`). | org_admin | idempotent | hidden | yes |
 | [`org.create`](operations/org.md#orgcreate) | Create an active org with a one-time owner claim, under a router on the open cell with the most room. | platform_admin | idempotent, no replay | hidden | yes |
 | [`org.delete`](operations/org.md#orgdelete) | Start the deletion of a suspended org: it moves to `deleting`, and the org_delete job of its cell (with no router, of the deployment) erases its rows and moves it to `deleted`… | platform_admin | idempotent, no replay | hidden | yes |
-| [`org.domain.add`](operations/org.md#orgdomainadd) | Answer the DNS TXT record that proves the org holds a mail domain; nothing is stored. | org_admin | idempotent | no |  |
-| [`org.domain.list`](operations/org.md#orgdomainlist) | List the mail domains the org verified, each with when it was verified. | org_admin | idempotent | no |  |
-| [`org.domain.remove`](operations/org.md#orgdomainremove) | Release a mail domain the org verified: new sign-ins at it stop joining the org, and no account is removed. | org_admin | idempotent | no | yes |
-| [`org.domain.verify`](operations/org.md#orgdomainverify) | Record that the org holds a mail domain once DNS serves the TXT record org.domain.add answered; a first sign-in at the domain then joins the org. | org_admin | idempotent | no | yes |
+| [`org.domain.add`](operations/org.md#orgdomainadd) | Answer the DNS TXT record that proves the org holds a mail domain; nothing is stored. | org_admin | idempotent | hidden |  |
+| [`org.domain.list`](operations/org.md#orgdomainlist) | List the mail domains the org verified, each with when it was verified. | org_admin | idempotent | hidden |  |
+| [`org.domain.remove`](operations/org.md#orgdomainremove) | Release a mail domain the org verified: new sign-ins at it stop joining the org, and no account is removed. | org_admin | idempotent | hidden | yes |
+| [`org.domain.verify`](operations/org.md#orgdomainverify) | Record that the org holds a mail domain once DNS serves the TXT record org.domain.add answered; a first sign-in at the domain then joins the org. | org_admin | idempotent | hidden | yes |
 | [`org.get`](operations/org.md#orgget) |  | platform_admin | idempotent | hidden |  |
-| [`org.issuers.delete`](operations/org.md#orgissuersdelete) | Remove one of the org's own end-user token issuers. | org_admin | idempotent | no | yes |
-| [`org.issuers.get`](operations/org.md#orgissuersget) | List the org's own end-user token issuers, enabled or not. | org_admin | idempotent | no |  |
-| [`org.issuers.set`](operations/org.md#orgissuersset) | Register or change one of the org's own end-user token issuers. | org_admin | idempotent | no | yes |
+| [`org.issuers.delete`](operations/org.md#orgissuersdelete) | Remove one of the org's own end-user token issuers. | org_admin | idempotent | hidden | yes |
+| [`org.issuers.get`](operations/org.md#orgissuersget) | List the org's own end-user token issuers, enabled or not. | org_admin | idempotent | hidden |  |
+| [`org.issuers.set`](operations/org.md#orgissuersset) | Register or change one of the org's own end-user token issuers. | org_admin | idempotent | hidden | yes |
 | [`org.list`](operations/org.md#orglist) |  | platform_admin | idempotent | hidden |  |
 | [`org.model_calls`](operations/org.md#orgmodel_calls) | The org's current setting; enabled and unlocked when it was never set. | org_admin | idempotent | no |  |
 | [`org.retention`](operations/org.md#orgretention) | The org's default retention; 0 when it was never set. | org_admin | idempotent | no |  |
 | [`org.scim.issue`](operations/org.md#orgscimissue) |  | org_admin | write, no replay | hidden | yes |
 | [`org.scim.revoke`](operations/org.md#orgscimrevoke) |  | org_admin | idempotent | hidden | yes |
-| [`org.set_model_calls`](operations/org.md#orgset_model_calls) | Switch the org's model calls off or on. | org_admin | idempotent | no | yes |
-| [`org.set_retention`](operations/org.md#orgset_retention) | Set the org's default retention. | org_admin | idempotent | no | yes |
-| [`org.sso.delete`](operations/org.md#orgssodelete) | Remove one of the org's OIDC sign-in connections; a platform admin, or an org admin on a token of their own, may call it. | org_admin | idempotent | no | yes |
-| [`org.sso.get`](operations/org.md#orgssoget) | The org's own OIDC sign-in connections, each with whether it signs people in now and never its client secret; for the org's admins. | org_admin | idempotent | no |  |
+| [`org.set_model_calls`](operations/org.md#orgset_model_calls) | Switch the org's model calls off or on. | org_admin | idempotent | hidden | yes |
+| [`org.set_retention`](operations/org.md#orgset_retention) | Set the org's default retention. | org_admin | idempotent | hidden | yes |
+| [`org.sso.delete`](operations/org.md#orgssodelete) | Remove one of the org's OIDC sign-in connections; a platform admin, or an org admin on a token of their own, may call it. | org_admin | idempotent | hidden | yes |
+| [`org.sso.get`](operations/org.md#orgssoget) | The org's own OIDC sign-in connections, each with whether it signs people in now and never its client secret; for the org's admins. | org_admin | idempotent | hidden |  |
 | [`org.sso.set`](operations/org.md#orgssoset) | A field left out keeps its stored value on a change, or takes its default on a create. | org_admin | idempotent, no replay | hidden | yes |
 | [`org.update`](operations/org.md#orgupdate) | At its version: rename an org's display name, reissue its owner claim, make an account of the org an org admin, revoke an org admin, ending its org admin tokens in the org, or suspend or reactivate… | platform_admin | idempotent, no replay | hidden | yes |
 
@@ -887,9 +887,9 @@ Fields for every `person` op: [operations/person.md](operations/person.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`person.alias_add`](operations/person.md#personalias_add) | Enter an email alias for a person, pending until the person proves it by signing in with it at the identity provider. | org_admin | idempotent | no | yes |
+| [`person.alias_add`](operations/person.md#personalias_add) | Enter an email alias for a person, pending until the person proves it by signing in with it at the identity provider. | org_admin | idempotent | hidden | yes |
 | [`person.alias_confirm`](operations/person.md#personalias_confirm) | Start the proof of one of the caller's own pending aliases: the dashboard posts the answered ticket to the server's alias confirmation page, which asks the identity provider to sign in with the alias. | viewer | idempotent, no replay | hidden |  |
-| [`person.alias_remove`](operations/person.md#personalias_remove) | Remove a person's email alias; a list naming the address admits them no longer. | org_admin | idempotent | no | yes |
+| [`person.alias_remove`](operations/person.md#personalias_remove) | Remove a person's email alias; a list naming the address admits them no longer. | org_admin | idempotent | hidden | yes |
 
 ### policy
 
