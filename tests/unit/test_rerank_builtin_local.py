@@ -509,9 +509,10 @@ async def test_a_wait_for_a_condition_fails_under_a_manual_loop_clock_too(
 
 async def _answer[T](call: Awaitable[T], within_s: float = 5.0) -> T:
     """`call`'s answer or error, given up on after `within_s` of the wall clock (`_until`),
-    where `asyncio.wait_for` would not end it: under a held loop clock no timer fires.
-    `call` runs as a task, in a copy of the caller's context: a note it adds to the
-    caller's list (`degradations`) is the caller's to read, and a list it binds is not."""
+    where `asyncio.wait_for` would not end it: under a held loop clock no timer due later
+    fires. A coroutine runs as a task in a copy of the caller's context: a note it adds to
+    the caller's list (`degradations`) is the caller's to read, and a list it binds is not.
+    A task handed in keeps the context it was made in."""
     task = asyncio.ensure_future(call)
     try:
         await _until(task.done, within_s)
@@ -526,8 +527,7 @@ async def test_an_answer_gives_up_on_a_call_left_waiting_and_passes_on_a_calls_e
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`_answer` under a held loop clock: a call that never ends fails by the wall clock
-    and is cancelled, started or not when the bound fires, and a call's own error is the
-    caller's."""
+    and its task ends cancelled, and a call's own error is the caller's."""
     _clock_held(monkeypatch)
 
     async def never() -> None:
@@ -552,10 +552,10 @@ def _clock_held(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     case moves: a head is fitted to the whole of the time the case states (`_Turns.fits`),
     whatever the machine takes between the call and the fit, and the inference runs all of
     that head (`score`). The clock starts at 1000 s, where a loop time and a duration
-    differ. While it stays no loop timer due later fires, so a sleep, a `wait_for` or a
-    slot wait's slice of any length above 0 does not end under it, and no test has a
-    timeout of its own: a call that could be left waiting is bounded on the wall clock
-    (`_answer`, `_until`)."""
+    differ. While it stays, no loop timer due later fires, so a sleep, a `wait_for` or a
+    slot wait's slice longer than the loop clock's resolution does not end under it, and
+    no test has a timeout of its own: a call that could be left waiting is bounded on the
+    wall clock (`_answer`, `_until`)."""
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
     monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
