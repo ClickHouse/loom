@@ -7,8 +7,9 @@ stay; a link removed at the source leaves the target with the import's own row o
 while another author's row of that link, a link made by hand and a link between rows of
 another agent stay); every namespace into one folder and back under each row's writer; a bundle
 coming home to the namespace it was exported from; a copy deleted at the target, which
-stays deleted and fails no run, beside a rejected one, which is written again; rows the
-target stores with other tags or another type than the bundle sends, which are written
+stays deleted and fails no run, beside a rejected one, which is written again; a raw chunk
+that quotes the deleted copy, which is left out while the chunk beside it is written; rows
+the target stores with other tags or another type than the bundle sends, which are written
 once; and the commands with no token on a server without sign-in, as Loom Lite runs."""
 
 from __future__ import annotations
@@ -594,6 +595,69 @@ def test_a_row_the_target_stores_with_its_own_tags_or_type_is_written_once(
     assert f"0 written, {len(keys)} unchanged, 0 failed" in sync()
     assert stored() == parked
     assert "set-aside:priority" in owned(copy("req:plain"))
+
+
+def test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_no_run(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A bundle carries two raw chunks of two sessions, each quoting one concept. A writer
+    of the target deletes the copy of one concept. Each later import of the unchanged
+    bundle exits 0, counts the chunk that quotes the deleted text as refused by a previous
+    deletion and not as failed, and writes the other chunk and its link again."""
+    url = control_plane_url
+    ns = f"okf-ev-{uuid.uuid4().hex[:6]}"
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    values = {
+        "deleted": "The rota for the payments on-call changes every Monday morning.",
+        "keep": "The backup of the orders database is taken at midnight.",
+    }
+    for key, value in values.items():
+        body = {"namespace": ns, "agent": "writer-a", "memory_key": key, "value": value}
+        _op(url, seed, SRC_ORG, "memory.set", {**body, "memory_type": "semantic"})
+    quotes = {key: f"The user said: {value}" for key, value in values.items()}
+    chunks = [
+        {"session_id": f"sess-{key}", "content": quote, "memory_keys": [key]}
+        for key, quote in quotes.items()
+    ]
+    sent = {"namespace": ns, "agent": "writer-a", "chunks": chunks}
+    seeded = _op(url, seed, SRC_ORG, "memory.import_evidence", sent)
+    assert (seeded["chunks_written"], seeded["links_written"]) == (2, 2)
+    bundle = tmp_path / "bundle"
+    _loom(url, seed, "export", "--org", SRC_ORG, "--namespace", ns, "--out", str(bundle))
+    files = sorted(p.relative_to(bundle).as_posix() for p in (bundle / "evidence").rglob("*.md"))
+    assert files == ["evidence/sess-deleted/00000.md", "evidence/sess-keep/00000.md"]
+
+    def sync() -> str:
+        imp = ["import", str(bundle), "--org", DST_ORG, "--namespace", ns]
+        return _loom(url, writer, *imp, "--agent", "follow", "--prune")
+
+    def served() -> dict[str, tuple[str, list[str]]]:
+        """The content and linked keys of each session's chunk the target serves."""
+        page = _op(url, writer, DST_ORG, "memory.export_evidence", {"namespace": ns})
+        return {c["session_id"]: (c["content"], c["memory_keys"]) for c in page["chunks"]}
+
+    digests = "0/0 session digests re-embedded by the server"
+    first = sync()
+    assert f"  evidence: 2/2 raw chunks (2 links), {digests}\n" in first
+    assert "2 written, 0 unchanged, 0 failed (" in first
+    who = {"namespace": ns, "agent": "follow"}
+    gone = _op(url, writer, DST_ORG, "memory.delete", {**who, "memory_key": "deleted"})
+    assert gone["tombstoned"]
+
+    for _ in range(2):
+        again = sync()
+        counted = f"1/2 raw chunks (1 links), {digests}, 1 refused by a previous deletion"
+        assert f"  evidence: {counted}\n" in again
+        assert "0 written, 1 unchanged, 0 failed, 1 refused by a previous deletion (" in again
+        assert "FAILED" not in again and "import_evidence batch" not in again
+        assert served()["sess-keep"] == (quotes["keep"], ["keep"])
+
+    # The call itself: the chunk that quotes the deleted text is counted, the other written.
+    target = {"namespace": ns, "agent": "follow", "chunks": chunks}
+    answer = _op(url, writer, DST_ORG, "memory.import_evidence", target)
+    counts = ("chunks_written", "links_written", "skipped", "forgotten")
+    assert [answer[count] for count in counts] == [1, 1, 1, 1]
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(

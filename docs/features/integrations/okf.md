@@ -293,9 +293,17 @@ deleted anything at the target:
 `--dry-run` shows neither, because it sends no write: it lists the concept among the rows
 it would write, and the old copy of a renamed key among the rows it would delete.
 
-A raw chunk that holds the deleted text is refused too, and with it the whole
-`memory.import_evidence` call that carries it: the import counts every chunk of that call
-as failed and exits 1. `--no-evidence` leaves the evidence out.
+A raw chunk or a session digest that holds the deleted text is left out the same way.
+`memory.import_evidence` writes the other chunks and digests of the call and counts the
+one it left out in `forgotten`. The import names the count on its evidence line, apart
+from the skipped and the failed, and it fails no run:
+
+```text
+  evidence: 1/2 raw chunks (1 links), 0/0 session digests re-embedded by the server, 1 refused by a previous deletion
+```
+
+A chunk left out gets no vector, no row and no link. Each run sends it again, until its
+file leaves the bundle or `--no-evidence` leaves the evidence out.
 
 ### Links that left the bundle
 

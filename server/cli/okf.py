@@ -1075,13 +1075,16 @@ async def _import_evidence(
     chunks: list[okf_ev.ChunkRecord],
     digests: list[okf_ev.DigestRecord],
 ) -> dict[str, int]:
-    """memory.import_evidence in batches; the server re-embeds."""
+    """memory.import_evidence in batches; the server re-embeds. Of the `skipped`,
+    `forgotten` counts the chunks and digests the target left out for a text deleted
+    there: a decision of the target, not a failure."""
     totals = {
         "chunks_written": 0,
         "links_written": 0,
         "digests_written": 0,
         "edited": 0,
         "skipped": 0,
+        "forgotten": 0,
         "failed": 0,
     }
 
@@ -1132,10 +1135,28 @@ async def _import_evidence(
             totals["failed"] += len(body.get("chunks") or []) + len(body.get("digests") or [])
             print(f"  ✗ import_evidence batch: {e}", file=sys.stderr)
             continue
-        for k in ("chunks_written", "links_written", "digests_written", "skipped"):
+        for k in ("chunks_written", "links_written", "digests_written", "skipped", "forgotten"):
             totals[k] += int(res.get(k) or 0)
         totals["edited"] += len(res.get("edited") or [])
     return totals
+
+
+def _evidence_line(ev: dict[str, int], chunks: int, digests: int) -> str:
+    """What an import prints for the evidence of a bundle that holds `chunks` raw chunks
+    and `digests` session digests: those written, then each count that is not zero. An
+    item the target left out for a text deleted there is named apart from the skipped."""
+    counts = (
+        (ev["edited"], "chunk(s) edited since export"),
+        (ev["skipped"] - ev["forgotten"], "skipped"),
+        (ev["forgotten"], "refused by a previous deletion"),
+        (ev["failed"], "FAILED"),
+    )
+    return (
+        f"  evidence: {ev['chunks_written']}/{chunks} raw chunks "
+        f"({ev['links_written']} links), {ev['digests_written']}/{digests} "
+        "session digests re-embedded by the server"
+        + "".join(f", {count} {what}" for count, what in counts if count)
+    )
 
 
 def _lint_before_import(root: Path, args: argparse.Namespace) -> int | None:
@@ -1992,14 +2013,7 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
                 n.update(await _import_links(client, org, args, links, unresolved, live_edges))
             if (ev_chunks or ev_digests) and not args.dry_run:
                 ev = await _import_evidence(client, org, args, ev_chunks, ev_digests)
-                print(
-                    f"  evidence: {ev['chunks_written']}/{len(ev_chunks)} raw chunks "
-                    f"({ev['links_written']} links), {ev['digests_written']}/{len(ev_digests)} "
-                    f"session digests re-embedded by the server"
-                    + (f", {ev['edited']} chunk(s) edited since export" if ev["edited"] else "")
-                    + (f", {ev['skipped']} skipped" if ev["skipped"] else "")
-                    + (f", {ev['failed']} FAILED" if ev["failed"] else "")
-                )
+                print(_evidence_line(ev, len(ev_chunks), len(ev_digests)))
                 n["evidence_failed"] = ev["failed"]
         _print_import_summary(
             n,

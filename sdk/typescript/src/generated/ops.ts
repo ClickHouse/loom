@@ -18055,6 +18055,7 @@ export interface MemoryImportEvidenceOutput {
   edited?: string[];
   skipped?: number;
   unchecked?: number;
+  forgotten?: number;
 }
 
 export interface MemoryInspectInput {

@@ -1,23 +1,45 @@
 """memory.import_evidence refuses blacklisted text the way memory.bulk_set does: the
 matching chunk or digest is dropped (counted in `skipped`, its pattern's hit noted) and the
-rest of the batch is written."""
+rest of the batch is written. A chunk or digest that holds a text a previous deletion
+refuses is dropped the same way and counted in `forgotten`; the refusal policy is a
+stand-in that answers as `loom.memory_refusals` does."""
 
 from __future__ import annotations
 
+import hashlib
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core.errors import ValidationError
+from server.memory.api.models_evidence_transfer import (
+    EvidenceChunk,
+    EvidenceDigest,
+    MemoryImportEvidenceInput,
+    MemoryImportEvidenceOutput,
+)
+from server.memory.domain.refusals import fingerprint
+from server.memory.store.refusals import ErasureUnfinished
+from tests.unit._fake_credentials import AWS_KEY_ID
+from tests.unit.test_extraction_refused_facts import DeletedValues
+
 SECRET = "sk-live-canary"
+DELETED = "The retired phrase is copper lark"
+QUOTED = f"The user said: {DELETED}"
+VECTOR = [0.1, 0.2, 0.3]
 
 
 class _Embedder:
     model_name = "fake-embed"
     dim = 3
 
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        return [[0.1, 0.2, 0.3] for _ in texts]
+        self.seen.extend(texts)
+        return [list(VECTOR) for _ in texts]
 
 
 class _CH:
@@ -31,6 +53,21 @@ class _CH:
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
         self.inserts.setdefault(table, []).extend(rows)
+
+
+class _Target(DeletedValues):
+    """A target whose writer deleted each of `values`: its refusal policy, and the rows
+    inserted into it by table."""
+
+    def __init__(self, *values: Any, **more: Any) -> None:
+        super().__init__(*values, **more)
+        self.inserts: dict[str, list[dict[str, Any]]] = {}
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        self.inserts.setdefault(table, []).extend(rows)
+
+    def stored(self, table: str, column: str) -> list[Any]:
+        return [row[column] for row in self.inserts.get(table, [])]
 
 
 @pytest.fixture
@@ -164,3 +201,231 @@ async def test_an_unproven_plain_digest_is_counted_as_skipped(wired):
     )
     assert (output.digests_written, output.skipped) == (0, 1)
     assert not ch.inserts and not hits
+
+
+def _proof(session_id: str, text: str) -> dict[str, Any]:
+    """The live source row of a session's digest of `text`, as `seed_summary_sources`
+    takes it."""
+    return {
+        "org": "acme",
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": session_id,
+        "summary_text": text,
+    }
+
+
+@pytest.fixture
+def target(wired, monkeypatch: pytest.MonkeyPatch) -> tuple[_Target, _Embedder]:
+    """`wired` over a target whose writer deleted DELETED, and the embedder, which keeps
+    the texts it was sent. Sessions s1 and s2 hold the complete source proof of a digest
+    each; the text of s2's holds DELETED."""
+    from server import embedding
+    from server.memory.app import evidence_transfer as mod
+    from tests.unit.memory_store import seed_summary_sources
+
+    seed_summary_sources(monkeypatch, [_proof("s1", "a parade happened"), _proof("s2", QUOTED)])
+    ch, embedder = _Target(DELETED), _Embedder()
+    monkeypatch.setattr(mod, "get_client", lambda: ch)
+    monkeypatch.setattr(embedding, "get_embedder", lambda: embedder)
+    return ch, embedder
+
+
+def _chunk(session_id: str, index: int, content: str, key: str = "", **more: Any) -> EvidenceChunk:
+    return EvidenceChunk(
+        session_id=session_id,
+        chunk_index=index,
+        content=content,
+        memory_keys=[key] if key else [],
+        **more,
+    )
+
+
+def _digest(session_id: str, text: str) -> EvidenceDigest:
+    """A digest of one fact, with the source key `seed_summary_sources` gives a session."""
+    return EvidenceDigest(
+        session_id=session_id,
+        summary_text=text,
+        key_facts=[text],
+        derived_from=[f"source:{session_id}"],
+    )
+
+
+async def _import(
+    chunks: list[EvidenceChunk] | None = None, digests: list[EvidenceDigest] | None = None
+) -> MemoryImportEvidenceOutput:
+    from server.memory.app.evidence_transfer import handle_memory_import_evidence
+
+    return await handle_memory_import_evidence(
+        MemoryImportEvidenceInput(
+            org="acme", namespace="ns", agent="a", chunks=chunks or [], digests=digests or []
+        )
+    )
+
+
+@pytest.mark.deleted_value_check
+async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_written(
+    target: tuple[_Target, _Embedder],
+) -> None:
+    """Fails when one chunk that holds a text deleted at the target fails the call, is
+    embedded, gets a row or a link, or is missing from `skipped` or `forgotten`, and when
+    a chunk beside it, of its session or of another, is not written whole with its vector
+    and its link."""
+    from server.memory.app.chunk_links import SOURCES_TABLE
+
+    ch, embedder = target
+    out = await _import(
+        chunks=[
+            _chunk("s1", 0, "the parade was fun", "user_parade"),
+            _chunk("s1", 1, QUOTED, "user_phrase"),
+            _chunk("s2", 0, "another session entirely", "user_other"),
+        ]
+    )
+    assert out.model_dump() == {
+        "chunks_written": 2,
+        "links_written": 2,
+        "digests_written": 0,
+        "embedding_model": "fake-embed",
+        "embedding_dim": 3,
+        "edited": [],
+        "skipped": 1,
+        "unchecked": 0,
+        "forgotten": 1,
+    }
+    assert embedder.seen == ["the parade was fun", "another session entirely"]
+    rows = ch.inserts["loom.memory_chunks"]
+    assert [(r["session_id"], r["chunk_index"]) for r in rows] == [("s1", 0), ("s2", 0)]
+    assert rows[0] == {
+        "org": "acme",
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "s1",
+        "chunk_index": 0,
+        "content_sha256": hashlib.sha256(b"the parade was fun").hexdigest(),
+        "content": "the parade was fun",
+        "embedding": VECTOR,
+        "embedding_model": "fake-embed",
+        "embedding_dim": 3,
+        "parent_memory_key": "user_parade",
+        "line_start": 0,
+        "line_end": 0,
+        "source_url": "okf-import",
+        "created_at": rows[0]["created_at"],
+        "tombstoned_at": None,
+    }
+    assert ch.stored(SOURCES_TABLE, "memory_key") == ["user_parade", "user_other"]
+
+
+@pytest.mark.deleted_value_check
+@pytest.mark.parametrize(
+    "holds",
+    [{"content": QUOTED}, {"content": "a plain note", "source_url": DELETED}],
+    ids=["content", "source_url"],
+)
+async def test_a_call_whose_only_chunk_is_refused_answers_and_writes_nothing(
+    target: tuple[_Target, _Embedder], holds: dict[str, str]
+) -> None:
+    """Fails when a call of one refused chunk raises, embeds or inserts anything, or
+    when the split reads less of a chunk than the insert's fence does: the fence reads
+    the chunk's `source_url` too and would refuse the call for it."""
+    ch, embedder = target
+    out = await _import(chunks=[_chunk("s1", 0, holds.pop("content"), "user_phrase", **holds)])
+    assert (out.chunks_written, out.links_written, out.skipped, out.forgotten) == (0, 0, 1, 1)
+    assert not ch.inserts and embedder.seen == []
+
+
+@pytest.mark.deleted_value_check
+async def test_a_blacklisted_chunk_beside_a_refused_one_are_both_dropped_and_counted_apart(
+    wired: tuple[_CH, list[str]], target: tuple[_Target, _Embedder]
+) -> None:
+    """Fails when a blacklisted chunk is counted as refused by a deletion, when either
+    is written or embedded, or when the plain chunk beside them is not written."""
+    _, hits = wired
+    ch, embedder = target
+    out = await _import(
+        chunks=[
+            _chunk("s1", 0, f"my key is {SECRET}", "user_key"),
+            _chunk("s1", 1, QUOTED, "user_phrase"),
+            _chunk("s1", 2, "the parade was fun", "user_parade"),
+        ]
+    )
+    assert (out.chunks_written, out.skipped, out.forgotten, out.unchecked) == (1, 2, 1, 0)
+    assert ch.stored("loom.memory_chunks", "content") == ["the parade was fun"]
+    assert embedder.seen == ["the parade was fun"] and hits == ["p-1"]
+
+
+@pytest.mark.deleted_value_check
+async def test_a_chunk_beside_a_refused_one_keeps_the_hold_for_a_key_they_share(
+    target: tuple[_Target, _Embedder],
+) -> None:
+    """Fails when the refused chunk is left out before the session's chunks are read
+    joined: the chunk that ends with the head of a key, whose tail the refused chunk
+    holds, would then go to the embedder and be written with a vector."""
+    ch, embedder = target
+    head = "the staging account uses " + AWS_KEY_ID[:10]
+    tail = AWS_KEY_ID[10:] + f" for uploads. {DELETED}"
+    out = await _import(chunks=[_chunk("s1", 0, head), _chunk("s1", 1, tail)])
+    assert (out.chunks_written, out.skipped, out.forgotten, out.embedding_dim) == (1, 1, 1, 0)
+    assert embedder.seen == []
+    written = ch.inserts["loom.memory_chunks"]
+    assert [(r["content"], r["embedding"], r["embedding_dim"]) for r in written] == [(head, [], 0)]
+
+
+@pytest.mark.deleted_value_check
+async def test_an_unfinished_erasure_fails_the_call_before_anything_is_embedded(
+    target: tuple[_Target, _Embedder],
+) -> None:
+    """Fails when an erasure that may reach the call is answered per item, as a deletion
+    is, or lets a chunk reach the embedder: the call fails whole and is sent again."""
+    ch, embedder = target
+    ch.erasures.append(("namespace", "ns"))
+    with pytest.raises(ErasureUnfinished):
+        await _import(chunks=[_chunk("s1", 0, "the parade was fun", "user_parade")])
+    assert not ch.inserts and embedder.seen == []
+
+
+@pytest.mark.deleted_value_check
+async def test_a_deletion_that_lands_after_the_split_fails_the_call_at_the_insert(
+    target: tuple[_Target, _Embedder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the handler answers a call whose insert the fence refused, or writes a
+    link for a chunk that got no row: the split only says which chunks to leave out, and
+    the insert's fence decides what is written."""
+    ch, embedder = target
+    later = "a fact deleted while the call ran"
+
+    async def embed_then_delete(texts: list[str]) -> list[list[float]]:
+        ch.patterns.update(fingerprint(later))
+        return [list(VECTOR) for _ in texts]
+
+    monkeypatch.setattr(embedder, "embed_many", embed_then_delete)
+    with pytest.raises(ValidationError) as refused:
+        await _import(chunks=[_chunk("s1", 0, f"Note: {later}", "user_note")])
+    assert refused.value.extra == {"reason": "forgotten"}
+    assert not ch.inserts
+
+
+@pytest.mark.deleted_value_check
+async def test_a_digest_that_holds_a_deleted_text_is_left_out_and_the_rest_are_written(
+    target: tuple[_Target, _Embedder],
+) -> None:
+    """Fails when a digest with complete source proof whose text a previous deletion
+    refuses fails the call, as the insert's check of the proven digests does, when a
+    digest that holds such a text, proven or not, is embedded, written or missing from
+    `skipped` or `forgotten`, or when the digest beside them is not written with its
+    vector."""
+    ch, embedder = target
+    out = await _import(
+        digests=[
+            _digest("s1", "a parade happened"),
+            _digest("s2", QUOTED),
+            _digest("unproven", f"Note: {DELETED}"),
+        ]
+    )
+    assert (out.digests_written, out.skipped, out.forgotten) == (1, 2, 2)
+    assert embedder.seen == ["a parade happened"]
+    (row,) = ch.inserts["loom.session_summaries"]
+    assert (row["session_id"], row["summary_text"]) == ("s1", "a parade happened")
+    assert (row["summary_embedding"], row["embedding_dim"]) == (VECTOR, 3)

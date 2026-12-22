@@ -139,6 +139,11 @@ class _FakeLoom:
         # stores a proposal only for a write that asks (`proposed`), and refuses any other
         # write over a pending or rejected proposal.
         self.reviewed = False
+        # False for a server a release behind: a chunk or digest that holds a refused
+        # text fails its whole memory.import_evidence call, where this one leaves it out.
+        self.drops_refused_evidence = True
+        # The (session_id, chunk_index) of each chunk memory.import_evidence wrote.
+        self.evidence_written: list[tuple[str, int]] = []
 
     @property
     def edges(self) -> list[dict[str, str]]:
@@ -291,11 +296,21 @@ class _FakeLoom:
             self.link_rows[row] = body.get("explanation", "")
             return {"linked": True}
         if op == "memory.import_evidence":
-            # A chunk that holds a refused text fails the whole call.
-            chunks = body.get("chunks") or []
-            if any(text in c["content"] for c in chunks for text in self.refused):
+            # A chunk or digest that holds a refused text is left out and counted, and the
+            # rest of the call is written.
+            chunks = [c for c in body.get("chunks") or [] if not self._refuses(c["content"])]
+            digests = [d for d in body.get("digests") or [] if not self._refuses(d["summary_text"])]
+            sent = len(body.get("chunks") or []) + len(body.get("digests") or [])
+            gone = sent - len(chunks) - len(digests)
+            if gone and not self.drops_refused_evidence:
                 raise _forgotten(op)
-            return {"chunks_written": len(chunks)}
+            self.evidence_written += [(c["session_id"], c["chunk_index"]) for c in chunks]
+            return {
+                "chunks_written": len(chunks),
+                "digests_written": len(digests),
+                "skipped": gone,
+                "forgotten": gone,
+            }
         if op == "memory.delete_version":
             if self.older_server:
                 # An older build has no route for the op, so it runs nothing.
@@ -317,6 +332,10 @@ class _FakeLoom:
 
     async def __aexit__(self, *exc: object) -> None:
         pass
+
+    def _refuses(self, text: str) -> bool:
+        """Whether `text` holds a text deleted here."""
+        return any(deleted in text for deleted in self.refused)
 
     def writes(self) -> list[str]:
         return [
@@ -1984,7 +2003,7 @@ def test_a_failed_evidence_batch_exits_1_and_stays_out_of_the_row_count(
 ) -> None:
     async def evidence_fails(*_a: Any) -> dict[str, int]:
         keys = ("chunks_written", "links_written", "digests_written", "skipped", "edited")
-        return dict.fromkeys(keys, 0) | {"failed": 64}
+        return dict.fromkeys((*keys, "forgotten"), 0) | {"failed": 64}
 
     monkeypatch.setattr(cli_okf, "_walk_evidence", lambda _root: ([object()], []))
     monkeypatch.setattr(cli_okf, "_import_evidence", evidence_fails)
@@ -1994,12 +2013,10 @@ def test_a_failed_evidence_batch_exits_1_and_stays_out_of_the_row_count(
     assert "1 written, 0 unchanged, 0 failed" in out
 
 
-def test_a_chunk_that_holds_a_deleted_text_fails_its_evidence_call_and_the_run(
-    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Fails when an evidence call the target refuses for a text deleted there is counted
-    with the concepts refused by a previous deletion, or leaves the exit code 0: the
-    refusal fails the whole call, the chunk beside the refused one too."""
+def _with_evidence_of_a_deleted_copy(tmp_path: Path, loom: _FakeLoom) -> Path:
+    """A bundle of concepts `a` and `b` imported once, the copy of `a` then deleted at the
+    target, and the bundle again with its evidence: a chunk and a digest of session s1
+    that quote the text of `a`, and a chunk of session s2 that does not."""
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("b")])) == 0
     text = loom.rows[("okf-sync", "-", "a")]["value"]
     _deleted_at_the_target(loom, "a")
@@ -2008,20 +2025,68 @@ def test_a_chunk_that_holds_a_deleted_text_fails_its_evidence_call_and_the_run(
         okf_ev.ChunkRecord(session_id="s1", chunk_index=0, content=f"The user said: {text}"),
         okf_ev.ChunkRecord(session_id="s2", chunk_index=0, content="Another session."),
     ]
-    for rel, file_text in okf_ev.plan_files(chunks, []).items():
-        (root / rel).parent.mkdir(parents=True)
+    digests = [okf_ev.DigestRecord(session_id="s1", summary_text=text, key_facts=[text])]
+    for rel, file_text in okf_ev.plan_files(chunks, digests).items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(file_text)
+    return root
+
+
+_REFUSED_ROWS = "0 written, 1 unchanged, 0 failed, 1 refused by a previous deletion ("
+
+
+def test_evidence_that_holds_a_deleted_text_is_counted_apart_and_fails_no_run(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a chunk or a digest the target left out for a text deleted there makes
+    a run exit 1, is counted as failed or among the skipped, or is not named on the
+    evidence line as refused by a previous deletion, on the first run or the next, and
+    when the chunk beside it in the call is not written."""
+    root = _with_evidence_of_a_deleted_copy(tmp_path, loom)
+    for _ in range(2):
+        loom.evidence_written.clear()
+        capsys.readouterr()
+        assert _run(root) == 0
+        printed = capsys.readouterr()
+        assert printed.err == ""
+        assert loom.evidence_written == [("s2", 0)]
+        evidence = (
+            "1/2 raw chunks (0 links), 0/1 session digests re-embedded by the server, "
+            "2 refused by a previous deletion"
+        )
+        assert f"  evidence: {evidence}" in printed.out.splitlines()
+        assert f"2 rows from the bundle into acme/dst: {_REFUSED_ROWS}" in printed.out
+
+
+def test_a_target_that_fails_a_whole_evidence_call_for_a_deleted_text_fails_the_run(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an evidence call the target refuses whole for a text deleted there (a
+    server a release behind) is counted as refused by a previous deletion, or leaves the
+    exit code 0: the answer names no item, so every item of the call counts as failed."""
+    root = _with_evidence_of_a_deleted_copy(tmp_path, loom)
+    loom.drops_refused_evidence = False
     capsys.readouterr()
     assert _run(root) == 1
     printed = capsys.readouterr()
     refusal = "HTTP 422 VALIDATION_FAILED: The value is refused by a previous deletion"
-    assert printed.err.splitlines() == [
-        f"  ✗ import_evidence batch: memory.import_evidence → {refusal}"
-    ]
-    evidence = "0/2 raw chunks (0 links), 0/0 session digests re-embedded by the server, 2 FAILED"
+    failed = f"  ✗ import_evidence batch: memory.import_evidence → {refusal}"
+    assert printed.err.splitlines() == [failed, failed]  # the chunks' call, then the digest's
+    assert loom.evidence_written == []
+    evidence = "0/2 raw chunks (0 links), 0/1 session digests re-embedded by the server, 3 FAILED"
     assert f"  evidence: {evidence}" in printed.out.splitlines()
-    counts = "0 written, 1 unchanged, 0 failed, 1 refused by a previous deletion ("
-    assert f"2 rows from the bundle into acme/dst: {counts}" in printed.out
+    assert f"2 rows from the bundle into acme/dst: {_REFUSED_ROWS}" in printed.out
+
+
+def test_the_evidence_line_names_a_refused_item_once() -> None:
+    """Fails when an item the target left out for a deleted text is counted twice on the
+    evidence line: the target counts it among its `skipped` and in `forgotten`."""
+    ev = dict.fromkeys(("links_written", "digests_written", "edited", "failed"), 0)
+    ev |= {"chunks_written": 1, "skipped": 3, "forgotten": 1}
+    assert cli_okf._evidence_line(ev, 4, 0) == (
+        "  evidence: 1/4 raw chunks (0 links), 0/0 session digests re-embedded by the "
+        "server, 2 skipped, 1 refused by a previous deletion"
+    )
 
 
 def test_a_key_renamed_in_the_source_with_its_text_unchanged_is_pruned_and_refused(

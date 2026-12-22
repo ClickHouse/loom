@@ -304,11 +304,144 @@ async def _refused(
     return False
 
 
+async def _without_forgotten[T](
+    input: MemoryImportEvidenceInput,
+    kind: str,
+    items: list[T],
+    policy: list[dict[str, Any]],
+    out: MemoryImportEvidenceOutput,
+) -> list[T]:
+    """The `items` whose row in `policy` holds no text a previous deletion refuses
+    (`refusals.without_forgotten`). A deletion is a decision, as a blacklist pattern is:
+    each other item is dropped and counted, and the rest of the call is written. The
+    insert's fence still checks what is written, and an unfinished erasure that may reach
+    the call fails it here as it does there."""
+    from server.memory.store import refusals
+
+    kept, gone = await refusals.without_forgotten(get_client(), items, policy)
+    if gone:
+        out.skipped += len(gone)
+        out.forgotten += len(gone)
+        log.info(
+            "memory.import_evidence: %d %s refused by a previous deletion left out for %s/%s",
+            len(gone),
+            kind,
+            input.org,
+            input.namespace,
+        )
+    return kept
+
+
+def _chunk_row(
+    input: MemoryImportEvidenceInput, c: EvidenceChunk, user: str | None, model: str, now: datetime
+) -> dict[str, Any]:
+    """The `loom.memory_chunks` row of an imported chunk, before its vector."""
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "agent": input.agent,
+        "user_id": user or c.user_id or "-",
+        "session_id": c.session_id,
+        "chunk_index": int(c.chunk_index),
+        "content_sha256": hashlib.sha256(c.content.encode("utf-8")).hexdigest(),
+        "content": c.content,
+        "embedding": [],
+        "embedding_model": model,
+        "embedding_dim": 0,
+        "parent_memory_key": c.parent_memory_key or (c.memory_keys[0] if c.memory_keys else ""),
+        "line_start": int(c.line_start or 0),
+        "line_end": int(c.line_end or 0),
+        "source_url": c.source_url or input.source_trace,
+        "created_at": now,
+        "tombstoned_at": None,
+    }
+
+
+async def _write_chunks(
+    input: MemoryImportEvidenceInput,
+    chunks: list[EvidenceChunk],
+    user: str | None,
+    embedder: Any,
+    now: datetime,
+    out: MemoryImportEvidenceOutput,
+) -> None:
+    """Embed and insert `chunks` and their links, less the chunks that hold a text a
+    previous deletion refuses: those get no vector, no row and no link."""
+    from server.memory.app.chunk_links import SOURCES_TABLE, import_link_rows
+    from server.memory.store import refusals
+
+    ch = get_client()
+    rows = [_chunk_row(input, c, user, embedder.model_name, now) for c in chunks]
+    # A chunk that reads as high, or one holding part of a key cut at its boundary with
+    # the next, is written without a vector. Read over every chunk of the call, before any
+    # is left out: a gap in a session's indexes ends the text its chunks are joined into,
+    # so the chunk beside a refused one would lose the hold for the key they share.
+    held = await asyncio.to_thread(
+        joined_overlaps_high, [(c.session_id, c.chunk_index, c.content) for c in chunks]
+    )
+    # Before the embedding: an import sends the same chunks on every run.
+    kept = await _without_forgotten(
+        input,
+        "chunks",
+        list(zip(chunks, rows, held, strict=True)),
+        [refusals.raw_content_policy_row(row) for row in rows],
+        out,
+    )
+    embedded = await embed_plain(
+        [c.content for c, _, _ in kept],
+        lambda texts: _embed_all(embedder, texts),
+        held=[h for _, _, h in kept],
+    )
+    without_vector = sum(1 for e in embedded if e.held)
+    if without_vector:
+        log.info(
+            "memory.import_evidence: %d chunks written without a vector for %s/%s",
+            without_vector,
+            input.org,
+            input.namespace,
+        )
+    written: list[dict[str, Any]] = []
+    link_specs: list[tuple[str, int, str, int, int, list[str]]] = []
+    for (c, row, _), e in zip(kept, embedded, strict=True):
+        if not e.written:
+            out.skipped += 1
+            continue
+        if c.content_sha256 and c.content_sha256 != row["content_sha256"]:
+            out.edited.append(f"{c.session_id}:{c.chunk_index}")
+        if e.vector:
+            out.embedding_dim = len(e.vector)
+        row.update(embedding=e.vector, embedding_dim=len(e.vector))
+        written.append(row)
+        link_specs.append(
+            (
+                c.session_id,
+                int(c.chunk_index),
+                row["content_sha256"],
+                int(c.line_start or 0),
+                int(c.line_end or 0),
+                [k for k in c.memory_keys if k],
+            )
+        )
+    if written:
+        await refusals.insert_content_rows(ch, "loom.memory_chunks", written)
+        out.chunks_written = len(written)
+    link_rows = import_link_rows(
+        org=input.org, namespace=input.namespace, agent=input.agent, chunks=link_specs, now=now
+    )
+    if link_rows:
+        await ch.insert(
+            SOURCES_TABLE,
+            link_rows,
+            settings=committed_insert_settings(),
+        )
+        out.links_written = len(link_rows)
+
+
 async def handle_memory_import_evidence(
     input: MemoryImportEvidenceInput,
 ) -> MemoryImportEvidenceOutput:
     from server.embedding import get_embedder
-    from server.memory.store import build_session_summary_row
+    from server.memory.store import build_session_summary_row, summary_sources
 
     embedder = get_embedder()
     ch = get_client()
@@ -325,83 +458,7 @@ async def handle_memory_import_evidence(
     out.skipped += len(input.chunks) - len(chunks)
     importer_user = _importer_user(input)
     if chunks:
-        # A chunk or digest that reads as high, or a chunk holding part of a key cut
-        # at its boundary with the next, is written without a vector.
-        embedded = await embed_plain(
-            [c.content for c in chunks],
-            lambda texts: _embed_all(embedder, texts),
-            held=await asyncio.to_thread(
-                joined_overlaps_high, [(c.session_id, c.chunk_index, c.content) for c in chunks]
-            ),
-        )
-        held = sum(1 for e in embedded if e.held)
-        if held:
-            log.info(
-                "memory.import_evidence: %d chunks written without a vector for %s/%s",
-                held,
-                input.org,
-                input.namespace,
-            )
-        rows: list[dict[str, Any]] = []
-        link_specs: list[tuple[str, int, str, int, int, list[str]]] = []
-        for c, e in zip(chunks, embedded, strict=True):
-            if not e.written:
-                out.skipped += 1
-                continue
-            sha = hashlib.sha256(c.content.encode("utf-8")).hexdigest()
-            if c.content_sha256 and c.content_sha256 != sha:
-                out.edited.append(f"{c.session_id}:{c.chunk_index}")
-            if e.vector:
-                out.embedding_dim = len(e.vector)
-            rows.append(
-                {
-                    "org": input.org,
-                    "namespace": input.namespace,
-                    "agent": input.agent,
-                    "user_id": importer_user or c.user_id or "-",
-                    "session_id": c.session_id,
-                    "chunk_index": int(c.chunk_index),
-                    "content_sha256": sha,
-                    "content": c.content,
-                    "embedding": e.vector,
-                    "embedding_model": embedder.model_name,
-                    "embedding_dim": len(e.vector),
-                    "parent_memory_key": c.parent_memory_key
-                    or (c.memory_keys[0] if c.memory_keys else ""),
-                    "line_start": int(c.line_start or 0),
-                    "line_end": int(c.line_end or 0),
-                    "source_url": c.source_url or input.source_trace,
-                    "created_at": now,
-                    "tombstoned_at": None,
-                }
-            )
-            link_specs.append(
-                (
-                    c.session_id,
-                    int(c.chunk_index),
-                    sha,
-                    int(c.line_start or 0),
-                    int(c.line_end or 0),
-                    [k for k in c.memory_keys if k],
-                )
-            )
-        if rows:
-            from server.memory.store.refusals import insert_content_rows
-
-            await insert_content_rows(ch, "loom.memory_chunks", rows)
-            out.chunks_written = len(rows)
-        from server.memory.app.chunk_links import SOURCES_TABLE, import_link_rows
-
-        link_rows = import_link_rows(
-            org=input.org, namespace=input.namespace, agent=input.agent, chunks=link_specs, now=now
-        )
-        if link_rows:
-            await ch.insert(
-                SOURCES_TABLE,
-                link_rows,
-                settings=committed_insert_settings(),
-            )
-            out.links_written = len(link_rows)
+        await _write_chunks(input, chunks, importer_user, embedder, now, out)
 
     digests = [
         d
@@ -412,37 +469,42 @@ async def handle_memory_import_evidence(
     ]
     out.skipped += len(input.digests) - len(digests)
     if digests:
-        embedded = await embed_plain(
-            [d.summary_text for d in digests], lambda texts: _embed_all(embedder, texts)
+        drows = [
+            build_session_summary_row(
+                org=input.org,
+                namespace=input.namespace,
+                agent=input.agent,
+                user_id=importer_user or d.user_id or "-",
+                session_id=d.session_id,
+                run_id=str(getattr(input, "run_id", "") or "-"),
+                summary_text=d.summary_text,
+                embedding_model=embedder.model_name,
+                key_facts=list(d.key_facts or []),
+                derived_from=list(d.derived_from or []),
+                valid_at=parse_iso_dt(d.valid_at) if d.valid_at else None,
+                created_at=now,
+            )
+            for d in digests
+        ]
+        # A digest whose summary or key facts hold a text a previous deletion refuses is
+        # left out as a chunk is, before the embedding: one with complete source proof
+        # reaches the insert's check, which refuses the whole call for it.
+        drows = await _without_forgotten(
+            input, "digests", drows, [summary_sources.policy_row(row) for row in drows], out
         )
-        drows: list[dict[str, Any]] = []
-        for d, e in zip(digests, embedded, strict=True):
+        embedded = await embed_plain(
+            [row["summary_text"] for row in drows], lambda texts: _embed_all(embedder, texts)
+        )
+        proven: list[dict[str, Any]] = []
+        for row, e in zip(drows, embedded, strict=True):
             if not e.written:
                 out.skipped += 1
                 continue
             if e.vector:
                 out.embedding_dim = len(e.vector)
-            drows.append(
-                build_session_summary_row(
-                    org=input.org,
-                    namespace=input.namespace,
-                    agent=input.agent,
-                    user_id=importer_user or d.user_id or "-",
-                    session_id=d.session_id,
-                    run_id=str(getattr(input, "run_id", "") or "-"),
-                    summary_text=d.summary_text,
-                    summary_embedding=e.vector,
-                    embedding_model=embedder.model_name,
-                    embedding_dim=len(e.vector),
-                    key_facts=list(d.key_facts or []),
-                    derived_from=list(d.derived_from or []),
-                    valid_at=parse_iso_dt(d.valid_at) if d.valid_at else None,
-                    created_at=now,
-                )
-            )
-        if drows:
-            from server.memory.store.summary_sources import insert_verified_summaries
-
-            out.digests_written = await insert_verified_summaries(ch, drows)
-            out.skipped += len(drows) - out.digests_written
+            row.update(summary_embedding=e.vector, embedding_dim=len(e.vector))
+            proven.append(row)
+        if proven:
+            out.digests_written = await summary_sources.insert_verified_summaries(ch, proven)
+            out.skipped += len(proven) - out.digests_written
     return out

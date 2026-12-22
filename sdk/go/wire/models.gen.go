@@ -16986,6 +16986,7 @@ type MemoryImportEvidenceOutput struct {
 	Edited         *[]string          `json:"edited,omitempty"`
 	Skipped        *int64             `json:"skipped,omitempty"`
 	Unchecked      *int64             `json:"unchecked,omitempty"`
+	Forgotten      *int64             `json:"forgotten,omitempty"`
 }
 
 // MemoryImportInput is the request to memory.import.
