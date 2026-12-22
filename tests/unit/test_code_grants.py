@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,6 +15,7 @@ class _Lease:
     def __init__(self) -> None:
         self.released = 0
         self.renewing = False
+        self.fenced = False
 
     def keep_renewed(self) -> None:
         self.renewing = True
@@ -35,7 +37,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         lease.released += 1
         w.events.append("release")
 
+    @contextlib.asynccontextmanager
+    async def holding(lease: _Lease) -> Any:
+        """The renewed and fenced lease (`entry_lock.holding`), released after."""
+        lease.renewing = lease.fenced = True
+        try:
+            yield
+        finally:
+            await release(lease)
+
     monkeypatch.setattr(entry_lock, "take_claim", take_claim)
+    monkeypatch.setattr(entry_lock, "holding", holding)
     monkeypatch.setattr(grants.leases, "release_shielded", release)
     return w
 
@@ -107,5 +119,28 @@ async def test_renew_keeps_the_lease_renewed(world: Any) -> None:
     async def read() -> None:
         return None
 
-    async with grants.granted("o", "n", "claim", read, renew=True):
-        assert world.leases[0].renewing
+    async with grants.granted("o", "n", "claim", read, fence=False):
+        assert world.leases[0].renewing and not world.leases[0].fenced
+    assert world.events == ["take claim", "release"]
+
+
+async def test_a_grant_is_renewed_and_fences_by_default(world: Any) -> None:
+    async def read() -> None:
+        return None
+
+    async with grants.granted("o", "n", "claim", read):
+        assert world.leases[0].renewing and world.leases[0].fenced
+
+
+async def test_the_route_a_grant_read_is_the_blocks_until_the_claim_is_given_up(
+    world: Any,
+) -> None:
+    from server.code.store.index import content_store
+
+    async def read() -> str:
+        return "crs-x"
+
+    async with grants.granted("o", "n", "claim", read, route=lambda store: store):
+        assert content_store.chunk_source("o", "n").store == "crs-x"
+        assert content_store.chunk_source("o", "other").store == ""
+    assert content_store.granted_route("o", "n") is None

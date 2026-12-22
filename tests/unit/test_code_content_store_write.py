@@ -48,7 +48,8 @@ async def test_a_shared_branch_writes_members_first_and_the_store_rows_of_new_ch
     repo = _Repo()
     new, moved = _chunk("n", "1", version=5), _chunk("n", "2", version=5)
     gone = _chunk("n", "3", tombstoned_at=new["created_at"])
-    await content_store.write_chunk_rows(repo, "o", "n", new=[new], moved=[moved], gone=[gone])
+    with content_store.routed("o", "n", STORE):
+        await content_store.write_chunk_rows(repo, "o", "n", new=[new], moved=[moved], gone=[gone])
     (t1, members), (t2, store) = repo.calls
     assert (t1, t2) == ("code_chunk_members", "code_chunks")
     assert [m["chunk_id"] for m in members] == ["1", "2", "3"]
@@ -69,7 +70,8 @@ async def test_a_chunk_without_a_vector_is_written_as_it_is_and_reads_nothing_of
     repo._ch.query_all = query_all  # type: ignore[method-assign]
     stub = _chunk("n", "1", version=9, content="held")
     unembedded = _chunk("n", "2", version=9, embed_last_error="unembedded by design: reference")
-    await content_store.write_chunk_rows(repo, "o", "n", new=[stub, unembedded])
+    with content_store.routed("o", "n", STORE):
+        await content_store.write_chunk_rows(repo, "o", "n", new=[stub, unembedded])
 
     (_members, _), (_t2, store) = repo.calls
     assert [(r["chunk_id"], r["embedding_dim"], r["version"]) for r in store] == [

@@ -10,14 +10,17 @@ a namespace of `loom.code_chunks` (`crs-<24 hex>`), and `loom.code_chunk_members
 store chunks it holds with its own lines, kind, doc rows and indexed commit. A read of its
 chunks (`bind`) is a read of the store limited to its member rows, and answers in the
 branch's namespace; a write (`write_chunk_rows`) puts the content in the store and the
-branch's lines in its member rows.
+branch's lines in its member rows. A write of a shared branch takes its route from the copy
+claim the writer holds on the branch (`routed`, entered by `grants`), never from the registry
+snapshot, and is refused without one (`NotGranted`).
 """
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -147,11 +150,44 @@ class ChunkSource:
         return bound, {**params, **self.params()}
 
 
+# The route of each branch whose copy claim this process holds, read under that claim
+# (`grants.granted`): the store its rows are read from and written to, "" for rows of its own.
+# A write of a shared branch takes its route from here, never from the registry snapshot,
+# which an operation that started on it may have outlived.
+_granted_routes: dict[tuple[str, str], str] = {}
+
+
+class NotGranted(Exception):
+    """A write of a branch's chunk rows with no claim to route it: the branch shares its
+    repository's store, or its route is not decided."""
+
+
+@contextlib.contextmanager
+def routed(org: str, namespace: str, store: str) -> Iterator[None]:
+    """For the block, `namespace` reads and writes its chunk rows by `store` ("" for rows of
+    its own): the route its claim read, held until the claim is given up."""
+    key = (org, namespace)
+    before = _granted_routes.get(key)
+    _granted_routes[key] = store
+    try:
+        yield
+    finally:
+        if before is None:
+            _granted_routes.pop(key, None)
+        else:
+            _granted_routes[key] = before
+
+
+def granted_route(org: str, namespace: str) -> str | None:
+    """The route the claim this process holds on `namespace` read; None without one."""
+    return _granted_routes.get((org, namespace))
+
+
 def chunk_seed(org: str, namespace: str) -> str:
     """What a chunk's id is made from in place of its namespace: the store's name for a shared
     branch, so that two branches of a repository give one chunk one id, and the branch's own
-    name otherwise (the registry snapshot; no I/O)."""
-    return repos.content_store_of(org, namespace) or namespace
+    name otherwise (the claim's route, else the registry snapshot; no I/O)."""
+    return chunk_source(org, namespace).store or namespace
 
 
 def chunk_tables() -> list[str]:
@@ -251,8 +287,12 @@ async def drop_chunk_rows(repo: Any, org: str, ns: str, table: str) -> None:
 
 
 def chunk_source(org: str, namespace: str) -> ChunkSource:
-    """The source of `namespace`'s chunk reads, by the registry snapshot (no I/O)."""
-    return ChunkSource(org, namespace, repos.content_store_of(org, namespace))
+    """The source of `namespace`'s chunk reads and writes: the route of the claim this
+    process holds on it, else the registry snapshot's (no I/O)."""
+    store = granted_route(org, namespace)
+    return ChunkSource(
+        org, namespace, repos.content_store_of(org, namespace) if store is None else store
+    )
 
 
 async def with_member_lines(
@@ -329,6 +369,8 @@ async def write_chunk_rows(
     one with a vector of the same chunk (`ranked_version`), so no read of the store before the
     write is needed, and none could be protected from a write another branch has buffered."""
     src = chunk_source(org, ns)
+    if granted_route(org, ns) is None and (src.shared or repos.route_undecided(org, ns)):
+        raise NotGranted(f"{ns}: no claim routes its chunk rows")
     if not src.shared:
         await repo.insert_rows("code_chunks", [*new, *moved, *gone])
         return
