@@ -6,7 +6,7 @@
 -- `public` has been a reserved subject since an earlier release, which writes no row under
 -- it. A live row stored under that spelling is the grant of an older account whose login
 -- handle is `public`: it gets a revoked version here, as grants.revoke appends one, and
--- opens nothing once `public` is read. schemas/pg_migrations/149_audience_gate.sql revokes
+-- opens nothing once `public` is read. schemas/pg_migrations/150_audience_gate.sql revokes
 -- the same rows on the Postgres head.
 INSERT INTO loom.namespace_grants
     (org, namespace, subject, role, granted_at, granted_by, revoked_at, version, status,

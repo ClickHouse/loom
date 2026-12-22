@@ -14723,7 +14723,7 @@ in ClickHouse as before.
      `tests/unit/test_secrets_reseal.py` checks the reseal's target and refusals.
 
 654. **A content read is narrowed to the audience it names once every process does**
-     (`345_audience_gate.sql` and `pg_migrations/149_audience_gate.sql`;
+     (`345_audience_gate.sql` and `pg_migrations/150_audience_gate.sql`;
      `reach.AUDIENCE_MIGRATION`). N takes `audience` on every content op, the
      `X-Loom-Audience` header on the op endpoint and `GET /v1/knowledge.download`, and a
      token's `aud_principal` claim; it serves only what both the caller and the audience

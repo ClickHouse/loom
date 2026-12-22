@@ -738,7 +738,7 @@ From this release `public` is the public principal, which every caller holds, an
 content read may name the audience of its answer
 ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 Migration 345 gives every live grant row stored under `public` a revoked version, as
-`grants.revoke` does, and under the Postgres memory authority Postgres migration 149
+`grants.revoke` does, and under the Postgres memory authority Postgres migration 150
 revokes the same rows on its head: such a row was the grant of an older account whose
 login handle is `public`, and would otherwise open its collection to every caller. Run
 the listing statements in [the reserved subject `public`](#the-reserved-subject-public)
