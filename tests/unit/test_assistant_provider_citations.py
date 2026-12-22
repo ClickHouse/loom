@@ -301,7 +301,7 @@ def _anthropic_body(
     monkeypatch.setattr(agent_http.customer, "require", customer)
     monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
     monkeypatch.setattr(agent_http, "provider_key", lambda _: "fixture-key")
-    request = agent_http.HTTPAgentModel("anthropic", "m")._request(messages, [], 100)
+    request = agent_http.HTTPAgentModel("anthropic", "m")._request(messages, [], 100, Turn())
     _url, _headers, body, results = asyncio.run(request)
     return body, results
 

@@ -169,15 +169,15 @@ _PLACEHOLDER_EXPIRY: Final = datetime(9999, 12, 31, 23, 59, 59, 999_999, tzinfo=
 _UNSTORED_RETRY_S: Final = int(machines.FLEET_CACHE_S)
 # The call options a reduction leaves out, since it reads the whole result.
 _WHOLE_ONLY: Final = ("max_rows", "fields", "estimate_only")
-# Each approved spec's operations' tables, by registration, digest and default database.
+# (org, namespace, source name, spec digest, engine, database)
+_SpecTablesKey = tuple[str, str, str, str, str, str]
+# Each approved spec's operations' tables, by registration, digest, engine and database.
 # A digest names fixed text, so an entry never goes stale.
 # not a setting: a memory bound
-_OP_TABLES: TtlCache[tuple[str, str, str, str, str], Mapping[str, frozenset[str]]] = TtlCache(
+_OP_TABLES: TtlCache[_SpecTablesKey, Mapping[str, frozenset[str]]] = TtlCache(
     math.inf, name="live.spec_tables", maxsize=1_000
 )
-_OP_TABLES_READS: SingleFlight[tuple[str, str, str, str, str], Mapping[str, frozenset[str]]] = (
-    SingleFlight()
-)
+_OP_TABLES_READS: SingleFlight[_SpecTablesKey, Mapping[str, frozenset[str]]] = SingleFlight()
 
 
 class CompositeRouter(Protocol):
@@ -487,10 +487,10 @@ async def _resolve_sql(org: str, call: LiveCallIn, call_id: str, reach: LiveReac
         return _registration_refused(call_id, address, source, **adhoc)
     adapter = engines.adapter(reg.engine)
     if adapter is None or adapter.sql_runner is None or not source_handlers.ad_hoc_allowed(row):
-        named = await asyncio.to_thread(_named, sql, row.database)
+        named = await asyncio.to_thread(_named, sql, row.database, engines.dialect_of(reg.engine))
         rewrite = await suggestion_rewrite(row, named, reach, None)
         return _refused(call_id, address, source, "sql_disabled", rewrite, **adhoc)
-    checked = await asyncio.to_thread(_checked, sql, row)
+    checked = await asyncio.to_thread(_checked, sql, row, adapter.dialect)
     if not isinstance(checked, sqltext.Lexed):
         refusal, named = checked
         _log_refusal(refusal, reg)
@@ -515,16 +515,19 @@ async def _resolve_sql(org: str, call: LiveCallIn, call_id: str, reach: LiveReac
 # statement near its bound takes tens of milliseconds.
 
 
-def _named(sql: str, default_db: str) -> suggest.Asked:
+def _named(sql: str, database: str, dialect: sqltext.Dialect) -> suggest.Asked:
     """What `sql` names, for a refusal's suggestions."""
-    return suggest.asked(sql, sqltext.lex_or_empty(sql), default_db)
+    return suggest.asked(sql, sqltext.lex_or_empty(sql, dialect), database, dialect)
 
 
-def _checked(sql: str, row: SourceRow) -> sqltext.Lexed | tuple[GuardRefusal, suggest.Asked]:
-    """`sql` as the guard's text rules pass it, else the rule it breaks, a DESCRIBE or SHOW
-    of a table the source does not allow included, and what it names."""
-    tokens = sqltext.lex(sql)
-    lexed = sqltext.check(sql, tokens)
+def _checked(
+    sql: str, row: SourceRow, dialect: sqltext.Dialect
+) -> sqltext.Lexed | tuple[GuardRefusal, suggest.Asked]:
+    """`sql` as the guard's text rules pass it in the engine's `dialect`, else the rule it
+    breaks, a DESCRIBE or SHOW of a table the source does not allow included, and what it
+    names."""
+    tokens = sqltext.lex(sql, dialect)
+    lexed = sqltext.check(sql, tokens, dialect)
     if isinstance(lexed, GuardRefusal):
         refusal = lexed
     elif lexed.target is None or sqltext.qualify(lexed.target, row.database) in row.objects:
@@ -532,7 +535,7 @@ def _checked(sql: str, row: SourceRow) -> sqltext.Lexed | tuple[GuardRefusal, su
     else:
         refusal = GuardRefusal("table_not_allowed", lexed.target)
     held = () if isinstance(tokens, GuardRefusal) else tokens
-    return refusal, suggest.asked(sql, held, row.database)
+    return refusal, suggest.asked(sql, held, row.database, dialect)
 
 
 def _log_refusal(refusal: GuardRefusal, reg: Registration) -> None:
@@ -547,15 +550,16 @@ def _log_refusal(refusal: GuardRefusal, reg: Registration) -> None:
 
 async def _operation_tables(row: SourceRow, spec: Spec) -> Mapping[str, frozenset[str]]:
     """The tables each operation of `spec`, the approved spec of `row`, reads, by id
-    (`suggest.operation_tables`): read off the event loop once per digest and database,
-    as an ad hoc statement is, however many refusals ask."""
-    key = (row.org, row.namespace, row.source_name, spec.digest, row.database)
+    (`suggest.operation_tables`): read off the event loop once per digest, engine and
+    database, as an ad hoc statement is, however many refusals ask."""
+    key = (row.org, row.namespace, row.source_name, spec.digest, row.engine, row.database)
     if (hit := _OP_TABLES.get(key)) is not None:
         return hit
     ops = tuple(spec.operations.values())
+    dialect = engines.dialect_of(row.engine)
 
     async def read() -> Mapping[str, frozenset[str]]:
-        found = await asyncio.to_thread(suggest.operation_tables, ops, row.database)
+        found = await asyncio.to_thread(suggest.operation_tables, ops, row.database, dialect)
         _OP_TABLES.put(key, found)
         return found
 
@@ -856,7 +860,11 @@ async def _answer(plan: _Planned, r: LegResult, reach: LiveReach) -> LiveCallRes
         refusal = GuardRefusal.of_detail(r.detail)
         _log_refusal(refusal, leg.registration)
         named = await asyncio.to_thread(
-            suggest.asked, leg.lexed.statement, leg.lexed.tokens, plan.row.database
+            suggest.asked,
+            leg.lexed.statement,
+            leg.lexed.tokens,
+            plan.row.database,
+            engines.dialect_of(leg.registration.engine),
         )
         rewrite = await suggestion_rewrite(plan.row, named, reach, refusal)
     answer = LiveCallResult(

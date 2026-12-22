@@ -687,7 +687,10 @@ def test_a_name_rewrite_keeps_a_document_held_through_an_unpublished_head_that_s
     async def no_copy(_org: str, _user: str) -> int:
         return 0
 
-    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    async def no_directory(_org: str, _user: str) -> list[str]:
+        raise AssertionError("the command hands its own spellings to both rewrites")
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", no_directory)
     monkeypatch.setattr(saga_steps, "forget_copy_by_user", no_copy)
     monkeypatch.setattr(erasure_mutations, "_default_client", lambda: ch)
     left = asyncio.run(
@@ -702,6 +705,117 @@ def test_a_name_rewrite_keeps_a_document_held_through_an_unpublished_head_that_s
         "docs://listed": "human:ana",
         "docs://owed": "human:ana",
     }
+
+
+# A change to team's holds while a name rewrite runs: H-1 released, or H-2 placed on
+# docs://late.
+_HOLD_ROW = (
+    "INSERT INTO loom.legal_holds "
+    "(org, namespace, hold_no, state, reason, targets, placed_by, placed_at, version) "
+    "VALUES ('acme', 'team', {no}, '{state}', 'M', [{target}], 'human:ana@acme.com', "
+    "'2026-12-03 09:30:00', {version})"
+)
+_HOLD_CHANGES = {
+    "released": _HOLD_ROW.format(
+        no=1, state="released", target="('source', 'plans', 'id-plans')", version=2
+    ),
+    "placed": _HOLD_ROW.format(
+        no=2, state="active", target="('document', 'docs://late', '')", version=1
+    ),
+}
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+@pytest.mark.parametrize("change", ["released", "placed"])
+def test_the_reverify_name_rewrite_runs_in_both_stores_beside_one_read_of_the_held_documents(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: str,
+) -> None:
+    """`loom erasure-re-verify --completed-since` with `resume` rewrites a user's name
+    on other writers' documents in the Postgres heads and then on ClickHouse's versions
+    beside one read of the user's held documents, made before the first of the two.
+    Here the held documents fit one filter, and a hold released or placed between the
+    two rewrites changes neither: the document the read holds keeps the name in both
+    stores, the two it does not hold read `<erased>` in both, and the recount finds none
+    left. The holds, the held scope, the named versions and ClickHouse's rewrite run on
+    ClickHouse; the heads are a stand-in that leaves out the addresses of the filter it
+    runs under."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+    from server.core import pg
+    from server.erasure.app import saga_steps
+    from server.erasure.store import hold_waits, steps_held, steps_pg
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_living_documents as living
+
+    tables = [t.removeprefix("loom.") for t in steps_held.ADDRESS_TABLES]
+    kept_tables = ("legal_holds", "knowledge_mirrors", "blob_uploads", "erasure_hold_waits")
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        *map(clickhouse_local.ddl, (*tables, *kept_tables)),
+    )
+    # The rows of `_OWED_NAMING` with docs://late at its second address: H-1 holds
+    # docs://listed alone, and every head names the user as ClickHouse's version does.
+    for rows in (_OWED_NAMING.replace("docs://owed", "docs://late"), _SOURCE_HOLD):
+        asyncio.run(ch.execute(rows))
+    heads = dict.fromkeys(("docs://listed", "docs://late", "docs://free"), "human:ana")
+
+    def reached() -> list[str]:
+        f = erasure_mutations.current_doc_filter()
+        kept = {uri for _ns, uri in f.docs} if f is not None else set()
+        return [uri for uri, name in heads.items() if name == "human:ana" and uri not in kept]
+
+    async def counted(org: str, spellings: Any, *, before: datetime) -> int:
+        return len(reached())
+
+    async def rewritten(org: str, spellings: Any, *, before: datetime) -> Any:
+        uris = reached()
+        heads.update(dict.fromkeys(uris, "<erased>"))
+        await ch.execute(_HOLD_CHANGES[change])
+        return steps_pg.ScrubbedHeads(len(uris), [("team", uri) for uri in uris])
+
+    async def nothing(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def no_copy(_org: str, _user: str) -> int:
+        return 0
+
+    async def no_directory(_org: str, _user: str) -> list[str]:
+        raise AssertionError("the command hands its own spellings to both rewrites")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", nothing)
+    monkeypatch.setattr(steps_pg, "held_unpublished_heads", nothing)
+    monkeypatch.setattr(steps_pg, "uploaded_by", nothing)
+    monkeypatch.setattr(steps_pg, "count_pg_document_people", counted)
+    monkeypatch.setattr(steps_pg, "scrub_pg_document_people", rewritten)
+    monkeypatch.setattr(saga_steps, "forget_copy_by_user", no_copy)
+    # The directory is not read: the command hands the held scope and its own spellings
+    # to `held_by_address` and to `beside_holds`.
+    monkeypatch.setattr(saga_steps, "folded_spellings", no_directory)
+    for module in (steps_held, hold_waits, living, erasure_mutations):
+        monkeypatch.setattr(module, "_default_client", lambda: ch)
+
+    row = {"org": ORG, "id": ERASURE}
+    cut = datetime(2026, 12, 3)
+    left = asyncio.run(
+        hygiene._document_people_left(ch, row, "user_id", "ana", ["ana"], cut, resume=True)
+    )
+    names = asyncio.run(ch.query_all("SELECT source_uri, protected_by FROM loom.documents"))
+    assert {r["source_uri"]: r["protected_by"] for r in names} == heads
+    assert heads == {
+        "docs://listed": "human:ana",
+        "docs://late": "<erased>",
+        "docs://free": "<erased>",
+    }
+    assert left == 0
+    assert "documents naming the user before the census: rewrote 4; left 0" in (
+        capsys.readouterr().out
+    )
 
 
 @pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins

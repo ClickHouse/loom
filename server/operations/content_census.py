@@ -14,6 +14,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.assistant.api.models:AssistantCitation.authority": "enum",
     "server.assistant.api.models:AssistantCitation.date": "time",
     "server.assistant.api.models:AssistantCitation.source": "own_name",
+    "server.assistant.api.models:AssistantNotChecked.op": "enum",
     "server.assistant.api.models:CitationDocSet.cut": "enum",
     "server.assistant.api.models:CitationDocSet.kinds": "enum",
     "server.assistant.api.models:CitationDocSet.predicate": "not_content:the request's document set filter, echoed",

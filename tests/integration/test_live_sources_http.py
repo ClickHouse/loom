@@ -35,7 +35,7 @@ async def test_a_good_user_registers_pending_and_is_listed_without_its_credentia
     served: Any, live_user: dict[str, Any], mint_test_token: Any
 ) -> None:
     from server.core.secrets_at_rest import unseal
-    from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
+    from server.live.store.sources import CREDENTIAL_PURPOSE
     from server.memory.domain import trust
 
     org, ns = unique_org("live-add"), "analytics"

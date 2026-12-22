@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -63,7 +64,7 @@ from tests.fixtures.live.remote import FakeTarget
 from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
-PURPOSE = remote_clickhouse.CREDENTIAL_PURPOSE
+PURPOSE = sources.CREDENTIAL_PURPOSE
 PUBLIC = "203.0.113.10"
 
 
@@ -268,9 +269,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     async def erasure_since(org: str, ns: str, started: int, people: set[str]) -> bool:
         return s.erasing
 
-    async def vet(org: str, host: str) -> tuple[str, str]:
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
         s.vetted.append((org, host))
-        return "", s.addresses.get(host, PUBLIC)
+        return "", (s.addresses.get(host, PUBLIC),)
 
     @asynccontextmanager
     async def connection(
@@ -569,8 +570,8 @@ async def test_plain_http_only_to_loopback(store: Store) -> None:
 async def test_a_refused_host_names_no_address(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def vet(org: str, host: str) -> tuple[str, str]:
-        return f"{host} resolves to a private or local address; loom reaches only public hosts", ""
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+        return f"{host} resolves to a private or local address; loom reaches only public hosts", ()
 
     monkeypatch.setattr(registrations, "vet", vet)
     e = await _refusal(handlers.handle_add(_first()))
@@ -1505,15 +1506,17 @@ async def test_registration_hosts_vet_through_one_function(store: Store) -> None
     row = SourceRow.of(store.rows[-1])
     pinned = await registrations.pin(row)
     assert (pinned.host, pinned.address, pinned.refusal) == ("db.example.com", PUBLIC, "")
+    assert pinned.addresses == (PUBLIC,)
     await registrations.pin(row)
     assert store.vetted[-1] == ("acme", "db.example.com") and len(store.vetted) == 3
+    vetting = re.compile(r"\bvet_host\w*\(")
     callers = [
         p.relative_to(ROOT).as_posix()
         for p in (ROOT / "server" / "live").rglob("*.py")
-        if "vet_host(" in p.read_text()
+        if vetting.search(p.read_text())
     ]
     assert callers == ["server/live/app/registrations.py"]
-    assert (ROOT / "server/live/app/registrations.py").read_text().count("vet_host(") == 1
+    assert len(vetting.findall((ROOT / "server/live/app/registrations.py").read_text())) == 1
 
 
 async def test_hosts_are_vetted_at_once(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1521,13 +1524,13 @@ async def test_hosts_are_vetted_at_once(store: Store, monkeypatch: pytest.Monkey
     started: list[str] = []
     every = asyncio.Event()
 
-    async def vet(org: str, host: str) -> tuple[str, str]:
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
         # Each lookup waits for every other to start: one at a time, the first never ends.
         started.append(host)
         if len(started) == len(hosts):
             every.set()
         await asyncio.wait_for(every.wait(), 1)
-        return ("" if host == hosts[0] else f"{host} is refused"), PUBLIC
+        return ("", (PUBLIC,)) if host == hosts[0] else (f"{host} is refused", ())
 
     monkeypatch.setattr(registrations, "vet", vet)
     e = await _refusal(handlers.handle_add(_first(replica_hosts=hosts[1:])))

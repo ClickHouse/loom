@@ -643,11 +643,13 @@ the speaker request's emails, chat member ids and names alone.
   numeric user id as `id:<n>` for the issue's author and each commenter
   (`uid:github:id:<n>`). The change history below keys the same kind by login
   (`github:<login>`), and no login holds a `:`, so a login made of digits never matches
-  another person's numeric id. The preview does not match these keys yet: its kind is
-  `authors_unkeyed`, so a `github` source is answered `no_author_ids`, and the person's
-  login given as a name finds their issues and comments by their turns' labels when it
-  holds at least three letters (`person_hash.MIN_NAME_CHARS`, the least a name may hold);
-  a shorter login finds none. Every write of a `github` document goes through
+  another person's numeric id. A `linear` source of teams sets `linear` with the
+  tracker's user id for an issue's author and each commenter (`uid:linear:<id>`). The
+  preview does not match these keys yet: both kinds are `authors_unkeyed`, so a `github`
+  or `linear` source is answered `no_author_ids`. The person's login given as a name
+  finds their GitHub issues and comments by their turns' labels when it holds at least
+  three letters (`person_hash.MIN_NAME_CHARS`, the least a name may hold); a shorter login
+  finds none. Every write of a `github` or `linear` document goes through
   `native_write.write_native`, which runs the speaker suppression first, so a commenter
   an entry matches is left out of every later write and an author it matches leaves no
   `source_author` or `author:` tag.

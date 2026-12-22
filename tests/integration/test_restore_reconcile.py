@@ -2112,6 +2112,150 @@ def _ch_put_back(ch_sync: Any, org: str, backup: dict[str, Any]) -> None:
             ch_sync.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
 
 
+def _bucket(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A document bucket for this process alone, where the reconcile runs: the server
+    under test keeps its originals in ClickHouse, whose bytes rows a ClickHouse restore
+    puts back, and what this process stores from here on is an object of the bucket, a
+    Postgres catalog row and a Postgres upload record, none of which that restore
+    touches."""
+    from server.core import object_store
+    from server.settings import settings
+    from tests.unit.s3_fake import BUCKET, FakeS3
+
+    fake = FakeS3()
+    monkeypatch.setattr(object_store, "_client", lambda: fake)
+    monkeypatch.setattr(settings, "document_object_store", "s3")
+    monkeypatch.setattr(settings, "document_s3_bucket", BUCKET)
+    monkeypatch.setattr(settings, "document_s3_prefix", "loom/originals")
+    return fake
+
+
+async def _uploaded_first(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, prefix: str
+) -> tuple[Any, str, str, dict[str, Any]]:
+    """(admin, user, address, backup): a namespace where the end user uploaded one
+    document through the server, with an original of its own (`_bytes_of`), and the
+    backup of the org's ClickHouse rows taken once the document was in."""
+    from tests.integration.test_erasure_legal_holds import _admin, _bytes_of, _sha, _uploader
+
+    org, tag = unique_org(prefix), uuid.uuid4().hex[:6]
+    ns, user, first = f"rc-{tag}", f"u-{tag}", f"doc://first-{tag}.md"
+    _uploader(control_plane_url, mint_test_token, org, ns, user).add(
+        first, original=_bytes_of(first)
+    )
+    assert (await _originals(ch_client, org))["bytes"] == {(ns, _sha(_bytes_of(first)))}
+    tables = (*_CH_TABLES, *_ch_document_tables(), "document_blobs", "blob_uploads")
+    backup = _ch_copy(ch_client, org, tables)
+    return _admin(control_plane_url, mint_test_token, org, ns), user, first, backup
+
+
+async def _stored(org: str, ns: str, data: bytes, ch: Any) -> bytes | None:
+    """The bytes the store reads back for the original `data` hashes to."""
+    from server.knowledge.store import blobs
+    from tests.integration.test_erasure_legal_holds import _sha
+
+    found = await blobs.locate(org, ns, _sha(data), ch=ch)
+    return None if found is None else await blobs.read(org, ns, _sha(data), stored=found, ch=ch)
+
+
+async def test_a_clickhouse_restore_replay_of_a_user_erasure_keeps_the_originals_uploaded_since(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The replay of a user erasure after a ClickHouse restore erases the user's
+    originals in the restored ClickHouse rows alone. The user uploaded twice after the
+    erasure completed, other bytes and the bytes of the erased original again: each
+    keeps its object, its Postgres catalog row and its upload record, and reads back
+    whole. The restored bytes row and document of the erased upload are deleted."""
+    from server.knowledge.store import blobs
+    from tests.integration.test_erasure_legal_holds import _bytes_of, _rows, _sha
+
+    api, user, uri, backup = await _uploaded_first(
+        control_plane_url, mint_test_token, ch_client, "restorechorig"
+    )
+    org, ns, first = api.org, api.ns, _bytes_of(uri)
+    original = (ns, _sha(first))
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)  # the point is before the erasure, at a second's grain
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    assert await _originals(ch_client, org) == dict.fromkeys(
+        ("bytes", "catalog", "records", "stamped"), set()
+    )
+
+    bucket = _bucket(monkeypatch)
+    other = f"Bytes the user uploaded after the erasure of {user}".encode()
+    for data in (other, first):
+        await blobs.put(org, ns, data, uploader=user, ch=stores)
+    since = {(ns, _sha(other)), original}
+    objects = bucket.keys()
+    assert len(objects) == 2
+
+    _ch_put_back(ch_client, org, backup)
+    assert (await _originals(ch_client, org))["bytes"] == {original}  # the bytes row came back
+
+    rc = await _reconcile_clickhouse(point, stores, org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    assert bucket.keys() == objects
+    assert await _originals(ch_client, org) == {
+        "bytes": set(),
+        "catalog": since,
+        "records": {(user, *pair) for pair in since},
+        "stamped": set(),
+    }
+    assert _rows(ch_client, "loom.documents", org, ns, uri) == 0
+    for data in (other, first):
+        assert await _stored(org, ns, data, stores) == data
+
+
+async def test_a_clickhouse_restore_replay_of_a_namespace_erasure_keeps_the_object_uploaded_since(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The replay of a namespace erasure after a ClickHouse restore deletes the
+    namespace's restored bytes rows and no object of the bucket: an original uploaded
+    into the namespace after the erasure completed keeps its object, its Postgres
+    catalog row and its upload record, and reads back whole."""
+    from server.knowledge.store import blobs
+    from tests.integration.test_erasure_legal_holds import _bytes_of, _sha
+
+    api, user, uri, backup = await _uploaded_first(
+        control_plane_url, mint_test_token, ch_client, "restorechnsorig"
+    )
+    org, ns = api.org, api.ns
+    original = (ns, _sha(_bytes_of(uri)))
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)  # the point is before the erasure, at a second's grain
+    out = api.ok("erasure.request", scope_type="namespace", scope_value=ns, requester="drill")
+    assert out["status"] == "completed", out
+
+    bucket = _bucket(monkeypatch)
+    other = f"Bytes uploaded into {ns} after its erasure".encode()
+    await blobs.put(org, ns, other, uploader=user, ch=stores)
+    objects = bucket.keys()
+    assert len(objects) == 1
+
+    _ch_put_back(ch_client, org, backup)
+    assert (await _originals(ch_client, org))["bytes"] == {original}  # the bytes row came back
+
+    rc = await _reconcile_clickhouse(point, stores, org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    assert bucket.keys() == objects
+    assert await _originals(ch_client, org) == {
+        "bytes": set(),
+        "catalog": {(ns, _sha(other))},
+        "records": {(user, ns, _sha(other))},
+        "stamped": set(),
+    }
+    assert await _stored(org, ns, other, stores) == other
+
+
 def _holds(api: Any) -> dict[str, tuple[str, list[str]]]:
     """The namespace's holds, released ones too: hold id -> (state, its targets)."""
     listed = api.ok("knowledge.legal_hold.list", include_released=True)

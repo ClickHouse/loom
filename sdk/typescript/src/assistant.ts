@@ -168,6 +168,13 @@ export interface AssistantCompletion {
   turnKeyChecked?: boolean;
 }
 
+/** A call the answer asked for after it wrapped up, which was not sent: its op and the label
+ *  its step would have had, such as "Searching memories". */
+export interface AssistantNotChecked {
+  op: string;
+  label: string;
+}
+
 /** The whole answer; `runId` is the `run_id` of its ledger rows. */
 export interface AssistantAnswer {
   text: string;
@@ -198,6 +205,11 @@ export interface AssistantAnswer {
    *  without them. A server that predates options sends no completion, so with `completion`
    *  null the options sent may not have been read. */
   ignoredArgs: string[];
+  /** The answer was asked to finish from what it held before a budget ran out, so its
+   *  reading stopped early; false from an older server. */
+  wrappedUp: boolean;
+  /** The calls it asked for after that, which were not sent; [] from an older server. */
+  notChecked: AssistantNotChecked[];
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
@@ -299,6 +311,8 @@ export function assistantChat(transport: Transport): AssistantChat {
         coverage: null,
         completion: null,
         ignoredArgs: [],
+        wrappedUp: false,
+        notChecked: [],
       };
       let complete = false;
       try {
@@ -560,6 +574,10 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
       (s): s is string => typeof s === "string",
     );
     answer.coverage = isObject(event.coverage) ? event.coverage : null;
+    answer.wrappedUp = event.wrapped_up === true;
+    answer.notChecked = (Array.isArray(event.not_checked) ? event.not_checked : [])
+      .filter(isObject)
+      .flatMap((n) => (typeof n.label === "string" ? [{ op: String(n.op ?? ""), label: n.label }] : []));
     return "";
   }
   // How the answer ran, which the answer carries: no event of its own.

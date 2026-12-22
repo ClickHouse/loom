@@ -62,6 +62,8 @@ from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
 from server.knowledge.domain.source_probe_state import ProbeStatus
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.sources import (
+    LINEAR_DATA_SETS,
+    LINEAR_DEFAULT_INCLUDE,
     MAX_BACKFILL_DAYS,
     MAX_CONFIRM_CHANNELS,
     MAX_DEPTH,
@@ -73,6 +75,7 @@ from server.knowledge.domain.sources import (
     MAX_PAGE_STORE_IDS,
     MAX_PROJECTS,
     MAX_SLACK_CHANNELS,
+    MAX_TEAMS,
     MAX_WALK_FOLDERS,
     READS_AS_MAX_PRINCIPALS,
 )
@@ -718,6 +721,30 @@ class KnowledgeSourceRepository(BaseModel):
     # list the probe read, or private, since the token reads no other private one. A public
     # repository the list does not name is read too.
     installed: bool = False
+
+
+class KnowledgeSourceTeam(BaseModel):
+    """One team of a tracker source of team or workspace items, as its sync turns left it.
+    Ids, names, states and counts only."""
+
+    # The tracker's id of the team.
+    id: str
+    # Its key, as its issues' identifiers carry it (ENG in ENG-12).
+    key: str = ""
+    name: str = ""
+    # ok, private_withheld (a private team: its issues are left out), not_visible (the
+    # credential does not see it: its copies stay, unless `private` says it is taken as
+    # private) or archived.
+    status: str = "ok"
+    # Whether its copies go to the privacy removal: a private team, or a not_visible one
+    # the key sees no issue of, taken as private.
+    private: bool = False
+    # A private team's issues left out, as its last full listing counted them; None before
+    # one, and for a public team.
+    withheld: int | None = None
+    # The copies the source holds of the team's issues after its last turn; None to a
+    # caller shown the team's name alone.
+    documents: int | None = None
 
 
 class KnowledgeSourceRepositoryState(BaseModel):
@@ -1708,6 +1735,13 @@ class KnowledgeSourceEntry(BaseModel):
     # that Slack no longer returns, then each followed one read; [] otherwise. `follow`
     # counts the other followed channels, and inspect names them.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
+    # A tracker source of team or workspace items only, to a caller shown the items: each
+    # team, in name order, as far as the caller is shown it (a private team in full to a
+    # platform admin, by its name and counts of what is withheld to a namespace admin, to
+    # no one else), at most 500; [] otherwise.
+    teams: list[KnowledgeSourceTeam] = Field(default_factory=list)
+    # How many teams the caller is shown, of which `teams` lists the first 500.
+    teams_total: int = 0
     # Slack only, to a caller shown the items: how many days before each channel was added
     # its threads are also read; None otherwise.
     backfill_days: int | None = None
@@ -1852,8 +1886,9 @@ class KnowledgeSourceListOutput(BaseModel):
 
 _ITEMS_DESCRIPTION = (
     f"The things the source reads, each an object with a `type`: "
-    f"1-{MAX_ITEMS} for gdrive and github, 1-{MAX_PROJECTS} for linear, "
-    f"1-{MAX_PAGE_STORE_IDS} for notion and 1-{MAX_SLACK_CHANNELS} for slack; gdrive: "
+    f"1-{MAX_ITEMS} for gdrive and github, for linear 1-{MAX_PROJECTS} projects, "
+    f"1-{MAX_TEAMS} teams or one workspace, 1-{MAX_PAGE_STORE_IDS} for notion and "
+    f"1-{MAX_SLACK_CHANNELS} for slack; gdrive: "
     f"{{type: folder, id, recursive (default false; subfolders to a depth of "
     f"{MAX_DEPTH}, at most {MAX_WALK_FOLDERS} subfolders per source)}}, "
     f"{{type: file, id}}, "
@@ -1867,7 +1902,13 @@ _ITEMS_DESCRIPTION = (
     f"ignored commenter's comments are left out; "
     f"notion: {{type: page | database, id}}; "
     f"linear: {{type: project, id (a UUID) or slug_id (the 12 hex characters a project "
-    f"link ends with)}}; slack: {{type: channel, id (C…)}}, and at most one {{type: follow, "
+    f"link ends with)}}, or {{type: team, id (a UUID) or key (ENG in ENG-12), include}} "
+    f"or one {{type: workspace, include}} (every team the credential sees, never beside "
+    f"teams), on a shared source and never beside projects, where include lists the data "
+    f"sets read, of {', '.join(LINEAR_DATA_SETS)} (default "
+    f"{', '.join(LINEAR_DEFAULT_INCLUDE)}; customer_requests on a restricted namespace "
+    f"alone); "
+    f"slack: {{type: channel, id (C…)}}, and at most one {{type: follow, "
     f"include, exclude}}: lists of at most {MAX_FOLLOW_GLOBS} channel-name patterns of "
     f"a-z, 0-9, -, _, * and ? up to {MAX_GLOB_CHARS} characters, which reads every joined "
     f"public channel whose name an include pattern matches (every one without include) "
@@ -1955,7 +1996,9 @@ class KnowledgeSourceAddInput(PerItemInput):
         ...,
         description="The source kind: `gdrive` (a shared-folder store), `github` (the issues "
         "of repositories a read-only GitHub App installation reads), `linear` (a project "
-        "tracker's project documents), `notion` (a page store's pages and databases), "
+        "tracker's project documents, or its teams' issues with their comments, projects, "
+        "project updates, project documents and customer requests), `notion` (a page "
+        "store's pages and databases), "
         "`recording` (Zoom recording transcripts) or `slack` (public Slack channels, read "
         "with an internal app's bot token). Meet transcripts and notes use `gdrive`.",
     )
@@ -2676,6 +2719,13 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # that Slack no longer returns, then each followed one; [] otherwise. A followed
     # channel's `follow` names its state.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
+    # A tracker source of team or workspace items only, to a caller shown the items: each
+    # team, in name order, as far as the caller is shown it (a private team in full to a
+    # platform admin, by its name and counts of what is withheld to a namespace admin, to
+    # no one else), at most 500; [] otherwise.
+    teams: list[KnowledgeSourceTeam] = Field(default_factory=list)
+    # How many teams the caller is shown, of which `teams` lists the first 500.
+    teams_total: int = 0
     # Slack only, to a caller shown the items: how many days before each channel was added
     # its threads are also read; None otherwise.
     backfill_days: int | None = None

@@ -245,6 +245,7 @@ records that no active hold covers any more:
    | `slack`, `optout`             | remove while the source's opt-out reaction is set, or when the source is gone or no longer active; cancel once the reaction was cleared; keep when the source's controls cannot be read.                                                                                                                                                                         |
    | `slack`, `credential_revoked` | remove while the revoked-token clock that wrote the record still runs (it began no later than the record's `changed_at`), or when the source is gone or no longer active; cancel once that clock stopped, whether a newer one runs or none, since a newer one's purge hands the document again once it is due; keep when the source's sync state cannot be read. |
    | `slack`, `excluded_author`    | remove while the source's `exclude_authors` still names every entry that left the copy's messages out (the entries the record's `rule_id` holds, a member or bot id as its sha256), or when the source is gone or no longer active; cancel once the list drops one of them; keep when the source's controls cannot be read.                                      |
+   | `linear`, `channel_change`    | remove: the record was written when the document's team, or the team its issue moved into, is private or no longer seen by the key, or when its customer requests left a namespace that is no longer restricted; a later full listing writes the document again if the source may read it by then.                                                               |
 
 2. A restorable remove retires only what the sync worker wrote: a head that carries the
    source's tag, was written by the sync and is older than the deferral. A head a person
@@ -531,7 +532,12 @@ committed in Postgres and not yet published holds it (`held_documents_naming_bef
 the predicate of the count of named versions over the held addresses of the scope,
 bound, one statement per 64 KiB of addresses). ClickHouse's side of the rewrite leaves
 out every held document of the scope, so a held document both stores name the user on
-keeps the name in both. At every other held address the statement takes the head
+keeps the name in both.
+In `loom erasure-re-verify --completed-since` with `--resume` the two sides run beside
+one read of the held scope, made before the first of them, which `held_by_address` and
+`beside_holds` take from their caller, and the count of what is left runs under that
+read's filter by address.
+At every other held address the statement takes the head
 as it takes a document outside the holds: an address the erasure erased with no hold on
 it, one whose row reads `done`, and one no run of the erasure recorded a row for, a held
 head the record after a ClickHouse restore left out among them. The two document steps
@@ -588,6 +594,8 @@ then holds what the user wrote after the erasure, so the step erases no original
 and stamps no document. Under the filter by address the replay of a user erasure keeps
 the user's upload records of the originals the held documents name, as the erasure's own
 run does, and the catalog rows of a held namespace.
+A replay after a ClickHouse restore deletes no original's object, so a held document's
+original stays as the bucket holds it.
 
 The step and the census read the kept originals with one statement
 (`originals_sql(held=True, stored=True)`). Under the Postgres authority each statement
