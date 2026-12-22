@@ -2184,7 +2184,8 @@ async def _pack_procedures(st: _PackState) -> None:
             label = " (unproven)" if status == "candidate" else ""
             prone = list(getattr(m, "fail_prone_steps", []) or [])
             avoid = f" | pitfalls: {'; '.join(prone[:3])}" if prone else ""
-            lines.append(_procedure_line(m, label, steps, avoid))
+            due = recheck_label(getattr(m, "use_guidance", None))
+            lines.append(_procedure_line(m, label, steps, avoid, due))
         st.put(
             "procedures",
             "\n".join(lines),
