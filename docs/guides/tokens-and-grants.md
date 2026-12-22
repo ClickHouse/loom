@@ -1048,6 +1048,8 @@ every token it gets, at `loom bot create` or `/v1/admin/bots.create`:
 | `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                   |
 
 A bot is read-only or grants-only, not both, and a platform-admin bot takes none of them.
+A grants-only bot reads no content, so it cannot also read as consenting people
+(`--delegation consented`, [below](#letting-a-bot-read-as-a-person)).
 The flags are set only once every replica enforces them: until then `ops.capabilities`
 and `/v1/whoami` report `bot_flags: pending`, and a registration that sets one is refused
 (422, or exit 2 from the CLI) naming the migration every replica must run. The bot's flags
@@ -1243,6 +1245,56 @@ Replacing `LOOM_JWT_SECRET` itself re-keys everything: tokens signed as `default
 keyring key and every stored credential sealed with the old value stop opening. Then run
 `loom signing-key record-root` with the new value, so the keyring commands accept it, and
 `loom deployment publish --yes`, so the replicas on the new value are ready.
+
+## Letting a bot read as a person
+
+A bot registered with `--delegation consented`
+([Bots that read as a person](../operations/sso.md#bots-that-read-as-a-person)) asks each
+person for consent before it reads as them. It sends the person a link it gets from
+`delegation.consent_link`; the person signs in on the page the link opens, sees the bot, the
+namespaces it asks for with a role on each, and the expiry, and approves or denies. What
+the page lists is the bot's roles on the namespaces the person reads themself, through
+their own grants, each at the lower of the bot's role and the person's: a namespace the
+person cannot read is not named, even to an org admin, whose role reaches past their
+grants. The consent records each namespace at the role shown. The consent lasts
+`LOOM_AUTH_DELEGATION_MAX_DAYS` (90 days by default), and the link
+`LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s). The feature is off until
+`LOOM_AUTH_DELEGATION_ENABLED` is on. No endpoint exchanges the approval's code for a token:
+Loom records the consent, and the bot reads with its own roles.
+
+```bash
+# the bot, with its own token
+loom call delegation.consent_link platform_user_hint=ada@example.com \
+  return_url=https://helpdesk.example.com/loom/callback code_challenge=<S256 challenge>
+# the person, from their own sign-in, with the link's state
+loom call delegation.grant state=<state>
+```
+
+`delegation.grant` answers the person's own first-party session only; another caller gets
+403 `AUTH_INSUFFICIENT`. An expired link answers 409 `PRECONDITION_FAILED` with
+`reason: link_expired`, one used already `reason: link_spent`, and a bot that reads nothing
+the person can read 422 with `reason: nothing_to_approve`. Once the link is spent, a consent
+that may not have been recorded answers 503 with `reason: not_recorded`, and
+`outcome_unknown: true` once the consent's write was sent; one recorded whose code could not
+be signed answers 503 with `reason: bot_not_told`. Neither is retryable, so the person asks
+the bot for a new link. The person must be the one the link was made for: their verified
+email, an alias of theirs or their login name. A person whose sign-in Loom has revoked,
+outright or by a cutoff after the sign-in, gets 403 with `reason: revoked`, and nothing is
+recorded. A link's state is at most 2048 characters, which a sign-in at an identity provider
+can carry, and the `platform_user_hint`, the return URL and the `client_state` share it:
+`delegation.consent_link` answers 422 with `reason: link_too_long` when the three make it
+longer.
+
+## Where to use it
+
+- `delegation.consent_link`
+  ([reference](../reference/operations/delegation.md#delegationconsent_link)): a bot calls it
+  with its own token, with `loom call delegation.consent_link`, or over MCP through
+  `loom_op`; no dashboard page calls it.
+- `delegation.grant` ([reference](../reference/operations/delegation.md#delegationgrant)): the
+  person approves on the authorization page the consent link opens, or with
+  `loom call delegation.grant` from their own sign-in; not served over MCP, because only
+  the person approves.
 
 ## Related
 

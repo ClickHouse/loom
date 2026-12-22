@@ -85,6 +85,7 @@ from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.hit_folding import CopyKey, Document
+from server.knowledge.domain.kinds import created_date_kinds
 from server.knowledge.domain.search_cursor import PageEdge, Position
 from server.knowledge.domain.search_match import check_every_token
 from server.knowledge.domain.search_order import (
@@ -1517,15 +1518,27 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     exact += ("literal",) if input.literal != "off" else ()
     exact += ("include_hidden",) if input.include_hidden else ()
     exact += tuple(name for name in ("sources", "kinds") if getattr(input, name))
-    exact += ("date",) if input.date != "modified" else ()
+    exact += ("date",) if input.date is not None else ()
     exact += ("prefer",) if input.prefer else ()
     exact += ("rewrite",) if input.rewrite != "off" else ()
+    # The kinds an unset date compares by creation: a listing whose dated arm differs never
+    # pages on the same cursor.
+    by_creation = _created_kinds(input)
     return filters_digest(
         {
             "tokens": query_words(input),
             **{name: getattr(input, name) for name in (*scope, *filters, *kinds, *exact)},
+            **({"created_kinds": list(by_creation)} if by_creation else {}),
         }
     )
+
+
+def _created_kinds(input: KnowledgeSearchInput) -> tuple[str, ...]:
+    """The kinds whose documents an unset `date` compares by their creation, when a bound
+    is set; () otherwise."""
+    if input.date is not None or (input.since is None and input.until is None):
+        return ()
+    return created_date_kinds()
 
 
 def _position(hit: _SearchHit) -> Position:
@@ -1697,6 +1710,7 @@ def scoped_query(
         since_seconds=input.since_seconds,
         dated=None if created else window,
         created=window if created else None,
+        created_kinds=_created_kinds(input),
         # A search ordered by date with neither a word nor a literal lists every document
         # its filters keep.
         list_all=input.order == "recent" and not words and input.contains is None,

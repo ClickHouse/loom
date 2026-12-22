@@ -1361,13 +1361,13 @@ export interface KnowledgeSearchResult {
 /** What narrows or orders a passage search; each is sent only when set. */
 export interface PassageFilters {
   /** Only passages of documents dated at or after `since` and at or before `until` (ISO
-   *  8601 with an offset), by the date at the source, else the upload time; with `created`,
-   *  by when each was created at its source. */
+   *  8601 with an offset), by each document's own kind of date (a meeting's start, else
+   *  its last change at the source, else the upload time) unless `date` names one. */
   since?: string;
   until?: string;
-  /** `since` and `until` compare when each document was created at its source (`date`),
-   *  which leaves out a document whose source does not say. */
-  created?: boolean;
+  /** The date `since` and `until` compare for every document: its last change, or when it
+   *  was created at its source, which leaves out a document whose source does not say. */
+  date?: "modified" | "created";
   /** Only passages of documents that carry every one of these tags. */
   tagsEvery?: string[];
   /** Match words only (`search_mode: "lexical"`), not meaning. */
@@ -1401,7 +1401,7 @@ export function passageFilterFields(filters: PassageFilters): Record<string, unk
     ...(filters.contains ? { contains: filters.contains } : {}),
     ...(filters.contains && filters.whole ? { contains_whole: true } : {}),
     ...(filters.sources?.length ? { sources: filters.sources } : {}),
-    ...(filters.created ? { date: "created" } : {}),
+    ...(filters.date ? { date: filters.date } : {}),
     // One prefix of the eight the op takes.
     ...(filters.folder ? { uri_prefix: [filters.folder] } : {}),
     ...(filters.cursor ? { cursor: filters.cursor } : {}),
