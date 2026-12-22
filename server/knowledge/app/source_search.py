@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from server.core import per_item_scope, pg, request_work
@@ -76,12 +77,15 @@ async def collect_leg(
     try:
         with sequential_reads(), private_work():
             if sources:
+                # A copy past its source's recheck age is asked about once the stream is
+                # closed and the copy kept (`recheck`): the open stream holds one of the
+                # process's stream slots.
                 out = await _first_admitted(
                     plan,
                     query,
                     leg,
                     sources,
-                    plan.check,
+                    partial(plan.check, live=False),
                     limit=limit,
                     ordinary=ordinary,
                     written_after=written_after,
@@ -364,7 +368,9 @@ async def recheck(
 ) -> dict[store.Leg, list[Admitted]]:
     """Re-read retained permissions before content use, keeping each leg's own scores.
     `discovery` for a search, which also drops a copy search leaves out (`discoverable`),
-    as `collect_leg` does; a read by address keeps it."""
+    as `collect_leg` does; a read by address keeps it. The sources of the copies kept are
+    asked then about those past their recheck age (`ReadPlan.confirm`), in one call
+    outside the batches' lock, so a search asks about no copy it leaves out."""
     set_query_tag("knowledge.mirror.recheck")
     unique = {
         store.chunk_key(item.candidate): item.candidate for pool in pools.values() for item in pool
@@ -372,17 +378,20 @@ async def recheck(
     candidates = list(unique.values())
     admitted = {}
     for start in range(0, len(candidates), 64):
-        checked = await plan.check(candidates[start : start + 64], chunks=True)
+        checked = await plan.check(candidates[start : start + 64], chunks=True, live=False)
         admitted.update({store.chunk_key(item.candidate): item for item in checked})
     if plan.failed or plan.unread:
         return {}
     # A listing or group snapshot may expire, or a source turn `discover_org_wide` off,
     # while another batch is rechecked.
-    admitted = {
-        key: item
-        for key, item in admitted.items()
+    kept = [
+        item
+        for item in admitted.values()
         if plan.current(item) and (not discovery or plan.discoverable(item))
-    }
+    ]
+    admitted = {store.chunk_key(item.candidate): item for item in await plan.confirm(kept)}
+    if plan.failed:
+        return {}
     return {
         leg: [
             replace(

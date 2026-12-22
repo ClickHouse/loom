@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { updateKnowledgeSource } from "../../api/knowledgeSources";
 import { Alert } from "../../components/ui";
@@ -19,9 +19,13 @@ function typedMinutes(text: string): number | null {
   return /^\d{1,7}$/.test(value) ? Number(value) : null;
 }
 
+/** The field's text for an age in seconds: whole minutes, rounded up. */
+const shownMinutes = (seconds: number) => String(Math.ceil(seconds / 60));
+
 /**
  * A per-item source's recheck age as its place's administrator sets it, in whole minutes:
- * the field sends `recheck_after_s` alone, and only when it differs from the age stored.
+ * the field sends `recheck_after_s` alone, and only when the minutes typed differ from the
+ * age stored, which an age that is no whole number of minutes always does.
  * The server holds it to the bound a copy's list is read within and names that bound when
  * it refuses one. A server a release behind that names the field in `ignored_args` stored
  * nothing: that is shown as not applied, never as saved.
@@ -42,13 +46,14 @@ export function RecheckAge({
   onSaved: (seconds: number) => void;
 }) {
   const id = useId();
-  const [held, setHeld] = useState(() => String(Math.ceil(seconds / 60)));
-  const [typed, setTyped] = useState(held);
+  const [typed, setTyped] = useState(() => shownMinutes(seconds));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
+  // A reloaded age replaces what the field shows.
+  useEffect(() => setTyped(shownMinutes(seconds)), [seconds]);
   const minutes = typedMinutes(typed);
-  const changed = minutes !== null && typed.trim() !== held;
+  const changed = minutes !== null && minutes * 60 !== seconds;
 
   const save = async () => {
     if (!changed || minutes === null) return;
@@ -58,7 +63,6 @@ export function RecheckAge({
     try {
       const answer = await updateKnowledgeSource({ org, namespace }, name, { recheck_after_s: minutes * 60 });
       requireApplied("knowledge.source.update", answer, ["recheck_after_s"], { labels: SOURCE_FIELD_LABELS });
-      setHeld(String(minutes));
       onSaved(minutes * 60);
       setSaved(true);
     } catch (e) {

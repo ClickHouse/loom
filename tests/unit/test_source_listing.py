@@ -76,7 +76,7 @@ def world(monkeypatch):
         state.docs[key], state.allowed[key], state.counts[key] = row, allowed, stamp
         return key
 
-    async def check(candidates, *, chunks=False):
+    async def check(candidates, *, chunks=False, live=True):
         assert len(candidates) <= 64 and not chunks
         if state.conditional_error:
             raise RuntimeError("private permission backend")
@@ -128,6 +128,8 @@ def world(monkeypatch):
         return set(pairs) & state.shadows
 
     plan.check = AsyncMock(side_effect=check)
+    # No source of the fixture sets a recheck age.
+    plan.confirm = AsyncMock(side_effect=lambda items: items)
     monkeypatch.setattr(source_documents.store.pg, "enabled", lambda: False)
     monkeypatch.setattr(source_documents.store, "list_candidates", discovery)
     monkeypatch.setattr(

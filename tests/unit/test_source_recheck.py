@@ -1,16 +1,20 @@
-"""A source's recheck age: a namespace admin sets `recheck_after_s` on a source whose
-copies are read per item, and every read path asks the source live before serving a copy
-whose list is older, all at once; a copy the source denies is left out uncounted, and one
-it gives no answer for is withheld and counted `recheck_unavailable`. The age is stored in
-the row's options, set alone, at most the list bound, and only once every live process
-keeps it. The registry, the mirror, the clock and the source's live answers are fakes."""
+"""A source's recheck age: a namespace admin sets `recheck_after_s` on a shared or
+connected source whose copies are read per item, and every read path asks the source live
+before serving a copy whose list is older, in one call; a copy the source denies is left
+out uncounted, and one it gives no answer for is withheld and counted
+`recheck_unavailable`. A read asks about the copies it keeps once its mirror stream is
+closed and outside the plan's lock, and search and listing only about the copies they
+show. The age is stored in a native row's options, set alone, at most the list bound, and
+only once every live process keeps it. The registry, the mirror, its streams, the clock
+and the source's live answers are fakes."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,16 +23,24 @@ from typing import Any
 import pytest
 
 from server.auth import machines
+from server.auth import reach as auth_reach
 from server.auth.context import current_auth
 from server.auth.reader_identity import ReaderIdentity
 from server.core import request_work
 from server.core.errors import LoomServerError
 from server.core.fresh import Fresh, FreshUnavailable
+from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import coverage_tally, permission_recheck, read_item
+from server.knowledge.app import (
+    coverage_tally,
+    permission_recheck,
+    read_item,
+    source_listing,
+    source_search,
+)
 from server.knowledge.app import source_access as plan_app
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
@@ -37,6 +49,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
 from server.knowledge.store.documents import PageDocument
 from server.live.app import fresh
+from server.live.app.broker import request_reach
 from server.settings import settings
 from tests.unit import test_assigned_source as assigned
 from tests.unit.principals import acting_as, principal
@@ -84,8 +97,9 @@ def test_a_native_row_holds_the_age_only_when_set_and_reads_it_back() -> None:
     assert store._source(_row(src, off)).recheck_after_s == 0
 
 
-def test_a_crawl_rows_selectors_read_the_same_beside_the_age() -> None:
-    """Fails when the age changes the selectors a crawl reads (its approval's scope)."""
+def test_a_crawl_rows_options_hold_its_selectors_alone() -> None:
+    """Fails when an age reaches a crawl row's strictly parsed options, which a build that
+    does not know the key reads as no selectors."""
     selectors = {
         "directory_subject": "admin@example.com",
         "subjects": [{"type": "person", "email": "ann@example.com"}],
@@ -102,9 +116,9 @@ def test_a_crawl_rows_selectors_read_the_same_beside_the_age() -> None:
         recheck_after_s=600,
     )
     columns = store._raw_columns(src)
-    assert json.loads(columns["options_json"]) == {**selectors, "recheck_after_s": 600}
+    assert json.loads(columns["options_json"]) == selectors
     read = store._source(_row(src, columns))
-    assert read.recheck_after_s == 600 and read.crawl_options == selectors
+    assert read.recheck_after_s == 0 and read.crawl_options == selectors
 
 
 @pytest.mark.parametrize(
@@ -207,11 +221,19 @@ def test_storing_an_age_waits_for_every_process_and_turning_it_off_does_not(
 
 
 def test_a_source_not_read_per_item_takes_none(fake: _Store, fleet: dict[str, Any]) -> None:
-    """A namespace-wide source and one assigned to a worker are refused naming why, and a
-    source worker's own registration as its owner's."""
+    """A namespace-wide source, a crawl, whose copies are never re-read live, and one
+    assigned to a worker are refused naming why, and a source worker's own registration
+    as its owner's."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
     e = _refused(app.handle_knowledge_source_update(_update(recheck_after_s=60)))
     assert e.to_detail()["code"] == "BAD_CONFIG" and e.extra["reason"] == "recheck_after_s"
+    held = fake.rows[KEY]
+    fake.rows[KEY] = dataclasses.replace(
+        held, access=domain.MIRRORED_ACCESS, credential_mode="crawl"
+    )
+    e = _refused(app.handle_knowledge_source_update(_update(recheck_after_s=60)))
+    assert e.to_detail()["code"] == "BAD_CONFIG" and "crawl" in str(e)
+    assert fake.rows[KEY].recheck_after_s == 0
     fake.rows[KEY] = dataclasses.replace(
         assigned._row(), namespace=NS, name="design-decks", access=domain.MIRRORED_ACCESS
     )
@@ -310,6 +332,8 @@ class _Mirror:
         self.age = 600
         self.listed = timedelta(minutes=20)
         self.access = AccessList(emails=("ann@example.com",))
+        # A copy's own list, by its address, in place of `access`.
+        self.lists: dict[str, AccessList] = {}
         self.page_reads: list[list[tuple[str, str]]] = []
         self.kind = "gdrive"
         monkeypatch.setattr(plan_app, "now", lambda: NOW)
@@ -352,7 +376,9 @@ class _Mirror:
                 "version": 1,
                 "revision": 0,
                 "superseded_at": None,
-                "access_json": to_json(self.access),
+                "ingested_at": NOW,
+                "dated_at": None,
+                "access_json": to_json(self.lists.get(uri, self.access)),
             }
             for ns, uri in pairs
         ]
@@ -379,6 +405,9 @@ class _Upstream:
     answers: dict[str, Fresh | FreshUnavailable] = dataclasses.field(default_factory=dict)
     verified: list[str] = dataclasses.field(default_factory=list)
     audience: str = ""
+    # What `probe` read at each ask, when a test sets one.
+    probe: Callable[[], Any] | None = None
+    seen: list[Any] = dataclasses.field(default_factory=list)
 
     def item_of(self, org: str, namespace: str, row: Any, range: Any) -> Any:
         assert (org, namespace, range) == (ORG, NS, None)
@@ -391,6 +420,8 @@ class _Upstream:
     ) -> Fresh | FreshUnavailable:
         self.verified.append(item.source_uri)
         assert audit_namespace == MIRROR
+        if self.probe is not None:
+            self.seen.append(self.probe())
         return self.answers.get(item.source_uri, _fresh())
 
 
@@ -423,7 +454,13 @@ def reader() -> Iterator[None]:
 
 
 def _candidate(n: int) -> dict[str, Any]:
-    return {"namespace": MIRROR, "source_uri": _uri(n), "revision": 0, "doc_version": 1}
+    return {
+        "namespace": MIRROR,
+        "source_uri": _uri(n),
+        "chunk_idx": 0,
+        "revision": 0,
+        "doc_version": 1,
+    }
 
 
 async def _plan() -> plan_app.ReadPlan:
@@ -495,10 +532,30 @@ def test_every_copy_past_the_age_is_asked_at_once_with_the_reads_deadline(
 def test_a_denied_copy_is_dropped_uncounted_and_asked_once_a_request(
     mirror: _Mirror, upstream: _Upstream, reader: None
 ) -> None:
+    """Fails when a copy is asked of its source twice in one request, or its row is read
+    again for a later check of the same plan."""
     upstream.answers[_uri(2)] = _fresh("no_access")
     served, withheld = _served([1, 2], [2, 3])
     assert served == [[_uri(1)], [_uri(3)]] and withheld == {}
     assert upstream.verified == [_uri(1), _uri(2), _uri(3)]
+    assert mirror.page_reads == [[(MIRROR, _uri(1)), (MIRROR, _uri(2))], [(MIRROR, _uri(3))]]
+
+
+def test_a_failed_row_read_fails_the_plan_closed(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fails(org: str, addresses: list[tuple[str, str]]) -> list[Any]:
+        raise RuntimeError("the read failed")
+
+    monkeypatch.setattr(plan_app.documents, "page_documents", fails)
+
+    async def run() -> tuple[list[Any], bool]:
+        plan = await _plan()
+        return await plan.check([_candidate(1)]), plan.failed
+
+    with request_work.bind(request_work.RequestWork()), coverage_tally.collect():
+        assert asyncio.run(run()) == ([], True)
+    assert upstream.verified == []
 
 
 @pytest.mark.parametrize(
@@ -522,14 +579,129 @@ def test_a_copy_whose_row_is_gone_is_withheld_and_never_asked(
     assert upstream.verified == []
 
 
-def test_under_a_bound_audience_a_copy_past_the_age_is_withheld_unasked(
+def test_a_read_for_the_person_it_reads_as_withholds_a_copy_past_the_age_unasked(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delegated read whose audience is the person it reads as is not narrowed, so it
+    reads the mirror, and the live re-read answers for no audience: past the age its
+    copies are withheld and the source is not asked. A group audience narrows the read,
+    which then reads no mirrored copy at all."""
+    person = auth_reach.Reach(
+        org=ORG,
+        mode="delegated",
+        bot="service-account:helper",
+        person="ann",
+        audience=auth_reach.Audience("user", "ann", "user:ann"),
+        reader=ANN.subject,
+    )
+    assert not person.narrowed
+    group = auth_reach.Audience("group", "eng", "group:eng")
+    assert dataclasses.replace(person, audience=group).narrowed
+    # The broker's own reach of the request, cut to the bound audience.
+    monkeypatch.setattr(permission_recheck.broker, "request_reach", request_reach)
+    with auth_reach.bound(person):
+        assert _served([1, 2]) == ([[]], {"recheck_unavailable": 2})
+    assert upstream.verified == []
+
+
+# ---- a discovery read asks once its stream is closed, about what it shows ----
+
+
+class _Stream:
+    """A mirror stream of `rows`, as `store.candidates` opens one, that records whether it
+    is open: an open one holds one of the process's stream slots."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows, self.open = rows, False
+
+    @contextlib.asynccontextmanager
+    async def __call__(self, *_: Any, **__: Any) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
+        async def rows() -> AsyncIterator[dict[str, Any]]:
+            for row in self.rows:
+                yield row
+
+        self.open = True
+        try:
+            yield rows()
+        finally:
+            self.open = False
+
+
+def _org_wide(mirror: _Mirror) -> None:
+    """Copy 2 is shared with the reader's whole domain on a source that does not opt in,
+    and names no reader: a fetch by address serves it, and search and listing leave it
+    out (`discoverable`)."""
+    mirror.lists[_uri(2)] = AccessList(domains=("example.com",))
+
+
+def test_search_asks_with_its_stream_closed_about_the_copies_it_shows(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source is asked while a discovery stream is open or under the plan's
+    lock, or when search asks about, or counts, a copy it leaves out."""
+    _org_wide(mirror)
+    upstream.answers[_uri(1)] = FreshUnavailable(reason="rate_limited")
+    stream = _Stream([_candidate(1), _candidate(2), _candidate(3)])
+    monkeypatch.setattr(source_search.store, "candidates", stream)
+    monkeypatch.setattr(source_search, "_statement", lambda *_, **__: ("", {}))
+    query: Any = SimpleNamespace(namespaces=(NS,), after=None)
+
+    async def run() -> list[str]:
+        plan = await _plan()
+        upstream.probe = lambda: (stream.open, plan._checking.locked())
+        pools = await source_search.discover(plan, query, legs=("semantic",), limit=10)
+        return [item.candidate["source_uri"] for item in pools["semantic"]]
+
+    with request_work.bind(request_work.RequestWork()), coverage_tally.collect() as tally:
+        assert asyncio.run(run()) == [_uri(3)]
+    assert tally.counts() == {"recheck_unavailable": 1}
+    assert upstream.verified == [_uri(1), _uri(3)]
+    assert upstream.seen == [(False, False)] * 2
+
+
+def test_a_fetch_by_address_asks_about_a_copy_search_leaves_out(
     mirror: _Mirror, upstream: _Upstream, reader: None
 ) -> None:
-    """The audience's admission checked every member; a live re-read checks one reader,
-    so it answers nothing for an audience and the copy is withheld."""
-    upstream.audience = "group:eng"
-    assert _served([1, 2]) == ([[]], {"recheck_unavailable": 2})
-    assert upstream.verified == []
+    _org_wide(mirror)
+    upstream.answers[_uri(2)] = FreshUnavailable(reason="rate_limited")
+    assert _served([2]) == ([[]], {"recheck_unavailable": 1})
+    assert upstream.verified == [_uri(2)]
+
+
+def test_listing_asks_with_its_stream_closed_about_the_copies_it_shows(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _org_wide(mirror)
+    stream = _Stream(
+        [
+            {
+                "namespace": MIRROR,
+                "source_uri": _uri(n),
+                "public_namespace": NS,
+                "public_uri": _uri(n).rpartition("#")[0],
+            }
+            for n in (1, 2)
+        ]
+    )
+    monkeypatch.setattr(source_listing.store, "list_candidates", stream)
+
+    async def run() -> list[str]:
+        plan = await _plan()
+        upstream.probe = lambda: (stream.open, plan._checking.locked())
+        selected = await source_listing.select(
+            plan,
+            KnowledgeListInput(org=ORG, namespace=NS, limit=10),
+            None,
+            namespaces=[NS],
+            source_id=SOURCE_ID,
+        )
+        return [item.candidate["source_uri"] for item in selected]
+
+    with request_work.bind(request_work.RequestWork()), coverage_tally.collect() as tally:
+        assert asyncio.run(run()) == [_uri(1)]
+    assert tally.counts() == {}
+    assert upstream.verified == [_uri(1)]
+    assert upstream.seen == [(False, False)]
 
 
 # ---- a connected source: only its owner's session reads it live ----
@@ -613,7 +785,7 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
         request_work.bind(request_work.RequestWork()),
         coverage_tally.collect() as tally,
     ):
-        kept = asyncio.run(_held_plan()._rechecked([copy]))
+        kept = asyncio.run(_held_plan().confirm([copy]))
     assert kept == ([copy] if served else [])
     assert tally.counts() == ({} if served else {"recheck_unavailable": 1})
     assert reread == ([copy.candidate["source_uri"]] if served else [])

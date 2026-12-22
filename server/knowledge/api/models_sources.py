@@ -1540,9 +1540,9 @@ class KnowledgeSourceAccessRule(BaseModel):
     # Whether the source's own bound is above that cap, so reads apply the cap; once a
     # platform admin raises the cap above it, the source's own bound applies again.
     capped: bool = False
-    # For a source whose copies are read per item, the seconds after a copy's access list
-    # was read past which it is rechecked live before it is served, and withheld when the
-    # source gives no answer; 0 when off, and for every other source.
+    # For a source that takes one (shared or connected, its copies read per item), the
+    # seconds after its listing past which a copy is rechecked live before it is served,
+    # and withheld when the source gives no answer; 0 when off, and for every other source.
     recheck_after_s: int = 0
 
 
@@ -2562,11 +2562,11 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     recheck_after_s: int | None = Field(
         None,
         ge=0,
-        description="Namespace admins only, sent with no other change, on a source whose "
-        "copies are read per item: seconds after a copy's access list was read past which "
-        "it is rechecked live before it is served, and withheld when the source gives no "
-        "answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. 0 turns it off; null "
-        "leaves it as stored.",
+        description="Namespace admins only, sent with no other change, on a shared or "
+        "connected source whose copies are read per item: seconds after a copy's access "
+        "list was read past which it is rechecked live before it is served, and withheld "
+        "when the source gives no answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. "
+        "0 turns it off; null leaves it as stored.",
     )
 
 

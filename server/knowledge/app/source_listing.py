@@ -148,8 +148,10 @@ class _Selection:
         if not self.plan.failed and not self.plan.unread:
             try:
                 # A copy search and listing leave out is never staged; a fetch by address
-                # still serves it.
-                selected = [p for p in await self.plan.check(batch) if self.plan.discoverable(p)]
+                # still serves it. The staged copies' sources are asked once the stream is
+                # closed (`select`).
+                checked = await self.plan.check(batch, live=False)
+                selected = [p for p in checked if self.plan.discoverable(p)]
                 wanted = {(row["namespace"], row["source_uri"]) for row in batch}
                 for proof in selected:
                     key = (proof.candidate["namespace"], proof.candidate["source_uri"])
@@ -228,11 +230,11 @@ async def select(
         degradations.partial("knowledge", "mirror_unread")
         plan.failed = plan.unread = True
         request_work.mark_mirrored()
-    return (
-        []
-        if plan.failed or plan.unread
-        else [item for _, item in sorted(selected.heap, reverse=True)]
-    )
+    if plan.failed or plan.unread:
+        return []
+    # A copy past its source's recheck age is asked about only now, with the stream
+    # closed, and only when listing shows it.
+    return await plan.confirm([item for _, item in sorted(selected.heap, reverse=True)])
 
 
 async def renew(plan: ReadPlan, items: list[Admitted]) -> list[Admitted] | None:

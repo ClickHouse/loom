@@ -183,8 +183,7 @@ LINEAR_APP_CREDENTIAL_MIGRATION = 348
 SLACK_NAME_RULES_MIGRATION = 352
 # The migration whose build first keeps a source's recheck age (RECHECK_AFTER_S) in its
 # options: a source stores one only once every live process runs it, since an older
-# build rewrites a native row's options from the keys it knows and would drop it, and
-# reads a crawl row's options with the key as no selectors at all.
+# build rewrites a native row's options from the keys it knows and would drop it.
 RECHECK_AGE_MIGRATION = 355
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
@@ -401,10 +400,10 @@ class KnowledgeSource:
     # Whether the row's stored mapping does not read, so `reads_as` maps nothing; never
     # stored. A mapping written over it replaces it, `{}` included.
     reads_as_unread: bool = False
-    # Seconds after its access list was read past which one of the source's mirror
-    # copies is rechecked live before it is served (`takes_recheck`), set by a namespace
-    # administrator; 0 is off. Stored under RECHECK_AFTER_S in the row's options only
-    # when set.
+    # Seconds after its source's listing past which one of the source's mirror copies
+    # is rechecked live before it is served (`takes_recheck`), set by a namespace
+    # administrator; 0 is off. Stored under RECHECK_AFTER_S in a native row's options
+    # only when set.
     recheck_after_s: int = 0
     created_by: str = ""
     active: bool = True
@@ -1648,9 +1647,10 @@ def recheck_after(options: Mapping[str, Any]) -> int:
 
 def takes_recheck(src: KnowledgeSource) -> bool:
     """Whether `src` takes a recheck age: a source the sync writes into its namespace's
-    mirror, whose copies are read per item (`mirror_synced`). A worker's copies are judged
-    by their own list's bound instead, which no live read renews."""
-    return mirror_synced(src)
+    mirror, whose copies are read per item (`mirror_synced`), through a shared or
+    connected credential, the two a live re-read reads with. A crawl's copies are never
+    re-read live, and a worker's are judged by their own list's bound instead."""
+    return mirror_synced(src) and src.credential_mode in {"shared", "connected"}
 
 
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed

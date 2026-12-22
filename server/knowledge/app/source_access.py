@@ -1,11 +1,13 @@
 """Explicit checked mirror legs; ordinary stores do not widen their reads.
 
-A copy the stored list admits whose list was read longer ago than its source's recheck
+A copy the stored list admits whose source's listing is older than the source's recheck
 age (`recheck_after_s`) is asked of its source before any read path serves it
-(`ReadPlan._rechecked`), so search, fetch and listing agree: a copy the source no longer
+(`ReadPlan.confirm`), so search, fetch and listing agree: a copy the source no longer
 lets the reader open is left out uncounted, and one the source gives no answer for is
-withheld and counted `recheck_unavailable`. A recheck stores nothing: the copy's list
-moves only at its source's next listing."""
+withheld and counted `recheck_unavailable`. A read that holds a stream asks about the
+copies it keeps once the stream is closed, a discovery read only those it shows, and no
+read asks under the plan's lock. A recheck stores nothing: the copy's list moves only at
+its source's next listing."""
 
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ from server.auth.reader_identity import (
 from server.core import per_item_scope, pg, request_work
 from server.core.ch import decision_reads, sequential_reads, set_query_tag
 from server.core.diagnostics import private_work
+from server.core.fresh import RecheckOutcome
 from server.core.naming import is_mirror_name, is_reserved_name
 from server.core.principals import SERVICE_ACCOUNT
 from server.knowledge.app import coverage_tally, permission_recheck
@@ -180,8 +183,8 @@ class ReadPlan:
     # worker's: an `anyone` entry stored with no class is read as shared by link.
     classified: frozenset[tuple[str, str]] = frozenset()
     # The (mirror, source id) of each bound source whose admins set a recheck age, to its
-    # seconds: a copy whose list was read longer ago is asked of its source before it is
-    # served (`_rechecked`).
+    # seconds: a copy whose source's listing is older is asked of its source before it is
+    # served (`confirm`).
     recheck_ages: dict[tuple[str, str], int] = field(default_factory=dict)
     marked: bool = False
     unread: bool = False
@@ -206,6 +209,11 @@ class ReadPlan:
     # directory's answer, and `_refresh_scope` keeps it, so every `check` reads as it.
     # None for every plan `prepare` builds.
     _fixed_reader: ReaderIdentity | None = field(default=None, repr=False)
+    # What each copy's source answered `confirm`, by the copy's address: a later check of
+    # the same request reads no row and asks no source for it again.
+    _rechecks: dict[tuple[str, str], RecheckOutcome] = field(
+        default_factory=dict, repr=False
+    )
 
     @property
     def discovery_sources(self) -> dict[tuple[str, str], str]:
@@ -335,9 +343,12 @@ class ReadPlan:
         )
 
     async def check(
-        self, candidates: list[dict[str, Any]], *, chunks: bool = False
+        self, candidates: list[dict[str, Any]], *, chunks: bool = False, live: bool = True
     ) -> list[Admitted]:
-        """Check a bounded batch; any candidate read failure invalidates the whole plan."""
+        """Check a bounded batch; any candidate read failure invalidates the whole plan.
+        `live` asks the sources of the admitted copies past their recheck age (`confirm`)
+        once the lock is released. A read that holds a stream passes False, as does a
+        discovery read that filters what it shows, and confirms the copies it keeps."""
         async with self._checking:
             # Serialize shared evidence so an older refresh cannot overwrite a newer check.
             if self.failed or self.unread or not self.sources or not candidates:
@@ -346,10 +357,11 @@ class ReadPlan:
             try:
                 # Decision statements: a wrong read admits a row to a reader.
                 with sequential_reads(), private_work(), decision_reads():
-                    return await self._check(candidates, chunks=chunks)
+                    admitted = await self._check(candidates, chunks=chunks)
             except Exception:  # noqa: BLE001 — a failed candidate read must disclose no partial leg
                 self.failed = True
                 return []
+        return await self.confirm(admitted) if live else admitted
 
     async def admits(self, sets: Sequence[AccessSet]) -> frozenset[AccessSet]:
         """The access sets whose list admits the plan's reader now: a set of a source the
@@ -519,49 +531,62 @@ class ReadPlan:
             elif self.keeps_stale and self.stale_counted(item):
                 # Refused only for a group read's age, its listing's or its own list's.
                 coverage_tally.add_withheld("acl_stale", [_address(item)])
-        return await self._rechecked(out)
+        return out
 
     def _recheck_due(self, item: Admitted, at: datetime) -> bool:
-        """Whether `item`'s list was read longer ago than its source's recheck age: by its
-        own `checked_at` when its writer stamped one, else by its source's listing."""
+        """Whether `item`'s source's listing is older than the source's recheck age. Only
+        the sync writes the copies of a source with an age, and a list it read carries no
+        time of its own (`AccessList.checked_at`): the listing is its evidence."""
         evidence = AccessEvidence.from_admitted(item)
         key = (evidence.namespace, evidence.source_id)
-        age = self.recheck_ages.get(key)
-        if not age:
-            return False
-        if item.access.checked_at:
-            return not access_list.fresh(item.access, bound_s=age, now=at)
-        return not fresh(self.listing_starts.get(key), at, age)
+        age = self.recheck_ages.get(key, 0)
+        return age > 0 and not fresh(self.listing_starts.get(key), at, age)
 
-    async def _rechecked(self, admitted: list[Admitted]) -> list[Admitted]:
-        """`admitted` less the copies past their source's recheck age (`_recheck_due`) that
-        the source, asked now, does not let the reader open: one it denies is left out
-        uncounted, and one it gives no answer for (no reader for its kind, a connected
-        account the reader does not own, a bound audience, an upstream failure, the
-        deadline) is withheld and counted `recheck_unavailable`. Every copy due is asked
-        at once, each address once per request and reader (`permission_recheck.recheck`),
-        so a later render of the same request reuses the answer."""
+    async def confirm(self, admitted: list[Admitted]) -> list[Admitted]:
+        """`admitted`, copies `check` admitted, less those past their source's recheck age
+        (`_recheck_due`) that the source, asked now, does not let the reader open: one it
+        denies is left out uncounted, and one it gives no answer for (no reader for the
+        copy, a connected account the reader does not own, a read for an audience, an
+        upstream failure, the deadline) is withheld and counted `recheck_unavailable`. A
+        discovery read passes only the copies it shows (`discoverable`), so no count covers
+        a copy it leaves out. The copies due are asked in one call, each address once per
+        plan and once per request and reader (`permission_recheck.recheck`), so a later
+        check or render of the same request reuses the answer. A failed row read fails the
+        plan closed, as one of `check` does."""
+        if self.failed or self.unread:
+            return []
         at = now()
         due = {_address(item): item for item in admitted if self._recheck_due(item, at)}
-        if not due:
-            return admitted
-        rows = {
-            (row["namespace"], row["source_uri"]): row
-            for row in await documents.page_documents(self.org, list(due))
-        }
-        asked = [address for address in due if address in rows]
-        answers = await permission_recheck.recheck(
-            self.org,
-            [(due[address].namespace, rows[address]) for address in asked],
-            auth=self._auth,
-            deadline=permission_recheck.deadline(),
-        )
-        # A copy whose row is gone since it was admitted has no answer either.
-        outcomes = dict.fromkeys(due, "unavailable") | dict(zip(asked, answers, strict=True))
+        ask = [address for address in due if address not in self._rechecks]
+        if ask:
+            try:
+                # Decision statements, as `check`'s: a wrong read serves a copy.
+                with sequential_reads(), private_work(), decision_reads():
+                    rows = {
+                        (row["namespace"], row["source_uri"]): row
+                        for row in await documents.page_documents(self.org, ask)
+                    }
+                    found = [address for address in ask if address in rows]
+                    answers = await permission_recheck.recheck(
+                        self.org,
+                        [(due[address].namespace, rows[address]) for address in found],
+                        auth=self._auth,
+                        deadline=permission_recheck.deadline(),
+                    )
+            except Exception:  # noqa: BLE001 — a failed row read must serve no copy past its age
+                self.failed = True
+                return []
+            # A copy whose row is gone since it was admitted has no answer either.
+            gone: RecheckOutcome = "unavailable"
+            self._rechecks |= dict.fromkeys(ask, gone) | dict(zip(found, answers, strict=True))
         coverage_tally.add_withheld(
-            "recheck_unavailable", [a for a, got in outcomes.items() if got == "unavailable"]
+            "recheck_unavailable", [a for a in due if self._rechecks[a] == "unavailable"]
         )
-        return [item for item in admitted if outcomes.get(_address(item), "admits") == "admits"]
+        return [
+            item
+            for item in admitted
+            if _address(item) not in due or self._rechecks[_address(item)] == "admits"
+        ]
 
     async def _items(
         self, candidates: list[dict[str, Any]], sources: dict[tuple[str, str], str], *, chunks: bool

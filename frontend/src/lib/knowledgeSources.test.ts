@@ -78,8 +78,8 @@ import {
   syncBadge,
   syncCounts,
   syncRequestWords,
-  unconvertedDetail,
   takesRecheck,
+  unconvertedDetail,
   workerModeWords,
   type KnowledgeSourceSync,
   type SourceCaller,
@@ -1366,11 +1366,23 @@ describe("accessRuleWords", () => {
     expect(words(undefined)).toBe("");
   });
 
-  it("offers a recheck age only for a source whose copies are read per item", () => {
-    expect(takesRecheck({ kind: "gdrive", access: "mirrored" })).toBe(true);
-    expect(takesRecheck({ kind: "gdrive", access: "namespace" })).toBe(false);
+  // Fails when the field is offered where the server refuses the age (BAD_CONFIG).
+  it("offers a recheck age only where the server takes one", () => {
+    const takes = (kind: string, credential_mode: string, access = "mirrored") =>
+      takesRecheck({ kind, credential_mode, access });
+    expect(takes("gdrive", "shared")).toBe(true);
+    expect(takes("gdrive", "connected")).toBe(true);
+    expect(takes("notion", "connected")).toBe(true);
+    expect(takes("linear", "connected")).toBe(true);
+    expect(takes("slack", "shared")).toBe(true);
+    expect(takes("gdrive", "shared", "namespace")).toBe(false);
+    // A crawl's copies are never re-read live.
+    expect(takes("gdrive", "crawl")).toBe(false);
+    // The sync does not mirror these.
+    expect(takes("notion", "shared")).toBe(false);
+    expect(takes("web", "shared")).toBe(false);
     // A source worker's copies, assigned or its own, are judged by their own lists' age.
-    expect(takesRecheck({ kind: "mcp", access: "mirrored" })).toBe(false);
+    expect(takes("mcp", "worker")).toBe(false);
   });
 
   it("says whether a copy is kept and whether later matches are imported only when the server answers", () => {

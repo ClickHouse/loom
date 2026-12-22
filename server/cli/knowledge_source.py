@@ -578,9 +578,9 @@ def _register_update(ssub: Any) -> None:
         type=_recheck_seconds,
         default=None,
         metavar="SECONDS",
-        help="A source whose copies are read per item: once a copy's access list is older "
-        "than this, a read asks the source before serving it and withholds it when the "
-        "source gives no answer; 0 turns it off. Given alone",
+        help="A shared or connected source whose copies are read per item: once a copy's "
+        "access list is older than this, a read asks the source before serving it and "
+        "withholds it when the source gives no answer; 0 turns it off. Given alone.",
     )
     p_update.set_defaults(func=_cmd_update)
 

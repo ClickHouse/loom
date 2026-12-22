@@ -56,6 +56,7 @@ from server.knowledge.app.marks_read import Key
 from server.knowledge.store.documents import PageDocument
 from server.live.app import broker, fresh
 from server.settings import settings
+from server.settings.catalog import RECHECK_CEILING
 
 # not a setting: what a section keeps after its rechecks to finish the render before its cut
 RECHECK_TAIL_S: Final = 0.1
@@ -157,13 +158,16 @@ async def recheck(
     kept is `unavailable`, and none is kept, so a render with more time left asks. With
     `most`, a target the page served inside `one_page` would ask about past the `most`
     items its renders asked about is `unavailable` with no call, and is not kept, so
-    another page of the request asks."""
+    another page of the request asks. At most `RECHECK_CEILING` rechecks are in flight at
+    once, the most a round of one search's `recheck_permissions` asks about, so a read
+    that asks about many copies holds no more upstream calls open."""
     reach = broker.request_reach(auth)
     if reach.audience:
         return ["unavailable"] * len(targets)
     outcomes = request_work.recheck_outcomes()
     done = outcomes if outcomes is not None else {}
     reader, bot = reach.list_reader()
+    slots = asyncio.Semaphore(RECHECK_CEILING)
 
     def at(row: PageDocument) -> tuple[str, str, str, str]:
         return reader, bot, row["namespace"], row["source_uri"]
@@ -178,9 +182,10 @@ async def recheck(
         # is not kept, so another page of the request asks.
         if most is not None and not _take_ask(most):
             return None
-        got = await fresh.verify(
-            item, reach, deadline=deadline, audit_namespace=item.copy_namespace
-        )
+        async with slots:
+            got = await fresh.verify(
+                item, reach, deadline=deadline, audit_namespace=item.copy_namespace
+            )
         return _OUTCOMES.get(got.state, "unavailable") if isinstance(got, Fresh) else "unavailable"
 
     todo = {key: (namespace, row) for namespace, row in targets if (key := at(row)) not in done}

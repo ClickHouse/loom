@@ -5236,12 +5236,13 @@ loom call knowledge.search query="release checklist" recheck_permissions:=3 \
 
 A namespace admin can set a source's `recheck_after_s`, so that no read serves a copy on
 an access list older than that without asking the source first. It applies to a source
-whose copies are read per item (a mirrored source the sync writes into the namespace's
-mirror) and holds for every read path: search, fetch and listing. A copy's list is as old
-as the source's last listing, or as its own `checked_at` where its writer stamped one.
-Once that is older than the age, the read asks the source whether the caller may still open
-the item, through the same live re-read as `recheck_permissions`, all such copies at once
-and within the read's deadline:
+whose copies are read per item and that a live re-read can ask: a mirrored source with a
+shared or connected credential that the sync writes into the namespace's mirror. It holds
+for every read path: search, fetch and listing. A copy's list is as old as the source's
+last listing. Once that is older than the age, the read asks the source whether the caller
+may still open the item, through the same live re-read as `recheck_permissions`, within
+the read's deadline. It asks about the copies it keeps, in one call, once it has closed
+its reads of the mirror: search and listing ask only about the copies they would show.
 
 - **Admitted.** The copy is served.
 - **Revoked.** The copy is left out and counted nowhere.
@@ -5254,13 +5255,15 @@ later read past the age asks again. Each copy is asked once per request and read
 `recheck_permissions` render of the same request reuses the answer. Two reads never get an
 answer, so past the age their copies are withheld until the next listing:
 
-1. A read for a bound group audience: the audience's stored admission checked every
-   member, and a live re-read checks one reader.
+1. A read cut to an audience other than the caller alone, such as a delegated or acting-for
+   read for the person it reads as: the live re-read answers for no audience. A group
+   audience reads no mirrored copy at all.
 2. A read of a connected account's copies by anyone but the account's owner: only the
    owner's own session reads the account live.
 
-A kind Loom cannot read live is the same: for such a source the age works as a tighter
-bound on its stored lists. `0` turns the age off, and the age is at most
+A copy Loom cannot read live, such as a Slack source's channel-day, is the same: for such
+copies the age works as a tighter bound on their stored lists. A crawl source takes no
+age: its copies are never re-read live. `0` turns the age off, and the age is at most
 `knowledge_source_acl_stale_seconds`, the bound within which a copy's list must be read at
 all; a larger value is refused with `VALIDATION_FAILED` naming the bound. The age is set
 alone, by a namespace admin, from the source's Access section, or with:
@@ -5270,7 +5273,8 @@ loom knowledge source update --namespace team --name handbook --recheck-after-s 
 ```
 
 Each recheck is one upstream call on the budget the source's sync draws on, so a short age
-on a large source spends that budget on reads. A source assigned to a worker takes no
+on a large source spends that budget on reads, and a copy the budget cannot cover is
+withheld. A source assigned to a worker takes no
 recheck age: its copies are bounded by its own `permission_lag_bound_s`. While an upgrade
 is in progress, an age is refused with 503 `rollout_incomplete` until every replica runs
 the build that keeps it ([rolling upgrades](../architecture/rolling-upgrades.md)).

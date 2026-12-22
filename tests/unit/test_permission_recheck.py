@@ -43,7 +43,7 @@ from server.memory.app.loom_search.sections import (
 from server.observability import budgets, event_args, genai
 from server.operations.applied_fields import APPLIED_FIELDS
 from server.settings import settings
-from server.settings.catalog import KnowledgeSettings
+from server.settings.catalog import RECHECK_CEILING, KnowledgeSettings
 from tests.unit._search_plan import NO_DEADLINE, section_plan
 from tests.unit.fusion_fake import DEFAULT_FUSION
 
@@ -736,6 +736,28 @@ async def test_the_rechecks_run_at_once_under_one_deadline(upstream: Upstream) -
     upstream.gate.set()
     await asyncio.wait_for(task, 5)
     assert upstream.most_in_flight == 10 and len(set(upstream.deadlines)) == 1
+
+
+async def test_no_more_than_the_ceiling_are_in_flight(upstream: Upstream) -> None:
+    """A read that asks about more copies than a page's rechecks can name holds at most
+    `RECHECK_CEILING` upstream calls open, and every copy is still answered: fails when
+    every target is asked at once."""
+    upstream.gate = asyncio.Event()
+    rows = [_row(_hit(f"doc://{n}")) for n in range(RECHECK_CEILING + 5)]
+    task = asyncio.create_task(
+        permission_recheck.recheck(
+            ORG, [(NS, row) for row in rows], auth=None, deadline=time.monotonic() + 5
+        )
+    )
+    for _ in range(100):
+        if upstream.in_flight == RECHECK_CEILING:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    assert upstream.in_flight == RECHECK_CEILING
+    upstream.gate.set()
+    assert await asyncio.wait_for(task, 5) == ["admits"] * len(rows)
+    assert upstream.most_in_flight == RECHECK_CEILING
 
 
 def _ends_in(deadline: float) -> float:

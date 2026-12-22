@@ -146,7 +146,9 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
             "superseded_at": None,
         }
 
-    async def check(candidates: list[dict[str, Any]], *, chunks: bool = False) -> list[Admitted]:
+    async def check(
+        candidates: list[dict[str, Any]], *, chunks: bool = False, live: bool = True
+    ) -> list[Admitted]:
         return [
             Admitted(
                 "team",
@@ -171,6 +173,8 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
         yield rows()
 
     plan.check = AsyncMock(side_effect=check)
+    # No source of the fixture sets a recheck age.
+    plan.confirm = AsyncMock(side_effect=lambda items: items)
     monkeypatch.setattr(source_documents.pg, "enabled", lambda: False)
     monkeypatch.setattr(source_documents, "list_candidates", discovery)
     monkeypatch.setattr(source_documents, "ordinary_families", AsyncMock(return_value=set()))

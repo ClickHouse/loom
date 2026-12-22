@@ -13560,7 +13560,7 @@ export interface KnowledgeSourceUpdateInput {
   dry_run?: boolean;
   /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. */
   preview_sha256?: string;
-  /** Namespace admins only, sent with no other change, on a source whose copies are read per item: seconds after a copy's access list was read past which it is reche */
+  /** Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read pa */
   recheck_after_s?: number | null;
   include_per_item?: boolean | "own" | null;
 }

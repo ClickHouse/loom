@@ -30,7 +30,7 @@ def world(monkeypatch):
         org="acme", failed=False, unread=False, current=lambda _item: not state["expired"]
     )
 
-    async def check(candidates, *, chunks=False):
+    async def check(candidates, *, chunks=False, live=True):
         return [Admitted("team", c, {"version": 10, "revision": 0}) for c in candidates]
 
     @asynccontextmanager
@@ -61,6 +61,8 @@ def world(monkeypatch):
         ]
 
     plan.check = AsyncMock(side_effect=check)
+    # No source of the fixture sets a recheck age.
+    plan.confirm = AsyncMock(side_effect=lambda items: items)
     monkeypatch.setattr(app.store, "chunk_candidates", candidates, raising=False)
     monkeypatch.setattr(source_search.store, "chunks", AsyncMock(side_effect=chunks))
     return plan, checked, rows, state
@@ -94,7 +96,7 @@ async def test_final_document_permission_and_identity_are_required(world, change
     plan, checked, _rows, state = world
     original = plan.check.side_effect
 
-    async def final(candidates, *, chunks=False):
+    async def final(candidates, *, chunks=False, live=True):
         out = await original(candidates, chunks=chunks)
         if not chunks:
             if change == "denied":
@@ -115,7 +117,7 @@ async def test_final_expiry_drops_early_batches_too(world):
     state["size"] = 129
     original = plan.check.side_effect
 
-    async def final(candidates, *, chunks=False):
+    async def final(candidates, *, chunks=False, live=True):
         out = await original(candidates, chunks=chunks)
         if not chunks:
             state["expired"] = True

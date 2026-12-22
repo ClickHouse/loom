@@ -2,5 +2,4 @@
 -- keeps a source's recheck age in its options (`RECHECK_AGE_MIGRATION` in
 -- server/knowledge/domain/sources.py). knowledge.source.update stores one only once every
 -- live process runs this version (`machines.fleet_at`): an older build rewrites a native
--- source's options from the keys it knows and would drop it, and reads a crawl source's
--- options holding it as no selectors.
+-- source's options from the keys it knows and would drop it.

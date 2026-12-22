@@ -259,9 +259,10 @@ _RECHECK_WORKER = (
     "source worker's own registration keeps its copies for its owner"
 )
 _RECHECK_PER_ITEM = (
-    "recheck_after_s applies to a source whose copies are read per item through each "
-    "copy's access list; a source assigned to a worker bounds its lists with "
-    "permission_lag_bound_s instead"
+    "recheck_after_s applies to a shared or connected source whose copies are read per "
+    "item through each copy's access list, which a live re-read can ask; a crawl's "
+    "copies are never re-read live, and a source assigned to a worker bounds its lists "
+    "with permission_lag_bound_s instead"
 )
 # The days of retirements inspect counts, inside the 120 days a finished removal record
 # is kept.
@@ -935,8 +936,8 @@ def _access_rule(
     a container (`listed`) or reads the documents it names. A source worker's registration
     names exact resources and no mode adds one, so its answer is false for every reader.
     A mirrored assignment also answers the bound every read applies to a copy's list, and
-    whether its own is above the deployment's cap, which applies instead. A source whose
-    copies are read per item answers its recheck age."""
+    whether its own is above the deployment's cap, which applies instead. A source that
+    takes a recheck age (`domain.takes_recheck`) answers it."""
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -3520,11 +3521,11 @@ async def _set_recheck_age(
 ) -> KnowledgeSourceUpdateOutput:
     """Set the source's recheck age, sent with no other change, for a namespace
     administrator, under the sources lease; a value the source holds writes nothing. Only
-    a source whose copies are read per item takes one (`domain.takes_recheck`), at most
-    the bound its copies' lists are read within (`knowledge_source_acl_stale_seconds`),
-    past which a copy is withheld whatever a recheck would say. An age is stored only once
-    every live process keeps it (`RECHECK_AGE_MIGRATION`); turning it off writes no new
-    shape."""
+    a shared or connected source whose copies are read per item takes one
+    (`domain.takes_recheck`), at most the bound its copies' lists are read within
+    (`knowledge_source_acl_stale_seconds`), past which a copy is withheld whatever a
+    recheck would say. An age is stored only once every live process keeps it
+    (`RECHECK_AGE_MIGRATION`); turning it off writes no new shape."""
     if domain.is_worker_source(src) and not domain.is_assigned(src):
         raise ValidationError(_RECHECK_WORKER, code="SOURCE_WORKER_OWNED")
     if other := sorted(catalog_admin.sent_fields(input) - {"recheck_after_s"}):

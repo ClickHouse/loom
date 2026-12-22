@@ -1,6 +1,7 @@
 /** A source's recheck age in its Access section: whole minutes sent as `recheck_after_s`
- *  seconds alone, nothing sent for an unchanged or malformed value, the server's refusal
- *  shown in its words, and a server that ignored the field shown as not applied. */
+ *  seconds alone, nothing sent for an unchanged or malformed value, an age of no whole
+ *  number of minutes replaceable, a reloaded age shown, the server's refusal shown in its
+ *  words, and a server that ignored the field shown as not applied. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { RECHECK_LABEL, RECHECK_SAVED, SAVE_RECHECK } from "../../lib/knowledgeSources";
@@ -32,10 +33,11 @@ const settle = () => act(async () => void (await new Promise((resolve) => setTim
 
 function shown(seconds = 0) {
   const onSaved = vi.fn();
-  const view = render(
-    <RecheckAge org="dev" namespace={ROLE_NAMESPACE} name="handbook" seconds={seconds} onSaved={onSaved} />,
+  const field = (age: number) => (
+    <RecheckAge org="dev" namespace={ROLE_NAMESPACE} name="handbook" seconds={age} onSaved={onSaved} />
   );
-  return { onSaved, ...view };
+  const view = render(field(seconds));
+  return { onSaved, reload: (age: number) => view.rerender(field(age)), ...view };
 }
 
 async function save(minutes: string) {
@@ -78,6 +80,22 @@ describe("Recheck age", () => {
     await save("");
     expect(sent()).toEqual([]);
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  // Fails when the rounded minutes shown count as the age stored, so 90 s could never be
+  // set to 2 minutes.
+  it("sets the minutes shown for an age that is no whole number of minutes", async () => {
+    const { onSaved } = shown(90);
+    expect(screen.getByLabelText(RECHECK_LABEL)).toHaveValue("2");
+    await save("2");
+    expect(sent()).toEqual([{ org: "dev", namespace: ROLE_NAMESPACE, name: "handbook", recheck_after_s: 120 }]);
+    expect(onSaved).toHaveBeenCalledWith(120);
+  });
+
+  it("shows an age the source reloads with", () => {
+    const { reload } = shown(600);
+    reload(1200);
+    expect(screen.getByLabelText(RECHECK_LABEL)).toHaveValue("20");
   });
 
   it("shows the server's refusal in its words and keeps the age unsaved", async () => {
