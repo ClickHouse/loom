@@ -18,7 +18,7 @@ def _load_dotenv_like_the_container() -> None:
     (`dotenv_copies`). The file is the one `Settings` reads: LOOM_ENV_FILE,
     else `.env` in the working directory (not python-dotenv's upward search
     from this module); empty for none. A file it cannot read, decode or copy raises,
-    rather than run the command without its keys."""
+    and `main` stops the command, rather than run it without its keys."""
     env_file = env_file_path()
     if env_file is None:
         return
@@ -35,7 +35,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # SDK commands use their session; Lite's child reads its data directory's file.
     if raw[:1] != ["lite"] and not runs_sdk_command(raw):
-        _load_dotenv_like_the_container()
+        try:
+            _load_dotenv_like_the_container()
+        except (OSError, ValueError) as e:
+            # Unreadable, undecodable, or a value the environment refuses (a NUL byte).
+            print(f"✗ cannot load {env_file_path()}: {e}", file=sys.stderr)
+            return 2
     from server.cli.app import main as server_main
 
     return server_main(raw)

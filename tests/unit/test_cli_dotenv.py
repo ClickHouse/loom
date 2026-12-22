@@ -251,8 +251,6 @@ def test_an_export_in_another_letter_case_wins_over_the_file(
 ) -> None:
     """Settings matches a LOOM_* name in any letter case, so a lower-case export holds it:
     fails when the file's line is copied beside the export, where the file's would win."""
-    import os
-
     for k in ("LOOM_ZZ_DOTENV", "loom_zz_dotenv"):
         monkeypatch.setenv(k, "")
         monkeypatch.delenv(k)
@@ -267,8 +265,6 @@ def test_python_dotenv_disabled_copies_nothing(cwd: Path, monkeypatch: pytest.Mo
     """The CLI's load copies nothing while PYTHON_DOTENV_DISABLED is true, as `load_dotenv`
     loads nothing: fails when the load ignores the flag. Each value:
     `test_python_dotenv_disabled_reads_as_load_dotenv_reads_it`."""
-    import os
-
     (cwd / ".env").write_text("ZZ_DOTENV_A=file\n")
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     _load_dotenv_like_the_container()
@@ -277,27 +273,50 @@ def test_python_dotenv_disabled_copies_nothing(cwd: Path, monkeypatch: pytest.Mo
 
 @pytest.mark.parametrize(
     ("content", "error"),
-    [(b"ZZ_DOTENV_A=\xff\xfe\n", UnicodeDecodeError), (b"ZZ_DOTENV_A=a\x00b\n", ValueError)],
-    ids=["undecodable", "nul-byte"],
+    [
+        (b"ZZ_DOTENV_A=\xff\xfe\n", UnicodeDecodeError),
+        (b"ZZ_DOTENV_A=a\x00b\n", ValueError),
+        (None, PermissionError),
+    ],
+    ids=["undecodable", "nul-byte", "unreadable"],
 )
-def test_a_file_the_copy_cannot_apply_raises_and_so_does_a_changed_library(
-    cwd: Path, monkeypatch: pytest.MonkeyPatch, content: bytes, error: type[Exception]
+def test_a_file_the_copy_cannot_apply_stops_the_command_naming_it(
+    cwd: Path, capsys: pytest.CaptureFixture[str], content: bytes | None, error: type[Exception]
 ) -> None:
-    """An undecodable file, a value os.environ refuses and a python-dotenv whose reader
-    moved raise, rather than leave every provider key unset and run an embedding command
-    on the fake embedder: fails when the load swallows one."""
+    """An undecodable file, a value os.environ refuses and a file the process may not read
+    raise from the load, and the command stops with exit code 2 and a line naming the
+    file, rather than run with every provider key unset, an embedding command on the fake
+    embedder: fails when the load swallows one or the command runs on."""
     from server.cli import _entrypoint
 
-    (cwd / ".env").write_bytes(content)
+    env = cwd / ".env"
+    env.write_bytes(content or b"ZZ_DOTENV_A=file\n")
+    if content is None:
+        if os.name == "nt" or os.geteuid() == 0:
+            pytest.skip("a mode bit stops no read here")
+        env.chmod(0)
     with pytest.raises(error):
         _load_dotenv_like_the_container()
+    assert _entrypoint.main(["--version"]) == 2
+    assert capsys.readouterr().err.startswith("✗ cannot load .env: ")
+
+
+def test_a_python_dotenv_whose_reader_moved_raises(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A python-dotenv whose reader moved raises from the load and the command, rather
+    than leave every provider key unset: fails when either swallows it."""
+    from server.cli import _entrypoint
 
     def moved(_: str) -> dict[str, str]:
         raise ImportError("cannot import name 'DotEnv' from 'dotenv.main'")
 
+    (cwd / ".env").write_text("ZZ_DOTENV_A=file\n")
     monkeypatch.setattr(_entrypoint, "dotenv_copies", moved)
     with pytest.raises(ImportError):
         _load_dotenv_like_the_container()
+    with pytest.raises(ImportError):
+        _entrypoint.main(["--version"])
 
 
 @pytest.mark.parametrize("flag", ["1", "TRUE", "t", "Yes", "y", "0", "false", "no", "on", ""])
@@ -306,8 +325,6 @@ def test_python_dotenv_disabled_reads_as_load_dotenv_reads_it(
 ) -> None:
     """The copy takes each PYTHON_DOTENV_DISABLED value as python-dotenv's `load_dotenv`
     does, a false one copying the file's line: fails when the two part on any value."""
-    import os
-
     from dotenv import load_dotenv
 
     from server.core.env_file import dotenv_copies
@@ -325,8 +342,6 @@ def test_a_value_the_file_fills_from_another_takes_the_environments_first(
 ) -> None:
     """`${VAR}` in the file is filled from the environment ahead of the file's own line, as
     `load_dotenv` without override fills it: fails when the file's line wins."""
-    import os
-
     (cwd / ".env").write_text("ZZ_DOTENV_A=file\nZZ_DOTENV_B=${ZZ_DOTENV_A}\n")
     monkeypatch.setenv("ZZ_DOTENV_A", "shell")
     _load_dotenv_like_the_container()
