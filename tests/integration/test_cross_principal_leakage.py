@@ -17692,9 +17692,10 @@ def test_an_org_admins_bot_listing_and_consents_name_nothing_of_a_restricted_nam
             "bot",
         ],
     )
-    _in_process.run(
-        lambda: consent.grant(org, bot, person, namespaces=[n, r], audiences=[], days=7, by=person)
-    )
+    roles = [(n, "viewer"), (r, "viewer")]
+    seen = consent.Seen()
+    _in_process.run(lambda: consent.record(org, bot, person, roles=roles, days=7, seen=seen))
+    assert seen.landed
     lead = mint_test_token(
         org=org,
         namespaces=["*"],

@@ -27,12 +27,11 @@ from server.core import ratelimit
 from server.core import runtime_overrides as ro
 from server.core.ratelimit import Limiter
 from server.settings import settings
+from tests.integration._delegation import World, add_bot, call_op
+from tests.integration._delegation import world as world  # the fixture
 from tests.integration._eventually import budget_read_bound_s, overrides_adopted_sync
 from tests.integration._resources import unique_org
 from tests.integration._spawn import loom_server
-from tests.integration.test_delegation_consent import World, _op
-from tests.integration.test_delegation_consent import _bot as _world_bot
-from tests.integration.test_delegation_consent import world as world
 from tests.integration.test_delegation_tokens import _grant_ada, _keyed_bot, _search, _tokens
 from tests.integration.test_delegation_tokens import served as served
 
@@ -273,7 +272,7 @@ async def _token_for_ada(w: World, bot: str, shape: str) -> str:
     if shape == "delegation":
         token, _ = await _tokens(w, bot, await _keyed_bot(w, bot))
         return token
-    await _world_bot(w, bot, delegation="")
+    await add_bot(w, bot, delegation="")
     return mint_token(
         subject=f"sa:{bot}",
         org=w.org,
@@ -288,7 +287,7 @@ async def _search_as_ada(w: World, token: str, shape: str) -> httpx.Response:
     if shape == "delegation":
         return await _search(w, token, w.ordinary)
     body = {"org": w.org, "namespace": w.ordinary, "query": "refund"}
-    return await _op(w, token, "memory.search", body, **{"X-Loom-On-Behalf-Of": w.ada})
+    return await call_op(w, token, "memory.search", body, **{"X-Loom-On-Behalf-Of": w.ada})
 
 
 @pytest.mark.parametrize("shape", ["delegation", "strict"])

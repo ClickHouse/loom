@@ -64,8 +64,6 @@ const consent = (person: string): DelegationRow => ({
   bot: "b1",
   person,
   namespaces: ["team"],
-  audiences: [],
-  client_kind: "confidential",
   granted_at: "2026-01-02 10:00:00",
   expires_at: "2026-02-02 10:00:00",
   last_used_at: null,

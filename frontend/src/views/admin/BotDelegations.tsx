@@ -126,7 +126,6 @@ export function BotDelegations({ org, bot }: { org: string; bot: string }) {
             <tr>
               <th scope="col">Person</th>
               <th scope="col">Namespaces</th>
-              <th scope="col">Audience</th>
               <th scope="col">Granted</th>
               <th scope="col">Expires</th>
               <th scope="col">
@@ -139,7 +138,6 @@ export function BotDelegations({ org, bot }: { org: string; bot: string }) {
               <tr key={row.consent_id} className="border-t border-border">
                 <td className="font-mono text-xs">{row.person}</td>
                 <td className="font-mono text-xs">{row.namespaces.join(", ")}</td>
-                <td className="text-xs">{row.audiences.length ? row.audiences.join(", ") : "the person alone"}</td>
                 <td className="text-xs">
                   <ListTime time={row.granted_at} quiet />
                 </td>

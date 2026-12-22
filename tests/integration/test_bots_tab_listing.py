@@ -23,20 +23,20 @@ import jwt as pyjwt
 import pytest
 
 from server.observability import events
-from tests.integration._resources import grant_rows, unique_org
-from tests.integration.test_delegation_consent import (
+from tests.integration._delegation import (
     RETURN,
     World,
-    _decide,
-    _link,
-    _namespace,
-    _now,
-    _op,
-    _query,
-    _rows,
-    _signed_in,
+    add_grant,
+    add_namespace,
+    call_op,
+    consent_link,
+    decide,
+    returned_query,
+    signed_in,
 )
-from tests.integration.test_delegation_consent import world as world
+from tests.integration._delegation import world as world  # the fixture
+from tests.integration._resources import unique_org
+from tests.integration.test_delegation_consent import _rows
 from tests.integration.test_delegation_tokens import (
     _grant_ada,
     _operator,
@@ -77,9 +77,9 @@ async def _admin_post(w: World, bearer: str, route: str, body: dict[str, Any]) -
     )
 
 
-async def _listed_bot(w: World, name: str) -> bytes:
-    """A consented bot of the world's org, viewer on both namespaces, that declares
-    `support`; its private key."""
+async def _listed_bot(w: World, name: str) -> str:
+    """A consented bot of the world's org, viewer on the ordinary and the restricted
+    namespace, that declares `support`; its private key, which `w.keys` holds too."""
     body = {
         "name": name,
         "org": w.org,
@@ -91,7 +91,8 @@ async def _listed_bot(w: World, name: str) -> bytes:
     }
     r = await _admin_post(w, _operator(w), "bots.create", body)
     assert r.status_code == 200, r.text[:400]
-    return str(r.json()["private_key_pem"]).encode()
+    w.keys[name] = str(r.json()["private_key_pem"])
+    return w.keys[name]
 
 
 async def _mapped_source(w: World, namespace: str, name: str) -> None:
@@ -141,32 +142,18 @@ async def _requests(w: World, bot: str, namespace: str, n: int) -> None:
     await w.ch.insert("loom.agent_events", rows)
 
 
-async def _consents(w: World, person: str, bot: str, key: bytes) -> None:
+async def _consents(w: World, person: str, bot: str, key: str) -> None:
     """`person`'s approval of `bot` on what the page offers them, redeemed by the bot."""
     w.bot, kept = bot, w.bot
     try:
-        page = await _signed_in(w, await _link(w, hint=person), person)
+        page = await signed_in(w, await consent_link(w, hint=person), person)
     finally:
         w.bot = kept
-    approved = await _decide(w, page, "approve")
+    approved = await decide(w, page, "approve")
     assert approved.status_code == 303, approved.text[:400]
-    redeemed = await _redeem(w, bot, key, _query(approved.headers["location"])["code"][0])
+    code = returned_query(approved.headers["location"])["code"][0]
+    redeemed = await _redeem(w, bot, key, code)
     assert redeemed.status_code == 200, redeemed.text[:400]
-
-
-async def _grant(w: World, namespace: str, person: str) -> None:
-    row = {
-        "org": w.org,
-        "namespace": namespace,
-        "subject": person,
-        "role": "writer",
-        "granted_at": _now(),
-        "granted_by": "owner@example.com",
-        "revoked_at": None,
-        "version": 1,
-        "status": "active",
-    }
-    await grant_rows(w.ch, [row])
 
 
 async def _bot_row(w: World, bearer: str, bot: str, **body: Any) -> dict[str, Any]:
@@ -178,7 +165,7 @@ async def _bot_row(w: World, bearer: str, bot: str, **body: Any) -> dict[str, An
 
 async def _consent_rows(w: World, bearer: str, bot: str) -> list[dict[str, Any]]:
     body = {"org": w.org, "scope": "org", "bot": bot}
-    listed = await _op(w, bearer, "delegation.list", body)
+    listed = await call_op(w, bearer, "delegation.list", body)
     assert listed.status_code == 200, listed.text[:400]
     return list(listed.json()["delegations"])
 
@@ -208,7 +195,7 @@ async def test_an_org_admin_reads_the_bot_as_if_it_held_nothing_in_the_restricte
     [consented] = await _consent_rows(w, admin, bot)
     assert (consented["consent_id"], consented["namespaces"]) == (cid, [w.ordinary])
     # As stored, ada's consent names R too: the listing cuts it.
-    assert [set(stored["namespaces"]) for stored in await _rows(w, bot)] == [
+    assert [{ns for ns, _ in stored["ns_roles"]} for stored in await _rows(w, bot)] == [
         {w.ordinary, w.restricted}
     ]
 
@@ -217,8 +204,10 @@ async def test_an_org_admin_reads_the_bot_as_if_it_held_nothing_in_the_restricte
     await _requests(w, bot, w.restricted, 10)
     await _mapped_source(w, w.restricted, "contracts")
     assert await _bot_row(w, admin, bot) == row
-    # bob, who holds a grant on R, consents on both namespaces: his consent lists N alone.
-    await _grant(w, w.restricted, w.bob)
+    # bob, who holds a grant on N and on R, consents on both namespaces: his consent lists
+    # N alone.
+    await add_grant(w.ch, w.org, w.ordinary, w.bob, "viewer")
+    await add_grant(w.ch, w.org, w.restricted, w.bob, "writer")
     await _consents(w, w.bob, bot, key)
     listed = {c["person"]: c for c in await _consent_rows(w, admin, bot)}
     assert listed.keys() == {w.ada, w.bob} and listed[w.ada] == consented
@@ -236,7 +225,7 @@ async def test_an_org_admin_lists_only_its_own_org_and_a_platform_admin_every_or
     lists nothing."""
     w = world
     other, ns = unique_org("bots-tab"), f"desk-{uuid.uuid4().hex[:6]}"
-    await _namespace(w.ch, other, ns, classification="standard")
+    await add_namespace(w.ch, other, ns, classification="standard")
     theirs = f"other{uuid.uuid4().hex[:6]}x"
     body = {
         "name": theirs,
@@ -253,7 +242,7 @@ async def test_an_org_admin_lists_only_its_own_org_and_a_platform_admin_every_or
     rows = listed.json()["bots"]
     assert {r["org"] for r in rows} == {w.org}
     [row] = [r for r in rows if r["name"] == w.bot]
-    assert row["namespace_roles"] == [f"{w.ordinary}=viewer"]
+    assert row["namespace_roles"] == [f"{w.ordinary}=viewer", f"{w.unread}=viewer"]
     assert row["quota"]["own"] is False and row["flags"]["delegation"] == "consented"
     named = await _admin_post(w, admin, "bots.list", {"org": other})
     assert named.status_code == 403, named.text[:300]
@@ -280,7 +269,7 @@ async def test_a_listed_consent_revoked_and_a_disabled_bot_end_its_tokens(world:
     admin = _org_admin(w)
     [consented] = await _consent_rows(w, admin, bot)
     body = {"org": w.org, "consent_id": consented["consent_id"]}
-    revoked = await _op(w, admin, "delegation.revoke", body)
+    revoked = await call_op(w, admin, "delegation.revoke", body)
     assert (revoked.status_code, revoked.json()["revoked"]) == (200, True), revoked.text[:300]
     await revocation.refresh()
     assert (await _search(w, token, w.ordinary)).status_code == 401
