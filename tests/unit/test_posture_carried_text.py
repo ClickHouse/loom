@@ -366,11 +366,12 @@ async def test_a_bisect_embeds_the_trackers_issue_text_judged_by_the_tracker(
 
 
 async def test_a_bisect_rerank_is_judged_by_the_tracker_and_keeps_the_fused_order(
-    sent, monkeypatch
+    sent, monkeypatch, caplog
 ) -> None:
-    """The rerank's prompt holds the tracker's PRs; held, the fused order stands."""
+    """The rerank's prompt holds the tracker's PRs; held, the fused order stands, with no
+    log line of its own."""
     import server.llm.client as llm_client
-    from server.code.app import bisect
+    from server.code.app import bisect, bisect_fusion
     from server.tracker.domain import bisect as bi
 
     monkeypatch.setattr(
@@ -396,9 +397,11 @@ async def test_a_bisect_rerank_is_judged_by_the_tracker_and_keeps_the_fused_orde
         )
 
     with customer.for_org(ORG, namespace="code-open"), degradations.unit():
-        assert await second("secret") == (pool, {"status": "failed", "trigger": "asked"})
+        with caplog.at_level(logging.INFO, logger=bisect_fusion.logger.name):
+            assert await second("secret") == (pool, {"status": "failed", "trigger": "asked"})
         assert sent == []
         assert _held_note("llm: bisect_rerank_skipped")
+        assert [r for r in caplog.records if r.name == bisect_fusion.logger.name] == []
         await second("qa-open")
     assert len(sent) == 1
 

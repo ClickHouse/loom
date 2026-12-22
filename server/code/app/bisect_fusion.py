@@ -372,6 +372,7 @@ async def rerank_stage(
     except customer.HOLDS:
         raise  # the org's model calls are held: the request answers that
     except Exception as e:  # noqa: BLE001 — the fused order stands
+        logger.info("bisect rerank failed: %s", e)
         return _fused_order(pool, extras, weak, e)
     picked = [
         (head[int(x["i"]) - 1].pr_number, float(x.get("p") or 0.0))
@@ -407,7 +408,6 @@ def _fused_order(
     """The fused order with the wider window's extras after it, for a rerank that failed
     or was held (`e`)."""
     degradations.partial("llm", "bisect_rerank_skipped", e)
-    logger.info("bisect rerank failed: %s", e)
     return [*pool, *(extras or [])], {"status": "failed", "trigger": "weak" if weak else "asked"}
 
 

@@ -319,8 +319,8 @@ async def _similar_legs(
             name, coro, ns=input.namespace, status=status, errors=errors, timings=timings
         )
 
-    # Every leg runs to its end; then a switch hold (`customer.HOLDS`) is the request's
-    # answer, not a degraded one.
+    # Every leg runs to its end; then a hold `_guarded` let through (`customer.HOLDS`) is
+    # the request's answer, not a degraded one.
     results = await asyncio.gather(
         leg("lexical", lexical()),
         leg("frames", frames()),
