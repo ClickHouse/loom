@@ -971,7 +971,7 @@ def test_members_sig_changes_only_with_the_rules(path: str) -> None:
     sigs = [d.members_sig for text in _edited(path) for d in file_definitions(path, text.encode())]
     assert (fingerprint_version().split("-")[0], PRINTS_VERSION, fingerprint(sigs)[:16]) == (
         "9",
-        2,
+        3,
         _MEMBERS_SIGS.get(path),
     ), "members_sig changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py and re-pin"
 
@@ -1009,6 +1009,6 @@ def test_head_hash_changes_only_with_prints_version(path: str) -> None:
     heads = [d.head_hash for text in _edited(path) for d in file_definitions(path, text.encode())]
     assert (fingerprint_version().split("-")[0], PRINTS_VERSION, fingerprint(heads)[:16]) == (
         "9",
-        2,
+        3,
         _HEAD_HASHES.get(path),
     ), "head_hash changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py and re-pin"

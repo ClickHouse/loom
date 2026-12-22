@@ -5,8 +5,9 @@ pre-copy's removal and the repair of an erasure an older build completed."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,6 +20,7 @@ from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_memory, steps_pg
 from server.erasure.store.predicates import VERIFIED_BY_USER
 from server.memory.domain.pg_followers import fence_deliveries_sql
+from server.settings import settings
 from tests.unit._pg_counts import counting
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.test_erasure_repo import StubCH
@@ -177,37 +179,67 @@ async def test_the_postgres_census_counts_each_row_naming_the_user_as_verifier(
     assert all(args == ("o", SPELLINGS) for _, args in counted)
 
 
-class _ScrubConn:
-    """A dedicated connection that records each statement, finds one journal row naming the
-    user, one more journal row committed after the scan in the namespace whose generation it
-    read, and answers the deliveries' lock with two leases, one held by nobody; with `found`
-    false, it finds no row. With `marked`, the saga's ledger row records the step, and the
-    org's deliveries hold a lease of 9 s."""
+Key = tuple[str, str, str, str, str]
+Commit = tuple[str, int]
 
-    def __init__(self, found: bool = True, marked: bool = False) -> None:
-        self.found = found
-        self.marked = marked
+
+def _key(memory_key: str) -> Key:
+    return ("team", "planner", "-", "-", memory_key)
+
+
+class _ScrubConn:
+    """A dedicated connection that records each statement and answers as an org would whose
+    heads `heads` (keys, in key order) name the user, whose journal scan finds the commits
+    `found`, and whose first read of the journal past the generations finds `since`, of
+    commits made after the scan; each namespace's generation moves on at each read. Each
+    commit's delivery answers a lease of its seq in seconds, and one more delivery is held by
+    nobody. `fenced` is the latest fence of the org's deliveries, in seconds from now."""
+
+    def __init__(
+        self,
+        heads: Sequence[Key] = (),
+        found: Sequence[Commit] = (),
+        since: Sequence[Commit] = (),
+        fenced: float | None = None,
+    ) -> None:
+        self.heads = list(heads)
+        self.found = list(found)
+        self.since = list(since)
+        self.fenced = fenced
+        self.generation = 6
         self.statements: list[tuple[str, tuple[Any, ...]]] = []
 
+    def _record(self, sql: str, args: tuple[Any, ...]) -> str:
+        flat = " ".join(sql.split())
+        self.statements.append((flat, args))
+        return flat
+
     async def execute(self, sql: str, *args: Any) -> str:
-        self.statements.append((" ".join(sql.split()), args))
-        return f"UPDATE {2 if self.found else 0}" if "UPDATE loom.memory" in sql else "SELECT 1"
+        flat = self._record(sql, args)
+        return f"UPDATE {len(args[2])}" if flat.startswith("UPDATE loom.memory_journal") else ""
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
-        self.statements.append((" ".join(sql.split()), args))
-        return self.marked if "erasure_ledger" in sql else 9.0
+        self._record(sql, args)
+        return self.fenced
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-        self.statements.append((" ".join(sql.split()), args))
+        flat = self._record(sql, args)
         if sql == steps_pg._ORG_GENERATIONS:
-            return [{"scope": "team", "generation": 7}]
-        if not self.found:
-            return []
-        if "memory_deliveries" in sql:
-            return [{"left_s": 4.0}, {"left_s": None}]
-        if "CROSS JOIN LATERAL" in sql:  # the row committed since, and one the scan read
-            return [{"namespace": "team", "seq": 8}, {"namespace": "team", "seq": 7}]
-        return [{"namespace": "team", "seq": 7}]
+            self.generation += 1
+            return [{"scope": "team", "generation": self.generation}]
+        if "FROM loom.memory_current" in flat:
+            # The page size is bound as `$n`, the last head's key after it.
+            n = int(flat.split("LIMIT $")[1].split()[0])
+            after = tuple(args[n:])
+            page = [k for k in self.heads if k > after][: args[n - 1]]
+            return [dict(zip(steps_pg._HEAD_KEY, k, strict=True)) for k in page]
+        if "CROSS JOIN LATERAL" in flat:
+            rows, self.since = self.since, []
+        elif "loom.memory_deliveries" in flat:
+            return [{"left_s": float(seq)} for seq in args[2]] + [{"left_s": None}]
+        else:
+            rows = self.found
+        return [{"namespace": ns, "seq": seq} for ns, seq in rows]
 
     @contextlib.asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
@@ -219,9 +251,12 @@ class _ScrubConn:
 SAGA = "00000000-0000-0000-0000-0000000000e1"
 
 
-def _scrubbing(monkeypatch: pytest.MonkeyPatch, conn: _ScrubConn) -> list[list[float]]:
+def _scrubbing(
+    monkeypatch: pytest.MonkeyPatch, conn: _ScrubConn, *, stop: bool = False
+) -> list[list[float]]:
     """Every `pg.dedicated` yields `conn` under the Postgres authority; the leases each
-    wait covered, in order, the wait recorded among the statements."""
+    wait covered, in order, the wait recorded among the statements. With `stop`, the first
+    wait raises, as in a process that stopped there."""
     waited: list[list[float]] = []
 
     @contextlib.asynccontextmanager
@@ -231,6 +266,8 @@ def _scrubbing(monkeypatch: pytest.MonkeyPatch, conn: _ScrubConn) -> list[list[f
     async def wait_out(leases: list[float]) -> None:
         waited.append(leases)
         conn.statements.append(("WAIT", ()))
+        if stop:
+            raise asyncio.CancelledError  # the process shutting down
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "dedicated", dedicated)
@@ -250,68 +287,73 @@ async def test_the_postgres_scrub_locks_as_a_commit_rewrites_and_waits_out_the_p
     the step outside its transaction (a Postgres restore's replay would run it again over
     attestations made since); or when it returns before the publishers of the rows as they
     were have stopped: the ClickHouse rewrite after it would miss their copy."""
-    conn = _ScrubConn()
+    conn = _ScrubConn(heads=[_key("k1"), _key("k2")], found=[("team", 7)], since=[("team", 8)])
     waited = _scrubbing(monkeypatch, conn)
     with erasure_mutations.saga_scope(SAGA), erasure_mutations.step_scope("pg_verified_by.scrub"):
         assert await steps_pg.scrub_pg_verifier("o", ["bo@x", "bo", "b\x00"]) == 4
     sql = [s for s, _ in conn.statements]
     bound = [a for _, a in conn.statements]
-    assert sql[0] == "BEGIN" and sql[-2:] == ["COMMIT", "WAIT"]
-    # A first run: the ledger row does not record the step.
-    assert "FROM loom.erasure_ledger" in sql[1] and bound[1][2] == "pg_verified_by.scrub"
-    # The generations, then the journal, read under no lock.
-    assert sql[2] == steps_pg._ORG_GENERATIONS and bound[2] == ("o",)
-    assert sql[3].split()[4] == "loom.memory_journal"
-    assert not any("FOR UPDATE" in s for s in sql[:4])
-    # The heads, locked by key and rewritten in one statement.
+    # The org's fences, then the generations and the journal, read under no lock and in no
+    # transaction.
+    assert "max(d.fenced_until)" in sql[0] and bound[0] == ("o",)
+    assert sql[1] == steps_pg._ORG_GENERATIONS and bound[1] == ("o",)
+    assert sql[2].split()[4] == "loom.memory_journal"
+    assert sql[3] == "BEGIN" and sql[-2:] == ["COMMIT", "WAIT"]
+    assert not any("FOR UPDATE" in s for s in sql[:3])
+    # The heads, locked by key and rewritten in one statement, up to a page of them.
     assert sql[4].startswith("WITH locked AS (SELECT org, namespace, agent, user_id")
-    assert f"{steps_pg._KEY_ORDER} FOR UPDATE) UPDATE loom.memory_current c SET row" in sql[4]
-    # Under that lock, the journal rows numbered past the generations read, by seq.
-    assert "AND namespace = m.scope AND seq > m.since" in sql[5]
-    assert "unnest($3::text[], $4::bigint[])" in sql[5]
-    assert bound[5] == ("o", ["bo", "bo@x"], ["team"], [7])
+    assert f"{steps_pg._KEY_ORDER} LIMIT $3 FOR UPDATE), done AS (UPDATE" in sql[4]
+    assert bound[4] == ("o", ["bo", "bo@x"], settings.pg_erasure_page_rows)
+    # Under that lock, the journal rows numbered past the generations read before the scan,
+    # by seq, after the generations it moves the next read past.
+    assert sql[5] == steps_pg._ORG_GENERATIONS
+    assert "AND namespace = m.scope AND seq > m.since" in sql[6]
+    assert "unnest($3::text[], $4::bigint[])" in sql[6]
+    assert bound[6] == ("o", ["bo", "bo@x"], ["team"], [7])
     named = [s for s in sql if "= ANY($2::text[])" in s]
-    assert named == [sql[3], sql[4], sql[5]]
-    assert all(bound[i] == ("o", ["bo", "bo@x"]) for i in (3, 4))
+    assert named == [sql[2], sql[4], sql[6]]
+    assert bound[2] == ("o", ["bo", "bo@x"])
     # Then their commits' deliveries, locked by seq and fenced as a redaction fences them:
     # a lane that claimed one before the rewrite cannot renew it under its old token. Then
     # the commits' markers and late rows, by seq.
     fence = fence_deliveries_sql(steps_pg._of_commits("d."), lease_left=pg.LEASE_LEFT_S)
-    assert sql[6] == " ".join(fence.split())
-    assert "SET lease_token = d.lease_token + 1, held = false" in sql[6]
-    assert "FROM loom.memory_unconfirmed u" in sql[7]
-    assert "r.delivered_at IS NOT NULL" in sql[8]
-    assert bound[6] == bound[7] == bound[8] == ("o", ["team", "team"], [7, 8])
+    assert sql[7] == " ".join(fence.split())
+    assert "SET lease_token = d.lease_token + 1, held = false" in sql[7]
+    assert "FROM loom.memory_unconfirmed u" in sql[8]
+    assert "r.delivered_at IS NOT NULL" in sql[9]
+    assert bound[7] == bound[8] == bound[9] == ("o", ["team", "team"], [7, 8])
     # Then the commits' journal rows, the kind of principal kept.
-    assert sql[9].split()[1] == "loom.memory_journal"
-    assert "payload = jsonb_set(payload, '{row,verified_by}'" in sql[9]
-    assert bound[9] == ("o", ["team", "team"], [7, 8])
-    assert all("THEN 'process:<erased>' ELSE 'human:<erased>'" in s for s in [sql[4], sql[9]])
+    assert sql[10].split()[1] == "loom.memory_journal"
+    assert "payload = jsonb_set(payload, '{row,verified_by}'" in sql[10]
+    assert bound[10] == ("o", ["team", "team"], [7, 8])
+    assert all("THEN 'process:<erased>' ELSE 'human:<erased>'" in s for s in [sql[4], sql[10]])
     # The step marked in the rewrite's transaction.
-    assert sql[10].startswith("UPDATE loom.erasure_ledger SET pg_steps")
-    assert bound[10][2] == "pg_verified_by.scrub" and sql[11] == "COMMIT"
+    assert sql[11].startswith("UPDATE loom.erasure_ledger SET pg_steps")
+    assert bound[11][2] == "pg_verified_by.scrub" and sql[12] == "COMMIT"
     assert not any("bo@x" in s for s in sql)
-    assert waited == [[4.0]]
+    assert waited == [[7.0, 8.0]]
 
     # Bounded to a census: the attestation's time, bound as the third argument, and the
-    # generations after it.
-    conn.statements.clear()
+    # page size and generations after it.
+    conn = _ScrubConn(heads=[_key("k1")], found=[("team", 7)])
+    _scrubbing(monkeypatch, conn)
     await steps_pg.scrub_pg_verifier("o", ["bo"], before=CUT)
     reads = [(s, a) for s, a in conn.statements if "= ANY($2::text[])" in s]
     assert len(reads) == 3
     assert all("->>'verified_at')::timestamp < $3" in s for s, _ in reads)
     assert all(a[:3] == ("o", ["bo"], CUT) for _, a in reads)
+    assert "LIMIT $4 FOR UPDATE" in reads[1][0]
     assert "unnest($4::text[], $5::bigint[])" in reads[-1][0]
 
     # A user who verified nothing: the reads, which lock no row, and the mark.
-    conn = _ScrubConn(found=False)
+    conn = _ScrubConn()
     waited = _scrubbing(monkeypatch, conn)
     with erasure_mutations.saga_scope(SAGA), erasure_mutations.step_scope("pg_verified_by.scrub"):
         assert await steps_pg.scrub_pg_verifier("o", ["bo"]) == 0
     sql = [s for s, _ in conn.statements]
-    assert len(sql) == 9 and sql[0] == "BEGIN" and sql[7:] == ["COMMIT", "WAIT"]
-    assert sql[6].startswith("UPDATE loom.erasure_ledger SET pg_steps")
-    assert not any("memory_deliveries" in s or "FOR UPDATE OF" in s for s in sql)
+    assert len(sql) == 10 and sql[3] == "BEGIN" and sql[8:] == ["COMMIT", "WAIT"]
+    assert sql[7].startswith("UPDATE loom.erasure_ledger SET pg_steps")
+    assert not any("FOR UPDATE OF" in s or "lease_token" in s for s in sql)
     assert waited == [[]]
 
     # Without the Postgres authority, or with no name Postgres can store: nothing.
@@ -322,34 +364,106 @@ async def test_the_postgres_scrub_locks_as_a_commit_rewrites_and_waits_out_the_p
     assert conn.statements == []
 
 
-@pytest.mark.parametrize("found", [False, True])
-async def test_a_rerun_after_an_earlier_run_committed_waits_out_its_publishers(
-    monkeypatch: pytest.MonkeyPatch, found: bool
+def _pages(statements: Sequence[tuple[str, tuple[Any, ...]]]) -> list[list[tuple[str, Any]]]:
+    """The statements of each transaction, in order."""
+    pages: list[list[tuple[str, Any]]] = []
+    inside = False
+    for sql, args in statements:
+        if sql in ("BEGIN", "COMMIT"):
+            inside = sql == "BEGIN"
+            pages += [[]] if inside else []
+        elif inside:
+            pages[-1].append((sql, args))
+    return pages
+
+
+async def test_the_postgres_scrub_runs_in_pages_each_committed_and_waited_out(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a run of the step after an earlier one committed its rewrite and stopped
-    before its wait (the process died) returns without waiting: it finds the rows
-    rewritten, so no commit gives it their leases, and the ClickHouse rewrite after it
-    would run while a publisher that read a row before that commit can still land it
-    naming the user. Its mark in the saga's ledger row, read before this run marks the
-    step, says so, and the org's deliveries' leases cover those publishers."""
-    conn = _ScrubConn(found=found, marked=True)
+    """Fails when a page locks more than `pg_erasure_page_rows` heads or rewrites more
+    commits than that, which commits of those heads wait for; when a page locks a head an
+    earlier page rewrote, or skips one; when a commit is rewritten twice or left, the one a
+    page's read under its heads' lock found among them; when a page's read of the journal
+    is bound to a generation other than the one read before the last read, which misses a
+    row committed between two pages or reads the journal again from the scan; when a page
+    waits for another page's publishers, or none, before the next begins; or when a page
+    other than the last marks the step: a Postgres restore to a point between two pages
+    would leave the rest unrewritten."""
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 2)
+    heads = [_key(k) for k in ("k1", "k2", "k3", "k4")]
+    found = [("team", 3), ("team", 5), ("ops", 4), ("team", 7)]
+    conn = _ScrubConn(heads=heads, found=found, since=[("team", 9), ("team", 5)])
     waited = _scrubbing(monkeypatch, conn)
     with erasure_mutations.saga_scope(SAGA), erasure_mutations.step_scope("pg_verified_by.scrub"):
+        assert await steps_pg.scrub_pg_verifier("o", ["bo"]) == 4 + 5
+    sql = [s for s, _ in conn.statements]
+    assert sql.count("BEGIN") == 3
+    # Each page commits, then waits out the leases its fence read, before the next begins.
+    assert [s for s in sql if s in ("BEGIN", "COMMIT", "WAIT")] == ["BEGIN", "COMMIT", "WAIT"] * 3
+    assert waited == [[4.0, 3.0], [5.0, 7.0], [9.0]]
+    pages = _pages(conn.statements)
+    locked = [[a for s, a in page if "FROM loom.memory_current" in s] for page in pages]
+    # Two heads a page from the first; the next page from the key of the last one locked;
+    # the third finds none left.
+    assert locked == [
+        [("o", ["bo"], 2)],
+        [("o", ["bo"], 2, *_key("k2"))],
+        [("o", ["bo"], 2, *_key("k4"))],
+    ]
+    assert "AND (namespace, agent, user_id, session_id, memory_key) > ($4, $5, $6, $7, $8)" in next(
+        s for s, a in pages[1] if "FROM loom.memory_current" in s
+    )
+    # Each page's read of the journal is bound to the generation read before the last read.
+    since = [a[2:] for page in pages for s, a in page if "CROSS JOIN LATERAL" in s]
+    assert since == [(["team"], [7]), (["team"], [8]), (["team"], [9])]
+    # Two commits a page, each once, by (namespace, seq), the one the first read found too.
+    fenced = [a[1:] for page in pages for s, a in page if "SET lease_token" in s]
+    assert fenced == [(["ops", "team"], [4, 3]), (["team", "team"], [5, 7]), (["team"], [9])]
+    marks = [[s for s, _ in page if "SET pg_steps" in s] for page in pages]
+    assert [len(m) for m in marks] == [0, 0, 1]
+    assert pages[2][-1][0].startswith("UPDATE loom.erasure_ledger SET pg_steps")
+
+
+async def test_a_rerun_after_an_earlier_run_stopped_between_pages_waits_out_its_publishers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run of the step after an earlier one committed a page and stopped before
+    its wait (the process died) returns without waiting: it finds that page's rows
+    rewritten, so no commit gives it their leases, and the ClickHouse rewrite after it
+    would run while a publisher that read a row before that commit can still land it
+    naming the user. The earlier run marked nothing, as only the last page marks the step:
+    the fences its page left on the org's deliveries say so, read before the first page
+    and waited out with it, in a saga or out of one."""
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
+    conn = _ScrubConn(heads=[_key("k1"), _key("k2")], found=[("team", 3), ("team", 4)])
+    _scrubbing(monkeypatch, conn, stop=True)
+    with (
+        erasure_mutations.saga_scope(SAGA),
+        erasure_mutations.step_scope("pg_verified_by.scrub"),
+        pytest.raises(asyncio.CancelledError),
+    ):
         await steps_pg.scrub_pg_verifier("o", ["bo"])
     sql = [s for s, _ in conn.statements]
-    assert "FROM loom.erasure_ledger" in sql[1]
-    assert "max(" in sql[2] and "FROM loom.memory_deliveries d WHERE d.org = $1" in sql[2]
-    assert conn.statements[2][1] == ("o",)
-    assert not sql[2].endswith("FOR UPDATE OF d")
-    assert next(i for i, s in enumerate(sql) if "SET pg_steps" in s) > 2
-    assert waited == [[9.0, 4.0] if found else [9.0]]
+    assert sql.count("BEGIN") == 1 and sql[-1] == "WAIT"
+    assert not any("SET pg_steps" in s for s in sql)
 
-    # Outside a saga, no ledger row says an earlier run committed.
-    conn = _ScrubConn(found=False, marked=True)
+    # The run again: the first page's rows are rewritten, its fence's lease is left.
+    conn = _ScrubConn(heads=[_key("k2")], found=[("team", 4)], fenced=30.0)
+    waited = _scrubbing(monkeypatch, conn)
+    with erasure_mutations.saga_scope(SAGA), erasure_mutations.step_scope("pg_verified_by.scrub"):
+        assert await steps_pg.scrub_pg_verifier("o", ["bo"]) == 2
+    sql = [s for s, _ in conn.statements]
+    assert "max(d.fenced_until) - now()) FROM loom.memory_deliveries d WHERE d.org = $1" in sql[0]
+    assert not sql[0].endswith("FOR UPDATE OF d") and sql.index("BEGIN") > 0
+    assert waited == [[30.0, 4.0], []]
+
+    # Out of a saga too; no fence in the org, no wait for one.
+    conn = _ScrubConn(heads=[_key("k1")], found=[("team", 3)], fenced=None)
     waited = _scrubbing(monkeypatch, conn)
     await steps_pg.scrub_pg_verifier("o", ["bo"])
-    assert not any("erasure_ledger" in s or "max(" in s for s, _ in conn.statements)
-    assert waited == [[]]
+    assert "max(d.fenced_until)" in conn.statements[0][0]
+    assert not any("erasure_ledger" in s for s, _ in conn.statements)
+    assert waited == [[3.0], []]
 
 
 async def test_a_reconcile_counts_the_attestations_made_after_the_erasure_completed(
