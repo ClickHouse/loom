@@ -547,9 +547,10 @@ export const LOOKUP_ENTRY_CHARS_MAX = 256;
  * from (`namesNoHost`): one that holds a square bracket anywhere but around
  * its host, one whose text before its host holds a `/` or a square bracket,
  * written or percent-encoded, and one git reads otherwise than the lookup
- * would (a character that renders as nothing or white space at an end, a
- * `://` after a start with no scheme, or a `:` before the last `@` of a host
- * written with no scheme and no brackets). Nor is a configured name of two
+ * would (its URL, as the lookup reads it from git's line, is a word
+ * `stripped` changes, or holds a `://` after a start with no scheme, or a
+ * `:` before the last `@` of a host written with no scheme and no
+ * brackets). Nor is a configured name of two
  * parts with an `@` in its first and no `:` before its `/`
  * (`configuredParts`).
  * The answer is what one lookup takes (`withinLookup`), so every caller names
