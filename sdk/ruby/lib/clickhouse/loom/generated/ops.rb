@@ -2113,7 +2113,7 @@ module ClickHouse
         end
 
         # `knowledge.get` (viewer, read-only).
-        # Fetch a single document by source_uri.
+        # Fetch a single document by source_uri, or a `catalog://` catalogue card.
         # Required: org, namespace, source_uri.
         def get(body = nil, request_options: nil, **fields)
           call_op("knowledge.get", body, fields, request_options)

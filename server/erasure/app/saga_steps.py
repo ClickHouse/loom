@@ -651,6 +651,18 @@ async def _step_retire_knowledge_sources_by_ns(org: str, namespace: _NS) -> int:
     return await retire_sources_of(org, namespaces_of(namespace), wait_s=_SOURCE_RETIRE_WAIT_S)
 
 
+async def _step_delete_catalog_index_by_ns(org: str, namespace: _NS) -> int:
+    """The namespace's catalogue lines, under each namespace's index lease: a refresh
+    that read the sources before `knowledge_sources.retire` writes no line after the
+    delete, and one that starts later finds no source to index."""
+    # The catalogue's imports reach the document writes, which import this module.
+    from server.knowledge.app import catalog_section
+
+    names = namespaces_of(namespace)
+    async with catalog_section.index_leases(org, names, wait_s=_SOURCE_RETIRE_WAIT_S):
+        return await ledger_steps.delete_catalog_index_by_namespace(org, namespace)
+
+
 async def _step_retire_pg_knowledge_sources_by_ns(org: str, namespace: _NS) -> int:
     """Under the Postgres authority, first of all: the sources retired as
     `knowledge_sources.retire` retires them on ClickHouse alone, under each namespace's
@@ -1785,6 +1797,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("authority_copy.forget", forget_copy_by_ns),
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
     ("knowledge_source_stats.delete", ledger_steps.delete_source_stats_by_namespace),
+    ("knowledge_catalog_index.delete", _step_delete_catalog_index_by_ns),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
     ("pg_knowledge_mirrors.forget", _step_forget_pg_knowledge_mirrors_by_ns),

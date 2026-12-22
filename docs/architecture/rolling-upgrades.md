@@ -4236,11 +4236,15 @@ in ClickHouse as before.
      redaction is made again on N: a repeat of `memory.redact` on the same
      `(memory_id, version)` scrubs the named version again, and each later copy or
      profile version it reaches that is redacted and still stores a reason; that version
-     takes the repeat's time and reason. `memory.history` returns no reason for a
-     redacted version on either build. N-1 needs nothing for a reason N cleared: empty
-     is the column's default. After a rollback N-1 leaves the reasons of the redactions
-     it serves. `tests/integration/test_redact_clears_rejection_reason.py` checks the
-     scrub and the repeat, and the mixed-version gate does not check this rule
+     takes the repeat's time and reason. Under the Postgres memory authority the boot
+     after the [full stop](#the-first-release-after-14-needs-a-full-stop) clears the
+     reason in the heads and the journal as it seals them, so the repeat clears it in
+     ClickHouse alone and the version keeps its first time and reason in both stores
+     ([content keys](storage-authority.md#content-keys)). `memory.history` returns no
+     reason for a redacted version on either build. N-1 needs nothing for a reason N
+     cleared: empty is the column's default. After a rollback N-1 leaves the reasons of
+     the redactions it serves. `tests/integration/test_redact_clears_rejection_reason.py`
+     checks the scrub and the repeat, and the mixed-version gate does not check this rule
      ([scrubbing history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
 
 208. **The PRs and issues a memory names** (migration `196_memory_event_refs.sql`, the
@@ -13483,7 +13487,37 @@ in ClickHouse as before.
      commit with `canary_put`, stores the report and leaves N's next claim asking no
      qualification.
 
-612. **`code.repo.add` keeps the brackets of a host written in brackets** (no
+612. **Catalogue hits** (`330_knowledge_catalog_index.sql`, a new table;
+     `catalog.INDEX_MIGRATION`): N keeps one line per catalogue card in
+     `loom.knowledge_catalog_index`, with its embedding, and answers `search.query`
+     with a `catalog` section ranked from it
+     ([catalogue hits](../features/knowledge.md#catalogue-hits)). N writes no line until
+     `machines.fleet_at` says every live process runs migration 330, since N-1's
+     namespace erasure does not delete the table; until then N's `catalog` section
+     answers no hit. N-1 answers `search.query` without a `catalog` section, and a
+     client reads its absence as no catalogue hit; N-1 refuses a `sections` list that
+     names `catalog` (422 `VALIDATION_FAILED`), which a client retries without it. N
+     answers `knowledge.get` of a `catalog://<namespace>/<card>` address of the call's
+     namespace with the card when the reader is shown a card of that name, and reads any
+     other address as a document; N-1 looks the address up as a document and answers
+     `found: false`, so a hit's `next` that N-1 serves finds nothing, and the caller
+     reads the card with `knowledge.catalog`. N refuses a writer's new document at a
+     `catalog://` address (422 `card_address`) and writes over a live one there; N-1
+     stores either, and N lists, searches, writes and reads such a document as it does one
+     any earlier build stored there, unless its address names a card of its namespace the
+     reader is shown, which N reads as the card (`knowledge.list` with `uri_prefix`
+     `catalog://` finds them, and `knowledge.delete` removes them). A rollback leaves
+     the table, which N-1 neither reads nor erases: a namespace N-1 erases keeps its
+     lines, which no reader is shown since their cards are gone, until every live
+     process runs migration 330 again. N's governance pass then also visits each
+     inactive namespace that holds index rows, turns each of its lines into a tombstone
+     with nothing embedded, and purges the tombstones 30 days later.
+     `tests/unit/test_catalog_index.py` checks the gate and the tombstones of an
+     inactive namespace, `tests/unit/test_catalog_leg.py` that the pass visits it, and
+     the mixed-version gate checks that N-1 answers `search.query` without a `catalog`
+     section and a `catalog://` address as `found: false` (`catalog_section_across`).
+
+613. **`code.repo.add` keeps the brackets of a host written in brackets** (no
      migration; the stored form is a registry entry's name and remote): N stores the
      name and the remote of a repository whose URL names its host, an IPv6 address,
      in brackets with the brackets. `https://[2001:db8::1]:8443/owner/name.git` and
@@ -13622,6 +13656,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers `loom_fetch` as an
   unknown tool unless it lists it (`fetch_tool_rename_across`, rule 457);
+- this build answers `search.query` with a `catalog` section and a base build without
+  the section answers it without one, and each answers the `catalog://` address of a
+  card the namespace does not hold as `found: false` (`catalog_section_across`, rule 612);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert

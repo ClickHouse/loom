@@ -13934,6 +13934,11 @@ fn search_query() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "search.query:conversations"
     );
+    assert_eq!(
+        encoded["catalog"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "search.query:catalog"
+    );
 }
 #[test]
 fn observe_record() {
@@ -18698,6 +18703,11 @@ fn code_paths_status() {
         encoded["language_stamps"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.paths_status:language_stamps"
+    );
+    assert_eq!(
+        encoded["settings"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.paths_status:settings"
     );
 }
 #[test]

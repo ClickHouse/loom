@@ -22262,6 +22262,8 @@ pub struct CodePathsStatusOutput {
     pub stage_stamps: std::collections::HashMap<String, String>,
     #[serde(default = "default_code_paths_status_output_language_stamps")]
     pub language_stamps: std::collections::HashMap<String, String>,
+    #[serde(default = "default_code_paths_status_output_settings")]
+    pub settings: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109286,6 +109288,77 @@ pub struct LiveSearchResults {
     pub results: Vec<LiveSearchHit>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogSearchHitType {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "item")]
+    Item,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogSearchHitState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "behind")]
+    Behind,
+    #[serde(rename = "not_syncing")]
+    NotSyncing,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogSearchHitEvidence {
+    #[serde(rename = "discovery")]
+    Discovery,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SearchOutputNextCall {
+    pub op: String,
+    #[serde(default)]
+    pub arguments: Option<std::collections::HashMap<String, Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CatalogSearchHit {
+    #[serde(rename = "type")]
+    pub r#type: CatalogSearchHitType,
+    pub name: String,
+    pub namespace: String,
+    pub kind: String,
+    #[serde(default = "default_catalog_search_hit_description")]
+    pub description: Option<String>,
+    #[serde(default = "default_catalog_search_hit_mode")]
+    pub mode: Option<String>,
+    pub state: CatalogSearchHitState,
+    #[serde(default = "default_catalog_search_hit_evidence")]
+    pub evidence: CatalogSearchHitEvidence,
+    #[serde(default = "default_catalog_search_hit_next")]
+    pub next: Option<SearchOutputNextCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CatalogSearchSection {
+    #[serde(default)]
+    pub results: Option<Vec<CatalogSearchHit>>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub skipped: Option<String>,
+    #[serde(default)]
+    pub cut_off: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SearchOutput {
@@ -109309,6 +109382,8 @@ pub struct SearchOutput {
     pub profile: std::collections::HashMap<String, Value>,
     #[serde(default = "default_search_output_conversations")]
     pub conversations: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_search_output_catalog")]
+    pub catalog: Option<CatalogSearchSection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109403,6 +109478,8 @@ pub enum SearchInputSectionsItem {
     Conversations,
     #[serde(rename = "tracker")]
     Tracker,
+    #[serde(rename = "catalog")]
+    Catalog,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124612,6 +124689,9 @@ fn default_code_paths_status_output_stage_stamps() -> std::collections::HashMap<
 fn default_code_paths_status_output_language_stamps() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_code_paths_status_output_settings() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
 fn default_code_pr_check_output_verdict() -> String {
     serde_json::from_str("\"none\"").expect("schema default")
 }
@@ -137734,6 +137814,21 @@ fn default_search_output_profile() -> std::collections::HashMap<String, Value> {
 }
 fn default_search_output_conversations() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_catalog_search_hit_description() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_search_hit_mode() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_search_hit_evidence() -> CatalogSearchHitEvidence {
+    serde_json::from_str("\"discovery\"").expect("schema default")
+}
+fn default_catalog_search_hit_next() -> Option<SearchOutputNextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_search_output_catalog() -> Option<CatalogSearchSection> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_session_brief_close_output_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")

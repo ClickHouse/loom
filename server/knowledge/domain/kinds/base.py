@@ -101,8 +101,8 @@ class KindSpec:
     # and answers each such source as `no_author_ids`.
     authors_unkeyed: bool = False
     # A rule over a source's options as stored after a change, for one that bounds an
-    # option by another; ValueError naming what it refuses. None for a kind without one.
-    check: Callable[[Mapping[str, Any]], None] | None = None
+    # option by another: what it refuses, else None. None for a kind without one.
+    check: Callable[[Mapping[str, Any]], str | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)

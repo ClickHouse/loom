@@ -33,6 +33,7 @@ import math
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple
@@ -67,7 +68,7 @@ from server.core.seal import SEALED
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit
-from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row, typed_over
 from server.memory.domain.memory_types import KIND_TYPES, is_embedded, is_namespace_definition
 from server.memory.domain.pg_followers import (
     DELETE_CONTENT_KEYS_SQL,
@@ -87,11 +88,13 @@ from server.memory.domain.redaction_lineage import (
 )
 from server.memory.domain.review_policy import Rules
 from server.memory.domain.sealed_memory import (
+    SCRUBBED,
     VALUE_LEN,
     fields_sql,
     key_ref,
     key_sql,
     open_row,
+    seal_row,
     sealed_rows,
 )
 from server.memory.domain.search_types import RowKey
@@ -110,12 +113,6 @@ from server.memory.store.rows import (
     key_in_namespace,
     memory_head_state,
     parse_memory_value,
-)
-from server.memory.store.sql import (
-    PROCEDURE_FIELD_MAX_BYTES,
-    PROCEDURE_INTEGER_SOURCE_HEX,
-    PROCEDURE_INTEGER_TARGET,
-    PROCEDURE_TOTAL_MAX_DIGITS,
 )
 from server.observability import pg_pipeline
 from server.settings import settings
@@ -233,12 +230,12 @@ def bfloat16_bytes(values: Sequence[float]) -> bytes:
     return (np.asarray(values, dtype="<f4").view("<u4") >> 16).astype("<u2").tobytes()
 
 
-def decode_row(stored: Mapping[str, Any], key: bytes | None = None) -> dict[str, Any]:
-    """The insertable loom.memory row back from its JSON, opened with `key`, its content
-    key, when sealed (`open_row`), each field it leaves out at its default
-    (`SPARSE_DEFAULTS`), as ClickHouse fills it."""
+def decode_row(stored: Mapping[str, Any]) -> dict[str, Any]:
+    """The insertable loom.memory row back from its JSON (`encode_row`, or a stored row
+    opened), each field it leaves out at its default (`SPARSE_DEFAULTS`), as ClickHouse
+    fills it."""
     out = {c: list(v) if isinstance(v, list) else v for c, v in SPARSE_DEFAULTS.items()}
-    out.update(open_row(stored, key))
+    out.update(stored)
     if "requires_review" not in stored:
         out["requires_review"] = int(out.get("status") in {"proposed", "rejected"})
     for col in DATETIME_COLS:
@@ -246,6 +243,12 @@ def decode_row(stored: Mapping[str, Any], key: bytes | None = None) -> dict[str,
         if isinstance(val, str):
             out[col] = datetime.fromisoformat(val)
     return out
+
+
+def decode_stored(stored: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
+    """A stored row (a head's, a journal payload's or a shared head's `row`) opened with
+    `key`, its memory's content key (`open_row`), and decoded."""
+    return decode_row(open_row(stored, key))
 
 
 # `_HEAD_TYPED`: the typed columns of head `c`; `HEAD_COLUMNS`: those plus `c.row` and its
@@ -964,11 +967,8 @@ FOR SHARE OF c
 
 _HEADS_BY_KEYS = f"SELECT {_COUNTED_ROW} {_EXACT_KEYS} {_COUNTERS}"
 
-# A head whose value fits `max_value_chars`, bound as $7: a sealed head's `value_len`.
-_VALUE_WITHIN = (
-    f"coalesce((c.row->>'{VALUE_LEN}')::int, greatest(length(coalesce(c.row->>'value','')), "
-    "length(coalesce(c.row->>'value_json','{}')))) <= $7"
-)
+# A head whose value fits `max_value_chars`, bound as $7: its plain `value_len`.
+_VALUE_WITHIN = f"(c.row->>'{VALUE_LEN}')::int <= $7"
 
 _HEADS_OWING = f"""
 SELECT {_COUNTED_ROW}, coalesce(d.targets, 0) AS owed {_EXACT_KEYS} {_COUNTERS}
@@ -1013,14 +1013,13 @@ CROSS JOIN LATERAL (
 
 
 async def _with_keys(conn: Any, heads: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """Locked heads (`HEAD_COLUMNS`), with the key of each sealed one that came back
-    without it.
+    """Locked heads (`HEAD_COLUMNS`), with the key of each one that came back without it.
 
     A row lock that waited on a commit returns the row that commit wrote, but the key
     subquery still reads the statement's snapshot, taken before the commit inserted the
     key. A new statement, under the lock, sees it."""
     out = list(heads)
-    missing = [i for i, h in enumerate(out) if SEALED in h["row"] and h["content_key"] is None]
+    missing = [i for i, h in enumerate(out) if h["content_key"] is None]
     if not missing:
         return out
     found = await conn.fetch(
@@ -3268,95 +3267,44 @@ async def pair_still_held(
     return bool(await _read(_PAIR_HELD, *args, durable=True))
 
 
+# Whether head `c` is a procedure, from its memory type, which a row stores plain.
+_PROCEDURAL = "c.row->>'memory_type' = 'procedural'"
+# `guidance_heads`' read: a procedure's row whole with its content key, for its body; of
+# another head, its row without the ciphertext and no key, so it is not opened.
+_GUIDANCE_HEADS = (
+    f"SELECT {_HEAD_TYPED}, {_PROCEDURAL} AS procedural, "
+    f"CASE WHEN {_PROCEDURAL} THEN c.row ELSE c.row - '{SEALED}' END AS row, "
+    f"CASE WHEN {_PROCEDURAL} THEN {key_sql('c')} END AS content_key {_EXACT_KEYS}"
+)
+
+
 async def guidance_heads(
     keys: Sequence[IdentityKey], columns: tuple[str, ...]
 ) -> dict[IdentityKey, dict[str, Any]]:
-    """Current-head evidence and procedure lifecycle fields for authorized exact identities."""
+    """Current-head evidence and procedure lifecycle fields for authorized exact identities:
+    only a procedure's row is opened, so `columns` may hold no sealed field."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
-    rows = await pg.fetch(
-        f"""
-        SELECT {_HEAD_TYPED},
-               CASE WHEN c.row ? '{SEALED}' THEN c.row
-                    ELSE coalesce((SELECT jsonb_object_agg(k, c.row->k)
-                        FROM unnest($7::text[]) AS f(k) WHERE c.row ? k), '{{}}') END AS row,
-               {key_sql("c")} AS content_key,
-               CASE WHEN body.fields IS NOT NULL THEN jsonb_build_object(
-                   'quarantined', CASE WHEN jsonb_typeof(body.fields->'quarantined') = 'object'
-                                       THEN '{{}}'::jsonb END,
-                   'template', CASE
-                       WHEN octet_length((body.fields->'template')::text)
-                            > {PROCEDURE_FIELD_MAX_BYTES}
-                           THEN to_jsonb(body.fields->'template' <> '0'::jsonb)
-                       ELSE body.fields->'template' END,
-                   'run_stats', CASE
-                       WHEN jsonb_typeof(body.fields->'run_stats') = 'object'
-                           THEN jsonb_build_object('total', CASE
-                               WHEN octet_length(total.value::text) <= {PROCEDURE_FIELD_MAX_BYTES}
-                                   THEN total.value
-                               WHEN total.value IS NULL THEN NULL
-                               WHEN jsonb_typeof(total.value) = 'number'
-                                   THEN to_jsonb((total.value >= '1'::jsonb)::int)
-                               WHEN jsonb_typeof(total.value) = 'string'
-                                   AND total.text ~ '^[+-]?[0-9]+(_[0-9]+)*$'
-                                   AND ({PROCEDURE_TOTAL_MAX_DIGITS} = 0 OR
-                                       length(translate(total.text, '+_-', ''))
-                                           <= {PROCEDURE_TOTAL_MAX_DIGITS})
-                                   THEN to_jsonb((left(total.text, 1) <> '-'
-                                       AND total.text ~ '[1-9]')::int)
-                               ELSE '"invalid"'::jsonb END)
-                       WHEN octet_length((body.fields->'run_stats')::text)
-                            > {PROCEDURE_FIELD_MAX_BYTES}
-                           THEN 'true'::jsonb
-                       ELSE body.fields->'run_stats' END,
-                   'tags', CASE
-                       WHEN jsonb_typeof(body.fields->'tags') IN ('array', 'object', 'string')
-                           THEN CASE WHEN (body.fields->'tags') ? 'mined'
-                               OR (jsonb_typeof(body.fields->'tags') = 'string'
-                                   AND strpos(body.fields->>'tags', 'mined') > 0)
-                               THEN '["mined"]'::jsonb ELSE '[]'::jsonb END
-                       WHEN octet_length((body.fields->'tags')::text) > {PROCEDURE_FIELD_MAX_BYTES}
-                           THEN 'true'::jsonb
-                       ELSE body.fields->'tags' END
-               )::text END AS procedure_fields
-        {_EXACT_KEYS}
-        CROSS JOIN LATERAL (
-            SELECT CASE WHEN c.row->>'memory_type' = 'procedural' THEN
-                CASE WHEN length(coalesce(c.row->>'value_json', '{{}}')) > 2
-                     THEN c.row->>'value_json' ELSE c.row->>'value' END
-            END AS encoded
-        ) AS proc
-        CROSS JOIN LATERAL (
-            SELECT CASE WHEN pg_input_is_valid(proc.encoded, 'jsonb')
-                              AND proc.encoded IS JSON OBJECT THEN proc.encoded::jsonb END AS fields
-        ) AS body
-        CROSS JOIN LATERAL (
-            SELECT body.fields->'run_stats'->'total' AS value,
-                   btrim(translate(body.fields->'run_stats'->>'total',
-                       convert_from(decode('{PROCEDURE_INTEGER_SOURCE_HEX}', 'hex'), 'UTF8'),
-                       '{PROCEDURE_INTEGER_TARGET}')) AS text
-        ) AS total
-        """,
-        *_key_arrays(keys),
-        list(columns),
-    )
+    rows = await pg.fetch(_GUIDANCE_HEADS, *_key_arrays(keys))
     evidence = {}
     for row in rows:
-        decoded = decode_head(row)
+        if row["procedural"]:
+            decoded = decode_head(row)
+        else:
+            decoded = decode_row(typed_over(row["row"], row))
         metadata = {c: decoded[c] for c in columns if c in decoded}
-        fields = row["procedure_fields"]
-        if SEALED in row["row"]:
-            fields = _sealed_procedure_fields(decoded)  # the statement cannot read its body
+        fields = _procedure_fields(decoded)
         if fields is not None:
             metadata["procedure_fields"] = fields
         evidence[identity_key(row)] = metadata
     return evidence
 
 
-def _sealed_procedure_fields(row: Mapping[str, Any]) -> str | None:
-    """`guidance_heads`' procedure fields of a sealed head, opened: a procedure's whole
-    body, which the classifier reads as it reads the capped fields of a plain one."""
+def _procedure_fields(row: Mapping[str, Any]) -> str | None:
+    """`guidance_heads`' procedure fields of a head: a procedure's whole body, opened,
+    which the classifier reads as it reads the capped fields ClickHouse selects
+    (`sql.PROCEDURE_GUIDANCE_FIELDS`)."""
     if row.get("memory_type") != "procedural":
         return None
     body = served_row_value(row)
@@ -3919,7 +3867,7 @@ _FENCE_HEAD_SQL = fields_sql("c", _FENCE_FIELDS)
 def fence_head(stored: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
     """A stored head as a graph fence reads it, opened with its content key `key`: only
     `_FENCE_FIELDS`, a field left out at its default."""
-    decoded = decode_row(stored, key)
+    decoded = decode_stored(stored, key)
     return {f: decoded[f] for f in _FENCE_FIELDS}
 
 
@@ -4143,18 +4091,13 @@ async def revisions_at(
 
 
 def _scrubbed(row: MemoryRow, redaction: Mapping[str, Any]) -> MemoryRow:
-    """`row` with the text a redaction clears (`_SCRUB_VALUES`) cleared and its set-aside
-    note tag dropped, and the redaction's time and reason from its `memory_redactions`
-    row."""
+    """`row` with the text a redaction clears (`SCRUBBED`) cleared and its set-aside note
+    tag dropped, and the redaction's time and reason from its `memory_redactions` row."""
     return row.model_copy(
         update={
+            **deepcopy(SCRUBBED),
             "value": parse_memory_value(REDACTED_VALUE),
             "value_text": REDACTED_VALUE,
-            "value_json": "{}",
-            "evidence": "",
-            "rejection_reason": "",
-            "entities": [],
-            "concepts": [],
             "tags": [t for t in row.tags if not t.startswith(SET_ASIDE_NOTE)],
             "redacted_at": to_naive_utc_second(redaction["redacted_at"]),
             "redaction_reason": redaction["redaction_reason"],
@@ -4819,26 +4762,21 @@ def _profile_built_from(f: Mapping[str, str]) -> str:
 
 # Every statement of `redact` that reads the key binds a prefix of one layout: $1 org, $2
 # namespace, $3 user_id, $4 memory_id, $5 agent, $6 session_id, $7 memory_key, $8 version,
-# $9 the copies, $10 the redaction's time, $11 its reason.
-def _redacted_in(
-    f: Mapping[str, str], p: Mapping[str, str], *, row: str = "row", scrubbed_too: bool = False
-) -> str:
+# $9 the copies, $10 the redaction's time, $11 its reason, $12 the memories it rewrites, $13
+# the cleared content sealed under each one's key.
+def _redacted_in(f: Mapping[str, str], p: Mapping[str, str], *, scrubbed_too: bool = False) -> str:
     """The redacted version of the key and the later versions of the key that copy its
     text (`$9`, `redaction_lineage.later_copies`), and the user's profile versions folded
     from the memory: the rows `redaction._REDACTED_ROWS` chooses, in the table whose
-    fields are `f` (the key arm) and `p` (the profile arm) and whose stored row is `row`.
-    The named version takes the latest call's time and reason; a copy or a profile version
-    already scrubbed keeps its first, and is left out unless `scrubbed_too` (a retry waits
-    out its publishers all the same). One redacted with its rejection reason left, as a
-    build one release behind leaves it, is not scrubbed yet (`redaction._UNSCRUBBED`)."""
+    fields are `f` (the key arm) and `p` (the profile arm). The named version takes the
+    latest call's time and reason; a copy or a profile version already redacted keeps its
+    first, and is left out unless `scrubbed_too` (a retry waits out its publishers all the
+    same)."""
     key = (
         f"user_id = $3 AND {f['agent']} = $5 AND {f['session_id']} = $6 AND {f['memory_key']} = $7"
     )
-    reason_left = f"{row}->>'rejection_reason' <> ''"
-    unscrubbed = "" if scrubbed_too else f" AND ({f['redacted_at']} IS NULL OR {reason_left})"
-    profile_unscrubbed = (
-        "" if scrubbed_too else f" AND ({p['redacted_at']} IS NULL OR {reason_left})"
-    )
+    unscrubbed = "" if scrubbed_too else f" AND {f['redacted_at']} IS NULL"
+    profile_unscrubbed = "" if scrubbed_too else f" AND {p['redacted_at']} IS NULL"
     return (
         f"org = $1 AND namespace = $2 AND (({key} AND memory_id = $4::uuid AND (version = $8 "
         f"OR (version = ANY($9::bigint[]){unscrubbed}))) "
@@ -4852,8 +4790,8 @@ _PAYLOAD_FIELDS = {
     **_HEAD_FIELDS,
     **{f: f"{_PAYLOAD_ROW}->>'{f}'" for f in ("memory_type", "source_trace", "redacted_at")},
 }
-_REDACTED_PAYLOADS = _redacted_in(_PAYLOAD_FIELDS, _PAYLOAD_FIELDS, row=_PAYLOAD_ROW)
-_REDACTED_EVER = _redacted_in(_PAYLOAD_FIELDS, _PAYLOAD_FIELDS, row=_PAYLOAD_ROW, scrubbed_too=True)
+_REDACTED_PAYLOADS = _redacted_in(_PAYLOAD_FIELDS, _PAYLOAD_FIELDS)
+_REDACTED_EVER = _redacted_in(_PAYLOAD_FIELDS, _PAYLOAD_FIELDS, scrubbed_too=True)
 # The journal's profile rows of the user built from the memory, redacted or not.
 _PROFILE_ROWS = (
     "FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND "
@@ -4877,30 +4815,30 @@ def _record_redactions(source: str, when: str, reason: str, update_where: str = 
     )
 
 
-# The cleared value of each column the ClickHouse scrub clears (`redaction._MEMORY_SCRUB`).
-_SCRUB_VALUES = {
-    "value": f"'{REDACTED_VALUE}'",
-    "value_json": "'{}'",
-    "evidence": "''",
-    "rejection_reason": "''",
-    "entities": "'[]'::jsonb",
-    "concepts": "'[]'::jsonb",
-}
+# The memories whose rows a redaction rewrites, each with its content key: those of the
+# heads and journal rows the two statements below choose.
+_SCRUBBED_KEYS = (
+    f"SELECT m.memory_id, {key_sql('m')} AS content_key FROM ("
+    f"SELECT org, namespace, memory_id FROM loom.memory_current WHERE {_REDACTED_HEADS} "
+    "UNION SELECT org, namespace, memory_id FROM loom.memory_journal "
+    f"WHERE {_REDACTED_PAYLOADS}) m"
+)
 
 
 def _scrubbed_row(row: str) -> str:
-    """`row` with the columns the ClickHouse scrub clears cleared, a sealed row's
-    ciphertext with them, its set-aside note tag dropped (`redaction._NOTE_DROPPED`), and
-    the redaction's time and reason ($10, $11)."""
+    """`row` with its content replaced by the cleared content sealed under its memory's
+    key ($12, $13), its set-aside note tag dropped (`redaction._NOTE_DROPPED`), and the
+    redaction's time and reason ($10, $11)."""
     kept = (
         "coalesce((SELECT jsonb_agg(t.tag ORDER BY t.at) "
         f"FROM jsonb_array_elements_text({row}->'tags') WITH ORDINALITY AS t(tag, at) "
         f"WHERE NOT starts_with(t.tag, '{SET_ASIDE_NOTE}')), '[]'::jsonb)"
     )
     return (
-        f"({row} - '{SEALED}' - '{VALUE_LEN}') || jsonb_build_object("
-        + "".join(f"'{col}', {value}, " for col, value in _SCRUB_VALUES.items())
-        + f"'tags', {kept}, 'redacted_at', $10::text, 'redaction_reason', $11::text)"
+        f"{row} || (SELECT s.sealed FROM unnest($12::uuid[], $13::jsonb[]) AS s(id, sealed) "
+        "WHERE s.id = memory_id) "
+        f"|| jsonb_build_object('tags', {kept}, 'redacted_at', $10::text, "
+        "'redaction_reason', $11::text)"
     )
 
 
@@ -4996,7 +4934,17 @@ async def redact(
         )
         redacted_args = (*key_args, int(version), copies)
         at = to_naive_utc_second(when).isoformat()
-        args = (*redacted_args, at, reason_blob)
+        # The cleared content each rewritten row stores, sealed under its memory's key.
+        scrubbed = await conn.fetch(_SCRUBBED_KEYS, *redacted_args)
+        if any(r["content_key"] is None for r in scrubbed):
+            raise RuntimeError("a memory row to redact has no content key")
+        args = (
+            *redacted_args,
+            at,
+            reason_blob,
+            [r["memory_id"] for r in scrubbed],
+            [seal_row(SCRUBBED, r["content_key"]) for r in scrubbed],
+        )
         await conn.execute(
             f"UPDATE loom.memory_current SET row = {_SCRUBBED} WHERE {_REDACTED_HEADS}", *args
         )

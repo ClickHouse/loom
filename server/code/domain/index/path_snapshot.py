@@ -54,6 +54,8 @@ MIN_PART_CHARS = 64
 MAX_PARTS = 16384
 # not a setting: what one stored part may inflate to in the apply's memory
 MAX_DECODED_PART_BYTES = 64 * 1024 * 1024
+# not a setting: one path's rows, which the apply holds as one line
+MAX_RECORD_BYTES = 32 * 1024 * 1024
 # not a setting: `history_bound.CHAIN_COMMITS`, the commits the bound is resolved from
 CHAIN_MAX = 200
 # How many paths one `live_paths` line lists.
