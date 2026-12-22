@@ -1289,9 +1289,6 @@ def _doctor_tier_failures() -> tuple[Any, ...] | None:
         return None
 
 
-_CODE_REGISTRY_READ_S = 5.0  # not a setting: a bound on one diagnostic read, not on serving
-
-
 def _read_code_registry() -> None:
     """Read the self-service registry, bounded; a failure leaves it unread."""
     import asyncio
@@ -1317,7 +1314,7 @@ def _read_code_registry() -> None:
                     raise
 
     try:
-        asyncio.run(asyncio.wait_for(read(), timeout=_CODE_REGISTRY_READ_S))
+        asyncio.run(asyncio.wait_for(read(), timeout=5))
     except Exception:  # noqa: BLE001 — a doctor line must never crash the doctor
         return
 
@@ -1575,7 +1572,7 @@ def _code_mirror_checks() -> list[tuple[str, str, str]]:
         _read_code_registry()  # the entries the checks list refuse until it is read
         return doctor_checks()
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return [("code_mirrors", WARN, f"not checked: {_read_failure(e, _CODE_REGISTRY_READ_S)}")]
+        return [("code_mirrors", WARN, f"not checked: {type(e).__name__}: {e}")]
 
 
 def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str, str]]:

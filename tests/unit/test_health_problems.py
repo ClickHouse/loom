@@ -454,6 +454,36 @@ def test_the_rerank_default_is_graded_as_the_boot_reads_it(
     assert (f"rerank default ({at_boot})." in p.message) is bool(at_boot)
 
 
+@pytest.mark.parametrize("caller", ["health", "doctor"])
+def test_both_graders_pass_the_rerank_refusal_read_as_the_process_started(
+    monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    """`/v1/health` and the doctor hand the grader the rerank refusal read from the values
+    the process started with (`settings_overrides.as_started`). Fails when either caller
+    leaves it out or reads it from `settings`."""
+    from types import SimpleNamespace
+
+    from server import health
+    from server.cli import doctor
+    from server.core import settings_overrides
+    from server.observability import problems as problems_module
+
+    started = SimpleNamespace(rerank_default_refusal=lambda: "as started")
+    monkeypatch.setattr(settings_overrides, "as_started", lambda: started)
+    seen: list[str | None] = []
+
+    def collect(_settings: Any, state: HealthState | None = None) -> list[Problem]:
+        seen.append(state.rerank_refusal_at_boot if state else None)
+        return []
+
+    monkeypatch.setattr(problems_module, "collect_problems", collect)
+    if caller == "health":
+        health.health_problems()
+    else:
+        doctor._doctor_problems()
+    assert seen == ["as started"]
+
+
 @pytest.mark.parametrize(
     "setting", ["LOOM_CODE_SEARCH_RERANK_DEFAULT", "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT"]
 )

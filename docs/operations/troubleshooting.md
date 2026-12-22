@@ -293,8 +293,9 @@ lists the checks that prove a call reached the intended provider.
   `LOOM_JWT_SECRET` does not open that configuration, when it cannot read which serves,
   naming what stopped the read, or while the gateway check refuses the saved
   configuration (`problem:model_configuration_refused`). It stays a FAIL in each of these
-  cases when a search rerank default names `builtin:local`, as the server refuses that
-  default before it reads any saved configuration.
+  cases when the environment's search rerank default names `builtin:local`, as the server
+  refuses that default before it reads any saved configuration or applies a runtime
+  override.
 - **Fix:** `make install` (or `pip install -e ".[dev,local-embedder]"`, or
   `uv sync --extra local-embedder` with your other extras), then start the server again.
   Without the package, a search rerank default of `builtin:local` needs another reranker
