@@ -292,10 +292,13 @@ async def test_mcp_primer_serves_a_bot_that_must_name_an_audience_without_its_pr
 async def test_mcp_loom_activate_records_no_profile_read_for_a_bot_that_must_name_an_audience(
     primer_reads: list[str],
 ) -> None:
-    """Fails when `loom_activate` serves a bot that must name an audience its profile, or
+    """Fails when `loom_activate` serves a bot that must name an audience its profile,
     records the `loom_activate` row the Profile page counts as a profile read for a
-    primer that inlines none."""
+    primer that inlines none, or records no row, which leaves the call out of cost and
+    audit."""
     from server.auth.bot_flags import BotFlags
+    from server.memory.app.profile import PROFILE_READ_OPERATIONS
+    from server.transport.mcp_primer import ACTIVATE_WITHOUT_PROFILE_OP
 
     request = {
         "jsonrpc": "2.0",
@@ -308,10 +311,11 @@ async def test_mcp_loom_activate_records_no_profile_read_for_a_bot_that_must_nam
     assert answer is not None and answer["result"]["isError"] is False, answer
     primer = answer["result"]["structuredContent"]["primer"]
     assert "Loom" in primer and "PROFILE" not in primer
-    assert primer_reads == []
+    assert primer_reads == [ACTIVATE_WITHOUT_PROFILE_OP]
+    assert ACTIVATE_WITHOUT_PROFILE_OP not in PROFILE_READ_OPERATIONS
     plain = await mcp._dispatch_request(request, principal("viewer"))
     assert plain is not None and "PROFILE" in plain["result"]["structuredContent"]["primer"]
-    assert primer_reads == ["render", "loom_activate"], "the control"
+    assert primer_reads[1:] == ["render", "loom_activate"], "the control"
 
 
 async def test_mcp_loom_activate_refuses_the_token_before_rendering(

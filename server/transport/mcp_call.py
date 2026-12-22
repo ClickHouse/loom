@@ -144,7 +144,7 @@ from server.transport.mcp_outcome import (
     _success_response,
 )
 from server.transport.mcp_primer import (
-    _loom_primer_text,
+    ACTIVATE_WITHOUT_PROFILE_OP,
     _render_primer_and_emit,
     audience_bound,
     audience_refusal,
@@ -954,16 +954,12 @@ async def _resolve_tool(
     # still emits observability so its calls aren't invisible. It serves the primer the
     # `loom` prompt does, so it refuses an audience-bound token as the prompt does. Its
     # row counts as a profile read, so a primer without the caller's profile
-    # (`profile_withheld`) records none.
+    # (`profile_withheld`) records its row under a name that counts none.
     if name == _LOOM_ACTIVATE_TOOL_NAME:
         if audience_bound(auth):
             return _ok(req_id, refusal_result(audience_refusal()))
-        if profile_withheld(auth):
-            primer = await _loom_primer_text(auth, toolset=toolset, schema_profile=schema_profile)
-        else:
-            primer = await _render_primer_and_emit(
-                auth, client_name, "loom_activate", toolset, schema_profile
-            )
+        op_name = ACTIVATE_WITHOUT_PROFILE_OP if profile_withheld(auth) else "loom_activate"
+        primer = await _render_primer_and_emit(auth, client_name, op_name, toolset, schema_profile)
         return _ok(
             req_id,
             {

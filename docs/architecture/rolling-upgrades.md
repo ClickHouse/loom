@@ -15094,8 +15094,10 @@ in ClickHouse as before.
      past N-1 lists the bot with the other flagged bots, as `docs/operations/upgrades.md`
      says. The Python and TypeScript SDKs and `loom call` send an audience as the header,
      the Ruby, Rust and Go SDKs as the field, and each takes an answer without its echo
-     as not applied, which is how N-1 answers: the mixed-version gate's `audience_across`
-     checks that the Python SDK built with an audience raises `NotAppliedError` there.
+     as not applied. N-1 reads the audience and echoes it; a build before rule 594's gate
+     answers without the echo, and the mixed-version gate's `audience_across`, run
+     against such a base build, checks that the Python SDK built with an audience raises
+     `NotAppliedError` there.
      `tests/unit/test_reach_require_audience.py`, `tests/unit/test_bearer_audience.py`,
      `tests/unit/test_account_admin_replace.py` and `tests/unit/test_bot_cli.py` check N's
      side; the mixed-version gate checks N-1's 503, N's 422 while N-1 serves, the

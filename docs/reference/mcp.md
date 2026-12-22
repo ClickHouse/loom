@@ -190,7 +190,9 @@ default namespace from the last five minutes: one still running, or one that
 answered, with memories or without. So a client that opens a
 session for each tool call pays one pack. A coding plugin's connection (`X-Loom-Client:
 claude-code` or `codex`) gets no section, since the plugin's session-start hook prints
-its own; `server/discover` runs no recall.
+its own; `server/discover` runs no recall. Nor does a bot registered with
+`require_audience` on a token that names no audience: the recall names none, so its pack
+would be refused.
 
 Methods served: `initialize`, `notifications/initialized`,
 `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `prompts/list`,

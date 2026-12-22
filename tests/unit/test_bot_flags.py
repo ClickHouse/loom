@@ -200,7 +200,6 @@ def test_this_build_enforces_and_sets_require_audience() -> None:
     refuses its calls that answer content and name none, or when `bots.create` cannot set
     the flag."""
     assert "require_audience" in bot_flags.ENFORCED
-    assert bot_flags.ENFORCED == frozenset(bot_flags.NARROWING)
     assert bot_flags.unenforced(BotFlags(require_audience=True)) == frozenset()
     assert "require_audience" in bot_flags.SETTABLE
     # The flag waits for the fleet at its own file, not at the earlier flags' gate.

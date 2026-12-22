@@ -178,6 +178,23 @@ def profile_withheld(auth: Any) -> bool:
     )
 
 
+# The row of a `loom_activate` call whose primer leaves the caller's profile out
+# (`profile_withheld`): a name outside `PROFILE_READ_OPERATIONS`, so the call is in cost
+# and audit and counts as no profile read.
+ACTIVATE_WITHOUT_PROFILE_OP = "loom_activate.without_profile"
+
+
+def audience_unnamed(auth: Any) -> bool:
+    """Whether `auth` is a bot that must name an audience (`require_audience`) on a token
+    that names none, so a content read the server makes for it, which carries no
+    `audience` argument, is refused 400 `audience_required`."""
+    return (
+        isinstance(auth, AuthorizationClaims)
+        and auth.bot_flags.require_audience
+        and not auth.aud_principal
+    )
+
+
 def audience_refusal() -> AuthInsufficientError:
     """The refusal of a primer surface to a token bound to an audience (`audience_bound`):
     the HTTP routes' 403 `audience_unsupported`, counted alike."""

@@ -7,18 +7,19 @@ new claim. The row-only attributes (`delegation`, `public_client`, `client_id_ur
 not know a key or value of the `bot_flags` claim refuses the token, so each is read from
 the bot's row (`for_subject`).
 
-This build enforces every narrowing flag (`ENFORCED`). A read-only bot's token is read
-with every role at viewer, whichever build minted it (`server.auth.jwt.verify_token`). A
-grants-only bot grants and revokes for persons up to its maximum role
-(`check_grant_change`), its content read is answered as a missing namespace, every other
-op is refused 403 `grants_only` (`refuses_op`, `refusal`), and so is every route outside
-the op endpoint (`refuses`, `route_refusal`). A strict bot acting for a person reads only
-what that person may read, within its own roles (`server.auth.gateway.effective_auth`). A
-bot that requires an audience is refused a call that answers content and names none, 400
-`audience_required` (`server.auth.reach.resolve`), and 403 `audience_unsupported` on a
-route outside the op endpoint that serves content and cannot take one
-(`server.auth.bearer.verify_bearer_header`). A token carrying a key or value this build
-cannot read is refused when it is authenticated with 503
+This build enforces `read_only`, `grants_only`, `acting_for` and `require_audience`
+(`ENFORCED`). A read-only bot's token is read with every role at viewer, whichever build
+minted it (`server.auth.jwt.verify_token`). A grants-only bot grants and revokes for
+persons up to its maximum role (`check_grant_change`), its content read is answered as a
+missing namespace, every other op is refused 403 `grants_only` (`refuses_op`,
+`refusal`), and so is every route outside the op endpoint (`refuses`, `route_refusal`).
+A strict bot acting for a person reads only what that person may read, within its own
+roles (`server.auth.gateway.effective_auth`). A bot that requires an audience is refused
+a call that answers content and names none, 400 `audience_required`
+(`server.auth.reach.resolve`), and 403 `audience_unsupported` on a route outside the op
+endpoint that serves content and cannot take one
+(`server.auth.bearer.verify_bearer_header`). A token carrying any other flag, or a key
+or value this build cannot read, is refused when it is authenticated with 503
 `AUTH_UNAVAILABLE`, reason `bot_flags_pending` (`check_enforced`), so a replica never
 serves a bot wider than its flags allow. No flag is set before every replica enforces
 it (`state`, and `REQUIRE_AUDIENCE_MIGRATION` for `require_audience`).
@@ -51,8 +52,9 @@ BOT_FLAGS_MIGRATION: Final = 323
 # names none, and a bot may be registered with the flag; an earlier one refuses the bot's
 # tokens with 503.
 REQUIRE_AUDIENCE_MIGRATION: Final = 333
-# The narrowing flags this build enforces, every one (`BotFlags.narrowing`); a token with
-# a name this build cannot read is refused.
+# The narrowing flags this build enforces; a token with any other is refused. Kept apart
+# from the flags a token carries (`BotFlags.narrowing`) so a flag can be read (and its
+# tokens refused) a release before it is enforced.
 ENFORCED: Final[frozenset[str]] = frozenset(
     {"read_only", "grants_only", "acting_for", "require_audience"}
 )
