@@ -401,6 +401,38 @@ def test_add_reads_a_recording_config_before_its_probe(control_plane_url: str) -
     assert out.json()["detail"]["code"] == "CREDENTIAL_REFUSED"
 
 
+def test_a_recording_add_that_reads_people_answers_the_notice_first(
+    control_plane_url: str,
+) -> None:
+    """A recording add read by scope without the statement is refused with the notice
+    before the store is asked, and a recording option sent in `kind_options` is refused by
+    the transport; neither stores the source."""
+    org = unique_org("ksrc")
+    body = {
+        "org": org,
+        "namespace": "notes",
+        "name": "team-calls",
+        "kind": "recording",
+        "config": {"provider": "zoom", "scope": "users", "users": ["ada@example.com"]},
+        "credential": "{}",
+    }
+    out = _post(control_plane_url, "knowledge.source.add", body)
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "notice_required")
+    assert detail["notice"].startswith("Meetings recorded or transcribed in the meeting store")
+    assert "ada@example.com" not in detail["notice"]
+    optioned = {**body, "kind_options": {"users": ["ada@example.com"]}}
+    out = _post(control_plane_url, "knowledge.source.add", optioned)
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert detail["code"] == "VALIDATION_FAILED"
+    assert [error["loc"] for error in detail["errors"]] == [["kind_options", "users"]]
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
 # A token of the bot-token form: every Slack case below is refused before Slack is asked.
 _SLACK_TOKEN = "xoxb-1234567890-0987654321-abcdefghij"
 

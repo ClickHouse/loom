@@ -516,7 +516,9 @@ def _event(obj: str, run_id: str, **fields: Any) -> bytes:
 
 
 def _steps(answer: Answer) -> list[dict[str, Any]]:
-    return [asdict(step) for step in answer.state.steps] if answer.state else []
+    """The answer's steps as its events send them: `statement` only on a step that ran one."""
+    steps = answer.state.steps if answer.state else []
+    return [{k: v for k, v in asdict(s).items() if k != "statement" or v} for s in steps]
 
 
 @dataclass

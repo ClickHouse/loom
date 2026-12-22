@@ -418,6 +418,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "inner",
         "knowledge.app.inspect._Inspect.document_living",
     ),
+    # a sync's catch-up reads the heads it claimed: a copy left out would read as deleted
+    # and lose every link, explicit ones too
+    "knowledge.app.item_links_write._caught_up": "writer",
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
     # the heads a write or the links leg observes a page's sources against, and the live
@@ -449,6 +452,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore._write_back": "writer",
     "knowledge.app.restore_reconcile.held_sources": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
+    # a rolling source's sweep purges the versions below each live head, a withheld one too
+    "knowledge.app.rolling_sweep._purge_versions": "retirement and sync",
     "knowledge.app.source_claims.heads_under_claim": "writer",
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
@@ -634,6 +639,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/pg_documents.py": "store",
     "server/knowledge/store/restore.py": "writer",
     "server/knowledge/store/retired_purge.py": "retirement and sync",
+    # A rolling source's sweep reads the addresses whose chunks outlived its window, a
+    # withheld copy's too, to remove them.
+    "server/knowledge/store/rolling.py": "retirement and sync",
     # Explain reads the namespace's own document at the item's address beside its mirrored
     # copies, and drops the rows a read withholds.
     "server/knowledge/store/source_access.py": "mirror, "

@@ -27,6 +27,7 @@ from server.code.api.models_repos import (
     CodeRepoAddInput,
     CodeRepoRemoteBranchesInput,
 )
+from server.code.domain.index.remote import entry_tag, reference_tag
 from server.core.errors import (
     AuthInsufficientError,
     ErasureRunningError,
@@ -101,6 +102,16 @@ def test_git_dir_is_one_mirror_per_repository(monkeypatch: pytest.MonkeyPatch) -
             "org-a", "git.example/acm\u00e9/api", "https://git.example/acm%C3%A9/api.git"
         )
         == f"var/code_repos/self/api_{accented}.git"
+    )
+    # A host written in brackets keeps them in the key, before a port that is not the
+    # default: an entry added by such a URL and a branch that copies the URL from an
+    # operator's entry share the mirror.
+    bracketed = _digest(b'["org-a","[2001:db8::1]:8443/acme/api"]')
+    remote = "https://[2001:db8::1]:8443/acme/api.git"
+    assert (
+        reg.git_dir_for("org-a", "[2001:db8::1]/acme/api", remote)
+        == reg.git_dir_for("org-a", "acme/api", remote)
+        == f"var/code_repos/self/api_{bracketed}.git"
     )
 
 
@@ -520,6 +531,39 @@ async def test_code_repo_add_restricted_is_never_open_and_stores_the_token_encry
     assert out.join_policy == "approval" and out.classification == "restricted"
     row = next(r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows)
     assert row["github_token_enc"] and "ghp_zzz" not in row["github_token_enc"]
+
+
+@pytest.mark.asyncio
+async def test_code_repo_add_names_no_part_of_a_url_it_cannot_parse(plane) -> None:
+    """Fails when the `BAD_REPO` answer of `code.repo.add` for a URL whose port is no
+    number holds a part of the value sent, or when such a URL is registered."""
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="https://ci:made-up%40git.example/acme/api.git")
+        )
+    detail = ei.value.to_detail()
+    assert detail["code"] == "BAD_REPO"
+    assert detail["message"] == "repository must be owner/name or an HTTPS/SSH Git URL"
+    assert "made-up" not in json.dumps(detail) and "made-up" not in str(ei.value)
+    assert not plane.ch.inserted
+
+
+@pytest.mark.asyncio
+async def test_code_repo_add_stores_a_host_in_brackets_as_written(plane, monkeypatch) -> None:
+    """Fails when `code.repo.add` stores the name or the remote of a repository on a
+    host written in brackets without the brackets: the stored remote would be none git
+    reads with that host and port, and the entry's id would not be the one a checkout
+    of the repository names."""
+    from server.code.app.index import sandbox
+
+    remote = "ssh://git@[2001:db8::1]:2222/acme/api.git"
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)  # no ssh refusal, on any host
+    out = await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=remote, branch="main"))
+    assert out.namespace == "code-api"
+    row = next(r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows)
+    assert (row["repo"], row["git_remote"]) == ("[2001:db8::1]/acme/api", remote)
+    added = next(c for c in repos.configured_repos() if c.namespace == "code-api")
+    assert entry_tag(added.git_remote, added.repo) == reference_tag(remote) == "repo:fb62a7ab5f"
 
 
 @pytest.mark.asyncio
@@ -2603,6 +2647,11 @@ _REMOTES_NO_ROW_HOLDS = {
     "git-ssh-login": "git+ssh://git@git.example.com/acme/widgets.git",
     "http": "http://git.example.com/acme/widgets.git",
     "cannot-be-split": "https://user:ghp_operator@[x/acme/widgets.git",
+    # brackets hold an IPv6 address alone: the split takes a name and a port inside them
+    "name-in-brackets": "ssh://git@[v1.made-up:2222]/acme/api.git",
+    # a square bracket stands only around the address in the host position
+    "bracket-in-the-login": "ssh://[git.example]@v1.made-up:2222/acme/api.git",
+    "bracket-in-the-path": "git@git.example:acme@[v1.made-up]:api.git",
     "dot-segment": "https://github.com/acme/./widgets.git",  # an HTTPS URL as it is
     "file-url-host": "file://somehost/srv/mirrors/widgets.git",
     "file-url-localhost": "file://localhost/srv/mirrors/widgets.git",
@@ -2635,6 +2684,99 @@ async def test_a_branch_of_an_operator_entry_whose_remote_the_registry_cannot_ho
     assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
     assert ei.value.to_detail()["message"] == _CANNOT_HOLD
     assert started == [] and _registered(plane) == []
+
+
+_ROW_CANNOT_HOLD = (
+    "'code-team' takes no branch: the remote of this entry is one code.repo.add does not "
+    "take, which a branch would copy; where the repository has a remote code.repo.add takes, "
+    "remove the entry and add it by that remote, and where it has none ask the operator to "
+    "list it over a path on the server"
+)
+# The repository of the row below, by every form of remote `code.repo.add` reads: the
+# bracket is part of its path, so each form holds it, written or percent-encoded.
+_REMOTES_OF_THE_ROW = (
+    "git@git.example:acme/[team].git",
+    "ssh://git@git.example/acme/[team].git",
+    "https://git.example/acme/[team].git",
+    "https://git.example/acme/%5Bteam%5D.git",
+)
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_a_registry_row_whose_remote_the_parser_refuses_is_refused_in_its_own_words(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registry row can hold a remote `code.repo.add` does not take, such as one with
+    a square bracket in its path. A branch of that row is refused before any job, as a
+    branch of an operator's entry is, and in a sentence for the row's admin: the
+    operator holds no such entry, so the sentence calls the row no
+    entry of the operator's. A removal erases the row's namespace, so the sentence asks
+    one only of a repository an add takes back. For a repository no add takes, as this
+    row's, it names the other route: an entry of the operator's over a path on the
+    server. It shows nothing of the remote."""
+    from server.code.app.index import sandbox
+
+    remote = _REMOTES_OF_THE_ROW[0]
+    stored = _row(
+        namespace="code-team", repo="git.example/acme/[team]", git_remote=remote, row_kind="page"
+    )
+    plane.ch.inserted.append(("loom.code_repos", [stored]))
+    plane.ch.heads["code-team"] = "c" * 40  # its first index is built
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)  # no ssh refusal of the row, on any host
+    started: list[list[str]] = []
+
+    async def _run(argv: Any, **_options: Any) -> Any:
+        started.append(list(argv))
+        return sandbox.JobResult(0, f"{'b' * 40}\t{argv[-1]}\n".encode(), b"")
+
+    monkeypatch.setattr(sandbox, "run_job", _run)
+    monkeypatch.setattr(reg, "remote_has_branch", _remote_has_branch)
+    # no add takes the repository, by the remote as stored or by another form of it, so
+    # the sentence asks no removal of this row
+    for form in _REMOTES_OF_THE_ROW:
+        with pytest.raises(ValidationError) as add:
+            await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=form, branch="main"))
+        assert add.value.to_detail()["code"] == "BAD_REPO"
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-team", branch="release/1.2")
+        )
+    # the entry asked of is the row, read with its remote as stored
+    entry = repos.repo_for_namespace(ORG, "code-team")
+    assert entry is not None and (entry.source, entry.git_remote) == ("registry", remote)
+    assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
+    message = ei.value.to_detail()["message"]
+    assert message == _ROW_CANNOT_HOLD
+    # the removal stands after its condition, and the route with no removal is named
+    condition = message.index("where the repository has a remote code.repo.add takes")
+    assert condition < message.index("remove the entry") < message.index("where it has none")
+    assert "operator's entry" not in message and "[team]" not in message
+    assert started == [] and _registered(plane) == [stored]
+
+
+@pytest.mark.asyncio
+async def test_an_operator_entry_over_a_path_that_holds_a_square_bracket_takes_a_branch(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The route the sentence of a registry row names for a repository no `code.repo.add`
+    takes holds for that repository: listed by the operator over a path on the server,
+    it takes a branch, the read runs on the path, and the branch's row holds the path
+    as the entry writes it, square bracket included."""
+    mirror = str(tmp_path / "mirrors" / "[team].git")
+    started = _operator_entry(monkeypatch, plane, mirror, "git.example/acme/[team]")
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+    )
+    ((argv, options),) = started
+    assert argv[-2:] == [mirror, "refs/heads/release/1.2"]
+    assert options["readonly"] == [Path(mirror)] and "network" not in options
+    (row,) = _registered(plane)
+    assert (out.remote, out.remote_head) == (mirror, "b" * 40)
+    assert (row["repo"], row["git_remote"], row["git_branch"]) == (
+        "git.example/acme/[team]",
+        mirror,
+        "release/1.2",
+    )
 
 
 @pytest.mark.asyncio

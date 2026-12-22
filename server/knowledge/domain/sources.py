@@ -26,7 +26,9 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain import recording_scope
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.settings import settings
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
@@ -70,11 +72,6 @@ MAX_PROJECTS = 20  # not a setting: the add op's wire contract (1 to 20 projects
 # A page store's page and database ids, together, at most.
 MAX_PAGE_STORE_IDS = 20  # not a setting: the add op's wire contract, few enough to probe each
 
-# Zoom recording registrations use numeric meeting ids.
-RECORDING_ID_RE = {
-    "zoom": re.compile(r"[0-9]{9,12}"),
-}
-MAX_RECORDING_IDS = 20  # not a setting: the add op's wire contract (1 to 20 ids)
 # The title a recording turn gives a transcript from its listing (source_sync_recording),
 # which names the meeting: "Meeting <id> <YYYY-MM-DD HH:MM> UTC".
 LISTING_TITLE_RE = re.compile(
@@ -326,21 +323,6 @@ class KnowledgeSource:
     mirror: str = ""
 
 
-def shown(value: Any) -> str:
-    """A refused value as a message quotes it: at most 40 characters of it, quoted, a cut
-    one marked, so a refusal never grows with what a caller sent."""
-    if isinstance(value, str):
-        return repr(value) if len(value) <= 40 else f"{value[:40]!r}…"
-    text = repr(value)
-    return text if len(text) <= 40 else f"{text[:40]}…"
-
-
-def unknown_keys(keys: list[str]) -> str:
-    """Unknown keys as a refusal names them: the first, quoted, and how many more."""
-    more = f" and {len(keys) - 1} more" if len(keys) > 1 else ""
-    return f"key {shown(keys[0])}{more}"
-
-
 def normalize_name(name: str) -> str:
     return name.strip().lower()
 
@@ -574,27 +556,7 @@ def _notion_config(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def _recording_config(config: dict[str, Any]) -> dict[str, Any]:
-    unknown = sorted(set(config) - {"provider", "ids"})
-    if unknown:
-        raise BadConfigError(f"unknown config {unknown_keys(unknown)}")
-    provider = config.get("provider")
-    if not isinstance(provider, str) or provider not in RECORDING_ID_RE:
-        raise BadConfigError("config.provider: one of " + ", ".join(RECORDING_ID_RE))
-    id_re = RECORDING_ID_RE[provider]
-    raw_ids = config.get("ids")
-    if not isinstance(raw_ids, list) or not raw_ids:
-        raise BadConfigError(f"config.ids: a list of 1 to {MAX_RECORDING_IDS} ids")
-    ids: list[str] = []
-    for raw in raw_ids:
-        # A meeting id may come as a JSON number; a bool is no id.
-        value = str(raw) if isinstance(raw, int) and not isinstance(raw, bool) else raw
-        if not isinstance(value, str) or not id_re.fullmatch(value):
-            raise BadConfigError(f"config.ids: {shown(raw)} is not a meeting id (digits)")
-        if value not in ids:
-            ids.append(value)
-    if len(ids) > MAX_RECORDING_IDS:
-        raise BadConfigError(f"config.ids: at most {MAX_RECORDING_IDS} ids")
-    return {"provider": provider, "ids": ids}
+    return recording_scope.stored(recording_scope.parse(config)[0])
 
 
 def parse_items(
@@ -1155,8 +1117,24 @@ def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
     if not served(src):
         return None
     if src.kind == "recording":
-        return src.config
+        # A scope a build without it would read as an id list is stored with `kind` empty.
+        return src.config if recording_scope.is_id_list(src.config) else None
     return config_from_items(src.kind, src.items, include_in(src.config))
+
+
+def stale_walk_keys(src: KnowledgeSource) -> tuple[str, ...]:
+    """The sync-state keys `src` keeps none of: a recording source that lists meeting ids
+    walks no windows, so the keys of a walk by scope it ran before go
+    (`recording_scope.WALK_KEYS`); () for every other source."""
+    if src.kind == "recording" and recording_scope.is_id_list(src.config):
+        return recording_scope.WALK_KEYS
+    return ()
+
+
+def answered_config(src: KnowledgeSource) -> dict[str, Any]:
+    """The `config` an op answers of `src`: a recording source's whole config, every other
+    source's id-list config, else {}."""
+    return src.config if src.kind == "recording" else (id_list_config(src) or {})
 
 
 def stored_config(src: KnowledgeSource) -> dict[str, Any]:
@@ -1302,15 +1280,27 @@ SYNC_FIELDS: dict[str, type] = {
     "rolling_since": str,
     "max_derived_age_s": int,
     "purged_unrederived": int,
+    # A recording source read by scope's walk: the days and users its current listing
+    # covers and has listed, when it last listed a user's window to its end, the windows
+    # a turn walked again for an expired page token, and the users the store does not
+    # know. The cursor itself (`window_cursor`, answered as `window_phase` and
+    # `window_end`), `users_gone` and `config_sha256` are the worker's.
+    "days_listed": int,
+    "days_total": int,
+    "users_walked": int,
+    "users_total": int,
+    "window_advanced_at": str,
+    "page_token_expired": int,
+    "users_not_found": int,
 }
 
 
 def meeting_id_of(metadata: Mapping[str, Any], title: str) -> str:
     """A stored recording transcript's meeting id: `metadata["source_meeting_id"]` when it
-    is a string `RECORDING_ID_RE["zoom"]` accepts, else the id in a listing title
+    is a string `recording_scope.ID_RE["zoom"]` accepts, else the id in a listing title
     (`LISTING_TITLE_RE`), else ''. A title a speaker erasure rewrote names none."""
     stated = metadata.get("source_meeting_id")
-    if isinstance(stated, str) and RECORDING_ID_RE["zoom"].fullmatch(stated):
+    if isinstance(stated, str) and recording_scope.ID_RE["zoom"].fullmatch(stated):
         return stated
     found = LISTING_TITLE_RE.match(title or "")
     return found.group(1) if found else ""
@@ -1330,6 +1320,7 @@ def sync_of(detail: str) -> dict[str, Any]:
 def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     """`sync_of` of a stored sync state already decoded."""
     shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
+    shown.update(recording_scope.window_shown(state.get("window_cursor")))
     cut_at = state.get("cut_at")
     of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
@@ -1406,6 +1397,27 @@ def _aware(stored: Any) -> datetime | None:
     except ValueError:
         return None
     return at if at.tzinfo is not None else None
+
+
+def full_request_waits(
+    detail: Mapping[str, Any], cursor: recording_scope.WindowCursor | None
+) -> bool:
+    """Whether the sync state `detail` of a source of any kind holds a full sync request
+    that no full listing has taken; `cursor` is its `window_cursor` decoded. A recording
+    walk by scope takes every request made before it began, also when its last turn ends
+    short and leaves that request recorded, so a request waits only when it was made after
+    the running walk began, or after the last one began when none runs. A source that
+    walks no windows holds a waiting request until a turn serves it."""
+    asked = detail.get("requested_at")
+    if not (detail.get("full") and asked):
+        return False
+    began = (
+        cursor.started_at
+        if cursor is not None and cursor.phase == "full"
+        else _aware(detail.get("full_walked_from"))
+    )
+    at = _aware(asked)
+    return began is None or (at is not None and at > began)
 
 
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
@@ -1489,7 +1501,6 @@ __all__ = [
     "MAX_ITEMS",
     "MAX_PAGE_STORE_IDS",
     "MAX_PROJECTS",
-    "MAX_RECORDING_IDS",
     "MAX_SLACK_CHANNELS",
     "MAX_WALK_FOLDERS",
     "MIRRORED_ACCESS",
@@ -1506,7 +1517,6 @@ __all__ = [
     "REASON_MIRRORED_SOURCES_OFF",
     "REASON_WORKER_COPIES_OFF",
     "REASON_WORKER_PAUSED",
-    "RECORDING_ID_RE",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
     "SAMPLE_ITEMS",
@@ -1530,6 +1540,7 @@ __all__ = [
     "config_from_items",
     "discovers_org_wide",
     "fits_id_list",
+    "full_request_waits",
     "governed",
     "has_home",
     "home",
@@ -1567,6 +1578,7 @@ __all__ = [
     "source_metadata",
     "source_tag",
     "source_tags",
+    "stale_walk_keys",
     "state_key",
     "stored_config",
     "stored_uri",

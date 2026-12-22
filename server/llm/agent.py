@@ -211,6 +211,10 @@ async def sse(response: Any) -> AsyncGenerator[dict[str, Any] | None]:
         raise AssistantUpstreamError("the model stream ended inside a frame", reason="model_failed")
 
 
+# What the fake route answers every question with: the abstention sentence, and no tool call.
+FAKE_ANSWER: Final = "Nothing stored in Loom answers this."
+
+
 class FakeAgentModel:
     """An explicit, deterministic offline route; never a missing-key fallback."""
 
@@ -227,7 +231,7 @@ class FakeAgentModel:
     ) -> AsyncGenerator[str]:
         del tools, max_tokens
         turn.sent = True
-        turn.text = "Nothing stored in Loom answers this."
+        turn.text = FAKE_ANSWER
         turn.usage = Usage(input=len(json.dumps(messages).encode()), output=10)
         turn.usage_complete = True
         turn.stop = "stop"

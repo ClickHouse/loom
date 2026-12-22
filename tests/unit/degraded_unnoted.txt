@@ -239,7 +239,6 @@ server/knowledge/app/screening.py::masked::1                                    
 server/knowledge/app/slack_release.py::_heads_checked::1                               logged_only_nonanswer  # the release leg's Slack evaluator: unread heads keep the would-be cancels deferred, asked again next pass
 server/knowledge/app/slack_release.py::channel_change::1                               logged_only_nonanswer  # the release leg's Slack evaluator: an unread sync state keeps the records deferred, asked again next pass
 server/knowledge/app/slack_release.py::credential_revoked::1                           logged_only_nonanswer  # the release leg's Slack evaluator: an unread sync state keeps the records deferred, asked again next pass
-server/knowledge/app/slack_sources.py::_title::1                                       noted_by_caller  # _attested_title refuses an attested add or update without the title; a read answers notice '', which the wire field says means it could not be built
 server/knowledge/app/source_access.py::ReadPlan._counted::1                            fail_closed  # a count's candidate read, of a stale listing's or a left-out source's copies: its failure invalidates the plan as a failed check does, so no copy is served or counted from it, and a left-out count names no number
 server/knowledge/app/source_access.py::ReadPlan.admits::1                              fail_closed  # an access-set read: its failure fails the plan and admits no set, so no mirrored count is shown and the catalogue notes mirror_unread
 server/knowledge/app/source_access.py::ReadPlan.check::1                               fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
@@ -273,6 +272,7 @@ server/knowledge/app/source_listing.py::_Selection.stage::1                     
 server/knowledge/app/source_listing.py::_Selection.take::1                             fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_listing.py::_Selection.take::2                             fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_listing.py::collect::1                                     fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_notices.py::namespace_title::1                             noted_by_caller  # attested_title refuses an attested add or update without the title; a read answers notice '', which the wire field says means it could not be built
 server/knowledge/app/source_passages.py::CheckedPassages._fallback::1                  noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
 server/knowledge/app/source_passages.py::CheckedPassages.current::1                    fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_passages.py::collect::1                                    noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
@@ -308,8 +308,8 @@ server/knowledge/app/source_sync_linear.py::turn::timeout::1                    
 server/knowledge/app/source_sync_notion.py::_fetch_and_write::1                        logged_only_nonanswer  # the sync worker's page fetch; the page waits for a later pass
 server/knowledge/app/source_sync_notion.py::_write::1                                  logged_only_nonanswer  # the sync worker's page write; the page waits for a later pass
 server/knowledge/app/source_sync_notion.py::turn::timeout::1                           logged_only_nonanswer  # the sync worker's Notion turn; recorded as credential_invalid
-server/knowledge/app/source_sync_recording.py::_fetch_and_write::1                     logged_only_nonanswer  # the sync worker's transcript fetch; it waits for a later pass
-server/knowledge/app/source_sync_recording.py::_fetch_and_write::2                     logged_only_nonanswer  # the sync worker's transcript write; it waits for a later pass
+server/knowledge/app/source_sync_recording.py::fetch_and_write::1                      logged_only_nonanswer  # the sync worker's transcript fetch; it waits for a later pass
+server/knowledge/app/source_sync_recording.py::fetch_and_write::2                      logged_only_nonanswer  # the sync worker's transcript write; it waits for a later pass
 server/knowledge/app/source_sync_slack.py::_claimed_by_older::1                        logged_only_nonanswer  # the sync worker's Slack turn; an unread source list resolves no follow item, so no channel is followed on a guess
 server/knowledge/app/source_sync_slack.py::_legs::1                                    logged_only_nonanswer  # the sync worker's Slack turn; recorded as the turn's failure, and its state is written
 server/knowledge/app/source_sync_slack.py::_legs::2                                    logged_only_nonanswer  # the sync worker's Slack turn; the next walk finds the removals again, and the turn's state is written
@@ -328,7 +328,7 @@ server/knowledge/app/source_worker_turns.py::_release::1                        
 server/knowledge/app/source_worker_turns.py::_retire_revoked::1                        write  # a revoked turn's own retirement of the source's copies; the entry is queued and the answer's retired counts what went
 server/knowledge/app/source_worker_turns.py::_store_upload::refused::2                 answer  # put answers status over_budget: nothing was written and the status says so
 server/knowledge/app/sources.py::_Caller.owner::1                                      fail_closed  # an unverifiable caller owns nothing, as one that owns nothing
-server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, owner or listing state, as for a reader without the role
+server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, owner, listing state or people a source reads, as for a reader without the role
 server/knowledge/app/sources.py::_end_import_jobs::1                                   write  # ending a removed chat source's archive import jobs, after the removal is written; a job left open stalls after seven days and frees its parts
 server/knowledge/app/sources.py::_cancel_candidates::1                                write  # cancelling a removed source's retention candidates after the removal is committed; governance's orphan settle cancels what is left
 server/knowledge/app/sources.py::_links_left::1                                        write  # a refused or failed removal's link records marked pending again; the removal's own error answers

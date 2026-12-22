@@ -183,6 +183,8 @@ OpName = Literal[
     "decision.record",
     "decision.review",
     "decision.review_queue",
+    "delegation.consent_link",
+    "delegation.grant",
     "entity.decide",
     "entity.history",
     "erasure.export",
@@ -760,6 +762,8 @@ OP_NAMES: tuple[str, ...] = (
     "decision.record",
     "decision.review",
     "decision.review_queue",
+    "delegation.consent_link",
+    "delegation.grant",
     "entity.decide",
     "entity.history",
     "erasure.export",
@@ -2784,6 +2788,32 @@ OPS: dict[str, OpSpec] = {
         2000,
         False,
         True,
+    ),
+    "delegation.consent_link": OpSpec(
+        "delegation.consent_link",
+        "DelegationConsentLinkInput",
+        "DelegationConsentLinkBody",
+        "DelegationConsentLinkOutput",
+        True,
+        "viewer",
+        "experimental",
+        100,
+        True,
+        False,
+        replays=False,
+    ),
+    "delegation.grant": OpSpec(
+        "delegation.grant",
+        "DelegationGrantInput",
+        "DelegationGrantBody",
+        "DelegationGrantOutput",
+        False,
+        "viewer",
+        "experimental",
+        300,
+        True,
+        False,
+        replays=False,
     ),
     "entity.decide": OpSpec(
         "entity.decide",
@@ -8306,6 +8336,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.source.sync_now": {"qualify": "", "profile_digest": ""},
     "knowledge.source.update": {
         "repo": "",
+        "config": "",
         "members_notified": "",
         "read_again": "",
         "backfill_days": "",
@@ -8442,20 +8473,25 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "ops.capabilities": {"cursor": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
     "search.query": {
+        "block_types": "",
         "collapse_documents": "",
         "contains": "",
         "contains_whole": "",
         "date": "",
         "exclude": "",
         "exclude_tags": "",
+        "formats": "",
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
         "live_deadline_ms": "",
         "match": "",
+        "namespaces": "",
         "order": "",
         "reply_chars": "",
+        "session_ids": "",
         "since": "",
+        "source_classes": "",
         "sources": "",
         "tags_every": "",
         "until": "",
@@ -8631,6 +8667,34 @@ class AssistantCitation(TypedDict, total=False):
     tags: NotRequired[list[str]]
     snippet: NotRequired[str]
     sql_digest: NotRequired[str]
+    doc_sets: NotRequired[list["CitationDocSet"]]
+
+
+class CitationDocSet(TypedDict, total=False):
+    "One document set that a sql citation's statement read."
+
+    name: Required[str]
+    predicate: NotRequired[str]
+    contains_whole: NotRequired[bool]
+    query: NotRequired[str]
+    match: NotRequired[Literal["any", "all"]]
+    tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    prefix: NotRequired[list[str]]
+    sources: NotRequired[list[str]]
+    kinds: NotRequired[list[str]]
+    window: NotRequired[Optional["DocSetWindow"]]
+    documents: NotRequired[int]
+    truncated: NotRequired[bool]
+    cut: NotRequired[str]
+
+
+class DocSetWindow(TypedDict, total=False):
+    "The dates a document set kept its documents between."
+
+    since: NotRequired[str]
+    until: NotRequired[str]
+    date: NotRequired[Literal["modified", "created"]]
 
 
 class Coverage(TypedDict, total=False):
@@ -8717,6 +8781,7 @@ class RerankLeg(TypedDict, total=False):
     endpoint: Required[str]
     state: Required[Literal["applied", "skipped"]]
     reason: NotRequired[Optional[str]]
+    words: NotRequired[Optional[str]]
 
 
 class SourceCoverage(TypedDict, total=False):
@@ -16401,6 +16466,50 @@ class QueueQuote(TypedDict, total=False):
     turn_after: NotRequired[str]
 
 
+class DelegationConsentLinkInput(TypedDict, total=False):
+    "Ask for a link a person opens to approve this bot reading as them. Called by the bot"
+
+    org: NotRequired[Optional[str]]
+    platform_user_hint: Required[str]
+    return_url: Required[str]
+    client_state: NotRequired[str]
+    code_challenge: Required[str]
+
+
+class DelegationConsentLinkBody(TypedDict, total=False):
+    "Ask for a link a person opens to approve this bot reading as them. Called by the bot"
+
+    org: NotRequired[Optional[str]]
+    platform_user_hint: Required[str]
+    return_url: Required[str]
+    client_state: NotRequired[str]
+    code_challenge: Required[str]
+
+
+class DelegationConsentLinkOutput(TypedDict, total=False):
+    url: Required[str]
+    expires_at: Required[str]  # date-time as ISO-8601 text
+
+
+class DelegationGrantInput(TypedDict, total=False):
+    "Approve the consent a bot's link asks for, from the person's own sign-in session."
+
+    state: Required[str]
+
+
+class DelegationGrantBody(TypedDict, total=False):
+    "Approve the consent a bot's link asks for, from the person's own sign-in session."
+
+    state: Required[str]
+
+
+class DelegationGrantOutput(TypedDict, total=False):
+    redirect_url: Required[str]
+    consent_id: Required[str]
+    expires_at: Required[str]  # date-time as ISO-8601 text
+    ns_roles: Required[list[tuple[str, str]]]
+
+
 class EntityDecideInput(TypedDict, total=False):
     "Record that two names are the same entity, that they are not, or that a name is"
 
@@ -18181,7 +18290,7 @@ class DocSetSpec(TypedDict, total=False):
     kinds: NotRequired[list[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
-    date: NotRequired[Literal["modified", "created"]]
+    date: NotRequired[Optional[Literal["modified", "created"]]]
 
 
 class InsightsQueryBody(TypedDict, total=False):
@@ -22565,7 +22674,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     since_seconds: NotRequired[Optional[int]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
-    date: NotRequired[Literal["modified", "created"]]
+    date: NotRequired[Optional[Literal["modified", "created"]]]
     sources: NotRequired[list[str]]
     kinds: NotRequired[list[str]]
     top_k: NotRequired[int]
@@ -22624,7 +22733,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     since_seconds: NotRequired[Optional[int]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
-    date: NotRequired[Literal["modified", "created"]]
+    date: NotRequired[Optional[Literal["modified", "created"]]]
     sources: NotRequired[list[str]]
     kinds: NotRequired[list[str]]
     top_k: NotRequired[int]
@@ -23028,6 +23137,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    users: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceChannel(TypedDict, total=False):
@@ -23089,6 +23199,7 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    users: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
@@ -23375,6 +23486,15 @@ class KnowledgeSourceSync(TypedDict, total=False):
     rederived_total: NotRequired[int]
     max_derived_age_s: NotRequired[int]
     purged_unrederived: NotRequired[int]
+    window_phase: NotRequired[Optional[Literal["backfill", "full", "incremental"]]]
+    days_listed: NotRequired[Optional[int]]
+    days_total: NotRequired[Optional[int]]
+    users_walked: NotRequired[Optional[int]]
+    users_total: NotRequired[Optional[int]]
+    window_end: NotRequired[Optional[str]]
+    window_advanced_at: NotRequired[Optional[str]]
+    page_token_expired: NotRequired[Optional[int]]
+    users_not_found: NotRequired[Optional[int]]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
     removed: NotRequired[int]
@@ -24116,6 +24236,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     remove_links: NotRequired[list[str]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
+    config: NotRequired[Optional[dict[str, Any]]]
     mine_decisions: NotRequired[Optional[bool]]
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
@@ -24187,6 +24308,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     remove_links: NotRequired[list[str]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
+    config: NotRequired[Optional[dict[str, Any]]]
     mine_decisions: NotRequired[Optional[bool]]
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
@@ -34514,6 +34636,12 @@ class TryEntry(TypedDict, total=False):
     usage_notes: NotRequired[Optional[str]]
     code_refs: NotRequired[Optional[list[str]]]
     transitive: NotRequired[Optional[bool]]
+    inverse: NotRequired[Optional[str]]
+    direction: NotRequired[Optional[str]]
+    authority_class: NotRequired[Optional[Literal["", "strong", "lead"]]]
+    from_types: NotRequired[Optional[list[str]]]
+    to_types: NotRequired[Optional[list[str]]]
+    attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
 
 
@@ -37902,11 +38030,12 @@ class SearchQueryInput(TypedDict, total=False):
     exclude_tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    namespaces: NotRequired[list[str]]
     known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
-    date: NotRequired[Literal["modified", "created"]]
+    date: NotRequired[Optional[Literal["modified", "created"]]]
     sources: NotRequired[list[str]]
     kinds: NotRequired[list[str]]
     order: NotRequired[Optional[Literal["relevance", "recent"]]]
@@ -37933,6 +38062,16 @@ class SearchQueryInput(TypedDict, total=False):
     collapse_documents: NotRequired[bool]
     prefer: NotRequired[list[Literal["recent", "current", "authoritative"]]]
     rewrite: NotRequired[Literal["off", "on"]]
+    search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    lexical_weight: NotRequired[float]
+    narrow_spans: NotRequired[bool]
+    collapse_sections: NotRequired[bool]
+    session_ids: NotRequired[list[str]]
+    source_classes: NotRequired[list[str]]
+    formats: NotRequired[list[str]]
+    block_types: NotRequired[list[str]]
+    brute_force: NotRequired[bool]
+    rerank: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37956,11 +38095,12 @@ class SearchQueryBody(TypedDict, total=False):
     exclude_tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    namespaces: NotRequired[list[str]]
     known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
-    date: NotRequired[Literal["modified", "created"]]
+    date: NotRequired[Optional[Literal["modified", "created"]]]
     sources: NotRequired[list[str]]
     kinds: NotRequired[list[str]]
     order: NotRequired[Optional[Literal["relevance", "recent"]]]
@@ -37987,6 +38127,16 @@ class SearchQueryBody(TypedDict, total=False):
     collapse_documents: NotRequired[bool]
     prefer: NotRequired[list[Literal["recent", "current", "authoritative"]]]
     rewrite: NotRequired[Literal["off", "on"]]
+    search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    lexical_weight: NotRequired[float]
+    narrow_spans: NotRequired[bool]
+    collapse_sections: NotRequired[bool]
+    session_ids: NotRequired[list[str]]
+    source_classes: NotRequired[list[str]]
+    formats: NotRequired[list[str]]
+    block_types: NotRequired[list[str]]
+    brute_force: NotRequired[bool]
+    rerank: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37994,6 +38144,7 @@ class SearchQueryOutput(TypedDict, total=False):
     'The sections, each `{"results": [...], ...}` as its plane\'s search'
 
     coverage: NotRequired[Optional["Coverage"]]
+    namespaces_unread_count: NotRequired[Optional[int]]
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
     applied: NotRequired[list["Applied"]]

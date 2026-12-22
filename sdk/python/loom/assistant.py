@@ -46,9 +46,12 @@ class AssistantCitation:
     covered it whole (`complete`), where the passage sits (`origin`), its `namespace`,
     the `source` that wrote it and that source's kind (`source_kind`), its `tags` and the
     passage of it a provider citation points at, else the start of its text (`snippet`); a
-    `sql` citation adds the statement's `sql_digest`.
+    `sql` citation adds the statement's `sql_digest` and the document sets it read
+    (`doc_sets`, each a dict: `name`, the set's filters as the op applied them,
+    `predicate`, `contains_whole`, `query`, `match`, `tags`, `tags_every`, `prefix`,
+    `sources`, `kinds` and `window`, then `documents`, `truncated` and `cut`).
     Each is empty where the read carried none, and from an older server. A citation stays
-    hashable: the hash leaves out `origin`, which holds a dict."""
+    hashable: the hash leaves out `origin` and `doc_sets`, which hold dicts."""
 
     kind: str
     text: str
@@ -73,6 +76,7 @@ class AssistantCitation:
     tags: tuple[str, ...] = ()
     snippet: str = ""
     sql_digest: str = ""
+    doc_sets: tuple[dict[str, Any], ...] = field(default=(), hash=False)
 
 
 @dataclass(frozen=True)
@@ -81,7 +85,9 @@ class AssistantStep:
     such as starting the answer's text), whether it succeeded, who started it (`origin`:
     `host_context`, `model_tool` or `host`), how long it took (`duration_ms`), its `phase`
     (such as `searching`, `reading` or `answering`), and its `label`, one line of at most
-    80 characters such as "Searching Issues, Wiki" or "A read failed"."""
+    80 characters such as "Searching Issues, Wiki" or "A read failed". A SQL query's step
+    also carries the `statement` it ran, one comment line per document set leading it;
+    "" on any other step and from an older server."""
 
     op: str
     ok: bool
@@ -89,6 +95,7 @@ class AssistantStep:
     duration_ms: int
     phase: str
     label: str
+    statement: str = ""
 
 
 @dataclass(frozen=True)
@@ -220,7 +227,7 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
     def text(key: str) -> str:
         return str(c.get(key, ""))
 
-    origin, tags = c.get("origin"), c.get("tags")
+    origin, tags, doc_sets = c.get("origin"), c.get("tags"), c.get("doc_sets")
     return AssistantCitation(
         text("kind"),
         text("text"),
@@ -245,6 +252,9 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         tags=tuple(str(t) for t in tags) if isinstance(tags, list) else (),
         snippet=text("snippet"),
         sql_digest=text("sql_digest"),
+        doc_sets=tuple(d for d in doc_sets if isinstance(d, dict))
+        if isinstance(doc_sets, list)
+        else (),
     )
 
 
@@ -262,6 +272,7 @@ def _steps(raw: Any) -> tuple[AssistantStep, ...]:
             _int(s.get("duration_ms")),
             str(s.get("phase", "")),
             s["label"],
+            s["statement"] if isinstance(s.get("statement"), str) else "",
         )
         for s in (raw if isinstance(raw, list) else [])
         if isinstance(s, dict) and isinstance(s.get("label"), str)

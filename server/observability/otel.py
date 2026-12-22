@@ -27,6 +27,7 @@ import sys
 from collections.abc import Iterator
 from typing import Any
 
+from server.clients._http import SPAN_URL
 from server.core.ch_names import otel_table
 from server.core.diagnostics import public_only
 from server.core.naming import org_or_sentinel
@@ -376,9 +377,34 @@ def _instrument_http(app: Any | None, exporter_mode: str, endpoint: str) -> None
     try:
         from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 
-        HTTPXClientInstrumentor().instrument()
+        HTTPXClientInstrumentor().instrument(
+            request_hook=_span_url, async_request_hook=_async_span_url
+        )
     except Exception as e:  # noqa: BLE001 — httpx spans are optional
         log.warning("HTTPXClientInstrumentor failed: %s", e)
+
+
+# The attributes an httpx client span holds its URL in, under the old and the stable HTTP
+# conventions.
+_URL_ATTRIBUTES = ("http.url", "url.full")
+
+
+def _span_url(span: Any, request: Any) -> None:
+    """An httpx request hook: a request that names the URL its span records (the
+    `SPAN_URL` extension, for a path that names a person or a query that carries a page
+    token) has that URL in its client span in place of the one sent."""
+    shown = (request.extensions or {}).get(SPAN_URL)
+    if not shown or not span.is_recording():
+        return
+    held = getattr(span, "attributes", None) or {}
+    for key in _URL_ATTRIBUTES:
+        if key in held:
+            span.set_attribute(key, shown)
+
+
+async def _async_span_url(span: Any, request: Any) -> None:
+    """`_span_url` for an async client's requests."""
+    _span_url(span, request)
 
 
 def metrics_on() -> bool:

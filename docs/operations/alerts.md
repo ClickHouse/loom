@@ -205,6 +205,49 @@ cap](cell-administration.md#set-one-orgs-request-cap)), or place it on a cell wi
 pool held by many orgs at once means the cell as a whole is past its peak ([scan
 slots](cell-administration.md#size-a-cells-search-scan-slots)).
 
+## LoomRerankSkipping
+
+Over 15 minutes, more of one rerank endpoint's calls timed out or failed than
+`LOOM_KNOWLEDGE_SEARCH_RERANK_SKIP_INCIDENT_SHARE` (0.2) allows, with at least 20 calls.
+Each of those searches served its fused order instead and named the skip in its coverage
+(`coverage.legs[].rerank`). The `endpoint` label is the endpoint's configured name, or the
+builtin's kind (`builtin:local`, `builtin:cohere`, `builtin:openai`).
+
+First step: compare the endpoint's call time with its timeout. Its median call, with the
+alert's job:
+
+```promql
+histogram_quantile(0.5, sum by (le) (rate(
+  loom_rerank_duration_milliseconds_bucket{job="loom/<name>", endpoint="<endpoint>"}[15m])))
+```
+
+A median close to the endpoint's `timeout_s` (`LOOM_RERANK_ENDPOINT_OPTIONS_JSON`, else
+`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`) means the endpoint is too slow for its head:
+raise the timeout with `loom settings set rerank_endpoint_options_json`, lower
+`LOOM_KNOWLEDGE_SEARCH_RERANK_TOP`, or give the endpoint more capacity. Skips by `reason`
+`error` mean the endpoint refused or failed the calls: read its own log, and the
+`rerank.call to <endpoint> failed` lines of the server log, which name the error's kind
+and an answer's status, never the endpoint's URL or token. The searches a namespace ran
+against the endpoint, from the ledger, where a builtin is named with its model or alias
+(`builtin:local:<alias>`), so the `endpoint` label matches it as a prefix:
+
+```sql
+SELECT namespace,
+       countIf(args['out_rerank_state'] = 'skipped'
+               AND args['out_rerank_reason'] IN ('timeout', 'error'))
+         / countIf(args['out_rerank_state'] != '') AS skip_share,
+       count() AS searches
+FROM loom.agent_events
+WHERE org = {org:String} AND ts >= now() - INTERVAL 15 MINUTE
+  AND operation IN ('search.query', 'knowledge.search')
+  AND (args['out_rerank_endpoint'] = {endpoint:String}
+       OR startsWith(args['out_rerank_endpoint'], concat({endpoint:String}, ':')))
+GROUP BY namespace ORDER BY skip_share DESC LIMIT 20
+```
+
+A ledger `timeout` also counts a `search.query` rerank whose section had 50 ms or less
+left, before the call or while it ran, which the alert leaves out.
+
 ## LoomTelemetryAbsent
 
 No process of this release has exported `loom.process.open_fds` for 10 minutes, and the
@@ -314,6 +357,37 @@ Causes and remedies:
   `notice_overdue` and `ops.incidents` can keep counting the source until a later sync
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
+
+## LoomRecordingDiscoveryStalled
+
+An active recording source that reads the meetings of named people has listed no window
+to its end for more than two full-listing intervals, for 30 minutes (gauge
+`loom.knowledge.recording_window_stall_ratio`: the longest time since a source's
+`window_advanced_at`, in `knowledge_source_sync_full_interval_seconds`). Such a source
+lists its people's meetings month by month, newest first, and records where it stopped,
+so a stalled source keeps the copies it has and finds no new meeting. The gauge reads under
+ClickHouse alone; under the Postgres authority this rule stays silent.
+
+First step: `loom knowledge source list` (`knowledge.source.list`) prints the source's
+sync block: `window_phase`, `days_listed` of `days_total`, `users_walked` of
+`users_total`, `window_advanced_at`, and its `status` and `error`.
+
+Causes and remedies:
+
+- **Rate limited** (`rate_limited`). Every recording source on the same store account and
+  app draws on one upstream budget, so a large backfill on one source slows the others.
+  The source continues at `paused_until`; spread the sources over more apps, or shorten
+  `backfill_days`.
+- **No budget** (`upstream_budget_unavailable`). The upstream budget could not be read;
+  [LoomUpstreamThrottled](#loomupstreamthrottled) lists the budgets of the deployment.
+- **Expired page tokens** (`page_token_expired`). The store answered a page token as
+  expired three times in one window; `page_token_expired` counts the restarts. The next
+  turn starts the window again.
+- **A refused credential** (`credential_invalid`). Rotate it with
+  `loom knowledge source rotate`.
+- **A pass too short for its people.** A turn lists people one after another inside a
+  window; with many people and long windows, raise
+  `knowledge_source_sync_max_pass_seconds`.
 
 ## LoomTranscriberQueueOld
 

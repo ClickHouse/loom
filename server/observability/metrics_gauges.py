@@ -327,6 +327,22 @@ def _register_requalify_gauge(meter: Any, probe: Callable[[], CodeSeries] | None
     )
 
 
+def _register_recording_stall_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """How long the recording sources that read by scope have advanced no window. No
+    probe, no gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.recording_window_stall_ratio",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "recording_window_stall")],
+        description="The longest time since an active recording source that reads by scope "
+        "listed a window to its end (window_advanced_at), in "
+        "knowledge_source_sync_full_interval_seconds; nothing while source sync is off, when "
+        "no such source holds a time, or under the Postgres authority",
+        unit="1",
+    )
+
+
 def _register_agent_trust_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
     """The workload trusts' deployment totals. No probe, no gauges. Cached five minutes."""
     if probe is None:
@@ -785,6 +801,24 @@ def _register_scan_pool_gauges(meter: Any) -> None:
         callbacks=[_pool_size_cb],
         description="Rows in the cell's pool of search scan slots "
         "(LOOM_MEMORY_SEARCH_CELL_POOL_SLOTS)",
+        unit="1",
+    )
+
+
+def _register_rerank_gauges(meter: Any) -> None:
+    """The skip share of a rerank endpoint's calls above which the LoomRerankSkipping
+    alert fires: the setting in force, so the alert follows a live change."""
+
+    def _share_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(float(_settings.knowledge_search_rerank_skip_incident_share))]
+
+    meter.create_observable_gauge(
+        name="loom.rerank.skip_incident_share",
+        callbacks=[_share_cb],
+        description="Share of a rerank endpoint's calls over 15 minutes that may time out or "
+        "fail before LoomRerankSkipping fires (LOOM_KNOWLEDGE_SEARCH_RERANK_SKIP_INCIDENT_SHARE)",
         unit="1",
     )
 
@@ -1739,6 +1773,7 @@ def register_state_gauges(
     index_cache_probe: Callable[[], CodeSeries] | None = None,
     slack_follow_probe: Callable[[], CodeSeries] | None = None,
     requalify_probe: Callable[[], CodeSeries] | None = None,
+    recording_stall_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1766,10 +1801,12 @@ def register_state_gauges(
         _register_agent_trust_gauges(meter, agent_trusts_probe)
         _register_slack_follow_gauge(meter, slack_follow_probe)
         _register_requalify_gauge(meter, requalify_probe)
+        _register_recording_stall_gauge(meter, recording_stall_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_read_batch_gauges(meter)
+        _register_rerank_gauges(meter)
         _register_store_gauges(meter, reading)
         meter.create_observable_gauge(
             name="loom.audit.verify_lag_seconds",

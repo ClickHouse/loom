@@ -455,9 +455,11 @@ to a search:
 - `kinds` names `shared` at level `exact`, with `retained_from` where the history of
   the namespace's shared copies starts, and every kind the op returns with no time
   field and does not read at another time at level `none`, with the reason
-  `this search does not read this kind at a past time`: documents, conversations and
-  tracker records on `search.query`. A read of the kind itself may answer at another
-  level. The coverage sentence says that only this namespace was searched.
+  `this search does not read this kind at a past time`: conversations and tracker
+  records on `search.query`, and documents there under `as_of`; at a record time its
+  knowledge section answers for documents, and the block merges its entry. A read of
+  the kind itself may answer at another level. The coverage sentence says that only
+  this namespace was searched.
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
   (`degraded` names the provider). It is listed for the kind whose candidates may be
@@ -530,8 +532,10 @@ the graph and summary legs, paging) are not read. An option the search cannot ho
 exactly is refused with `PAST_TIME_UNSUPPORTED`: `namespace_scope: "all_mine"`,
 `page`, `legs` with `sessions`, `bodies` `unit` or `source`,
 `entity_filter`, a hard `category`, `quality_filter`, `min_similarity`,
-`min_body_chars` and `source_span_chars`, and on `search.query` a `sections` list
-without `memory` and the literal filters (`contains`, `match: "all"`, `uri_prefix`).
+`min_body_chars` and `source_span_chars`, and on `search.query` `namespaces`, a
+`sections` list that names no section answering then, the literal filters
+(`contains`, `match: "all"`, `uri_prefix`) and, beside `as_of`, the document filters
+(`session_ids`, `source_classes`, `formats`, `block_types`).
 `memory.search_trace` refuses a time field: it scores today's
 vectors.
 
@@ -540,8 +544,11 @@ document, typed record, precedent or cached answer is read, and none is written.
 no hit, or with the text of every hit withheld, it abstains without calling a model.
 `source` is `synthesized`, `retrieval_only` or `abstained`.
 
-**`search.query`** returns the memory section alone; its other sections are empty and
-`coverage`, at the top of the answer, names them. The text of a `loom_search` result
+**`search.query`** returns the memory section and, at a record time, its knowledge
+section: the addressed namespace's passages as `knowledge.search` with the same
+`known_as_of` returns them ([documents](#documents)). Its other sections are listed
+skipped with reason `not_at_record_time`, and `coverage`, at the top of the answer,
+merges the blocks of the sections that read then. The text of a `loom_search` result
 starts with the coverage sentence.
 
 A search at another time counts no recall, credits nothing, parks no page and reads no
