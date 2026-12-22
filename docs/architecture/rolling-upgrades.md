@@ -14396,8 +14396,8 @@ in ClickHouse as before.
      `tests/unit/test_code_audit_names.py` and `tests/unit/test_set_access_inheritance.py`
      check N's side; the mixed-version gate does not check this rule.
 
-633. **The route format and failure class of an ingest job**
-     (`340_ingestion_failure_class_route_format.sql`; additive columns). N queues each
+642. **The route format and failure class of an ingest job**
+     (`342_ingestion_failure_class_route_format.sql`; additive columns). N queues each
      ingest job with `route_format`, the format its run routes it by
      (`job_routes.route_format`; '' for a job no extractor service takes), as a
      ClickHouse column and a key of the Postgres row, and its ingest queue read leaves

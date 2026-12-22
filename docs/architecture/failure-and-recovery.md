@@ -358,7 +358,7 @@ format no extractor takes is.
   many of its jobs, or of other namespaces', wait for the held one. A job the read could
   not leave out is passed over with no run (`ingest_jobs.offered`). One read before the
   hold began stays as it was. One an earlier build queued with no route format
-  ([rolling upgrades](rolling-upgrades.md) rule 633) is written the one it lacks, under
+  ([rolling upgrades](rolling-upgrades.md) rule 642) is written the one it lacks, under
   its lease and with nothing else changed (`ingest_jobs.fill_route_format`), so the next
   read leaves it out and its namespace offers its next job, however many namespaces such
   jobs lead. The pass's outcome counts the jobs passed over
