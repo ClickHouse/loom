@@ -38,9 +38,11 @@ Over MCP it goes in each tool call's `audience` argument: an MCP request that se
 header is refused (403 `audience_unsupported`), since one connection serves many turns,
 and so is the header on any other route that verifies a bearer token, but `/v1/whoami`,
 which reports it, and `/v1/health`. A `loom_search` that names no namespace is addressed
-to one the audience reads: the person's own namespace when the audience reads it, else
-the person's home among the namespaces both read, such as a collection the group reads.
-When they share none, the search is refused as having nothing to search. Every content
+to one the audience reads: the person's own namespace when the audience reads it, else,
+among the namespaces of the search's fan-out that both read, the one named after the
+person, else the first of them, such as a collection the group reads; a namespace that
+an admin role alone opens never counts. When the fan-out holds none of them, the search
+is refused as having nothing to search. Every content
 read of a token bound to an audience by its `aud_principal` claim is served for that
 audience, and one that names another is refused (403 `audience_bound`). A field and a header that name different
 audiences answer 400 `audience_conflict`.

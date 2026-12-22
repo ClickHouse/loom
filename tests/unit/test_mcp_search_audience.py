@@ -26,21 +26,23 @@ from tests.unit._search_plan import answered
 ORG = "acme"
 # The caller's own namespace, which the defaults fill in, and two collections it reads.
 HOME, SHARED, CALLERS_ONLY = "alice", "col-support", "col-finance"
+# A collection a platform admin reads through its role alone.
+ROLE_ONLY = "col-board"
 # What each audience reads: a group reads collections alone, a person ordinary
 # namespaces too, and `group:r` reads nothing the caller reads.
 AUDIENCE_READS = {
-    "group:q": frozenset({SHARED}),
+    "group:q": frozenset({ROLE_ONLY, SHARED}),
     "group:r": frozenset({"col-other"}),
     "user:bob": frozenset({HOME, SHARED}),
 }
 
 
-def _caller() -> AuthInfo:
+def _caller(*claims: str, role: Role = Role.VIEWER) -> AuthInfo:
     return AuthInfo(
         subject=HOME,
         org=ORG,
-        namespaces=(HOME, SHARED, CALLERS_ONLY),
-        roles=(Role.VIEWER,),
+        namespaces=claims or (HOME, SHARED, CALLERS_ONLY),
+        roles=(role,),
         is_service_account=False,
     )
 
@@ -61,8 +63,10 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     seen: dict[str, Any] = {}
 
-    async def _caller_reads(auth: Any, *_a: Any, **_k: Any) -> None:
-        return None  # the caller's own check admits every namespace
+    async def _caller_reads(auth: Any, _role: Role, _org: str, ns: str | None, **_k: Any) -> None:
+        # The caller reads what it claims, and a platform admin every namespace.
+        if ns and ns not in auth.namespaces and not auth.has_role(Role.PLATFORM_ADMIN):
+            raise PermissionError(f"no claim on {ns}")
 
     async def _audience_reads(org: str, audience: reach.Audience) -> frozenset[str]:
         return AUDIENCE_READS[audience.wire()]
@@ -71,7 +75,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         # The caller's namespaces, each kept where the gate lets the token read it.
         auth = ctx.current_auth()
         assert auth is not None
-        return await ctx._gate_readable(auth, org, [HOME, SHARED, CALLERS_ONLY])
+        return await ctx._gate_readable(auth, org, [HOME, ROLE_ONLY, SHARED, CALLERS_ONLY])
 
     async def _kinds(org: str, readable: list[str], kinds: str | None) -> list[str]:
         # A collection's kind is its name's; every other namespace here is memory-kind.
@@ -136,16 +140,17 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
-def _call(arguments: dict[str, Any]) -> dict[str, Any]:
+def _call(arguments: dict[str, Any], auth: AuthInfo | None = None) -> dict[str, Any]:
     from server.transport import mcp_call
 
     params = {"name": "loom_search", "arguments": {"query": "coffee", **arguments}}
-    result: dict[str, Any] = asyncio.run(mcp_call._call_tool(1, params, auth=_caller()))["result"]
+    call = mcp_call._call_tool(1, params, auth=auth or _caller())
+    result: dict[str, Any] = asyncio.run(call)["result"]
     return result
 
 
-def _search(arguments: dict[str, Any]) -> dict[str, Any]:
-    result = _call(arguments)
+def _search(arguments: dict[str, Any], auth: AuthInfo | None = None) -> dict[str, Any]:
+    result = _call(arguments, auth)
     assert result["isError"] is False, result
     answer: dict[str, Any] = result["structuredContent"]
     return answer
@@ -180,6 +185,26 @@ def test_an_audience_that_reads_none_of_the_callers_namespaces_has_nothing_to_se
     result = _call({"audience": "group:r"})
     assert result["isError"] is True
     assert result["structuredContent"]["code"] == "VALIDATION_FAILED"
+    assert "nothing to search" in result["structuredContent"]["message"]
+    assert "plan" not in reads
+
+
+def test_a_platform_admin_search_skips_a_collection_its_role_alone_opens(
+    reads: dict[str, Any],
+) -> None:
+    """Fails when the search falls back to the platform admin's own namespace, which the
+    audience does not read, once the first collection both read is one its role alone
+    opens: the gate then refuses it as a missing namespace."""
+    _search({"audience": "group:q"}, _caller(HOME, SHARED, role=Role.PLATFORM_ADMIN))
+    assert reads["namespace"] == SHARED
+    assert (reads["plan"], reads["memory"]) == ((SHARED,), ())
+
+
+def test_a_platform_admin_whose_role_alone_opens_what_the_audience_reads_has_nothing_to_search(
+    reads: dict[str, Any],
+) -> None:
+    result = _call({"audience": "group:q"}, _caller(HOME, role=Role.PLATFORM_ADMIN))
+    assert result["isError"] is True
     assert "nothing to search" in result["structuredContent"]["message"]
     assert "plan" not in reads
 

@@ -52,8 +52,9 @@ from server.core.nesting import MAX_NESTING, nests_past
 from server.core.read_envelope import Applied
 from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
-from server.identity.app.caller_home import home_namespace, search_home
+from server.identity.app.caller_home import first_home, home_namespace, search_home
 from server.identity.app.namespace_autoregister import NewNameRefused
+from server.memory.api.models_loom_search import SearchInput
 from server.memory.app import read_receipts
 from server.memory.app.receipt_commit import ReceiptsUnavailable
 from server.observability import capture_consent, genai, invocation, otel
@@ -527,7 +528,7 @@ async def _call_tool(
         slots.callback(request_work.drop_policy_call)  # the call ends with this block
         slots.enter_context(reach.bound(bound))  # from the gate to the response
         validated = await _address_for_audience(
-            req_id, op, input_obj, arguments, auth, request_id, addressed=addressed
+            req_id, input_obj, arguments, auth, request_id, addressed=addressed
         )
         if isinstance(validated, dict):
             return validated  # nothing both the caller and the audience read to search
@@ -1390,7 +1391,6 @@ async def _call_reach(
 
 async def _address_for_audience(
     req_id: Any,
-    op: Operation,
     input_obj: BaseModel,
     arguments: dict[str, Any],
     auth: Any,
@@ -1404,37 +1404,37 @@ async def _address_for_audience(
     would refuse the whole search in the words of a namespace that does not exist. The
     filled-in namespace stays when the audience reads it; otherwise the search takes the
     caller's home among its knowledge fan-out, read under the bound reach so it holds
-    only what both read, else the first of them (`search_home`). With none of them, it
-    is refused as having nothing to search. A named namespace is never rewritten. Returns
-    the input, or the refusal as a tool result; a store that cannot answer is ledgered
-    and raised, as the gate's."""
+    only what both read, else the first of them the caller reads by its own claims and
+    grants (`first_home`). With none of them, it is refused as having nothing to search.
+    A named namespace is never rewritten. Returns the input, or the refusal as a tool
+    result; a store that cannot answer is ledgered and raised, as the gate's."""
     from server.auth.fanout import resolve_fanout
     from server.settings import settings
 
     bound = reach.current()
-    if op.name != SEARCH_OP or addressed or bound is None or not bound.narrowed:
+    if not isinstance(input_obj, SearchInput) or addressed or bound is None or not bound.narrowed:
         return input_obj
-    org, filled = str(getattr(input_obj, "org", "")), str(getattr(input_obj, "namespace", ""))
+    org = input_obj.org
     try:
-        if await reach.audience_role(org, filled, bound.audience) is not None:
+        if await reach.audience_role(org, input_obj.namespace, bound.audience) is not None:
             return input_obj
         # The knowledge leg's own fan-out, so the search reads it again from the memo.
         fanout = await resolve_fanout(
             org, settings.knowledge_search_max_namespaces, settings.knowledge_search_fanout_kinds
         )
+        namespace = await first_home(auth, org, list(fanout.namespaces))
     except LoomServerError as e:
-        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
+        _emit_refused(SEARCH_OP, arguments, error_code=e.code, request_id=request_id, error=e)
         raise
-    if not fanout.namespaces:
+    if not namespace:
         err = LoomValidationError(
             "loom_search reaches none of your namespaces that its audience reads, so it has "
             "nothing to search for that audience; name in `namespace` one both you and the "
             "audience read",
             operation=SEARCH_OP,
         )
-        _emit_refused(op.name, arguments, error_code=err.code, request_id=request_id)
+        _emit_refused(SEARCH_OP, arguments, error_code=err.code, request_id=request_id)
         return _ok(req_id, refusal_result(err))
-    namespace = await search_home(auth, org, list(fanout.namespaces), filled)
     arguments["namespace"] = namespace  # the ledger rows name the namespace admitted
     return input_obj.model_copy(update={"namespace": namespace})
 
