@@ -5,12 +5,16 @@ import {
   NO_READ_WORDS,
   ask,
   endAnnouncement,
+  latestStep,
   nextStepWords,
+  readSteps,
   refusalReason,
   resetChat,
   turnFailure,
   useChat,
+  type Turn,
 } from "./chatStore";
+import { stepsOf } from "../../api/assistantChat";
 
 describe("an answer's completion", () => {
   beforeEach(() => {
@@ -67,6 +71,68 @@ describe("an answer's completion", () => {
   it("leaves none from a server that sends none, or one without its time", async () => {
     expect((await answered())?.completion).toBeUndefined();
     expect((await answered(done({ cost_usd: 0.01, cost_status: "reported" })))?.completion).toBeUndefined();
+  });
+});
+
+describe("an answer's steps", () => {
+  const wire = [
+    {
+      op: "knowledge.search",
+      ok: true,
+      origin: "model_tool",
+      duration_ms: 12,
+      phase: "searching",
+      label: "Searching Wiki",
+    },
+    { op: "memory.search", text: "Searched memories", ok: true },
+    { op: "", ok: true, origin: "host", duration_ms: 0, phase: "answering", label: "Writing the answer" },
+  ];
+  const turn = (steps: Turn["steps"]): Turn => ({
+    id: "t",
+    question: "q",
+    answer: "",
+    state: "answering",
+    steps,
+    at: 0,
+  });
+
+  it("reads each step's label, leaving out a step with none", () => {
+    expect(stepsOf({ steps: wire })).toEqual({
+      steps: [
+        {
+          op: "knowledge.search",
+          ok: true,
+          origin: "model_tool",
+          durationMs: 12,
+          phase: "searching",
+          label: "Searching Wiki",
+        },
+        { op: "", ok: true, origin: "host", durationMs: 0, phase: "answering", label: "Writing the answer" },
+      ],
+      cut: false,
+      listed: true,
+    });
+  });
+
+  it("reads a SQL query's statement, and drops one that is not text", () => {
+    const query = { op: "insights.query", ok: true, origin: "model_tool", duration_ms: 9, phase: "counting" };
+    const statement = "-- doc_set a: {}\nSELECT count() FROM docs_a";
+    const read = stepsOf({
+      steps: [
+        { ...query, label: "Running a SQL query", statement },
+        { ...query, label: "Running a SQL query", statement: { sql: "SELECT 1" } },
+        { ...query, label: "Running a SQL query", statement: "" },
+      ],
+    }).steps;
+    expect(read.map((s) => s.statement)).toEqual([statement, undefined, undefined]);
+    expect(read.slice(1).every((s) => !("statement" in s))).toBe(true);
+  });
+
+  it("says the latest label as the working line, and lists the reads without the server's own steps", () => {
+    const { steps } = stepsOf({ steps: wire });
+    expect(latestStep(turn(steps))).toBe("Writing the answer");
+    expect(latestStep(turn([]))).toBeNull();
+    expect(readSteps(turn(steps)).map((s) => s.label)).toEqual(["Searching Wiki"]);
   });
 });
 

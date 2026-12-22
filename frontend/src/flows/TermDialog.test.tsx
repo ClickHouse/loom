@@ -1200,6 +1200,48 @@ describe("TermDialog", () => {
       expect(sent()).toMatchObject(line);
     });
 
+    // Fails if the line is asked of the fields that make it alone: a relation with every field
+    // at its default follows the seed and serves the seed's aliases, which the line then
+    // never checked, and only the save was refused.
+    it("asks the line of a relation's changed fields, so a seed alias they make it serve shows on Aliases before a save", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if (entry.inverse !== "") return line();
+        throw refused({
+          reason: "alias_taken",
+          field: "aliases[0]",
+          alias: "related_to",
+          other: "RelatedTo",
+          other_kind: "entity_type",
+        });
+      });
+      const references = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        inverse: "cites",
+        origin: "namespace",
+      });
+      open(references, [term("entity_type", "RelatedTo")]);
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
+      expect(asked()).not.toHaveProperty("inverse");
+      fireEvent.change(screen.getByLabelText("Inverse"), { target: { value: "" } });
+      const aliases = screen.getByLabelText("Aliases");
+      await waitFor(
+        () =>
+          expect(aliases).toHaveAccessibleDescription(
+            expect.stringContaining("related_to matches the same words as entity type RelatedTo."),
+          ),
+        PAST_WAIT,
+      );
+      expect(asked()).toEqual({
+        kind: "relation_verb",
+        name: "references",
+        description: "",
+        status: "accepted",
+        inverse: "",
+      });
+      expect(screen.getByText("Fix aliases to update this.")).toBeInTheDocument();
+      expect(registerOntologyTerm).not.toHaveBeenCalled();
+    });
+
     it("leaves a ref field not written yet out of the line", async () => {
       open({ ...customer, code_refs: ["acme/app:src/f0.py"], code_refs_declared: ["0a1b2c3d4e:src/f0.py"] });
       await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
@@ -1207,6 +1249,68 @@ describe("TermDialog", () => {
       await pause(700);
       expect(previewOntologyEntry).toHaveBeenCalledTimes(1);
       expect(asked().code_refs).toBeUndefined();
+    });
+
+    // Fails if the line is asked of them: the wire refuses both with no reason, and the line
+    // would show that failure until the attribute has a name or the type is written out.
+    it("asks no line while an attribute has no name or an endpoint type is being typed", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        const types = [...(entry.from_types ?? []), ...(entry.to_types ?? [])];
+        if ((entry.attributes ?? []).every((a) => a.name) && types.every((v) => v.length >= 4)) return line();
+        throw new ApiError({ status: 422, code: "VALIDATION_ERROR", message: "entry.attributes.0.name: too short" });
+      });
+      open(term("relation_verb", "owns", { ...RELATION_DEFAULTS, inverse: "owned_by", from_types: ["item"] }));
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
+      await userEvent.click(screen.getByRole("button", { name: "Add attribute" }));
+      fireEvent.change(screen.getByLabelText("From types"), { target: { value: "item, ite" } });
+      await pause(700);
+      fireEvent.change(screen.getByLabelText("Attribute 1 name"), { target: { value: "role" } });
+      await pause(700);
+      expect(previewOntologyEntry).toHaveBeenCalledTimes(1);
+      expect(shown()).toBeInTheDocument();
+      expect(screen.queryByText("Updating…")).toBeNull();
+      fireEvent.change(screen.getByLabelText("From types"), { target: { value: "item, item:pr" } });
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(2), PAST_WAIT);
+      expect(asked()).toMatchObject({
+        from_types: ["item", "item:pr"],
+        attributes: [{ name: "role", type: "keyword" }],
+      });
+      expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
+    });
+
+    // Fails if the line is asked of the endpoint types written out so far: `from_types: []`
+    // makes the relation follow the seed, so the line refused the seed's alias, which neither
+    // the stored term nor a save of the form serves.
+    it("shows no refusal for a partly typed endpoint type that a save would not give", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if (entry.from_types === undefined || entry.from_types.length > 0) return line();
+        throw refused({
+          reason: "alias_taken",
+          field: "aliases[0]",
+          alias: "related_to",
+          other: "RelatedTo",
+          other_kind: "entity_type",
+        });
+      });
+      const references = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        from_types: ["entity"],
+        origin: "namespace",
+      });
+      open(references, [term("entity_type", "RelatedTo")]);
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
+      const fromTypes = screen.getByLabelText("From types");
+      fireEvent.change(fromTypes, { target: { value: "i" } });
+      await pause(700);
+      expect(screen.getByLabelText("Aliases")).not.toHaveAccessibleDescription(expect.stringContaining("related_to"));
+      expect(previewOntologyEntry).toHaveBeenCalledTimes(1);
+      fireEvent.change(fromTypes, { target: { value: "item" } });
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(2), PAST_WAIT);
+      expect(asked().from_types).toEqual(["item"]);
+      fireEvent.change(fromTypes, { target: { value: "i" } });
+      await save();
+      await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
+      expect(sent()).toMatchObject({ from_types: ["i"] });
     });
 
     it("hides the line on a server without it, and says any other failure", async () => {

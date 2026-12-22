@@ -108,6 +108,7 @@ async def test_the_memory_section_serves_the_page_the_handler_read(
         namespace_scope="this",
         parked=page,
         exclude=Seen(),
+        named=None,
     )
     asked = fanout._memory_input(plan)
     assert asked._parked is page

@@ -30,11 +30,11 @@ from server.memory.domain.fact_scope import FactScope, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import ChunkRef
+from server.memory.domain.search_types import ChunkRef, PageFilters
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # ============================================================
 # memory.search
@@ -179,7 +179,8 @@ class MemorySearchFields(BaseModel):
     # asked. A run that opts in and relies on one names it in run.complete's
     # memories_used, so a later run.grade can count the outcome against it.
     include_proposed: bool = False
-    # Carry per-hit `explanation` and `score_components`.
+    # Carry per-hit `explanation` and `score_components`; deprecated default: from the
+    # next minor release an unset `explain` is off at every `top_k`.
     # None = the server default: on at top_k <= memory_search_excerpt_bodies_k
     # (15), off above it. True / False pin it for this call. Above the same k an
     # unpinned `bodies` serves the excerpt tier (memory_search_excerpt_chars)
@@ -341,9 +342,10 @@ class MemorySearchFields(BaseModel):
     # (about half the bytes per query on a 30k-row namespace). None = the
     # server setting LOOM_MEMORY_SEARCH_KEY_AXIS.
     key_axis: bool | None = None
-    # What each hit carries back. A hit's key is a handle; the
-    # body is context the agent can be made to repeat, so a
-    # caller that only needs to know WHAT matched should not receive it.
+    # What each hit carries back; deprecated default: from the next minor release an
+    # unset `bodies` serves the write-time clip at every `top_k`. A hit's key is a handle;
+    # the body is context the agent can be made to repeat, so a caller that only needs to
+    # know WHAT matched should not receive it.
     #   "full"    — content_excerpt as stored (write-time clip; the default).
     #   "excerpt" — the first LOOM_MEMORY_SEARCH_EXCERPT_CHARS (200) chars; a
     #               decision or constraint row keeps its stored clip;
@@ -367,6 +369,7 @@ class MemorySearchFields(BaseModel):
     #               is served that passage instead, once per passage, in the
     #               order served, within body_budget_tokens (the
     #               facts index the traces, the traces are what is read).
+    # Unset above memory_search_excerpt_bodies_k, the excerpt tier is served.
     bodies: Literal["full", "excerpt", "none", "unit", "source"] = "full"
     # Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that
     # cites three earlier steps needs three whole traces plus the base; a
@@ -1016,6 +1019,13 @@ class MemorySearchOutput(BaseModel):
 
     # The settled input this search ran (None for a parked page); private, never on the wire.
     _settled_input: MemorySearchInput | None = None
+    # The filters a parked page's rows were kept by, as the page holds them (None for a
+    # search): a reply budget's cut of the page parks its dropped rows under them. Private,
+    # never on the wire.
+    _page_filters: PageFilters | None = None
+    # A page of the hits a reply budget cut from an earlier answer, whose call recorded them
+    # as served (False for a search or a page of its ranked tail). Private, never on the wire.
+    _reply_cut: bool = False
     # The hits `reader_block` was rendered from, in its order; private, never on the wire.
     _reader_rows: tuple[_MemorySearchHit, ...] = ()
     # The served hits in rank order, with the rows of `kinds_first` ahead on the first page;
@@ -1040,8 +1050,9 @@ class MemorySearchOutput(BaseModel):
     # mark is `[cut here: <its next> reads the whole record]`, or `[cut here]` where `next`
     # is empty.
     reader_block: Annotated[str, CONTENT] = ""
-    # render="reader" only: the synthesizer instructions memory.ask pairs
-    # with `reader_block`; empty otherwise.
+    # render="reader" only: the synthesizer instructions memory.ask pairs with
+    # `reader_block`, holding, when the block fences copied text, the sentence that says
+    # what its data markers mean before the abstention rule that ends them; empty otherwise.
     reader_instructions: str = ""
     # Whole values the unit step of bodies "unit" and "source" served, where under "source"
     # a hit counted here can then be served its passage instead.
@@ -1223,7 +1234,7 @@ class MemorySearchOutput(BaseModel):
 # lands typed records; free-text rows are silently excluded (JSONExtract → 0).
 
 
-class MemoryAggregateInput(_Identity, ReplyChars, PerItemInput):
+class MemoryAggregateInput(_Identity, ReplyResume, PerItemInput):
     """Templated SQL aggregation over typed records in loom.memory.
 
     A high row is never counted, grouped or matched: its value is readable by key only.
@@ -1264,7 +1275,7 @@ class MemoryAggregateOutput(BaseModel):
 # ============================================================
 
 
-class MemorySearchTraceInput(MemorySearchFields, ReplyChars, PerItemInput):
+class MemorySearchTraceInput(MemorySearchFields, ReplyResume, PerItemInput):
     """Same shape as memory.search, less `coverage`; returns the vector leg's
     per-candidate scoring breakdown (no fusion, assembly or reranker).
     Why a served row ranked where it did: memory.search with explain=true."""
@@ -1316,7 +1327,7 @@ class MemorySearchTraceOutput(BaseModel):
 # ============================================================
 
 
-class SearchTraceLogInput(ReplyChars, PerItemInput):
+class SearchTraceLogInput(ReplyResume, PerItemInput):
     """Read loom.search_trace_log for a namespace (requires the telemetry
     flag). Optional agent / run_id filters; time window in hours."""
 

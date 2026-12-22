@@ -17,7 +17,8 @@ then the names of the tokens its former holder made (parent before child,
 `hand_down_lineage`); then an address's sign-up claim (`self_signup.email_claim`);
 then an org's collection tree or a SCIM group; then a subject's repository claim
 (`maintainers.repo_change`), the repository's admins and the namespaces'
-admins, or the trusts; then a bot; then a grant (several sorted by namespace).
+admins, or the trusts; then a bot; then a grant (several sorted by namespace), or a
+person's consent to the bot (`consent_change`), inside which nothing is claimed.
 The retention clauses' claim (`retention_clauses_change`) comes after an account claim
 or an org's default retention claim, and nothing is claimed inside it.
 Taken the other way round, two changes wait each other out and both answer
@@ -35,6 +36,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from server.core import pg
 from server.core.ch import own_write_reads, statement_timeout
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.leases import Lease, LeaseUnavailable, release_shielded, take, work_left
@@ -164,8 +166,18 @@ def service_account_change(org: str, name: str) -> AbstractAsyncContextManager[N
 def bot_change(name: str) -> AbstractAsyncContextManager[None]:
     """Hold the bot `name` from the check that it exists to its save: two
     creates at once must not both find it free, the second key replacing the
-    first one's."""
+    first one's. A person's approval holds it from its read of the bot to the
+    consent it records, so no save or disable lands between them."""
     return _claimed("bot:" + json.dumps(name), f"the bot {name}")
+
+
+def consent_change(org: str, bot: str, person: str) -> AbstractAsyncContextManager[None]:
+    """Hold the person's consents to the bot from the read that finds the live one to the
+    version written: two approvals at once must not each start a consent, nor a renewal
+    write a live version over a revoke."""
+    return _claimed(
+        "consent:" + json.dumps([org, bot, person]), f"the consent of {person!r} to bot {bot!r}"
+    )
 
 
 def model_calls_change(org: str) -> AbstractAsyncContextManager[None]:
@@ -257,7 +269,8 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
     """The change itself: cut off at `change_s`, each statement at `statement_s`
     server-side, so it ends well before its claim may be taken over. Its reads
     are sequentially consistent: the last holder may have written on another
-    replica."""
+    replica. A change cut off from a Postgres COMMIT on answers `outcome_unknown`: the
+    commit stays on the primary, and nobody heard its answer."""
     try:
         if change_s <= 0:
             raise TimeoutError
@@ -265,6 +278,15 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
             with own_write_reads(), statement_timeout(statement_s):
                 yield
     except TimeoutError as e:
+        # The timeout's cause is the cancel that cut the change, which `pg.transaction`
+        # marks from its COMMIT on.
+        if e.__cause__ is not None and pg.may_have_committed(e.__cause__):
+            raise BackendUnavailableError(
+                f"the change to {what} was cut off at a commit and may be in force; "
+                "read it before sending it again",
+                operation="grant_change",
+                outcome_unknown=True,
+            ) from e
         raise BackendUnavailableError(
             f"the change to {what} did not finish in time; retry shortly", operation="grant_change"
         ) from e

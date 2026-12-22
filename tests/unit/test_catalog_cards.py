@@ -30,6 +30,8 @@ from server.knowledge.api.models_catalog import (
     CostView,
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
+    ModeView,
+    RungView,
 )
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerQualification
 from server.knowledge.app import (
@@ -236,6 +238,10 @@ class _World:
     costs_fail: bool = False
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _World:
+        # The world holds document sources alone: no provider the composition root
+        # registers, such as the live sources', adds cards to it.
+        monkeypatch.setattr(catalog, "_providers", [])
+
         async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
             return list(self.sources.get(namespace, []))
 
@@ -896,12 +902,15 @@ def test_a_registered_providers_cards_follow_the_sources_by_type(
         )
 
     class _Provider:
-        async def cards(self, org: str, namespaces: Any) -> list[CatalogCard]:
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
             return [
                 card("repository_set", "api"),
                 card("registration", "aaa"),
                 card("registration", "elsewhere", OTHER),
             ]
+
+        async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+            return []
 
     monkeypatch.setattr(catalog, "_providers", [])
     catalog.register_provider(_Provider())
@@ -912,6 +921,86 @@ def test_a_registered_providers_cards_follow_the_sources_by_type(
         ("registration", "aaa"),
     ]
     assert [(c.type, c.name) for c in out.repository_sets] == [("repository_set", "api")]
+
+
+class _Live:
+    """A provider of two live sources' cards, one named as the document source `chat` is,
+    each built only when no name or its own is asked for."""
+
+    async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+        live = RungView(name="live")
+        return [
+            CatalogCard(
+                type="registration",
+                name=name,
+                namespace=NS,
+                kind="live_clickhouse",
+                engine="native",
+                owner="namespace",
+                state="current",
+                mode=ModeView(computed=live, capability_ceiling=live, terms_ceiling=live),
+                quality_tier="live",
+            )
+            for name in ("chat", "events")
+            if not names or name in names
+        ]
+
+    async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+        return []
+
+
+def test_a_providers_cards_follow_the_requests_filters(world: _World) -> None:
+    """Fails when `sources`, `kinds` or `fields` leave a provider's cards as they are: a
+    filter keeps only the names or kinds it lists, and `fields` without `mode` leaves out
+    the mode and the tier."""
+    catalog.register_provider(_Live())
+
+    def shown(**over: Any) -> list[tuple[str, str]]:
+        return sorted((c.type, c.name) for c in _ask(**over).sources)
+
+    assert shown(sources=["events"]) == [("registration", "events")]
+    assert shown(sources=["chat"]) == [("registration", "chat"), ("source", "chat")]
+    assert shown(kinds=["live_clickhouse"]) == [
+        ("registration", "chat"),
+        ("registration", "events"),
+    ]
+    assert shown(kinds=["slack"]) == [("source", "chat"), ("source", "private")]
+    live = [c for c in _ask(fields=["mode"]).sources if c.type == "registration"]
+    assert len(live) == 2 and all(c.mode is not None and c.quality_tier == "live" for c in live)
+    live = [c for c in _ask(fields=["clocks"]).sources if c.type == "registration"]
+    assert len(live) == 2 and all(c.mode is None and c.quality_tier is None for c in live)
+
+
+def test_a_fields_read_leaves_the_cards_a_provider_keeps_as_they_are(world: _World) -> None:
+    """Fails when `fields` without `mode` clears the mode of the cards a provider keeps,
+    which its next reader would then be shown without one."""
+
+    class _Kept(_Live):
+        def __init__(self) -> None:
+            self.kept: list[CatalogCard] = []
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            if not self.kept:
+                self.kept = await super().cards(org, namespaces)
+            return self.kept
+
+    provider = _Kept()
+    catalog.register_provider(provider)
+    live = [c for c in _ask(fields=["clocks"]).sources if c.type == "registration"]
+    assert len(live) == 2 and all(c.mode is None for c in live)
+    assert all(c.mode is not None and c.quality_tier == "live" for c in provider.kept)
+
+
+def test_the_full_card_of_a_type_is_never_a_card_of_another_type(world: _World) -> None:
+    """Fails when a provider's card is found by its name alone: a source and a live
+    source of one name each answer their own address."""
+    catalog.register_provider(_Live())
+    source = asyncio.run(catalog.full_card(ORG, NS, "chat"))
+    live = asyncio.run(catalog.full_card(ORG, NS, "chat", "registration"))
+    assert source is not None and source.type == "source" and source.kind == "slack"
+    assert live is not None and live.type == "registration" and live.mode is not None
+    assert asyncio.run(catalog.full_card(ORG, NS, "events")) is None
+    assert asyncio.run(catalog.full_card(ORG, NS, "events", "repository_set")) is None
 
 
 @pytest.mark.parametrize(

@@ -109,13 +109,13 @@ Retrieve task context by passing the task as `query`.
 | `block_order` | `list[str]` | *(computed)* | Optional caller-specified block ordering. |
 | `session_block` | `str` | `''` | The caller's own session bookmark (`session:<project>`, the plugin's Stop-hook note). |
 | `only_sections` | `list[Literal['working_memory', 'memory_stack', 'profile', 'memories', 'procedures', 'decisions', 'knowledge', 'conversations', 'runs', 'namespace_health', 'namespace_guide', 'mentor', 'other_namespaces', 'skills', 'vocabulary']]` | *(computed)* | Restrict the pack to these sections. |
-| `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged <decisions> section carrying the structured record (scenario, outcome, realized outcome). |
+| `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged &lt;decisions> section carrying the structured record (scenario, outcome, realized outcome). |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `deadline_ms` | `int` | `0` | How long the caller waits for the answer, in ms (0 = no deadline): a section still running after three quarters of it is left out, and the answer says `partial`. |
 | `scoped_ended_since` | `datetime \| None` | `None` | A startup pack also counts the caller's memories kept for one session or branch of this repository (`x-loom-repo`) that ended since this time (`scoped_ended`): the plugin sends when it last printed that count or was answered none. |
 | `attention_slot` | `bool` | `False` | Set only by a session-start hook that prints the "Loom: needs attention" section. |
 | `include_vocabulary` | `bool \| None` | `None` | The "Team vocabulary" section: None serves it in every mode unless only_sections leaves it out; true adds it even when only_sections leaves it out, and always answers section_meta.vocabulary (`none` when nothing is delivered here… |
-| `vocabulary_seen` | `list[str]` | *(computed)* | Vocabulary entries ('<kind>/<name>') the session already holds: not served again, and still counted as held when a governed definition of the same term is weighed. |
+| `vocabulary_seen` | `list[str]` | *(computed)* | Vocabulary entries ('&lt;kind>/&lt;name>') the session already holds: not served again, and still counted as held when a governed definition of the same term is weighed. |
 | `vocabulary_query` | `str \| None` | `None` | The text the vocabulary is matched against when it is not `query`: a coding-agent plugin sends the prompt here when its recall searches other words. |
 | `vocabulary_manifest` | `bool` | `False` | Startup only: also return `vocabulary_manifest`, what a coding-agent plugin needs to match prompts and files itself. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |

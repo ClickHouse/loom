@@ -98,6 +98,8 @@ def _entry(org: str, namespace: str, **fields: Any) -> dict[str, Any]:
         "include_contrib": 3,
         "include_contrib_paths": ["contrib"],
         "ignore_file": None,
+        "indexer": "external",
+        "name_stem": "app-two",
         **fields,
     }
 
@@ -129,6 +131,10 @@ async def test_a_write_stores_the_whole_row_and_owes_its_delivery(copied: str) -
     _same(stored, written, but=set())
     assert stored is not None and stored["version"] > 0 and stored["updated_at"] is not None
     assert await _owed(copied, org) == [["code-app"]]
+    # The registry read carries the indexer: without it the entry would read as local.
+    (listed,) = await pg_code_repos.registry_rows([org])
+    assert listed["indexer"] == "external"
+    assert listed["name_stem"] == "app-two"
 
     # A newer whole row replaces it: a column it leaves out takes its default.
     await pg_code_repos.put({"org": org, "namespace": "code-app", "repo": "acme/other"})
@@ -331,7 +337,7 @@ async def test_the_step_run_again_over_the_mirror_takes_its_rows_without_a_token
     assert head is not None and head["github_token_enc"] == ""
     assert head["version"] == 7 and head["repo"] == "acme/app"
     assert any(
-        f"{org}/code-app" in r.getMessage() and "enter its token again" in r.getMessage()
+        f"{org}/code-app" in r.getMessage() and "add it again with its token" in r.getMessage()
         for r in caplog.records
     )
     (mirror,) = await _mirror(client, org)

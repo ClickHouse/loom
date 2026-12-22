@@ -21,7 +21,9 @@ through the gate), a collection's `parent` (`collection.create` / `move`, checke
 WRITER by `server/identity/app/collections.py`), `scope_value` (`erasure.request` /
 `erasure.export`, whose target `scope_type` decides; checked for an org-wide or
 namespace ADMIN by `server.erasure.app.handlers.handle_erasure_request` and
-`handle_erasure_export`), and fields of nested models.
+`handle_erasure_export`), and fields of nested models, among them `knowledge.get`'s
+`items[].namespace`, each of which `server.knowledge.app.fetch_items.authorize_items`
+checks for VIEWER before the item is read.
 """
 
 from __future__ import annotations
@@ -75,6 +77,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("code.search", "lesson_namespaces"): "server.memory.app.code_plane_reads.lesson_namespaces",
     ("code.verify_citations", "base_namespace"): "server.code.app.citations._readable_namespaces",
     ("knowledge.search", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    # an unreadable or unknown name is left out of the read and counted, never named
+    ("search.query", "namespaces"): "server.knowledge.app.readable.readable_named",
     # Each name through `readable_namespaces` before any definition is read.
     ("knowledge.search", "glossary_namespaces"): (
         "server.knowledge.app.glossary_search.compared_namespaces"
@@ -123,6 +127,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ),
     # names the namespaces the source creates; a taken one is refused
     ("tracker.source.add", "namespaces"): "server.tracker.app.sources._namespace_taken",
+    # names the namespace the external add creates; a taken one is refused
+    ("code.repo.add", "index_namespace"): "server.code.app.repo_admin._namespace_taken",
     ("code.repo.set_source", "tracker_namespaces"): "server.code.app.repo_admin._tracker_or_refuse",
     # each listed branch passes row_reach at ADMIN or is answered NOT_A_REPO, unretired
     ("code.repo.remove_all", "namespaces"): (

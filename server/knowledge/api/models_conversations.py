@@ -10,7 +10,7 @@ import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.naming import named
@@ -21,7 +21,7 @@ from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_re
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # A date with no time: `until` reads it as the whole day.
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -380,7 +380,7 @@ class ConversationUndoImportOutput(BaseModel):
     more: bool = False
 
 
-class ConversationGetInput(ReplyChars, PerItemInput):
+class ConversationGetInput(ReplyResume, PerItemInput):
     """Fetch one thread by id, or the turns around a search hit's `ref`.
 
     A thread read returns the thread's metadata and, on request, its messages. A `ref` read
@@ -502,7 +502,7 @@ class ConversationGetOutput(BaseModel):
     deletable: bool = False
 
 
-class ConversationListInput(ReplyChars, PerItemInput):
+class ConversationListInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     # "*" or "-" reads every agent's turns in the thread (a turn two agents both logged
@@ -578,6 +578,10 @@ class ConversationSearchInput(ReplyChars, PerItemInput):
     namespace_scope: Literal["this", "all_mine"] = "all_mine"
     # Weight of the words ranking in hybrid fusion (0-1); the meaning ranking weighs 1.
     lexical_weight: float = Field(default=1.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
+    # A page an earlier answer's `cut.next` names: the turns a reply budget left out of it,
+    # each read again by its ref under the caller's access now, with no search. Empty runs a
+    # search. An unknown or expired page answers no hits.
+    page: str = Field(default="", max_length=120)
 
     @field_validator("phrase")
     @classmethod
@@ -610,7 +614,7 @@ class ConversationSearchInput(ReplyChars, PerItemInput):
     def _something_to_search(self) -> ConversationSearchInput:
         has_query = bool(self.query.strip())
         windowed = self.since is not None or self.until is not None
-        if not (has_query or self.phrase or windowed or self.thread_id):
+        if not (has_query or self.phrase or windowed or self.thread_id or self.page.strip()):
             raise ValueError(
                 "conversation.search needs a query, a phrase, a since/until window or a thread_id"
             )
@@ -663,9 +667,11 @@ class ConversationSearchOutput(BaseModel):
     lexical_truncated: bool = False
     # One sentence saying why `hits` is empty; empty when there are hits.
     empty_note: str = ""
+    # Where a reply budget's cut of a page continues in its parked list (`parked.park`).
+    _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
 
 
-class ConversationSearchSavedMessagesInput(ReplyChars, PerItemInput):
+class ConversationSearchSavedMessagesInput(ReplyResume, PerItemInput):
     """Hybrid search over only the messages one user saved with
     conversation.save_message, not the whole transcript.
 
@@ -703,7 +709,7 @@ class ConversationSearchSavedMessagesOutput(BaseModel):
     hits: list[_SavedMessageHit]
 
 
-class ConversationListSavedMessagesInput(ReplyChars, PerItemInput):
+class ConversationListSavedMessagesInput(ReplyResume, PerItemInput):
     """Page through the messages a user saved, newest first, with no query: the
     first view of a "Saved" panel before anything is typed."""
 
@@ -723,7 +729,7 @@ class ConversationListSavedMessagesInput(ReplyChars, PerItemInput):
     fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
-class ConversationSavedStatusInput(ReplyChars):
+class ConversationSavedStatusInput(ReplyResume):
     """Which of a conversation's messages a user has saved, in one call: a chat
     client draws every message's saved state when it opens the conversation."""
 
@@ -751,7 +757,7 @@ class ConversationListSavedMessagesOutput(BaseModel):
 
 # conversation.threads — recent thread list (grouped over loom.conversations),
 # for the Conversations page's no-query "what threads exist" entry point.
-class ConversationThreadsInput(ReplyChars, PerItemInput):
+class ConversationThreadsInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     agent: str = "*"  # "*" or "-" lists every agent's threads

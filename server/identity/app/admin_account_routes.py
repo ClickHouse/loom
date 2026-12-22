@@ -6,18 +6,23 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field
 
 from server.auth import agents, bot_flags, machines, oauth, revocation, subject_revocation
 from server.auth.jwt import AuthInfo
+from server.core import bot_quota
 from server.core.ch import set_query_tag
 from server.core.input_bounds import ClosedModel
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.principals import org_of_end_user_revocation, revocation_refusal
+from server.core.principals import (
+    READS_AS_MAX_LABELS,
+    org_of_end_user_revocation,
+    revocation_refusal,
+)
 from server.identity.app import account_admin
 from server.insights.app.admin_routes import (
     admit_org,
@@ -259,9 +264,16 @@ class BotInput(_Input):
     read_only: bool = False
     # Manages persons' grants up to grants_only_max_role and reads nothing.
     grants_only: bool = False
-    grants_only_max_role: Literal["viewer", "writer"] = "viewer"
+    grants_only_max_role: bot_flags.MaxRole = "viewer"
     # strict: acting for a person reads only what that person may read, within its roles.
-    acting_for: Literal["attribution", "strict"] = "attribution"
+    acting_for: bot_flags.ActingFor = "attribution"
+    # `consented`: it may ask people for consent to read as them (server/auth/consent.py).
+    delegation: bot_flags.Delegation = ""
+    # Where a person who answers its consent link is sent back; https, matched exactly.
+    redirect_uris: list[str] = Field([], max_length=oauth.MAX_REDIRECT_URIS)
+    # Identity labels a namespace admin may map, on a mirrored source, to principals its
+    # lists name; read from the bot's row, never its token.
+    reads_as: list[str] = Field([], max_length=READS_AS_MAX_LABELS)
     replace: bool = False
     # Over a saved bot (replace, or a disabled one of the name): drop the flags and
     # attributes it carries that this body leaves out, which a save over it otherwise
@@ -293,7 +305,14 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     A replace is the one way to change a bot's flags: it ends the bot's earlier tokens,
     and one that leaves out a flag or attribute the bot carries answers 422 naming each
     unless it sends `clear_flags`. The answer carries the bot's `flags` and their
-    wording (`label`), as `bots.list` shows them."""
+    wording (`label`), as `bots.list` shows them.
+
+    `delegation: consented` with `redirect_uris` registers a bot that asks people for
+    consent to read as them; it needs a key, and a platform-admin or grants-only bot
+    answers 422. A save answers 422 while people's consents to the bot are not ended in
+    an org it changes: the org of a delegating bot it moves, creates again after a
+    disable or saves without delegation, and the org it turns delegation on in. A
+    disable there revokes them."""
     set_query_tag("admin.bots_create")  # this route is not under the transports
     await admit_org(info, input.org, "register a bot in")
     if input.platform_admin:
@@ -323,6 +342,9 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             grants_only=input.grants_only,
             grants_only_max_role=input.grants_only_max_role,
             acting_for=input.acting_for,
+            delegation=input.delegation,
+            redirect_uris=input.redirect_uris,
+            reads_as=input.reads_as,
         )
     except ValueError as e:
         raise _invalid(e) from None
@@ -370,8 +392,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
 @router.post("/v1/admin/bots.list")
 async def bots_list(info: Admin) -> dict[str, Any]:
     """The registered bots of the orgs the caller may read: each bot's namespaces and
-    roles, key or issuer, limits, flags (`flags`, worded once in `label`) and redirect
-    URIs.
+    roles, key or issuer, limits, flags (`flags`, worded once in `label`), redirect URIs
+    and identity labels (`reads_as`).
 
     An org in which the subject the token acts for is refused lists no bot, as if it
     held none; a decision that cannot be read in one org answers 503. A listed bot is
@@ -407,7 +429,22 @@ def _listed_bot(r: dict[str, Any]) -> dict[str, Any]:
         "flags": bot_flags.flags_out(flags, row=True),
         "label": bot_flags.label(flags),
         "redirect_uris": list(flags.redirect_uris),
+        "reads_as": list(flags.reads_as),
+        "quota": _quota_out(r["org"], r["name"]),
         "updated_by": r["updated_by"],
+    }
+
+
+def _quota_out(org: str, name: str) -> dict[str, Any]:
+    """The bot's own quota as set (`own`: one is set), the same for every reader: no use
+    figure, which is bot-wide and counted apart on each replica."""
+    quota = bot_quota.quota_for(org, name)
+    return {
+        "rate_per_s": quota.rate_per_s,
+        "burst": quota.burst,
+        "daily_requests": quota.daily_requests,
+        "daily_cost_usd": quota.daily_cost_usd,
+        "own": quota != bot_quota.DEFAULT,
     }
 
 
@@ -417,7 +454,8 @@ class NameInput(_Input):
 
 @router.post("/v1/admin/bots.disable")
 async def bots_disable(input: NameInput, info: Admin) -> dict[str, Any]:
-    """Disable a bot: its proofs are refused and the tokens it holds revoked.
+    """Disable a bot: its proofs are refused, and the tokens it holds and every consent
+    people gave it in its org revoked, whether or not it delegates now.
 
     `disabled` is false for a name no bot holds, and for a bot of an org that refuses
     the subject the token acts for, which is left as it is."""

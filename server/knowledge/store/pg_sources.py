@@ -123,6 +123,12 @@ async def rows(
     return [_row(r) for r in found]
 
 
+async def removed_of_kinds(kinds: Sequence[str]) -> list[dict[str, Any]]:
+    """Every inactive row of a kind in `kinds` (`_KIND`), by org, namespace and name: a
+    name holds one row, its latest."""
+    return await rows(f"NOT active AND {_KIND} = ANY($1::text[])", _names(kinds))
+
+
 async def by_key(org: str, namespace: str, name: str, *, active: bool) -> dict[str, Any] | None:
     """The row of a name, or with `active` only while it is active."""
     if not _held(org, namespace, name):
@@ -665,16 +671,19 @@ _DISCOVERS = (
 )
 
 
-async def mirrored_registrations(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
+async def mirrored_registrations(
+    org: str, namespaces: Sequence[str], *, mappings: bool = False
+) -> list[dict[str, Any]]:
     """The active mirrored rows of `namespaces`: the native ones and every worker row, with
     its config, worker subject and `discover_org_wide`, which the caller filters
-    (`source_access`)."""
+    (`source_access`), and with `mappings` its stored options."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
     found = await pg.fetch(
         "SELECT namespace, name, credential_mode, source_id::text AS source_id, owner_subject, "
-        f"worker_subject, config_json, {_DISCOVERS} FROM {TABLE} WHERE org = $1 "
+        f"worker_subject, config_json, {'options_json, ' if mappings else ''}{_DISCOVERS} "
+        f"FROM {TABLE} WHERE org = $1 "
         "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,

@@ -1877,7 +1877,7 @@ memories, oldest first, and suggests keeping, dropping or rewriting each. A memo
 decided says `undecided` in its note, `undecided, said=assistant` when the assistant
 alone said it, and one legend line under the list explains them. Nothing is applied
 until you answer: "ok" applies the suggestion, "ok, but keep 4" changes one,
-"2: <new text>" rewrites one, and "later" applies nothing. Keeping a memory that updates
+"2: `<new text>`" rewrites one, and "later" applies nothing. Keeping a memory that updates
 an older one replaces the older one. The agent relays one line of what was kept, edited
 and dropped, which quotes each kept memory that the assistant alone said or nobody
 decided as now recorded as your decision; say "undo" to bring the dropped ones back. Ask
@@ -2001,8 +2001,17 @@ index, so the switches act as follows:
     other host. An entry the operator configured is named freely, so on such a server it
     is not searched under `auto` (a server before 1.4.0); `prompt_pack` `on`
     searches it. The host is the one the remote's URL spells, so a remote written with an
-    alias of the SSH configuration (`git@work:owner/name`) is not recognised;
-    `/clickhouse-loom:loom-status` shows the host it read.
+    alias of the SSH configuration (`git@work:owner/name`) is not recognised, and a host
+    written in brackets is that host, in a URL as in `git@[2001:db8::1]:owner/name.git`,
+    with its address compared as written, lower-cased: an origin that spells the
+    address another way than the entry's remote (`[2001:0db8::1]` for
+    `[2001:db8::1]`) names another host. A remote that holds a square bracket
+    anywhere but around its host, written or percent-encoded, names no host and is no
+    candidate for the lookup; the user info of a URL under `http://` or `https://`,
+    written in lower case, is cut first, so a bracket there changes nothing. A remote
+    with a square bracket, in its user info too, and a character that renders as
+    nothing is no candidate either. `/clickhouse-loom:loom-status` shows the host it
+    read.
   - **Loom matched another repository's index to the checkout:** the prompt is not sent
     to it. That covers the `upstream` remote's index or another remote's, the index of
     the repository the origin is a fork of, the one `code_repo` names, and one whose
@@ -3409,23 +3418,28 @@ Claude Code one starts the hook only beside a listed program
 (`git grep -n Foo a.py | head -5`), and is then counted as a part of a command of several
 parts, which is never refused.
 
-| Tool call                                                                     | Denied when                                                                                                                          |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `Read` of a whole file                                                        | the file is indexed, unchanged since the indexed commit, longer than `LOOM_SHUNT_MAX_LINES` (800), and outlined in full by the index |
-| `Read` with `offset` / `limit`, or a `sed -n` / `head` / `tail` / `awk` slice | the span exceeds `LOOM_SHUNT_READ_CAP` (0 = off); at most twice per file per session                                                 |
-| `cat`, `bat`, `less`, `more`, `nl` or `tac` of a whole file in Bash           | the whole-file rule, when the read is the whole command                                                                              |
-| a grep for one symbol name in one file                                        | once per symbol per session, when the index holds exactly one definition, in a file unchanged since the indexed commit               |
-| `gh issue list --search`, `gh search issues`                                  | once per query, answered by `tracker.duplicate_check` with the closest reported items                                                |
+| Tool call                                                                     | Denied when                                                                                                                                        |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Read` of a whole file                                                        | the file is indexed, unchanged since the indexed commit, longer than `LOOM_SHUNT_MAX_LINES` (800), and outlined in full by the index               |
+| `Read` with `offset` / `limit`, or a `sed -n` / `head` / `tail` / `awk` slice | the span exceeds `LOOM_SHUNT_READ_CAP` (0 = off); at most twice per file per session                                                               |
+| `cat`, `bat`, `less`, `more`, `nl` or `tac` of a whole file in Bash           | the whole-file rule, when the read is the whole command                                                                                            |
+| a grep for one symbol name in one file                                        | once per symbol per session, when the index holds exactly one definition, in a file unchanged since the indexed commit                             |
+| `gh issue list --search`, `gh search issues`                                  | once per query, answered by `tracker.duplicate_check` with the closest reported items; when the check is `degraded`, only for a duplicate it found |
 
 Everything else passes: targeted reads, greps over a directory, single-file greps, files
 the checkout changed, unindexed repositories, and any call the index does not answer in
-full within 2.5 s. A Bash command of several parts (`;`, `&&`, `||`, a newline or a pipe) is
-never denied, because a denial withholds every part; its reads and greps are still
-counted. A shell command the shunt is started for with no read, no search of files and
-no issue search in it is not judged: under Claude Code it exits before any git call or
-request, and under Codex it costs no git call while the checkout's repository lookup is
-current and renews one ten minutes old. The same command passes on the next try after a
-symbol or tracker-shunt denial.
+full within 2.5 s. A `degraded` duplicate check (a leg or a tracker did not answer, or the
+namespace has no vectors while its fit weighs a vector feature) holds the answer in full
+only when it found a duplicate: its `none` or `related` lets the issue search run and
+spends the query's denial, so a repeat of the query sends no check. A tracker denial names
+an `epistemic` short of `calibrated`: `degraded` on a duplicate, `uncalibrated` on any
+verdict. A Bash command of several parts (`;`, `&&`, `||`, a newline or a pipe) is never
+denied, because a denial withholds every part; its reads and greps are still counted. A
+shell command the shunt is started for with no read, no search of files and no issue
+search in it is not judged: under Claude Code it exits before any git call or request, and
+under Codex it costs no git call while the checkout's repository lookup is current and
+renews one ten minutes old. The same command passes on the next try after a symbol or
+tracker-shunt denial.
 
 ### Only files unchanged since the indexed commit
 

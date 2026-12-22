@@ -118,7 +118,7 @@ class NamespaceEntry:
 @dataclass(frozen=True)
 class DbSource:
     """A self-service source: the entry an operator would have written, as a
-    `loom.qa_sources` row holds it (the password decrypted)."""
+    `loom.qa_sources` row holds it, with the password opened beside the sealed one."""
 
     org: str
     name: str
@@ -127,7 +127,8 @@ class DbSource:
     secure: bool
     database: str
     user: str
-    password: str
+    # Opened, for the reads; '' when the stored one does not open.
+    password: str = field(repr=False)
     # namespace → {"repos": [...], "restricted": bool, "join_policy": "" | open | approval,
     #              "audience"?: {"containers": [...], "values": [...]}}
     namespaces: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -138,6 +139,15 @@ class DbSource:
     # When the source was registered; None until the first row is written.
     # Every later version row (rotate, set_mapping, retire) carries it.
     created_at: datetime | None = None
+    # The password as the row holds it, sealed; '' for a source no row was read for. A
+    # later version row carries it.
+    password_enc: str = field(default="", repr=False)
+
+    @property
+    def password_unopened(self) -> bool:
+        """The row stores a password that no secret of this process opens: a read with
+        it would sign in with none."""
+        return bool(self.password_enc) and not self.password
 
 
 def registry_key(org: str, name: str) -> str:
@@ -414,6 +424,8 @@ class _Map:
     endpoints: dict[str, TrackerEndpoint]  # key -> endpoint, every org's
     entries: dict[tuple[str, str], NamespaceEntry]  # (org, namespace) -> entry
     credentials: dict[str, tuple[str, str]]  # key -> (user, password)
+    # The registry keys whose stored password did not open (`DbSource.password_unopened`).
+    unopened: frozenset[str]
     operator: frozenset[str]  # the keys of the operator's sources
     operator_orgs: frozenset[str]
     # org -> the name it knows a source by -> endpoint
@@ -440,6 +452,7 @@ def _build(operator_text: str, credentials_text: str, rows: list[DbSource]) -> _
     }
     entries: dict[tuple[str, str], NamespaceEntry] = {}
     registry: dict[tuple[str, str], str] = {}  # (org, name) -> the key its namespaces read
+    unopened: set[str] = set()
     for s in rows:
         key = registry_key(s.org, s.name)
         if op.source_org.get(s.name) == s.org:
@@ -451,6 +464,8 @@ def _build(operator_text: str, credentials_text: str, rows: list[DbSource]) -> _
                 endpoints[key] = ep
             if (cred := _credential({"user": s.user, "password": s.password})) is not None:
                 credentials[key] = cred
+            if s.password_unopened:
+                unopened.add(key)
         registry[(s.org, s.name)] = key
         for ns, spec in s.namespaces.items():
             entries[(s.org, ns)] = _entry_from_json(s.org, ns, key, spec)
@@ -483,6 +498,7 @@ def _build(operator_text: str, credentials_text: str, rows: list[DbSource]) -> _
         endpoints=endpoints,
         entries=entries,
         credentials=credentials,
+        unopened=frozenset(unopened),
         operator=frozenset(op.sources),
         operator_orgs=op.orgs,
         by_org=by_org,
@@ -565,6 +581,12 @@ def credentials_for(key: str) -> tuple[str, str]:
     return _map().credentials.get(key, ("", ""))
 
 
+def credential_unopened(key: str) -> bool:
+    """Whether the source is a registry row whose stored password no secret of this
+    process opens: its credential is the user with no password, which no read sends."""
+    return key in _map().unopened
+
+
 def credential_configured(key: str = DEFAULT_SOURCE) -> bool:
     """An endpoint with a host and a database, and a user for it."""
     ep = endpoint(key)
@@ -614,6 +636,7 @@ __all__ = [
     "TrackerEndpoint",
     "column_renames",
     "credential_configured",
+    "credential_unopened",
     "credentials_for",
     "endpoint",
     "endpoints",

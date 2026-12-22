@@ -15,9 +15,11 @@ from server.code.domain.anchor import Definition
 from server.code.domain.index.repo_documents import KIND_TAG
 from server.core import ch_params
 from server.core.errors import ValidationError
+from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.api.models_covering import KnowledgeCoveringInput
 from server.knowledge.app import covering, hit_documents
 from server.knowledge.domain.covering_rank import CANDIDATES_MAX, DEFINITIONS_READ_MAX
+from server.memory.domain.prompt_fence import fence_untrusted
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import ALL_OPERATIONS
@@ -187,6 +189,23 @@ async def test_a_marked_section_comes_first_with_its_mark_and_location(world: Wo
     assert marked.section == "Beta > Total"
     assert plain.mark is None and plain.location == "[doc://a.md] Alpha doc › Alpha"
     assert (plain.in_hook, plain.not_in_hook) == (True, "")
+
+
+async def test_a_copied_document_s_row_names_its_class_and_no_title_over_mcp(
+    world: World,
+) -> None:
+    """Fails when a row of a document copied from outside Loom does not name its class,
+    so the MCP fence cannot reach its title and path, or, over MCP, its location repeats
+    the title the reply serves fenced; over HTTP the location names it."""
+    world.anchors = [anchor_row("doc://a.md", section_key="k1", section_path=["Alpha"])]
+    world.documents = [page_document("doc://a.md", title="Alpha doc", source_class="imported")]
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        (row,) = (await _rows(path="src/billing/invoice.py")).rows
+    assert (row.source_class, row.location) == ("imported", "[doc://a.md] › Alpha")
+    fenced, _ = fence_untrusted(row.model_dump(), "0a1b2c3d")
+    assert fenced["title"] == "<<data title 0a1b2c3d>>\nAlpha doc\n<</data 0a1b2c3d>>"
+    (row,) = (await _rows(path="src/billing/invoice.py")).rows
+    assert row.location == "[doc://a.md] Alpha doc › Alpha"
 
 
 async def test_a_row_reads_the_marks_of_its_own_section_key(world: World) -> None:

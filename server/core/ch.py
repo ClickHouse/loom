@@ -150,6 +150,19 @@ def set_quota_key(key: str) -> None:
     quota_key_var.set(str(key or ""))
 
 
+@contextmanager
+def without_quota_key() -> Iterator[None]:
+    """Statements in this block send no `quota_key`, as a detached task's do: a write of
+    Loom's own that a request waits on. ClickHouse keys an async-insert buffer by the
+    insert's settings, the quota key among them, so a waited async insert every caller's
+    request sends shares one buffer only without it."""
+    token = quota_key_var.set("")
+    try:
+        yield
+    finally:
+        quota_key_var.reset(token)
+
+
 # Reads a caller shapes (its regex, globs or aggregate over a namespace) run
 # under fixed ceilings on time, memory and rows read. A ceiling only ever
 # lowers the statement's own value, so neither a request nor a per-call setting
@@ -2225,7 +2238,9 @@ class CHClient:
         they are never projected away when cached or live schema is behind. Each attempt
         starts only before the request's write deadline (`write_deadline`) and once the
         block's check passes (`checked_attempts`). Inside `quorum_writes()` the batch is a
-        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum."""
+        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum. An insert
+        that names its own quorum raises its quorum error (`QUORUM_RETRY_CODES`) without a
+        second attempt."""
         if not rows:
             return
         settings = await _guard_statement("", table, settings)
@@ -2345,7 +2360,8 @@ class CHClient:
     ) -> None:
         _validate_required_insert_columns(table, rows, required_columns)
         # A removal's insert is a quorum insert, unless its caller asked for a quorum.
-        quorum = quorum_writes_var.get() and "insert_quorum" not in (settings or {})
+        named_quorum = "insert_quorum" in (settings or {})
+        quorum = quorum_writes_var.get() and not named_quorum
         if quorum:
             settings = {**(settings or {}), **QUORUM_SETTINGS}
         columns = list(rows[0].keys())
@@ -2481,12 +2497,13 @@ class CHClient:
             from server.core.errors import LoomServerError
 
             # The re-describe ladder below re-runs the INSERT; never for a
-            # refused slot, a cut deadline, an attempt check that refuses or a quorum
-            # its retry could not form.
+            # refused slot, a cut deadline, an attempt check that refuses, or a quorum
+            # error: a removal's retry above already answered it, and a caller that
+            # named its own quorum answers it itself.
             if (
                 isinstance(e, LoomServerError)
                 or error_code(e) == WIDTH_MISMATCH_CODE
-                or (quorum and error_code(e) in QUORUM_RETRY_CODES)
+                or ((quorum or named_quorum) and error_code(e) in QUORUM_RETRY_CODES)
             ):
                 raise
             _check_attempt()

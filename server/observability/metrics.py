@@ -40,8 +40,9 @@ from itertools import product
 from typing import Any, get_args
 
 from server.core.diagnostics import public_only
-from server.core.read_envelope import Coverage, NoteReason, selected_legs
+from server.core.read_envelope import RERANK_CALL_SKIPS, Coverage, NoteReason, selected_legs
 from server.observability.token_estimate import estimate_value
+from server.settings import rerank_endpoint_map
 from server.settings import settings as _settings
 
 log = logging.getLogger(__name__)
@@ -136,7 +137,12 @@ _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _assistant_refusals: Any = None
 _assistant_cost_status: Any = None
+_assistant_first_step: Any = None
+_assistant_turn_key_unchecked: Any = None
+_assistant_duplicate_turns: Any = None
 _agents_provisioned: Any = None
+_delegation: Any = None
+_security_events: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -262,6 +268,8 @@ def init_domain_metrics(meter: Any) -> None:
         _init_org_identity_instruments(meter)
         _init_task_instruments(meter)
         _init_read_batch_instruments(meter)
+        _init_rerank_instruments(meter)
+        _init_read_receipt_instruments(meter)
         _init_live_instruments(meter)
         _init_upstream_budget_instruments(meter)
         from server.observability import pg_pipeline
@@ -665,13 +673,17 @@ def _init_document_purge_instruments(meter: Any) -> None:
 
 
 def _init_rolling_instruments(meter: Any) -> None:
-    """The instrument of the copies a rolling source's turns derive again."""
+    """The instrument of the copies a rolling source's turns derive again and its
+    governance leg removes."""
     global _rolling_documents
     _rolling_documents = meter.create_counter(
         name="loom.knowledge.rolling.documents",
-        description="Copies of rolling sources a sync turn handled before their window "
-        "ended, by outcome: rederived (fetched, converted and embedded again), gone (the "
-        "file is gone, trashed or out of the source's reach, so it was not derived again)",
+        description="Copies of rolling sources by outcome: rederived (a sync turn fetched, "
+        "converted and embedded one again before its window ended), gone (the file is gone, "
+        "trashed or out of the source's reach, so it was not derived again), "
+        "purged_unrederived (the governance pass removed a live copy at its window less a "
+        "day, none derived again), expired_retired (it removed a retired copy at that age), "
+        "versions_purged (it purged the older versions below a newer copy)",
         unit="1",
     )
 
@@ -913,8 +925,8 @@ def _init_cost_instruments(meter: Any) -> None:
     # The cost caps' per-process entries (server/observability/budget.py).
     _budget_backoff_served = meter.create_counter(
         name="loom.budget.backoff_served_total",
-        description="Fail-open cost checks answered from a namespace's older spend read, "
-        "since its last read failed",
+        description="Cost checks answered from an older spend read of a namespace or a "
+        "bot, since its last read failed",
         unit="1",
     )
     _budget_unverified = meter.create_counter(
@@ -1003,8 +1015,8 @@ def _init_worker_instruments(meter: Any) -> None:
 
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
-    global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up
-    global _jit_orgs_created, _identity_index_skips
+    global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up, _delegation
+    global _jit_orgs_created, _identity_index_skips, _security_events
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
@@ -1051,6 +1063,36 @@ def _init_auth_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
+    # Bots that read as people: a burst of hint_mismatch is a link forwarded to, or opened
+    # by, someone else; refused, inactive and unavailable feed LoomDelegationRefusals.
+    _delegation = meter.create_counter(
+        name="loom.auth.delegation",
+        description=(
+            "Steps of delegation, by outcome: link_issued (a bot got a consent link),"
+            " approved, renewed (a renewal link extended a consent), denied, hint_mismatch"
+            " (the link was opened by another account than the one it was made for),"
+            " issued (a code redemption or an exchange minted a"
+            " token), refused (the consent, code or grant does not hold), inactive"
+            " (delegation off, or the bot or the person not active) or unavailable (what"
+            " decides it could not be read)"
+        ),
+        unit="1",
+    )
+    # Pushed security events: a rising `unverifiable` points at a transmitter's keys or
+    # audience that no longer match its configuration.
+    _security_events = meter.create_counter(
+        name="loom.auth.security_events",
+        description=(
+            "Security events a transmitter pushed, by outcome: applied (a session-revoked"
+            " event revoked the person's earlier tokens), ignored (another event type or"
+            " subject format, an email no listed org held here has verified, or a replay),"
+            " unverifiable (refused 400) or unavailable (keys or stores unreadable; answered"
+            " 503, which the transmitter retries)"
+        ),
+        unit="1",
+    )
+    for outcome in SECURITY_EVENT_OUTCOMES:
+        _security_events.add(0, attributes={"outcome": outcome})
     # Deployment-wide and unlabelled: an alert on its hourly increase is the platform's
     # one view of a sign-up flood; refusing on it would let a few addresses stop everyone.
     _orgs_signed_up = meter.create_counter(
@@ -1199,7 +1241,8 @@ def _init_live_instruments(meter: Any) -> None:
     )
     _live_owner_notices = meter.create_counter(
         name="loom.live.owner_notices",
-        description="Notices to a live source's owners, by kind: a source its checklist refused",
+        description="Notices to a live source's owners, by kind: a source its checklist refused "
+        "(refused), or operations whose golden-parameter probe turned failing (probe_failing)",
         unit="1",
     )
     # Every `fresh.verify` outside private work. A rising share of `unavailable` or
@@ -1239,7 +1282,8 @@ def _init_live_instruments(meter: Any) -> None:
 
 def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
-    global _assistant_refusals, _assistant_cost_status
+    global _assistant_refusals, _assistant_cost_status, _assistant_first_step
+    global _assistant_turn_key_unchecked, _assistant_duplicate_turns
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1263,12 +1307,41 @@ def _init_assistant_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
+    # How long a person watching a streamed answer waits for its first progress line.
+    _assistant_first_step = meter.create_histogram(
+        name="loom.assistant.first_step_ms",
+        description=(
+            "Milliseconds from a streamed native assistant answer's opening to its first step"
+        ),
+        unit="ms",
+    )
+    # Answers with a turn key that ran without the check: a rise says the lease or the
+    # idempotency store stopped answering, and duplicates may have run meanwhile.
+    _assistant_turn_key_unchecked = meter.create_counter(
+        name="loom.assistant.turn_key_unchecked",
+        description="Answers with a turn key that ran because the claim store could not answer",
+        unit="1",
+    )
+    # Requests refused because their turn key's answer was running or completed: a
+    # client that resends while its first request still runs shows as `running`.
+    _assistant_duplicate_turns = meter.create_counter(
+        name="loom.assistant.duplicate_turns",
+        description=(
+            "Answer requests refused because their turn key's answer was running or"
+            " completed, by state"
+        ),
+        unit="1",
+    )
 
 
 # `authorized_party`: a token that misses one of its end-user issuer's required claims.
+# `dpop_proof_required`: a token bound to a proof key sent without `Authorization: DPoP` and
+# a proof; `dpop_proof_invalid`: its proof refused, or a bearer token sent under DPoP.
 # `bot_flags_pending`: a bot's flag this server does not enforce (503). `grants_only`: a
 # grants-only bot's op or route; `grants_only_read`: its content read, answered as a
-# missing namespace (server/auth/bot_flags.py).
+# missing namespace (server/auth/bot_flags.py). `delegation_inactive`: a delegation token
+# while delegation is off or its bot or person is no longer active (server/auth/consent.py);
+# `delegation_route`: one on a route its consent does not bound (server/auth/bearer.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
     "malformed",
@@ -1280,7 +1353,13 @@ AUTH_REFUSAL_REASONS = (
     "bot_flags_pending",
     "grants_only",
     "grants_only_read",
+    "delegation_inactive",
+    "delegation_route",
+    "dpop_proof_required",
+    "dpop_proof_invalid",
 )
+# `loom.auth.security_events`' outcomes.
+SECURITY_EVENT_OUTCOMES = ("applied", "ignored", "unverifiable", "unavailable")
 AUTH_REFUSAL_TRANSPORTS = ("http", "mcp", "scim")
 # The transports of a request metric; anything else is counted as the last.
 TRANSPORTS = ("http", "mcp", "other")
@@ -1315,14 +1394,23 @@ def auth_refusal_reason(error: BaseException | None) -> str:
 def record_auth_refusal(
     error: BaseException | None, *, transport: str, surface: str = "other", n: int = 1
 ) -> None:
-    """`n` ticks of `loom.auth.refusals`. Never raises."""
+    """`n` ticks of `loom.auth.refusals`, and one of `loom.auth.delegation` for a
+    delegation token's own refusal: `inactive` for `delegation_inactive`, `unavailable` for
+    a 503 its checks raised (`AuthUnavailable.delegation`). Counted where the refusal is
+    answered, so a request the tenancy middleware passed on after the same refusal counts
+    once, and a caller that swallows it (`/v1/health`) counts none. Never raises."""
+    reason = auth_refusal_reason(error)
+    if reason == "delegation_inactive":
+        record_delegation(outcome="inactive")
+    elif getattr(error, "delegation", False):
+        record_delegation(outcome="unavailable")
     if _auth_refusals is None:
         return
     try:
         _auth_refusals.add(
             n,
             attributes={
-                "reason": auth_refusal_reason(error),
+                "reason": reason,
                 "loom.transport": transport,
                 "loom.surface": surface if surface in SURFACES else "other",
             },
@@ -1344,6 +1432,29 @@ def record_assistant_refusal(reason: str) -> None:
 
 
 @public_only
+def record_turn_key_unchecked() -> None:
+    """One tick of `loom.assistant.turn_key_unchecked`. Never raises."""
+    if _assistant_turn_key_unchecked is None:
+        return
+    try:
+        _assistant_turn_key_unchecked.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_duplicate_turn(state: str) -> None:
+    """One tick of `loom.assistant.duplicate_turns`; `state` is `running` or
+    `completed`. Never raises."""
+    if _assistant_duplicate_turns is None:
+        return
+    try:
+        _assistant_duplicate_turns.add(1, attributes={"state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_assistant_cost_status(status: str) -> None:
     """One tick of `loom.assistant.cost_status`; `status` is a `CostStatus`. Never
     raises."""
@@ -1351,6 +1462,17 @@ def record_assistant_cost_status(status: str) -> None:
         return
     try:
         _assistant_cost_status.add(1, attributes={"status": status})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_first_step(ms: int) -> None:
+    """One reading of `loom.assistant.first_step_ms`. Never raises."""
+    if _assistant_first_step is None:
+        return
+    try:
+        _assistant_first_step.record(ms)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1392,6 +1514,30 @@ def record_agent_provisioned(*, outcome: str) -> None:
         return
     try:
         _agents_provisioned.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_delegation(*, outcome: str) -> None:
+    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, renewed,
+    denied, hint_mismatch, issued, refused, inactive or unavailable. Never raises."""
+    if _delegation is None:
+        return
+    try:
+        _delegation.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_security_event(*, outcome: str) -> None:
+    """One tick of `loom.auth.security_events`; `outcome` is one of
+    SECURITY_EVENT_OUTCOMES. Never raises."""
+    if _security_events is None:
+        return
+    try:
+        _security_events.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2430,12 +2576,26 @@ def record_document_purge(*, purged: int, left: int) -> None:
         pass
 
 
-def record_rolling(*, rederived: int = 0, gone: int = 0) -> None:
-    """Count a rolling source's turn's copies by outcome: rederived or gone."""
+def record_rolling(
+    *,
+    rederived: int = 0,
+    gone: int = 0,
+    purged_unrederived: int = 0,
+    expired_retired: int = 0,
+    versions_purged: int = 0,
+) -> None:
+    """Count a rolling source's copies by outcome: a turn's rederived or gone, the
+    governance leg's purged_unrederived, expired_retired or versions_purged."""
     if _rolling_documents is None:
         return
     try:
-        for outcome, n in (("rederived", rederived), ("gone", gone)):
+        for outcome, n in (
+            ("rederived", rederived),
+            ("gone", gone),
+            ("purged_unrederived", purged_unrederived),
+            ("expired_retired", expired_retired),
+            ("versions_purged", versions_purged),
+        ):
             if n:
                 _rolling_documents.add(n, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
@@ -2852,6 +3012,136 @@ def record_read_batch_drop(table: str, rows: int) -> None:
         return
     try:
         _read_batch_dropped.add(rows, attributes={"table": table})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+_rerank_calls: Any = None
+_rerank_skips: Any = None
+_rerank_duration: Any = None
+# The endpoints whose call and skip series started at zero in this process.
+_rerank_started: set[str] = set()
+
+
+def _init_rerank_instruments(meter: Any) -> None:
+    """Calls to each reranker, its skips by reason and its calls' time. `endpoint` is a
+    configured name or a builtin's kind, never a URL (`rerank.metric_endpoint`)."""
+    global _rerank_calls, _rerank_skips, _rerank_duration
+    _rerank_calls = meter.create_counter(
+        name="loom.rerank.calls",
+        description="Calls a search made to a reranker, by endpoint",
+        unit="1",
+    )
+    _rerank_skips = meter.create_counter(
+        name="loom.rerank.skips",
+        description="Reranks that kept the fused order, by endpoint and reason: timeout, "
+        "error, unavailable, not_configured or too_few",
+        unit="1",
+    )
+    _rerank_duration = meter.create_histogram(
+        name="loom.rerank.duration",
+        description="Time of a call to a reranker, by endpoint",
+        unit="ms",
+    )
+    _rerank_started.clear()
+    _start_configured_rerank_series()
+    from server.core import settings_overrides
+
+    settings_overrides.on_adopt(_start_configured_rerank_series)
+
+
+def _start_configured_rerank_series() -> None:
+    """A zero per endpoint of the URL map in force, at startup and after each adopt of the
+    setting overrides, so the first window after a start, or after an endpoint is added
+    live, divides by a series that exists, and an export before the endpoint's first call
+    holds the zero its first count is measured from. Never raises."""
+    if _rerank_calls is None:
+        return
+    try:
+        for name in rerank_endpoint_map(_settings.rerank_endpoints_json):
+            _start_rerank_series(name)
+    except Exception:  # noqa: BLE001 — telemetry must never fail an adopt
+        pass
+
+
+def _start_rerank_series(endpoint: str) -> None:
+    """Start `endpoint`'s call series and the skip series the alert reads (a call's skips,
+    `RERANK_CALL_SKIPS`) at zero, once; a builtin, which the URL map does not name, starts
+    at its first call."""
+    if endpoint in _rerank_started:
+        return
+    _rerank_started.add(endpoint)
+    _rerank_calls.add(0, attributes={"endpoint": endpoint})
+    for reason in sorted(RERANK_CALL_SKIPS):
+        _rerank_skips.add(0, attributes={"endpoint": endpoint, "reason": reason})
+
+
+@public_only
+def record_rerank(endpoint: str, *, called: bool, skipped: str | None, ms: int) -> None:
+    """Count one rerank of `endpoint`: a call and its time when one was made, and a skip
+    with its reason when the fused order was kept. Never raises."""
+    if _rerank_calls is None:
+        return
+    try:
+        _start_rerank_series(endpoint)
+        if called:
+            _rerank_calls.add(1, attributes={"endpoint": endpoint})
+            _rerank_duration.record(ms, attributes={"endpoint": endpoint})
+        if skipped is not None:
+            _rerank_skips.add(1, attributes={"endpoint": endpoint, "reason": skipped})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+_receipt_commit_wait: Any = None
+_receipt_commit_refused: Any = None
+# The receipt tables, so the refusal counter starts each one's series at zero when it is
+# created after them.
+_receipt_tables: set[str] = set()
+
+
+def _init_read_receipt_instruments(meter: Any) -> None:
+    """The receipts a read commits before its reply under `audit_reads_required`, by
+    table: how long each commit waited, and the reads refused because theirs were not
+    committed."""
+    global _receipt_commit_wait, _receipt_commit_refused
+    _receipt_commit_wait = meter.create_histogram(
+        name="loom.read_receipts.commit_wait",
+        description="Wait of a read's receipt commit before its reply, by table",
+        unit="ms",
+    )
+    _receipt_commit_refused = meter.create_counter(
+        name="loom.read_receipts.commit_refused",
+        description="Reads refused because their receipts could not be committed, by table",
+        unit="1",
+    )
+    # A zero per table, so the first refusal after a start moves increase().
+    for table in sorted(_receipt_tables):
+        _receipt_commit_refused.add(0, attributes={"table": table})
+
+
+def start_receipt_commit_series(*tables: str) -> None:
+    """Start each of `tables`' series of the refusal counter at zero, now or when the
+    counter is created, so the first refusal after a start moves increase()."""
+    _receipt_tables.update(tables)
+    if _receipt_commit_refused is not None:
+        try:
+            for table in tables:
+                _receipt_commit_refused.add(0, attributes={"table": table})
+        except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+            pass
+
+
+# Not `public_only`: a wait and a count by table say nothing of what was read, and a
+# private read's refusal is part of the outage the alert reports.
+def record_receipt_commit(table: str, wait_ms: float | None, *, refused: bool) -> None:
+    """Record one commit of a read's receipts into `table`: its wait when an insert ran
+    (`wait_ms`), and a refusal when the read was refused. Never raises."""
+    try:
+        if wait_ms is not None and _receipt_commit_wait is not None:
+            _receipt_commit_wait.record(wait_ms, attributes={"table": table})
+        if refused and _receipt_commit_refused is not None:
+            _receipt_commit_refused.add(1, attributes={"table": table})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

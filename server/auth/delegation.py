@@ -69,6 +69,10 @@ class Delegated:
     bot_flags: BotFlags = NO_FLAGS
     # The parent's `ceiling_bound`: a child of a strict bot's call reads within its roles.
     ceiling_bound: bool = False
+    # A delegation token's bot and consent (`AuthorizationClaims.act`): its child reads for
+    # the same bot under the same consent, and ends with it.
+    act: str = ""
+    delegation_id: str = ""
 
     @property
     def ttl_days(self) -> int:
@@ -87,6 +91,7 @@ class Delegated:
         consumer: str | None = None,
         capture_origin: str | None = None,
         reads_as_creator: bool = False,
+        reads_as_bot: bool = False,
         session_protection: bool = False,
         answer_mirrors: bool = False,
         traffic_class: str | None = None,
@@ -110,12 +115,15 @@ class Delegated:
             parent_iats=self.parent_iats,
             creator=self.creator,
             reads_as_creator=reads_as_creator,
+            reads_as_bot=reads_as_bot,
             session_protection=session_protection,
             answer_mirrors=answer_mirrors,
             saves_to=self.saves_to or None,
             traffic_class=traffic_class,
             bot_flags=to_claim(self.bot_flags),
             ceiling_bound=self.ceiling_bound,
+            act=self.act or None,
+            delegation_id=self.delegation_id or None,
         )
 
     def as_auth(self, subject: str) -> AuthInfo:
@@ -138,6 +146,8 @@ class Delegated:
             saves_to=self.saves_to,
             bot_flags=self.bot_flags,
             ceiling_bound=self.ceiling_bound,
+            act=self.act,
+            delegation_id=self.delegation_id,
         )
 
     def writes(self, namespace: str) -> bool:
@@ -228,6 +238,9 @@ async def delegate(
     child_org = _child_org(parent, org)
     if parent.is_service_account and not is_service_account:
         raise _refuse("a service-account token can only mint service-account tokens")
+    if parent.act and is_service_account:
+        # A child keeps the bot and the consent, which name the person as its subject.
+        raise _refuse("a token a bot holds for a person mints no service-account token")
     parents = [*parent.parents, parent.token_id] if parent.token_id else list(parent.parents)
     if parent.session_id and (ends_with_session or not parent.first_party):
         # A third-party client's session, or a first-party one asked for: what it
@@ -266,6 +279,8 @@ async def delegate(
         is_service_account=is_service_account,
         bot_flags=parent.bot_flags,
         ceiling_bound=parent.ceiling_bound,
+        act=parent.act,
+        delegation_id=parent.delegation_id,
     )
     # A `*` token records no target (`token_saves_to`); a child that keeps `*` (a parent
     # `_expand_wildcard` does not narrow) takes none from its parent either.

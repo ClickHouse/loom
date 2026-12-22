@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useReducer, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -6,10 +6,14 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
+import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { useStore, useIdentity } from "../../lib/state";
+import { setViewParam, useStore, useIdentity } from "../../lib/state";
+import { useUrlParam } from "../../lib/useUrlParam";
+import { TabTrigger } from "../../components/ui/TabTrigger";
+import { Credentials } from "./Credentials";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
-import { administersOrg, hasOrgAdminClaim } from "../../lib/role";
+import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import { canChangeOrgAdmins } from "../../lib/namespaceUpdate";
 import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { addAlias, removeAlias, type PersonAlias } from "../../api/aliases";
@@ -29,6 +33,7 @@ import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
 import { Alert, PageHeader, PathSteps, TipTarget, Unavailable } from "../../components/ui";
 import { isCollectionName } from "../../lib/namespace";
+import { BotQuotaCell, botOfSubject, useBotQuotas, type BotQuotas } from "./BotQuota";
 import {
   collectionPlace,
   isOthersPersonal,
@@ -72,6 +77,14 @@ export function Users() {
 
   // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
   const operator = administersOrg(whoami);
+  // People (the accounts) or Credentials, kept in the address (`?tab=`; none is People). A
+  // tab is mounted only while open, so the page's first paint reads no credential.
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const tab = useUrlParam("tab") === "credentials" ? "credentials" : "people";
+  const selectTab = (next: string) => {
+    setViewParam("tab", next === "credentials" ? "credentials" : null);
+    redraw();
+  };
   // Refresh and Retry read again through the effect, so a newer read drops an older one.
   const [reads, setReads] = useState(0);
   const load = (signal: AbortSignal, live: () => boolean) => {
@@ -106,6 +119,10 @@ export function Users() {
       });
   };
   useAbortableEffect(load, [identity?.org, includeServiceAccounts, reads, operator]);
+  // With service accounts listed, each registered bot's own quota, for a platform admin: the
+  // registered bots are that role's read alone.
+  const showQuotas = hasPlatformAdminClaim(whoami) && includeServiceAccounts;
+  const bots = useBotQuotas(identity?.org, showQuotas);
 
   // The next accounts after those loaded. They are added only to the read their cursor
   // came from: a refresh or a toggle in the meantime replaced it.
@@ -202,7 +219,10 @@ export function Users() {
               type="secondary"
               htmlType="button"
               iconLeft="refresh"
-              onClick={() => setReads((n) => n + 1)}
+              onClick={() => {
+                setReads((n) => n + 1);
+                if (showQuotas) bots.reload();
+              }}
               busy={refreshing}
             >
               Refresh
@@ -212,121 +232,133 @@ export function Users() {
           <ScopeBadge kind="org" value={identity.org} />
         </PageHeader>
       </div>
-
-      {/* Mounted before the first read answers, so its count is announced when it lands; it
+      <Tabs value={tab} onValueChange={selectTab}>
+        <Tabs.TriggersList className="mb-3" aria-label="Users">
+          <TabTrigger value="people">People</TabTrigger>
+          <TabTrigger value="credentials">Credentials</TabTrigger>
+        </Tabs.TriggersList>
+        <Tabs.Content value="credentials">
+          <Credentials org={identity.org} whoami={whoami} />
+        </Tabs.Content>
+        <Tabs.Content value="people">
+          {/* Mounted before the first read answers, so its count is announced when it lands; it
           stays through a failed read, as its checkbox is how the reader got there. */}
-      <ListToolbar label="Filters and count" search={false} count={count}>
-        {/* Three filters with their counts are wider than a phone: there they are a select. */}
-        {data &&
-          (phone ? (
-            <Select
-              value={filter}
-              onSelect={pick}
-              triggerProps={{ "aria-label": "Filter users" }}
-              className="min-w-0 flex-1"
-            >
-              {options.map((o) => (
-                <Select.Item key={o.value} value={o.value}>
-                  {dataCurrent ? `${o.label} ${o.count.toLocaleString()}` : o.label}
-                </Select.Item>
+          <ListToolbar label="Filters and count" search={false} count={count}>
+            {/* Three filters with their counts are wider than a phone: there they are a select. */}
+            {data &&
+              (phone ? (
+                <Select
+                  value={filter}
+                  onSelect={pick}
+                  triggerProps={{ "aria-label": "Filter users" }}
+                  className="min-w-0 flex-1"
+                >
+                  {options.map((o) => (
+                    <Select.Item key={o.value} value={o.value}>
+                      {dataCurrent ? `${o.label} ${o.count.toLocaleString()}` : o.label}
+                    </Select.Item>
+                  ))}
+                </Select>
+              ) : (
+                <>
+                  <ButtonGroup
+                    aria-label="Filter users"
+                    selected={filter}
+                    onClick={pick}
+                    options={options.map((o) => ({
+                      value: o.value,
+                      label: <FilterLabel label={o.label} count={dataCurrent ? o.count : null} icon={o.icon} />,
+                    }))}
+                  />
+                  {serviceAccounts}
+                </>
               ))}
-            </Select>
-          ) : (
-            <>
-              <ButtonGroup
-                aria-label="Filter users"
-                selected={filter}
-                onClick={pick}
-                options={options.map((o) => ({
-                  value: o.value,
-                  label: <FilterLabel label={o.label} count={dataCurrent ? o.count : null} icon={o.icon} />,
-                }))}
-              />
-              {serviceAccounts}
-            </>
-          ))}
-      </ListToolbar>
-      {data && phone && <div className="mb-3">{serviceAccounts}</div>}
+          </ListToolbar>
+          {data && phone && <div className="mb-3">{serviceAccounts}</div>}
 
-      {!!error && <ListState kind="error" things="users" error={error} onRetry={() => setReads((n) => n + 1)} />}
-      {!error && data !== null && dataCurrent && <DegradedNotes notes={data.degraded ?? []} className="mb-3" />}
-      {!error && (data === null || !dataCurrent) && (
-        <Table
-          aria-label="Users"
-          aria-busy
-          size="sm"
-          headers={USER_HEADERS}
-          rows={[]}
-          noDataMessage={<TableSkeleton label="Loading users" />}
-        />
-      )}
-      {!error && data !== null && dataCurrent && data.users.length === 0 && (
-        <ListState
-          kind="empty"
-          icon="users"
-          title="No accounts to show"
-          description="People who own or are granted on a namespace you can read appear here."
-        />
-      )}
-      {!error && data !== null && dataCurrent && data.users.length > 0 && (
-        <div className="space-y-2" aria-busy={refreshing || undefined}>
-          {data.platform_admins_configured.length > 0 && (
-            <div className="mb-3 text-xs text-text-muted">
-              <span className="font-medium text-text">Configured platform admins (LOOM_PLATFORM_ADMINS):</span>{" "}
-              {data.platform_admins_configured.map((e, i) => (
-                <span key={e} className="font-mono">
-                  {i > 0 && ", "}
-                  {e}
-                </span>
-              ))}
+          {!!error && <ListState kind="error" things="users" error={error} onRetry={() => setReads((n) => n + 1)} />}
+          {!error && data !== null && dataCurrent && <DegradedNotes notes={data.degraded ?? []} className="mb-3" />}
+          {!error && (data === null || !dataCurrent) && (
+            <Table
+              aria-label="Users"
+              aria-busy
+              size="sm"
+              headers={USER_HEADERS}
+              rows={[]}
+              noDataMessage={<TableSkeleton label="Loading users" />}
+            />
+          )}
+          {!error && data !== null && dataCurrent && data.users.length === 0 && (
+            <ListState
+              kind="empty"
+              icon="users"
+              title="No accounts to show"
+              description="People who own or are granted on a namespace you can read appear here."
+            />
+          )}
+          {!error && data !== null && dataCurrent && data.users.length > 0 && (
+            <div className="space-y-2" aria-busy={refreshing || undefined}>
+              {data.platform_admins_configured.length > 0 && (
+                <div className="mb-3 text-xs text-text-muted">
+                  <span className="font-medium text-text">Configured platform admins (LOOM_PLATFORM_ADMINS):</span>{" "}
+                  {data.platform_admins_configured.map((e, i) => (
+                    <span key={e} className="font-mono">
+                      {i > 0 && ", "}
+                      {e}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <UserListTable
+                rows={pageRows}
+                filter={filter}
+                adminsOf={canChangeOrgAdmins(whoami, identity.org) ? identity.org : null}
+                orgAdminCount={data?.org_admin_count ?? null}
+                onUsersChanged={() => setReads((n) => n + 1)}
+                aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
+                quotas={showQuotas ? bots.quotas : null}
+                onQuotasChanged={bots.reload}
+              />
+              <ListPager
+                label="Users pages"
+                page={page}
+                pageSize={pageSize}
+                shown={pageRows.length}
+                total={rows.length}
+                busy={refreshing}
+                onPage={setPage}
+                onPageSize={(n) => {
+                  setPageSize(n);
+                  setPage(0);
+                }}
+                topId="users-list"
+              />
+              {data.next_cursor && (
+                <BusyButton type="secondary" htmlType="button" onClick={loadMore} busy={loadingMore}>
+                  Load more accounts
+                </BusyButton>
+              )}
+
+              <div className="mt-3 text-xs text-text-muted">
+                To make someone a platform admin, an operator adds their login handle, or the email they sign in with
+                over SSO, to <code className="code-inline text-xs">LOOM_PLATFORM_ADMINS</code> in the deployment's
+                environment, and they sign in again. With SSO, members of the identity provider's group named by{" "}
+                <code className="code-inline text-xs">LOOM_OIDC_PLATFORM_ADMIN_GROUP</code> sign in as platform admins
+                too; Loom does not record who is in that group, so they carry no badge here.
+              </div>
+              <div className="text-xs text-text-muted">
+                An org admin administers every standard namespace of this org, its accounts and its settings. Restricted
+                namespaces and repositories stay out of their reach unless they hold a grant there.
+                {orgAdminsKept && " A platform admin or an org admin of this org makes one here."} Members of the admin
+                group of the org's own single sign-on sign in as org admins too, and carry no badge.
+              </div>
             </div>
           )}
 
-          <UserListTable
-            rows={pageRows}
-            filter={filter}
-            adminsOf={canChangeOrgAdmins(whoami, identity.org) ? identity.org : null}
-            orgAdminCount={data?.org_admin_count ?? null}
-            onUsersChanged={() => setReads((n) => n + 1)}
-            aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
-          />
-          <ListPager
-            label="Users pages"
-            page={page}
-            pageSize={pageSize}
-            shown={pageRows.length}
-            total={rows.length}
-            busy={refreshing}
-            onPage={setPage}
-            onPageSize={(n) => {
-              setPageSize(n);
-              setPage(0);
-            }}
-            topId="users-list"
-          />
-          {data.next_cursor && (
-            <BusyButton type="secondary" htmlType="button" onClick={loadMore} busy={loadingMore}>
-              Load more accounts
-            </BusyButton>
-          )}
-
-          <div className="mt-3 text-xs text-text-muted">
-            To make someone a platform admin, an operator adds their login handle, or the email they sign in with over
-            SSO, to <code className="code-inline text-xs">LOOM_PLATFORM_ADMINS</code> in the deployment's environment,
-            and they sign in again. With SSO, members of the identity provider's group named by{" "}
-            <code className="code-inline text-xs">LOOM_OIDC_PLATFORM_ADMIN_GROUP</code> sign in as platform admins too;
-            Loom does not record who is in that group, so they carry no badge here.
-          </div>
-          <div className="text-xs text-text-muted">
-            An org admin administers every standard namespace of this org, its accounts and its settings. Restricted
-            namespaces and repositories stay out of their reach unless they hold a grant there.
-            {orgAdminsKept && " A platform admin or an org admin of this org makes one here."} Members of the admin
-            group of the org's own single sign-on sign in as org admins too, and carry no badge.
-          </div>
-        </div>
-      )}
-
-      <ClaimReleaseSection />
+          <ClaimReleaseSection />
+        </Tabs.Content>
+      </Tabs>
     </PageContainer>
   );
 }
@@ -443,7 +475,8 @@ function FilterLabel({ label, count, icon }: { label: string; count: number | nu
 }
 
 const USER_HEADERS = [{ label: "Subject" }, { label: "Grants" }, { label: "Auth" }, { label: "Last active" }];
-const ADMIN_HEADERS = [...USER_HEADERS, { label: <span className="sr-only">Actions</span> }];
+const QUOTA_HEADER = { label: "Quota" };
+const ACTIONS_HEADER = { label: <span className="sr-only">Actions</span> };
 
 /** Make an account an org admin of `org`, or remove one, after a confirm that says what the
  *  role does. True when the server took it. */
@@ -519,6 +552,8 @@ function UserListTable({
   orgAdminCount,
   onUsersChanged,
   aliasesOf,
+  quotas,
+  onQuotasChanged,
 }: {
   rows: AdminUserRow[];
   filter: Filter;
@@ -529,6 +564,10 @@ function UserListTable({
   onUsersChanged: () => void;
   /** The org whose people's email aliases the reader may enter and remove, or null. */
   aliasesOf: string | null;
+  /** The registered bots' quotas, which add a Quota column once read; null or "hidden"
+   *  adds none. */
+  quotas: BotQuotas;
+  onQuotasChanged: () => void;
 }) {
   // A grant on a collection is tagged as one, by title where the viewer can read it.
   const org = useStore((s) => s.identity?.org);
@@ -538,6 +577,14 @@ function UserListTable({
   // A person's aliases are on the row of their login handle, the one naming their email; a
   // row granted under that email points there.
   const handleOf = new Map(rows.filter((u) => u.contact_email).map((u) => [u.contact_email.toLowerCase(), u.subject]));
+  // A registered bot's own row (`sa:<name>`) shows its quota; any other row's cell is empty.
+  const quotaOf = org && quotas instanceof Map ? quotas : null;
+  const quotaCell = (subject: string) => {
+    const name = botOfSubject(subject);
+    const quota = name === null ? undefined : quotaOf?.get(name);
+    if (!org || name === null || quota === undefined) return null;
+    return <BotQuotaCell org={org} name={name} quota={quota} onChanged={onQuotasChanged} />;
+  };
   return (
     <Table
       id="users-list"
@@ -551,7 +598,7 @@ function UserListTable({
             ? "No users active in the last 7 days."
             : "No users to show."
       }
-      headers={adminsOf ? ADMIN_HEADERS : USER_HEADERS}
+      headers={[...USER_HEADERS, ...(quotaOf ? [QUOTA_HEADER] : []), ...(adminsOf ? [ACTIONS_HEADER] : [])]}
       rows={rows.map((u: AdminUserRow) => ({
         id: u.subject,
         items: [
@@ -611,6 +658,7 @@ function UserListTable({
               </span>
             ),
           },
+          ...(quotaOf ? [{ label: quotaCell(u.subject), overflowMode: "wrap" as const }] : []),
           ...(adminsOf
             ? [
                 {

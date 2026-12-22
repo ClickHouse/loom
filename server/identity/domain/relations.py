@@ -41,6 +41,10 @@ ENDPOINT_RE: Final = re.compile(r"(item|entity)(:[a-z][a-z0-9_]{0,63})?")
 TYPES_MAX: Final = 16
 # not a setting: the wire contract of aliases
 ALIASES_MAX: Final = 16
+# not a setting: the wire contract of inverse, a relation name, and of direction, two
+# endpoint types joined by '->'
+INVERSE_CHARS: Final = 64
+DIRECTION_CHARS: Final = 150
 # not a setting: the wire contract of an enum attribute's values
 ENUM_VALUES_MAX: Final = 32
 ENUM_VALUE_CHARS: Final = 64

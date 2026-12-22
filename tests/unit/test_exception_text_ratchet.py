@@ -34,7 +34,12 @@ _LOGGERS = frozenset({"log", "logger", "_log", "logging"})
 BASELINE = {
     # the model provider's HTTP status code, an integer: none of the response's text
     "server/assistant/app/runtime.py": 1,
-    "server/auth/jwt.py": 6,
+    # read_link: open_artifact's refusal, which quotes only the link the caller sent, kept
+    # in LinkExpired and LinkInvalid, whose text no caller answers (each answers its own).
+    "server/auth/consent.py": 1,
+    # three of them in open_artifact: PyJWT's text of the link or code the caller sent, as
+    # verify_token's quote the caller's own token.
+    "server/auth/jwt.py": 9,
     "server/auth/login.py": 1,
     "server/auth/machines.py": 3,
     "server/auth/oidc.py": 1,
@@ -60,7 +65,9 @@ BASELINE = {
     "server/code/app/index/instructions_lint.py": 2,
     "server/code/app/index/ingest_pass.py": 7,
     "server/code/app/index/pass_commit.py": 2,
-    "server/code/app/index/pass_fetch.py": 9,
+    # Six more sites record `gitrepo.failed_read(cfg, e)`: git's words for an operator's
+    # entry and a network remote, the exit code alone for an entry added by path.
+    "server/code/app/index/pass_fetch.py": 3,
     "server/code/app/index/pass_stream.py": 2,
     "server/code/app/index/risk_fit.py": 1,
     "server/code/app/index/sandbox.py": 1,
@@ -99,6 +106,8 @@ BASELINE = {
     # holds none of the ref.
     "server/identity/app/code_refs.py": 1,
     "server/identity/app/collections.py": 1,
+    # consent.WrongAccount: its one Loom-written sentence, naming no account.
+    "server/identity/app/delegation.py": 1,
     "server/identity/app/history_policy.py": 1,
     "server/identity/app/history_policy_ops.py": 2,
     # ParseFailed.path, a file path in the repository the pass reads and none of the
@@ -131,9 +140,8 @@ BASELINE = {
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
-    "server/knowledge/app/source_sync_notion.py": 2,
-    "server/knowledge/app/source_sync_recording.py": 4,
-    "server/knowledge/app/source_sync_slack.py": 1,
+    "server/knowledge/app/source_sync_notion.py": 1,
+    "server/knowledge/app/source_sync_recording.py": 3,
     "server/knowledge/app/sources.py": 5,
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,

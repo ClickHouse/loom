@@ -18,7 +18,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import ch_params, governance_journal
-from server.core.ch import own_write_reads, plain_reads, sequential_reads
+from server.core.ch import decision_settings, own_write_reads, plain_reads, sequential_reads
 from server.core.errors import (
     BackendUnavailableError,
     HoldsUnreadableError,
@@ -895,6 +895,17 @@ class StoredCopy(NamedTuple):
     path_segments: str = ""
 
 
+# One page of the live documents of a namespace whose address starts with a prefix,
+# whoever wrote them, in address order past a bound: one range of the sort key.
+_UNDER = (
+    "FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
+    "AND superseded_at IS NULL "
+    "ORDER BY source_uri LIMIT {limit:UInt32}"
+)
+
+
 async def copies_under(
     org: str,
     namespace: str,
@@ -913,12 +924,7 @@ async def copies_under(
         "source_link AS link, "
         "JSONExtractString(metadata, 'repo_commit') AS commit, "
         "JSONExtractString(metadata, 'source_created_at') AS created, "
-        "JSONExtractString(metadata, 'repo_path_segments') AS path_segments "
-        "FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
-        "AND superseded_at IS NULL "
-        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        "JSONExtractString(metadata, 'repo_path_segments') AS path_segments " + _UNDER,
         params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "limit": limit},
     )
     return [
@@ -930,6 +936,53 @@ async def copies_under(
             commit=str(r.get("commit") or ""),
             created=str(r.get("created") or ""),
             path_segments=str(r.get("path_segments") or ""),
+        )
+        for r in rows
+    ]
+
+
+class StoredFields(NamedTuple):
+    """What a writer that rebuilds whole documents compares of one live document under
+    an address prefix, besides its text: its address, who wrote it, the title,
+    description, tags and `metadata` a write sets, and its live revision, which a
+    retirement names so that it deletes nothing another write stored since the read."""
+
+    source_uri: str
+    actor: str
+    title: str
+    description: str
+    tags: tuple[str, ...]
+    metadata: str
+    revision: int = 0
+
+
+async def fields_under(
+    org: str,
+    namespace: str,
+    prefix: str,
+    after: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[StoredFields]:
+    """One page of the live documents under `prefix`, as `copies_under` pages them, each
+    with the fields a write sets beside its text rather than the keys of its `metadata`:
+    no document text is read. A decision statement: the page decides which documents a
+    writer that rebuilds them retires."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, actor, title, description, tags, metadata, revision " + _UNDER,
+        params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "limit": limit},
+        settings=decision_settings(),
+    )
+    return [
+        StoredFields(
+            source_uri=str(r["source_uri"]),
+            actor=str(r.get("actor") or ""),
+            title=str(r.get("title") or ""),
+            description=str(r.get("description") or ""),
+            tags=tuple(str(t) for t in r.get("tags") or ()),
+            metadata=str(r.get("metadata") or ""),
+            revision=int(r.get("revision") or 0),
         )
         for r in rows
     ]
@@ -1256,6 +1309,8 @@ class DocumentOwnerRow(TypedDict):
     source_uri: str
     superseded_at: datetime | None
     tags: list[str]
+    # `imported` or `external` for text copied from outside Loom or read live.
+    source_class: str
     # What the document's `metadata` holds under `source_link` and `source_modified_at`,
     # '' for none: unchecked, so a read serves them through `source_fields.served`.
     source_link: str
@@ -1315,7 +1370,8 @@ class DocumentListRow(DocumentOwnerRow):
 
 
 # What `DocumentOwnerRow` reads of loom.documents.
-_OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags, source_link,
+_OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags,
+               toString(source_class) AS source_class, source_link,
                JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
                actor, toString(format) AS format, ingestion_id,
                JSONExtractString(metadata, 'source_name') AS source_name,
@@ -1657,13 +1713,16 @@ async def list_deleted(
         where += " AND (superseded_at, source_uri) < ({c_at:DateTime}, {c_uri:String})"
     where += excluded_sql(params, exclude)
     return await (ch or _default_client()).query_all(
-        f"""SELECT namespace, source_uri, title, description, tags, ingested_at,
+        f"""SELECT namespace, source_uri, title, toString(source_class) AS source_class,
+               description, tags, ingested_at,
                superseded_at AS deleted_at, toString(doc_id) AS doc_id,
                blob_path != '' AS has_blob, blob_size,
                toString(blob_content_type) AS blob_content_type, original_filename,
                source_link, JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
                JSONExtractString(metadata, 'source_item_type') AS source_item_type,
-               JSONExtractString(metadata, 'ingested_format') AS ingested_format
+               JSONExtractString(metadata, 'ingested_format') AS ingested_format,
+               JSONExtractString(metadata, 'source_kind') AS source_kind,
+               JSONExtractString(metadata, 'source_created_at') AS source_created_at
         FROM loom.documents FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND superseded_at IS NOT NULL AND superseded_at >= {{window_start:DateTime}}
@@ -2386,8 +2445,10 @@ async def agent_opens(
     """Per document, the successful `knowledge.get` calls in the last `days`
     (the `agent_events` rows whose `args['source_uri']` names it): count,
     distinct agents, last read. Rows from `skip_consumers` and bench traffic are
-    left out; `source_uris` (when not empty) narrows to those documents. A
-    primary-key range on (org, namespace) and the window."""
+    left out, and so is a call that continues a cut reply (its `reply_offset`
+    recorded past 0: `knowledge.get` continues by no other position), a later page
+    of a read already counted; `source_uris` (when not empty) narrows to those
+    documents. A primary-key range on (org, namespace) and the window."""
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -2397,7 +2458,7 @@ async def agent_opens(
         WHERE org = {org:String} AND namespace = {ns:String}
           AND ts >= now64(3) - toIntervalDay({days:UInt8})
           AND operation = 'knowledge.get' AND success
-          AND args['source_uri'] != ''
+          AND args['source_uri'] != '' AND args['reply_offset'] IN ('', '0')
           AND consumer NOT IN {skip:Array(String)} AND traffic_class != 'bench'
           AND (empty({uris:Array(String)}) OR has({uris:Array(String)}, args['source_uri']))
         GROUP BY source_uri

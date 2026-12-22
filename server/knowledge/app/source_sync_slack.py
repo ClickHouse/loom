@@ -71,7 +71,6 @@ from __future__ import annotations
 
 import bisect
 import functools
-import hashlib
 import itertools
 import json
 import logging
@@ -80,7 +79,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from server.auth.machines import fleet_at_cached
 from server.clients import slack
@@ -98,13 +97,14 @@ from server.knowledge.app import (
     private_sync,
     slack_sources,
     source_gate,
+    source_notices,
     source_revocation,
     source_sync_mirror,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain import access_list, slack_follow
+from server.knowledge.domain import access_list, failures, slack_follow
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
@@ -244,17 +244,6 @@ class ParticipantsUnreadable(Exception):
     item waits, never judged on part of its participants."""
 
 
-def lane_of(src: KnowledgeSource) -> str:
-    """The token lane a source's turns run in (`source_sync._slack_block`): its token's
-    digest, as the client's pacing keys it; a credential that does not open is a lane of
-    its own (its turn ends `credential_invalid` at once)."""
-    try:
-        token = slack.parse_credential(source_ops.credential_of(src, warn=False))
-    except slack.VendorError:
-        return "src:" + sync._cursor_of(src)
-    return hashlib.sha256(token.encode()).hexdigest()[:16]
-
-
 class _Users:
     """Members' names and emails for the items a turn writes, from the process's cache or
     one paced `users.info` each. Without users:read nothing is asked and a member is
@@ -314,6 +303,12 @@ class _Window:
         k = slack_domain.ts_key(ts)
         if k[0] >= 0 and (not self.some_below or k < slack_domain.ts_key(self.some_below)):
             self.some_below = ts
+
+
+class _Permissions(TypedDict, total=False):
+    """A copy's `permissions` keyword for its write, absent where the write's default holds."""
+
+    permissions: access_list.AccessList
 
 
 @dataclass(slots=True)
@@ -406,7 +401,7 @@ class _Turn:
         source's suffix."""
         return sync.bound_source_uri(self.src, address)
 
-    def lists(self, cid: str) -> dict[str, access_list.AccessList]:
+    def lists(self, cid: str) -> _Permissions:
         """The access list a mirrored copy of `cid` is written with, as a write's
         `permissions`: its members' this turn, unread when they were not read. A
         namespace-access source's copies take none."""
@@ -820,7 +815,10 @@ def _round_state(stored: Any) -> dict[str, Any]:
 
 
 def _stop_now(t: _Turn) -> bool:
-    return t.stopped or t.result.error == EXCLUSIONS_UNREADABLE
+    """Whether the turn's legs stop: a failure stopped it, its exclusion list cannot be
+    read, or a dependency it found down stops it (`TurnResult.hold_stops`)."""
+    r = t.result
+    return t.stopped or r.error == EXCLUSIONS_UNREADABLE or r.hold_stops
 
 
 def _request_served(t: _Turn) -> bool:
@@ -1453,7 +1451,7 @@ async def _notice_sha256(t: _Turn) -> str:
     notice = await slack_sources.follow_notice(
         t.src, t.gate.controls, int(t.config["backfill_days"])
     )
-    return slack_sources.notice_sha256(notice)
+    return source_notices.notice_sha256(notice)
 
 
 # ---- stopped and dropped channels -------------------------------------------------------
@@ -1675,6 +1673,7 @@ def _begin_walk(t: _Turn, cid: str, top: str) -> None:
     t.entries[cid].update(
         before=top, walk_top=top, walk_started_at=slack_domain.iso_second(t.now), walk_oldest=""
     )
+    t.result.walk_began = True
     sync.grant_retries(
         t.result, lambda file_id, reason: file_id.startswith(f"{cid}/") and reason != "too_large"
     )
@@ -2282,8 +2281,7 @@ async def _fetch_thread(
         if _channel_error(e):
             _channel_failed(t, cid, e)
             return "skipped"
-        reason = f"http_{e.status}" if e.status else "unreachable"
-        return sync.wait(f, t.result, reason, sync.client_error(e))
+        return sync.wait(f, t.result, sync.vendor_reason(e), sync.client_error(e))
     t.fetched.add(str(f["id"]))
     return await _write_thread(t, cid, f, uri, prior, messages, read_at, reactions)
 
@@ -3066,7 +3064,7 @@ async def _write(
         raise
     except Exception as e:  # noqa: BLE001 — one item's write must not stop the others
         log.warning("slack write of %s failed: %s", address_sha256(uri), type(e).__name__)
-        return sync.wait(f, t.result, f"write_failed:{type(e).__name__}", type(e).__name__)
+        return sync.wait(f, t.result, failures.failed_reason("write_failed", e), type(e).__name__)
     if written:
         # The turn's later legs (a walk over the days leg 1 listed) see this copy.
         row = _row_of(f, uri, metadata)
@@ -3453,7 +3451,7 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     if t.run.left <= 0:
         return "stop"
     t.run.left -= 1
-    return await _write(
+    outcome = await _write(
         t,
         f,
         uri,
@@ -3464,6 +3462,9 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
         reactions=reactions,
         cutoff=cutoff,
     )
+    # Dependency failures in a row stop the writes for the check `sync_item` runs on its
+    # own writes: the round goes on once each dependency answered.
+    return await sync.streak_checked(t.src, t.result, outcome)
 
 
 def _kept_on_reread(
@@ -3635,7 +3636,6 @@ __all__ = [
     "RETURNS_ROUND_S",
     "SLACK_TURN_SHARE",
     "ParticipantsUnreadable",
-    "lane_of",
     "stored_of",
     "thread_behind",
     "thread_removed",

@@ -180,14 +180,18 @@ grants_accept_invite = Operation(
     input_model=GrantsAcceptInviteInput,
     output_model=GrantsAcceptInviteOutput,
     handler=handle_grants_accept_invite,
-    # A second call by its accepter is answered the role they hold, writing nothing,
+    # A second call by its accepter is answered the role they hold, writing no grant,
     # while it is at least the link's, else 404; anyone else's finds the link used and
-    # answers 404, so no reply is replayed.
+    # answers 404.
     idempotent=False,
     required_role=Role.VIEWER,
     audit=True,
     audit_subject=accept_audit_subject,
     skip_namespace_authz=True,
+    # The answer is the role the caller holds now, and what admitted the call (the link's
+    # secret and its maker's standing) is no check a stored answer records: the
+    # idempotency cache keeps none, so a repeat is answered by the handler.
+    replays=False,
 )
 
 

@@ -848,7 +848,11 @@ def test_listing_budget_chars_over_four():
     # by date names the page of its next documents there.
     # `catalog` among `loom_search`'s `sections` (3 tokens, 2 on the next listing and the
     # atomic one): an agent asks for the catalogue cards alone, or leaves them out.
-    assert _tok({"tools": _listing("core", True)}) <= 8_661
+    # `loom_search`'s `snippet_chars`, `fields` and `format` (112 tokens, 111 on the next
+    # listing and 110 on the atomic one): an agent asks for less of each hit, so more hits
+    # fit its reply budget. The coding listing, at its end-state ceiling, and the tasks
+    # listing, at its own, leave them out.
+    assert _tok({"tools": _listing("core", True)}) <= 8_769
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
@@ -856,7 +860,7 @@ def test_listing_budget_chars_over_four():
     # tokens each where listed): a capped reply with its note must reach the model inline.
     # `vocabulary` among `loom_context_pack`'s `only_sections` (4 tokens here).
     # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
-    assert _tok({"tools": _listing("core", False)}) <= 5_193
+    assert _tok({"tools": _listing("core", False)}) <= 5_300
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -879,7 +883,7 @@ def test_listing_budget_chars_over_four():
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
     # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_586
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_693
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

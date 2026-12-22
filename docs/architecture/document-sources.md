@@ -90,8 +90,96 @@ lease, reads the registration and the namespace's state row again; it lists, wai
 records from that read, so a file's wait, a child page or a request written since the
 pass began is kept. A source removed or replaced since the pass listed it gets no turn.
 A sources lease busy past its wait ends the turn before it starts: nothing is written,
-the pass counts the source as failed, and the next pass tries again. A mirrored source's
+the pass counts the source neither way, and a later pass tries again. A mirrored source's
 own state row is read where its turn reads it, under the mirror.
+
+**Where turns run, and how many at once.** The `knowledge_source_sync` worker runs on
+every workers pod under the Postgres authority, of every shard group, whether or not the
+pod leads, and on the leader alone under ClickHouse-only (`leader.runs_shards`). Each
+process runs up to `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY` turns at once (4 by default,
+1 to 64): the sources with a sync request first, oldest request first, then the rest,
+from where its last pass stopped. A workers pod orders the rest by the rendezvous hash
+of its host name and the source id (`shards.rank`); a process that syncs alone keeps the
+registry's order, so a new leader resumes where the last one stopped. Each pod ranks the
+sources its own way, so pods rarely reach for the same source, and a turn takes its
+source's turn lease without waiting: a source another process holds is skipped, so no
+source runs two turns at once. On a workers pod a source whose last turn ended within
+half the sync interval is left to the process that ran it, unless a sync was asked for,
+that turn ended `dependency_hold`, or the request worker ran it (a prompt turn, which
+mines nothing: the pass's turn mines what it wrote): the pass leaves it out of its
+order, by the states it read at its start, and a turn checks again on the state it reads
+under the sources lease, reading the maps by document only once the source is due. Both
+reads also leave, on every process, a source whose upstream hold is still in force, so a
+hold another turn set since the pass began is not cut short. So with several pods each
+source turns between half an interval and an interval apart, and a pod takes no lease
+for a source another pod just turned. One process alone, and `loom knowledge sync`, turn
+a source however recently it turned. The retirements of removed sources and the mirrored
+sources run only where the pass is deployment-wide: on the pod that holds a fresh
+deployment lease, asked again before each source, and in every process where the sync is
+not sharded. A pod that leaves such work to the holder does not idle while there is any,
+so a pod the lease moves to, whose sync loop runs on, takes it within one sync interval.
+A process mines only the sources it turned, and judges its sync leg without the sources
+it left to another process
+([source failures](../features/knowledge.md#source-failures-and-the-workers-health)).
+Turns of one namespace that start together, up to the concurrency on each process that
+syncs, queue on its sources lease at their start and at their state write, and wait up to
+30 seconds for it. A state write still waiting then fails its turn.
+
+Each turn has its own document budget, `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`
+(500 by default): the files it fetches and writes and the documents it retires, an
+unchanged listed file not counted. A turn that reaches it ends with `cut_reason`
+`documents` and leaves the others running. The pass's retirement of removed sources and
+its mining share one more budget of that size. A turn handles its listed items newest
+first, by their revision time: a turn cut at its budget has written the newest, and the
+next turn, which lists again, starts at the newest it did not write, so an item edited
+during a backfill moves to the front and is stored at its new revision. The first full
+listing of a source records when it started (`changes_from`) and the first one that
+completed records when it ended (`first_full_at`), each once, in the sync state. A source
+that lists in full over many turns, a Slack source walking its channels or a `recording`
+source read by scope walking its users, dates the start from the first turn that began a
+walk and the end from the first turn whose walks recorded a full listing
+(`full_listed_at`).
+
+**A pass a dependency outage holds.** While the process holds the embedder or a store
+([a dependency that is down](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)),
+a sync pass starts no turn, mirrored or not, and one that the hold met midway starts no
+further turn and mines nothing; the request worker starts no prompt turn either. The
+pass marks itself behind, so the next one runs after
+`LOOM_KNOWLEDGE_SOURCE_SYNC_HELD_INTERVAL_SECONDS` (60 s; 10 to 300), not the sync
+interval or the idle interval: the first turn after the dependency recovers starts at
+most the hold's longest backoff (300 s) plus that wait after it. An extractor service
+the process holds stops no turn: a file whose format is routed to it waits with no
+fetch, its turn ends `dependency_hold` with every other file handled, and the pass keeps
+the sync interval: a hold lasts at most 300 s, under the interval's default of 900 s, so
+the next pass fetches the file. A source whose upstream did not answer holds itself
+(`sync.dependency_hold`) and is skipped until its hold ends or a sync request other than
+the one the held turn read is recorded, while the pass goes on with the other sources.
+The hold keeps that request (`request_read`, empty for none): a held turn keeps the
+request it read, so that request never ends the hold it led to, and one recorded during
+the turn, before the hold was set, does. A call that finds a full request waiting that
+already covers it records none (`sources.request_over`), so it does not end the hold;
+`sync_now` with `full`, and a configuration change that asks for a sync
+(`sources.request_for_change`), always record one. A mirrored source is skipped the same
+way: its turn writes the hold to its namespace row as well as under the mirror. A held
+turn ends `dependency_hold`, which reads as passed, not failing, and records no item's
+try.
+
+**A source whose upstream turned its API off.** A turn that meets the upstream's answer
+that its admin turned the API off ends at once `upstream_disabled`, a failing status, and
+charges no item. The pass skips the source until an admin updates it or asks for a sync
+after that answer, or a passing check or scheduled probe of the API the turns call clears
+the status with a request recorded
+([an upstream that turned its API off](failure-and-recovery.md#source-freshness-and-an-upstream-that-turned-its-api-off)).
+
+**A source that failed is probed on a schedule.** The `knowledge_source_probes` worker
+probes each source in `failed` or `upstream_disabled` whose credential Loom holds, once
+per `LOOM_SOURCE_PROBE_INTERVAL_SECONDS`, the schedule the live operations' probes keep,
+under the source's turn lease and upstream budget. It records what it found as the
+source's `sync.probe` (status, time, failures in a row and a fixed reason), which
+`knowledge.source.list` and `inspect` show, and a passing probe of a turned-off API
+releases the source as a passing check does
+([scheduled probes](failure-and-recovery.md#scheduled-probes)). A connected, crawl,
+mirrored or worker source is not probed: its credential is its owner's or its worker's.
 
 A sync request's `requested_at` is stamped to the microsecond, with the fraction always
 written. A turn that completes clears the request it read at its start, compared by
@@ -131,15 +219,16 @@ hold is one sync interval after a turn that served a request and found nothing t
 write; `sync_now`, `update` and `loom knowledge sync --full` end it
 ([the hold](source-push.md#from-a-delivery-to-a-turn)). The turn is the poll pass's (`_sync_one`), recorded under the request worker's name, so a
 source's state, counts and documents are what a poll turn writes; it mines nothing, and
-the poll pass mines what it wrote. All such turns of a process handle
-`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` documents per sync interval, so a
-deployment's turns handle at most twice that setting per interval. A poll turn clears a
-pending marker at its start, so a request the poll pass served starts no second turn. A
-source whose last turn failed gets no marker and no early turn: its provider sees no
-more requests than polling sends. The marker is latency only: with the worker stopped,
-a marker lost, or a pass cut inside a turn after the marker was cleared, the request
-stays in the sync state and the poll pass serves it. An erasure of the namespace purges
-the markers with the table's other rows.
+the source's next poll turn mines what it wrote. That turn does not wait half a sync
+interval on a workers pod: the turn records `prompt_synced_at` beside `last_synced_at`,
+and a pod does not count it as a recent turn. All such turns of a process handle
+`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN` documents per sync interval between
+them, one turn's budget. A poll turn clears a pending marker at its start, so a request
+the poll pass served starts no second turn. A source whose last turn failed gets no
+marker and no early turn: its provider sees no more requests than polling sends. The
+marker is latency only: with the worker stopped, a marker lost, or a pass cut inside a
+turn after the marker was cleared, the request stays in the sync state and the poll pass
+serves it. An erasure of the namespace purges the markers with the table's other rows.
 
 On the dashboard, the Documents page's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
@@ -235,7 +324,7 @@ it is empty when the turn ran to its end.
 
 | Word            | Set when                                                                                                                                                               | What to change                                                                                                                                       |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `documents`     | The pass had handled the documents `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` allows.                                                                             | That setting, or nothing: the next pass goes on where the turn stopped.                                                                              |
+| `documents`     | The turn had handled the documents `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN` allows.                                                                             | That setting, or nothing: the next pass goes on where the turn stopped.                                                                              |
 | `time`          | The pass's time ran out (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).                                                                                               | That setting, or nothing: the next pass goes on.                                                                                                     |
 | `rate_limited`  | The store refused a request for its rate limit, or the source's upstream budget paused it past what the turn may wait, and the turn ended `rate_limited`.              | Nothing: the source is tried again by itself once `sync.paused_until` has passed.                                                                    |
 | `reader_bound`  | A listing ended at a cap of its reader: a search the store answered in part, an item that listed nothing, or an assigned source's listing its worker stopped part-way. | The store's listing, or for an assigned source the turn bound its worker runs with.                                                                  |
@@ -288,6 +377,7 @@ measures no store's latency.
 | `notion`, one page and one database of two pages               | 3                        | 74                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `linear`, two projects with one document each                  | 2                        | 100                    | covers the 8 shared and crawl sources a namespace may hold      |
 | `recording`, one meeting with one recording                    | 2                        | 150                    | covers the 8 shared and crawl sources a namespace may hold      |
+| `recording_users`, a `recording` source reading three people   | 4                        | 75                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `slack`, one channel the app is in                             | 3                        | 45                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `crawl`, one person with one document                          | 15                       | 5                      | below the 8 shared and crawl sources a namespace may hold       |
 | `snapshot`, a registered worker source with two copies         | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
@@ -295,6 +385,10 @@ measures no store's latency.
 | `assigned`, one listed document its worker does not upload     | 3, and 5 Loom operations | 8 turns in one run     | covers the 8 sources one claim reads                            |
 
 A crawl source's count holds its directory and delegation calls as well as the store's.
+A `recording` source read by scope (`recording_users`) sends the token exchange and one
+listing of the days since its last listing for each person it reads, so its count is one
+more than its people: at three people a pass polls 75 such sources, and at 500 people one
+turn holds 501 requests.
 A `slack` source's count is its token check, one page of the app's channels and one page
 of the channel's last three UTC days (leg 1); the token check has no documented rate.
 A `selected_refresh` source's count holds the one call that asks its source worker which
@@ -311,8 +405,8 @@ revalidator (`server/knowledge/app/revalidation.py`), and each turn of one of it
 ends with a revalidation pass: the turn's last phase that reads the upstream, inside the
 turn's sync gate and on the turn's [upstream budget](upstream-budgets.md); only the
 [links catch-up](links.md#writing-links), which fetches nothing, runs after it. The pass
-runs only after a turn that ended `ok`, while the pass's document and time bounds are
-not reached. A mirrored source runs none.
+runs only after a turn that ended `ok`, while neither the turn's document bound nor the
+pass's time bound is reached. A mirrored source runs none.
 
 - **What it hands over.** The pass reads the source's copies in address order from where
   the last pass stopped, 500 addresses a read and at most 40 reads a pass, so a source
@@ -1286,7 +1380,7 @@ replica. The list reads the states itself, and a served read compares the stamps
 process kept for up to 30 s: for that long after a worker verifies, the list can show a
 source as served while a search on another process still leaves its copies out.
 
-This is the one exception to the rule that Loom deletes only what its writer asked to
+This is an exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): nobody asked for this
 retirement. A copy is served to every reader of the namespace on the strength of the
 worker subject's last read, and `verified_at` is that subject's own statement, no
@@ -1599,10 +1693,12 @@ whatever their flat roles. The rows it may show are those of the caller's org-wi
 mirror. A synced page adds that scope's terms to the registry read, which keeps the org's
 active rows outside the reserved and inactive namespaces, after the last page's
 `(namespace, name)`, in that order. A live page keeps the org's leg states
-(`broker.leg_states`) whose namespace the scope admits and is active, one row per name: a
-registration removed and added again under its name has a leg state per source id, and its
-row sums their outcomes and shows the worse breaker. Both apply the scope on every page, so
-a cursor carries a position and no grant.
+(`broker.leg_states`) of the registrations that stand (`registrations.rows`), read beside
+the scope check, whose namespace the scope admits and is active. A source removed, or
+removed and added again under its name, keeps its old id's legs in the audit; its row shows
+only the standing registration's, as the namespace's `live.source.list` shows them and the
+broker keys its breaker. Both apply the scope on every page, so a cursor carries a position
+and no grant.
 
 The cursor is the last row's `(namespace, name)` under the server's MAC, bound to the op,
 the org and `rows` (`encode_bound_key`): one minted for another org or the other table
@@ -1613,8 +1709,8 @@ namespace the caller administers also shows its budget, as `knowledge.source.lis
 it to that admin: its rate (`sync_health.rate_view`, so every surface names the same pause
 instant), and a `paused` state while that pause runs, which coverage and the card do not
 read. A failed budget read answers null rates, with a `degraded` note when a row of the
-page would have shown one; a failed live read answers no live rows, with a note. A failed
-state read fails the call.
+page would have shown one; a failed read of the leg states or the registrations answers
+no live rows, with a note. A failed state read fails the call.
 
 ## Items and links
 
@@ -1879,7 +1975,8 @@ the redirect URI registered with the store is built from it, never from a reques
 - The flow is bound to the browser that starts it, as SSO account linking binds its
   ticket (`_link_cookie` in `server/auth/oauth.py`). The dashboard's page calls
   `POST /v1/connect/<kind>/start` with its bearer token, which must carry a sign-in
-  session (`sid`), which a service-account token lacks; the cookie below, not the token,
+  session (`sid`), which a password sign-in's or a service account's token lacks
+  (`reason: sign_in_session_required`); the cookie below, not the token,
   is what ties the connection to one browser. The server keeps a single-use `state` in
   Keeper for 10 minutes, bound to the subject and to a random binding it sets in that
   browser as an HttpOnly, `SameSite=Lax` cookie, and answers the store's consent URL,
@@ -2931,13 +3028,47 @@ A token reads as one person, for both the `owner` entry and the emails, or as no
   only the person's own primary first-party sign-in session can mint through
   `POST /v1/me/personal_tokens.create`, for the dashboard's own-agent connection flow;
   delegation never copies it) reads as its creator;
+- a delegation token, which a bot the person consented to exchanges every few minutes
+  (`sub` and `creator` the person, `act` the bot; [bots that read as a person](delegation.md)),
+  reads as the person;
 - the assistant's answer token, delegated from the caller's for that answer alone,
   carries a reads-as claim that the bridge sets at delegation to the person the caller's
-  token reads as, or to nobody, and reads as that; the check never infers it from the
-  token's `jti` or consumer, and no token delegated from it reads as anyone;
-- every other token (a service account made for tools, CI or a team, a bot, an end-user
-  token, whatever their `creator`) and a request sent on behalf of another person
+  token reads as, or to nobody, and reads as that; asked on a registered bot's own token
+  (next), it carries `reads_as_bot` instead and reads through the bot's mappings as that
+  token does; the check never infers either from the token's `jti` or consumer, and no
+  token delegated from it reads as anyone;
+- a registered bot's own token (`sa:<name>`, no agent's, acting for nobody, made from no
+  other token, on a server that requires sign-in) reads as the principals a source's
+  `reads_as` mapping names for the identity labels the bot's row declares (below), on
+  that source's copies only, and as nobody elsewhere;
+- every other token (a service account made for tools, CI or a team, an end-user token,
+  whatever their `creator`) and a request sent on behalf of another person
   (`X-Loom-On-Behalf-Of`) reads as nobody, so it sees only `anyone` documents.
+
+A bot reads through a mapping as follows. Its row declares identity labels
+(`loom bot create --reads-as LABEL`, `reads_as` on `/v1/admin/bots.create`), read from
+the row by `bot_flags.for_subject` and never from the token, so a replace that changes
+them reaches the bot's next token at once on the replica that saved it and within
+`LOOM_GRANT_CACHE_TTL_SECONDS` elsewhere. A namespace administrator maps a label, on one
+mirrored source shared by the namespace or assigned to a worker subject, to
+`user:<email>` and `group:<name>` principals (`knowledge.source.update` with `reads_as`,
+stored in the source's options). A copy of that source admits the bot when its list names
+a mapped email, or a mapped group whose members row of the source is current and not
+deleted, whoever its members are: the mapping says the bot reads as the group, and the
+row says the group still exists upstream. A source assigned to a worker subject reads no
+membership, so its mapped groups admit nobody. The bot is never admitted as a list's
+owner or through a domain; an `anyone` list admits it as it admits every reader. A
+delegation token of the bot, its agents' tokens and a bot acting for a person read no
+mapping and cost no row read. A token alone cannot tell a bot from another service
+account, such as a self-signup agent's, so each `sa:` token on its own costs one memoised
+row read; the registry's options are read only when an active bot holds the name and
+declares a label. An unread bot row fails the leg with `knowledge: mirror_unread` for any
+such token, and a stored mapping that does not read maps nothing. Search
+and listing narrow their candidates for such a bot to `anyone`, `group` when a source
+maps a group, and the mapped emails; the strict check per source still decides. A fresh
+read of a cited copy checks the list it reads now for the bot the same way. Only a
+mirrored source holds a mapping: an assignment that switches a source to namespace
+access drops it, and a retired row keeps none.
 
 The check fails closed. A stale listing, an `unread` list, an unexpanded or stale group,
 a link-only permission, a permission the store marks deleted (its address may now belong
@@ -3428,8 +3559,8 @@ again. A channel removed from the source has its documents retired, restorable.
 
 A turn's Slack calls use at most `SLACK_TURN_SHARE` (a quarter) of the pass's start
 window: the channel checks and leg 1 stop with half the share left, the reply rounds
-with a quarter left, and the walks take the rest. Writes count against
-`knowledge_source_sync_documents_per_pass` like any source's. One channel's failure ends
+with a quarter left, and the walks take the rest. Writes count against the turn's
+`knowledge_source_sync_documents_per_turn` like any source's. One channel's failure ends
 its legs, not the turn's, and the turn's state (cursors, rounds, purge queues) is written
 however the turn ends. Names come from `users.info` through a per-process cache (6 hours,
 10,000 members), never stored beside the token.
@@ -3655,21 +3786,20 @@ clock stopped, whether a newer clock runs or none: a rotation, a passing token o
 refusal with another word came in between, and a newer clock's purge hands the document
 again once it is due. It keeps the record while the sync state cannot be read.
 
-### Token lanes
+### Turns side by side
 
-A pass turns its sources in the rotation's order. Each run of consecutive Slack sources
-in that order turns in lanes, one per app token (`lane_of`, the token's digest): a lane
-turns its sources one after another, and up to `SLACK_TOKEN_LANES` (16) lanes run side by
-side. Every lane finishes before the next source of another kind starts. A lane waits up
-to `SLACK_LANE_LEASE_WAIT_S` (30 s) for the namespace's sources lease, since up to 16
-lanes reach it at a block's start and at the window's end. Once a bound stops the pass,
-the cursor names the first source of the order that did not start, Slack or not, so every
-source turns once per sweep of the rotation.
+A Slack source's turns share the pass's concurrency with every other kind's
+(`knowledge_source_sync_concurrency`, 4 by default on each process that runs sync turns),
+and the upstream budget paces each token's requests across them
+([upstream budgets](upstream-budgets.md)). Once the pass's time is spent, the cursor names
+the first source of the order that did not start, so every source turns once per sweep of
+the rotation.
 
-At the defaults this covers about 5 typical sources per token and 80 in all. Past that a
-source's turns come once per sweep of the rotation rather than once per pass, its follow
-times stop advancing, and `LoomSlackFollowBehind` fires; the remedies are more Slack apps,
-a longer `knowledge_source_sync_max_pass_seconds`, or a shorter
+Past what the turns at once cover in a pass, a source's turns come once per sweep of the
+rotation rather than once per pass, its follow times stop advancing, and
+`LoomSlackFollowBehind` fires; the remedies are a higher
+`knowledge_source_sync_concurrency`, another workers pod, a longer
+`knowledge_source_sync_max_pass_seconds`, or a shorter
 `knowledge_source_sync_full_interval_seconds` ([sizing](../guides/slack-channels.md#sizing)).
 The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`; `notice_overdue` is the notice wait described above)
 reads the oldest follow time of the active Slack sources from their sync state. Under the
@@ -4304,6 +4434,16 @@ statements and census keys against these, and its tests pin each one:
   beats into the same `loom.instances` reports a schema version below the migration that
   adds the columns, or no heartbeat has been read, as rule 49 of
   [rolling upgrades](rolling-upgrades.md) does for a source's items.
+- **A bot reads through no mapping on N-1.** N-1 ignores `reads_as` on
+  `knowledge.source.update` and names it in `ignored_args`, its rewrite of a shared
+  source drops the stored mapping, and it ignores an answer token's `reads_as_bot` claim:
+  there a bot and the answers to its own token read as nobody, which reads less. N-1's
+  retirement of a source assigned to a worker subject copies the history bytes, so its
+  inactive row keeps the mapping. A namespace erasure N runs clears it
+  (`store.retire_mapped`, and under the Postgres authority the retirement statement). One
+  N-1 runs does not, and no census counts the key, so the emails and group names of a
+  mapping stay in the inactive rows of a namespace N-1 erased: erase that namespace again
+  once N serves.
 - **Rollback and restores.** N-1 has no mirror leg, but its gate admits a wildcard admin
   token that names a mirror, its org-wide reads (insights, usage, cost, the analytics
   export) include `acl-` rows, and nothing on N-1 ages the lists. N reports the
@@ -4355,6 +4495,15 @@ statements and census keys against these, and its tests pin each one:
   so the rotation pauses on that build's turns
   ([revalidation](#revalidation)). Both builds take the source's turn lease, so a pass
   never overlaps a turn of the other build.
+- **The sync on every workers pod.** N runs the sync worker on every workers pod under
+  the Postgres authority while an N-1 leader runs its own pass; both take the same
+  per-source turn lease without waiting, so the fleet never runs two turns of one
+  source, and N's pods skip a source N-1 turned within half the interval, reading the
+  `last_synced_at` both builds write. N-1's prompt turns record no `prompt_synced_at`, so
+  during the rollout the pods count them as recent turns, and an N-1 pass turn after an
+  N prompt turn writes a newer `last_synced_at`, which counts as recent. Under
+  ClickHouse-only N runs on the leader alone, as N-1 does. No gate holds the rollout
+  ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 Each implementing pull request adds its rule to [rolling upgrades](rolling-upgrades.md),
 and pins this section's N-1 behaviour with a test that runs today's `check`, `rotate`,
@@ -4385,6 +4534,8 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8           | a person's connected and worker sources in one namespace                                                   |
 | `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64          | a namespace's connected and worker sources                                                                 |
 | `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                |
+| `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`      | 500         | documents one turn of a namespace source fetches, writes and retires; every turn has its own               |
+| `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`             | 4           | sync turns one process that runs them runs at once; 1 to 64                                                |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound |
 | `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10        | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired    |
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14               |

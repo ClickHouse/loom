@@ -30,13 +30,15 @@ from tests.unit.clock_fake import ManualClock, idle_time
 
 # What a tool call answers: its structured result, or the response the transport sends.
 ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Response"]
+# The org and namespace every answer `run_answer` streams is asked in.
+ORG, NAMESPACE = "acme", "acme-handbook"
 
 
 @dataclass
 class Turn:
-    """One model turn: answer text, or tool calls as `(tool, arguments)`, or `frames`, a
-    provider stream with citations, after `stall` seconds; `raise_` is raised before
-    anything streams."""
+    """One model turn: answer text, or tool calls as `(tool, arguments)` after any `text`
+    streamed before them, or `frames`, a provider stream with citations, after `stall`
+    seconds; `raise_` is raised before anything streams."""
 
     text: str = ""
     calls: Sequence[tuple[str, Mapping[str, Any]]] = ()
@@ -82,6 +84,9 @@ class ScriptedModel:
         turn.sent = turn.usage_complete = True
         turn.usage = step.usage
         if step.calls:
+            if step.text:
+                turn.text = step.text
+                yield step.text
             turn.stop = "tool_calls"
             turn.calls = [
                 model.ToolCall(f"call-{len(self.requests)}-{i}", name, json.dumps(dict(args)))
@@ -121,7 +126,8 @@ def run_answer(
     monkeypatch: pytest.MonkeyPatch,
     question: str,
     *,
-    turns: Sequence[Turn | str],
+    turns: Sequence[Turn | str] | None = None,
+    agent_model: model.AgentModel | None = None,
     tools_answer: ToolAnswer = _no_results,
     live: bool = False,
     clock: ManualClock | None = None,
@@ -130,15 +136,17 @@ def run_answer(
     ticket: runtime.Ticket | None = None,
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
-    """Stream one answer to `question` through the runtime: the model plays `turns`, each
-    tool call is answered by `tools_answer` behind the MCP transport's own bounds, and
-    `overrides` are settings. The spend gate admits every call. With `clock`, the answer's
-    loop runs on it (`idle_time`): a turn's stall and the answer's deadline move that
-    clock alone. With `search_results`, the scripted route sends document reads as search
-    results, as a route of `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, and
-    `ticket` the admitted answer's (one of its own by default). Returns the answer and
-    the events a client reads, decoded, a failure ending them as the route's error
-    event."""
+    """Stream one answer to `question` through the runtime: the model plays `turns`, or
+    `agent_model`, given instead of them, answers its requests, each tool call is answered by
+    `tools_answer` behind the MCP transport's own bounds, and `overrides` are settings.
+    The spend gate admits every call. With `clock`, the answer's loop runs on it
+    (`idle_time`): a turn's stall and the answer's deadline move that clock alone. With
+    `search_results`, the scripted route sends document reads as search results, as a
+    route of `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, and `ticket` the
+    admitted answer's (one of its own by default). Returns the answer and the events a
+    client reads, decoded, a failure ending them as the route's error event."""
+    if (turns is None) == (agent_model is None):
+        raise TypeError("run_answer takes turns or agent_model, one of them")
     for name, value in {
         "assistant_enabled": True,
         "assistant_provider": "fake",
@@ -157,14 +165,14 @@ def run_answer(
     async def affordable(*_: Any) -> None:
         return None
 
-    scripted = ScriptedModel(turns)
+    scripted = agent_model if turns is None else ScriptedModel(turns)
     monkeypatch.setattr(runtime, "_afford", affordable)
     monkeypatch.setattr(model, "model_for", lambda *_: scripted)
     monkeypatch.setattr(tools, "_app", _mcp(tools_answer))
 
     async def answer() -> tuple[runtime.Answer, list[Any]]:
         answered = runtime.Answer()
-        admitted = ticket or runtime.Ticket("acme", "acme-handbook", "answer-token", 1, "viewer")
+        admitted = ticket or runtime.Ticket(ORG, NAMESPACE, "answer-token", 1, "viewer")
         events: list[Any] = []
         loop = asyncio.get_running_loop()
         with idle_time(loop, clock) if clock else contextlib.nullcontext():
@@ -192,7 +200,8 @@ def whole_response(answer: runtime.Answer, request_id: str = "<request_id>") -> 
         for chunk in ():
             yield chunk
 
-    held = SimpleNamespace(
-        answer=answer, close=lambda _error: None, row=SimpleNamespace(request_id=request_id)
-    )
+    async def close(_error: BaseException | None) -> None:
+        return None
+
+    held = SimpleNamespace(answer=answer, close=close, row=SimpleNamespace(request_id=request_id))
     return asyncio.run(routes._whole(ended(), held))  # type: ignore[arg-type]

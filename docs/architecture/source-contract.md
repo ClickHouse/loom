@@ -202,8 +202,9 @@ the cap, and the source's own documents are counted without it. A server of the 
 before counts it, so at the cap it answers the probe's put `over_cap`; the worker reads
 that as a put a later turn may store, as one that was paced or over the namespace's
 model budget (`over_budget`), and its last commit carries no report. When that commit's
-report passes `document_permissions` under the assigned
-digest, the server reads the copy as three readers:
+report passes `document_permissions` under the digest the turn qualifies, the assigned
+one or a revision's ([revisions](#revisions)), the server reads the copy as three
+readers:
 
 | Case         | Reader                                      | Served |
 | ------------ | ------------------------------------------- | ------ |
@@ -231,10 +232,11 @@ namespace's sources lease. A spec that runs no qualification sends no report, so
 the digest has no stored report, two turns in a row that named a canary and ended with
 no report stop the claims naming one (`qualify_unreported`); the second turn retries a
 put that was paced, not answered, over the model budget or kept out at the cap. Once the
-digest has a stored
-report, claims name
-one again, and a namespace admin's request clears the count, so the turns it asks name
-one for up to two more turns.
+digest has a stored report, claims name one again, and a namespace admin's request
+clears the count, so the turns it asks name one for up to two more turns. A stored
+report that claims no word counts as none here and for the schedule (`qualify_due`), as
+the one an approved revision with no `conformance` block holds: its turns send no report
+either.
 
 A claim answered `none` lists, among its attention, each mirrored source whose
 `document_permissions` the probe failed, or that no probe has proven while the worker
@@ -276,6 +278,93 @@ row `ops.incidents` names the source as a `source_contract` incident with the re
 `requalify_failed` and the words, and the census gauge `loom.source.requalify_sources`
 counts the sources whose newest row has it set, which
 [`LoomSourceRequalifyFailed`](../operations/alerts.md#loomsourcerequalifyfailed) alerts on.
+
+### The link pattern
+
+A spec may declare a `link_pattern`: a link with one `{id}` that names the upstream
+document a pasted link points at, under the rules of
+[ids, links and moves](source-mapping.md#ids-links-and-moves). A read mapping holds it as
+a key of the mapping, a reader profile as a key beside `reader` and `origin` that the
+reader's configuration never sees; either way the spec's digest covers it. The harness
+checks it on the recorded fixtures with the words, in either stage
+(`criteria.link_pattern`): it walks the listing of `e0` and fetches each listed
+document, at most 1,000, and each fetched document that carries a link must resolve
+through the pattern to its own id.
+
+| Outcome | Reason                                        | Names                                     |
+| ------- | --------------------------------------------- | ----------------------------------------- |
+| passed  |                                               |                                           |
+| failed  | `link_pattern:no_match`: the link names no id | the exchange file that answered the fetch |
+| failed  | `link_pattern:other_address`: another id      | the exchange file that answered the fetch |
+| failed  | `link_pattern:no_links`: no document has one  | the fixtures directory                    |
+| failed  | `link_pattern:no_fixtures`, `:fixture_miss`   | the fixtures directory                    |
+
+A reason is a code and the name a file name: no link, id or upstream text leaves the
+harness. `loom-source-sync qualify` prints the check after the words, and with `--json`
+as a top-level `link_pattern_check`, and exits 1 when it failed, as for a failed word.
+The check is not one of the report's `checks`: a commit to a server whose claim answer
+lists `link_patterns` carries the pattern on every done commit as `link_pattern`, and
+with a report its check as `link_pattern_check`. The server stores the pattern for the
+assigned digest and the check inside the stored report. `conformance.link_pattern_for`
+answers the pattern only while the stored report of the assigned digest, one this build
+reads, holds a passed check, so a pattern of another digest, one never checked, or one
+that failed resolves no link. A pattern the server's copy of the rules refuses is stored
+as none and logs `source link pattern refused` with the rule. A server that does not
+list `link_patterns` is sent neither field, so the pattern stays unserved until a turn
+to a replica that lists it.
+
+### Revisions
+
+A new profile digest on an assigned source is a revision of its spec, and takes effect
+only once it qualified under its own digest and a namespace admin approves it. The
+operator mounts the revision beside the assigned spec, on a worker that then holds both
+digests. A namespace admin asks for its qualification with `knowledge.source.sync_now`,
+`qualify: true` and the revision's `profile_digest`; the request is kept in the sync
+state in place of any revision asked for before (`qualify_revision`), and `profile_digest`
+without `qualify` is refused (`profile_digest_needs_qualify`). The next claim of a worker
+that holds both digests and lists `qualify_revision` in its `features` is a turn bound to
+the revision: its `profile_digest` is the revision's and its `qualify` names `revision`.
+A request for the assigned spec made with the revision's or since goes first; one made
+before it waits, so a request no turn answers, as for a spec that sends no report, holds
+back no revision asked for later. The worker runs the harness on the revision, puts the
+access probe when asked, and lists nothing; the server refuses any other put of that
+turn as invalid input (`revision_turn`), since its copy would be read through a spec no
+admin approved. A revision with no `conformance` block reports that it claims no word.
+Its last commit sends the revision's declared contract as `revision_contract`, never as
+`contract`, and the server records the
+report, the contract and the link pattern in a record beside the assigned spec's
+(`qualification_revision`), answering `stored_revision`. The assigned spec's report, its
+contract, its pattern, the cursor, the counts and the schedule are left as the claim found
+them, so the source's next turn runs under the assigned spec at once. The claim of a
+turn bound to the revision is its try: a request newer than that claim makes it due
+again, and a turn that sent no report, or whose last commit never landed, is asked again
+a day after its claim, while the source's turns run under the assigned spec.
+
+`knowledge.source.worker_assign` with the revision's digest is the approval, and its
+preview answers the same. It is refused with 422 `BAD_CONFIG`:
+
+| Reason                 | Refused when                                                                                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `revision_unqualified` | no live report of the revision's digest is recorded; the message names the worker upgrade a build that runs no revision turn needs                                             |
+| `link_pattern_failed`  | the revision declares a link pattern whose check failed, or never ran (`not_checked`, a spec with no `conformance` block); `detail.rule` and `detail.fixture` name the failure |
+| `rung_unproven`        | the record does not prove a rung an admin chose on the card for a data set the revision declares, or one the call sends                                                        |
+
+The rungs checked are those an admin chose on the card and those the call sends. A rung
+sent is checked as on any change ([the admin's choice](#the-admins-choice)). A rung an
+admin chose on the card is held to its words alone: the revision's terms and lag bounds
+cut it in the view, as any new spec's do, and refuse no approval. A stored choice this
+build cannot read or rank reads as `none` and is left on the card as it is. A rung no
+admin chose is computed from the proven words, so it follows the revision's. An
+accepted approval writes the registry row, then carries the record into the sync state,
+read again under the same sources lease so it keeps the full turn an access switch of
+the same call asked for. The record becomes the assigned spec's report, declared
+contract and link pattern, and the turn that reported becomes the digest's last try, so
+its next `nightly` run is a day after that turn. A request made since for another
+revision stays, and that revision is qualified as before. A write that fails after the
+row leaves the new digest with no report, which proves nothing. The contract view shows
+a namespace admin the revision that waits (`revision`): its digest, when it was asked
+for, its words and link pattern as its record holds them, its report, and whether an
+approval would pass now (`approvable`, `refusal`), by the checks the approval makes.
 
 ## Terms
 
@@ -387,19 +476,21 @@ contract and the words it is proven to keep, and refuses the first check that fa
 An unproven rung on a worker source says to qualify the source and set the rung again; on
 a native kind it names the kind and the highest rung its release proves. A new
 assignment's spec has no report yet, so any rung but `none` is refused until a turn
-qualifies it. Bounds and terms are judged against the spec's, never against an earlier
-choice, so an admin who tightened one can set it back up to the spec's. A stored cache
-of a declared data set is held to the permissions bound only by a change that moves that
-bound, which is refused unless the same call shortens or removes the cache; a bound
-tightened without the admin, by a new spec or the deployment's setting, cuts the cache
-in the view and refuses no change. The choice of a data set the spec no longer declares, after a new
-spec or while a new assignment has no contract stored, is not read and binds no check;
-it applies again, held to the ceilings and the permission bound, if a later spec
-declares that data set. A stored choice this build cannot read reads as `none` for every
-data set and is replaced whole by the next `modes`; unreadable terms read as `forbidden`
-until terms are sent, and an unreadable bound as the spec's. A stored deletion action
-this build cannot read reads as `withhold`. The audit row of either op names the values
-sent, the terms' note only as sent or not.
+qualifies it. A new digest on an assigned source is checked against the record of its
+qualification instead ([revisions](#revisions)). Bounds and terms are judged against the
+spec's, never against an earlier choice, so an admin who tightened one can set it back
+up to the spec's. A stored cache of a declared data set is held to the permissions bound
+only by a change that moves that bound, which is refused unless the same call shortens
+or removes the cache; a bound tightened without the admin, by a new spec or the
+deployment's setting, cuts the cache in the view and refuses no change. The choice of a
+data set the spec no longer declares, after a new spec or while a new assignment has no
+contract stored, is not read and binds no check; it applies again, held to the ceilings
+and the permission bound, if a later spec declares that data set. A stored choice this
+build cannot read reads as `none` for every data set and is replaced whole by the next
+`modes`; unreadable terms read as `forbidden` until terms are sent, and an unreadable
+bound as the spec's. A stored deletion action this build cannot read reads as
+`withhold`. The audit row of either op names the values sent, the terms' note only as
+sent or not.
 
 ### The declared contract
 
@@ -432,9 +523,12 @@ than every data set serves. A stored `cache` choice is cut to the permissions bo
 before the mode is computed (`within_bound`), so a bound tightened after the choice also
 shortens the cache. A namespace admin alone is shown the spec digest of a worker source,
 the stored qualification report (`qualification`, with `requalify` while it is set), a
-requested run no turn claimed since has reported on (`qualify_requested_at`) and why a
-word is unproven; anyone else gets `''` for the digest. The terms' note is `''` while the
-card's lint refuses it, so a note a later lint rule catches, or one a spec declares, is
+requested run no turn claimed since has reported on (`qualify_requested_at`), why a
+word is unproven, why the link pattern's check failed and the revision that waits for
+approval (`revision`); anyone else gets `''` for the digest. Every reader is shown the
+spec's link pattern and whether its check passed (`link_pattern`), by the rule
+`conformance.link_pattern_for` serves it by. The terms' note is `''` while the card's
+lint refuses it, so a note a later lint rule catches, or one a spec declares, is
 never shown unchecked. The catalogue fills `contract` only when `fields` names it, since
 it repeats the card's mode, words and data sets. When the cards cannot be read, list and
 inspect answer no `contract` and note the answer partial (`contract_unread`) rather than
@@ -504,24 +598,35 @@ withhold card whose source is removed counts for no source added again under its
 ### Card examples
 
 A card's examples are the questions its admin says the source answers, each with the
-facet tags it filters by and the fields it relies on
-([card examples](../features/knowledge.md#card-examples-and-field-checks)).
-`catalog_probe.run` searches each example the card shows over the source's copies as a
-viewer of the namespace in no group, so it proves what any reader finds and nothing a
-mirror's access lists keep to their readers; its results index the shown list, so an
-example the lint now catches is neither run nor shown. It calls the search past the
-transport, so it passes the namespace's gate itself first: a collection admits only
-through grants and a restricted namespace only through a grant of the reader's own, and
-the probe holds none, so there every example is `unknown`. It takes no lease: it writes
-only its probe row in the source's namespace, and of two runs at once the newest row is
-read. The update that changes the examples starts a run without waiting for it; the
-catalogue leg's probe lane runs the examples again when the probe row was made for other
-examples (it names their digest) or is a day old, one card at a time beside the retags. A
-run that could not search an example, or whose search found nothing while it noted a part
-it could not read (a mirror's unread evidence), records it as `unknown`, which flags
-nothing, so an embedder or evidence outage raises no incident. A failed check of a
-mirror's candidates is noted for no reader, so that the answer says nothing of what
-matched, and the probe reads it as any reader does: `no_hit`.
+facet tags it filters by, the fields it relies on, and optionally the read that answers
+it and what the answer must show
+([card examples](../features/knowledge.md#card-examples-and-field-checks),
+[example questions](../features/knowledge.md#example-questions)). `catalog_probe.run`
+runs each example the card shows as a viewer of the namespace in no group, so it proves
+what any reader finds and nothing a mirror's access lists keep to their readers; its
+results index the shown list, so an example the lint now catches is neither run nor
+shown. For each it first searches the catalogue for the question and records where the
+card ranks, then makes the example's read: its expected call, kept to the namespace by
+`namespace_scope: "this"` and the reserved arguments, else a search of the source's
+copies. The row holds outcomes, reasons and ranks, never what a read answered. The probe
+calls each op's handler without the read receipts and served keys a request records,
+since its answers reach no one. It calls them past the transport, so it passes the
+namespace's gate itself first: a collection admits only through grants and a restricted
+namespace only through a grant of the reader's own, and the probe holds none, so there
+every example is `unknown`. It takes no lease: it writes only its probe row in the
+source's namespace, and of two runs at once the newest row is read. The update that
+changes the examples starts a run without waiting for it; the catalogue leg's probe lane
+runs the examples again when the probe row was made for other examples (it names their
+digest) or is a day old, one card at a time beside the retags. A run that could not make
+an example's read, or whose read missed while it noted a part it could not read (a
+mirror's unread evidence), records it as `unknown`, which flags nothing, so an embedder
+or evidence outage raises no incident; so does a read refused with a 429 or a 5xx, or
+failing any other way than a refusal, while any other 4xx, and arguments the op no
+longer takes, are the example's fault (`call_refused:<CODE>`). With the embedder down
+the catalogue search serves only the cards a question names, so the card's place is
+none rather than 0. A failed check of a mirror's candidates is noted for no reader, so
+that the answer says nothing of what matched, and the probe reads it as any reader does:
+`no_hit`.
 
 A source's fields come from the server, not from its worker. At the end of a full
 listing that completed (a worker's `done` commit of a whole listing, or a native turn
@@ -797,6 +902,10 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
 
 - A word is proven only by a live report for the source's current spec digest, or for
   a native kind by its release; a declared word alone proves nothing.
+- A link resolves through a spec's link pattern only while the stored report of the
+  assigned digest holds a passed check of it.
+- A revision of a spec becomes the assigned spec only through an approval its own live
+  report allows.
 - A transient upstream failure never reads as a removal
   (`tests/unit/test_transient_never_gone.py`).
 - The computed mode ranks at or below each of the three ceilings and sits on a provable

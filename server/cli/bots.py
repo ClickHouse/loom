@@ -16,7 +16,8 @@ from server.cli._ch import reads, revokes, run_connected
 
 
 def register_bot_cli(sub: Any) -> None:
-    from server.auth import machines
+    from server.auth import machines, oauth
+    from server.core.principals import READS_AS_MAX_LABELS
 
     p_bot = sub.add_parser(
         "bot", help="Bots and CI jobs that sign in with a key or their CI's identity."
@@ -123,6 +124,30 @@ def register_bot_cli(sub: Any) -> None:
         "bot's roles",
     )
     p_create.add_argument(
+        "--delegation",
+        choices=["consented"],
+        default="",
+        help="It may ask people for consent to read as them, through a link it sends each; "
+        "it needs a key and at least one --redirect-uri",
+    )
+    p_create.add_argument(
+        "--redirect-uri",
+        action="append",
+        default=[],
+        metavar="URL",
+        help="With --delegation: where a person who answers is sent back, an https URL "
+        f"(repeatable, at most {oauth.MAX_REDIRECT_URIS}); a consent link names one of them "
+        "exactly",
+    )
+    p_create.add_argument(
+        "--reads-as",
+        action="append",
+        default=[],
+        metavar="LABEL",
+        help="An identity label a namespace admin may map, on a mirrored source, to "
+        f"principals its lists name (repeatable, at most {READS_AS_MAX_LABELS})",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -136,7 +161,10 @@ def register_bot_cli(sub: Any) -> None:
     p_create.set_defaults(func=_cmd_create)
     p_list = bot.add_parser("list", help="Every bot, active or disabled.")
     p_list.set_defaults(func=_cmd_list)
-    p_disable = bot.add_parser("disable", help="Refuse its proofs and revoke the tokens it holds.")
+    p_disable = bot.add_parser(
+        "disable",
+        help="Refuse its proofs, and revoke the tokens it holds and the consents people gave it.",
+    )
     p_disable.add_argument("--name", required=True)
     p_disable.set_defaults(func=_cmd_disable)
 
@@ -177,6 +205,9 @@ def _cmd_create(args: argparse.Namespace) -> int:
             grants_only=args.grants_only is not None,
             grants_only_max_role=args.grants_only or "viewer",
             acting_for=args.acting_for,
+            delegation=args.delegation,
+            redirect_uris=args.redirect_uri,
+            reads_as=args.reads_as,
         )
     except (OSError, ValueError) as e:
         return _fail(str(e))
@@ -223,6 +254,10 @@ def _cmd_create(args: argparse.Namespace) -> int:
             print(f"  CI:   LOOM_CLIENT_ID={args.name} LOOM_WORKLOAD_AUDIENCE={args.audience}")
         if flags := bot_flags.label(bot_flags.from_row(bot)):
             print(f"  flags: {flags}")
+        if bot["delegation"]:
+            print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
+        if bot["reads_as"]:
+            print(f"  labels: {', '.join(bot['reads_as'])}")
         if replaced is not None:
             # A key rotation says what it cut; a delegating bot opens new tokens itself.
             again = (
@@ -257,8 +292,11 @@ def _cmd_list(args: argparse.Namespace) -> int:
             state = "active" if r["active"] else "disabled"
             roles = ", ".join(f"{ns}={role}" for ns, role in r["ns_roles"])
             roles = "platform_admin (every org)" if r.get("platform_admin") else roles
-            flags = bot_flags.label(bot_flags.from_row(r))
+            row_flags = bot_flags.from_row(r)
+            flags = bot_flags.label(row_flags)
+            labels = ", ".join(row_flags.reads_as)
             shown = " + ".join(proofs) + limit + (f"  {flags}" if flags else "")
+            shown += f"  labels: {labels}" if labels else ""
             print(f"  {r['name']:<24} {state:<8} {r['org']:<16} {roles:<40} {shown}")
         return 0
 
@@ -273,9 +311,10 @@ def _cmd_disable(args: argparse.Namespace) -> int:
         await revocation.require_copied()  # a disable writes a cutoff among them
         if not await account_admin.disable_bot(args.name, by=f"cli:{getpass.getuser()}"):
             return _fail(f"no bot {args.name!r}")
-        print(f"bot {args.name} disabled; its tokens are revoked")
+        print(f"bot {args.name} disabled; its tokens and the consents people gave it are revoked")
         return 0
 
     return run_connected(
-        _run, org_free=revokes("disables a bot of this cell and revokes its tokens")
+        _run,
+        org_free=revokes("disables a bot of this cell and revokes its tokens and consents"),
     )

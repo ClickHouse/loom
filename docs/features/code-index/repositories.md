@@ -27,12 +27,14 @@ runs it, on a host with the AppArmor profile loaded. On the others, the released
 included, index a repository through `LOOM_CODE_REPOS_JSON`
 ([quickstart](../../getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)).
 
-An entry added here over a path on the server is still fetched and indexed without the
-sandbox, unless `LOOM_CODE_SANDBOX_REQUIRED` is set: it is a branch of a repository an
-operator entry reads at that path, and its clone and fetches read the path and run as
-plain processes. It keeps the fast tier and the Go, Python and TypeScript compiler
-tiers, whose dependency installs and module downloads then run outside the egress
-proxy, and gets no C/C++ or JVM tier, which run the repository's build.
+A branch added here of an operator entry over a path on the server is still fetched and
+indexed without the sandbox, unless `LOOM_CODE_SANDBOX_REQUIRED` is set: its clone and
+fetches read the path the operator configured and run as plain processes. It keeps the
+fast tier and the Go, Python and TypeScript compiler tiers, whose dependency installs
+and module downloads then run outside the egress proxy, and gets no C/C++ or JVM tier,
+which run the repository's build. A repository
+[added by its path](#a-checkout-on-a-single-user-server) is not: nothing reads it
+without the sandbox.
 
 A deployment that cannot run the sandbox can instead index the repositories its
 platform admins add. `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED=true` lifts the refusal and
@@ -60,11 +62,25 @@ With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a platform admin can
 the rules below).
 The remote can be `owner/name` (GitHub shorthand), an HTTPS URL, or an SSH/scp-style
 Git URL. GitHub, GitLab and Bitbucket are labelled explicitly; other servers use the
-generic adapter. Local paths and `file://` URLs are refused. The remote must answer
+generic adapter. Local paths and `file://` URLs are refused, except from the one user of
+a single-user server ([below](#a-checkout-on-a-single-user-server)). A URL can name its
+host, an IPv6 address, in brackets: `https://[2001:db8::1]:8443/owner/name.git` and
+`ssh://git@[2001:db8::1]:2222/owner/name.git` are stored as written, and the repository
+is named `[2001:db8::1]/owner/name`, with the id a checkout of that remote names. Such
+a host is added by its URL: `git@[2001:db8::1]:owner/name.git` is refused. A URL whose
+port is no number, or whose brackets hold anything but an IPv6 address, is refused with
+`BAD_REPO` in words that hold no part of it. A square bracket stands in a remote only
+around the address in its host position: a remote that holds one anywhere else, written
+or percent-encoded, or an SSH URL whose login holds a percent-encoded `/` or `:`, is
+refused with the same code, and in the same words where no other sentence of the parser
+refuses the value first, so the host and the port git reads from a remote `code.repo.add`
+takes are the ones the repository is named and keyed by. An address with a zone
+(`[2001:db8::1%25eth0]`) is refused. The remote must answer
 `git ls-remote`, using the optional access token for HTTPS or the worker's SSH setup.
 When branch is blank, Loom follows the remote's symbolic `HEAD`; there is no `master`
-assumption. The namespace is `code-<name>` for the default branch,
-`code-<name>-<branch-slug>` otherwise.
+assumption. The namespace is `code-<name>` for a branch named `main` or `master`,
+whether or not it is the remote's default, and `code-<name>-<branch-slug>` for any other
+branch, the default included.
 
 The worker clones a bare mirror under `LOOM_CODE_REPOS_ROOT` (default
 `var/code_repos/self`): one per org and Git repository, shared by the repository's
@@ -90,9 +106,9 @@ chunks carry a vector; until then `code.search` answers lexically
 | Op                          | Role   | Does                                                                                                                                                                                     |
 | --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                |
-| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                                                     |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`, `indexer`                                          |
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings |
-| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                                                      |
+| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`), a trunk's with its inheriting branches; or `inherits_trunk_access`                  |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                          |
 | `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                         |
 | `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                                                |
@@ -124,11 +140,29 @@ Rules:
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
+- A branch takes what its entry holds when the branch is added, read at that moment: a
+  server whose copy of the registry is older decides none of it. A branch added from a
+  self-service entry takes that entry's registry row: its remote, classification, whether
+  it is open to join, path rules and access token. A branch of an operator-configured
+  entry takes the entry's configuration, token included, under the classification and
+  join rule a maintainer has set for it with `code.repo.set_access`. When neither
+  `LOOM_JWT_SECRET` nor `LOOM_JWT_SECRET_PREVIOUS` opens the stored token,
+  `code.repo.add_branch` answers `CREDENTIAL_REFUSED` before it asks the remote: the
+  branch would be registered without a token. Ask the operator to set
+  `LOOM_JWT_SECRET_PREVIOUS` to the secret that sealed it and run `loom secrets reseal`,
+  or add the branch as an entry of its own with `code.repo.add`, giving the token and the
+  entry's `classification`, `join_policy` and filters: that operation inherits none of
+  them, so without them the branch is a standard, open index of the whole tree, and it
+  embeds its files itself instead of reusing the entry's vectors. `code.repo.add` takes
+  no `closed` policy: for a closed entry add the branch with `approval`, then close it
+  with `code.repo.set_access`.
 - An operator entry's remote can be a path on the server: a mirror or a checkout on its
   disk. `code.repo.add_branch` on such an entry reads the repository at that path and
   registers the branch over the same path, as the entry writes it; a branch of that
   branch is added the same way. `code.repo.add` and `code.repo.remote_branches` refuse
-  a path, so no op lists the branches at one. The dashboard's **Add branch** takes the
+  a path from every caller but the one user of a single-user server
+  ([below](#a-checkout-on-a-single-user-server)), so for any other caller no op lists
+  the branches at one. The dashboard's **Add branch** takes the
   branch name as typed and calls `code.repo.add_branch` with the entry's namespace, for
   an entry over a path as for any other. The process that answers the op reads the
   path, a relative one against its own working directory, so where only the workers
@@ -148,17 +182,30 @@ Rules:
   `mirrors/widgets` and `mirrors/widgets/` are. For any other path the entry's `repo`
   is read as a remote is: `acme/widgets` and `acme.team/api` are GitHub names and
   answer `github`, an HTTPS or SSH remote answers the provider of its host, and a
-  `repo` that reading refuses answers `git`.
+  `repo` that reading refuses answers `git`. An operator's entry whose HTTPS or SSH
+  remote the parser refuses in its last check, with its scheme, host, path and port
+  taken, as for a square bracket in its path, for a percent-encoded square bracket,
+  `/` or `:` in the login of an SSH URL, or for brackets that hold `v`, hex digits, a
+  `.` and more text, answers the provider of that host, `git` for a host other than
+  GitHub, GitLab and Bitbucket, and its `repo` is not read for it. An entry whose
+  remote an earlier check refuses, as for brackets around a host name, a credential,
+  a dot segment in its path or a port that is no number, is read by its `repo`.
 - A branch's row copies the entry's remote, so an entry takes a branch only over a
   remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
   that `code.repo.add` takes and that holds no credential. Over any other the call
-  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry, says to
-  ask the operator and shows nothing of the remote. User info that can be a credential
-  has a sentence of its own: a user name under `https`, a password under `https` or
-  `ssh`, an `@` in the authority of a `file` URL. Every other such remote is one
-  `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one with
-  a query or a fragment, one whose path holds a dot segment, and a `file` URL with a
-  host, `localhost` included: a repository job mounts the text after `file://` as the
+  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry and shows
+  nothing of the remote: for an operator's entry it says to ask the operator, and for an
+  entry added with `code.repo.add` or `code.repo.add_branch` it names two routes. Where
+  the repository has a remote `code.repo.add` takes, remove the entry and add it by that
+  remote: `code.repo.remove` erases the entry's namespace, and the add builds the index
+  again. Where it has none, as a repository whose path holds a square bracket has none,
+  keep the entry, which stays indexed over its remote, and ask the operator to list the
+  repository over a path on the server: such an entry takes a branch. User info that can
+  be a credential has a sentence of its own: a user name under `https`, a password under
+  `https` or `ssh`, an `@` in the authority of a `file` URL. Every other such remote is
+  one `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one
+  with a query or a fragment, one whose path holds a dot segment, and a `file` URL with
+  a host, `localhost` included: a repository job mounts the text after `file://` as the
   path, so the operator writes the path.
 - Where the deployment's git goes through a forward proxy, `code.repo.add` and
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
@@ -221,8 +268,12 @@ Rules:
   (`code.repo.add` sets `approval`). Widening a restricted index to standard needs
   `confirm` equal to the namespace.
 - A private repository's token is stored encrypted with a key derived from
-  `LOOM_JWT_SECRET` and never returned. Rotating that secret makes stored tokens
-  unusable until a maintainer enters them again.
+  `LOOM_JWT_SECRET` and never returned. A rotation of that secret keeps stored tokens
+  usable when the operator sets `LOOM_JWT_SECRET_PREVIOUS` to the old secret and runs
+  `loom secrets reseal`; a token sealed under a secret the deployment no longer holds is
+  unusable until then. Where that secret is lost, no operation takes a new token for an
+  entry: remove the entry (`code.repo.remove`, which erases its index) and add it again
+  with the token.
 - `code.repo.remove` retires the registry rows, clearing the stored token, deletes the
   namespace and erases what Loom stores in it, the `code_*` rows and any memories and
   documents, through a resumable erasure saga. Copies an external trace backend holds
@@ -296,6 +347,213 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
 
 The answer names each branch's namespace. Branches it could not add come back in
 `skipped` with the reason.
+
+### An index another Loom instance builds
+
+`code.repo.add` with `indexer: external` registers an entry whose index another Loom
+instance builds and ships here
+([shipped index uploads](../../operations/code-index-operations.md#shipped-index-uploads)).
+Nothing is cloned or fetched for it, so the add needs no sandbox and reads no remote. It
+needs `LOOM_CODE_PATHS_APPLY_ENABLED=true` (`SHIPMENTS_OFF` otherwise) and an explicit
+`branch`, and it takes no `access_token`, `git_proxy_identity` or `branches`: each other
+branch is an entry of its own, added the same way. It counts against the org's limit,
+follows `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`, and makes its caller the first
+maintainer, as any add does.
+
+A shipment is taken only when its entry's shape matches this one: the repository, the
+namespace, the branch, `path_prefixes`, `exclude`, `embed_exclude`, `include_contrib`,
+`include_contrib_paths`, `exclude_generated` and `ignore_file`. So the add takes each of
+them as the indexer's own entry has it, `index_namespace` included; a blank
+`index_namespace` is the one a local add would get. The name takes the rules of any new
+namespace ([what a new name may claim](../../architecture/security.md#what-a-new-name-may-claim)):
+lowercase letters, digits and hyphens, starting with a letter or digit, so the indexer's own
+entry needs a name of that form too. A collection's name, a name kept for mirrors, code
+stores or single sign-on, and a name already in use in the org are refused.
+`code.paths_status` shows the shape the entry holds a shipment to.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","repo":"acme/widgets","branch":"main","indexer":"external",
+       "index_namespace":"code-widgets","exclude_generated":false}'
+```
+
+Until its first shipment is applied the entry has no index, and `code.index_status` says
+so. On the indexer instance, [`loom code ship`](shipping.md) sends the index and keeps it
+current. `code.repo.add_branch` refuses it with `INDEXED_ELSEWHERE`. A registry row whose
+`indexer` is neither `local` nor `external`, which only a direct write to the table can
+store, reads as `external`, so nothing clones it, and the server logs a warning for it.
+
+### A checkout on a single-user server
+
+On a single-user server that only this machine reaches
+([the one user](../../architecture/security.md#the-one-user)), Loom Lite included, the
+user adds a repository by its path on the server's disk: a checkout or a bare repository
+under a directory that `LOOM_CODE_LOCAL_ROOTS` lists.
+
+```bash
+# in the server's environment or its env file
+LOOM_CODE_LOCAL_ROOTS=~/src
+```
+
+```bash
+curl -fsS -X POST http://127.0.0.1:7777/v1/code.repo.add \
+  -H 'Content-Type: application/json' \
+  -d '{"org":"<org>","repo":"/home/me/src/widgets"}'
+```
+
+`LOOM_CODE_LOCAL_ROOTS` is a comma-separated list of directories, each absolute or
+starting with `~/`. It is empty by default, which refuses every path, and it is read at
+start: the server resolves the links in each entry then, and a change takes a restart.
+Of two entries where one is under the other the server keeps the outer one, which
+lists what the inner one holds.
+`code.repo.add` and `code.repo.remote_branches` take the path from a call without a
+token that arrives over HTTP from this machine, as the CLI, the SDKs and the dashboard
+call. Every other caller gets the refusal every server gives a path (the repository
+must use HTTPS or SSH), before anything is read from the disk, so the answer says
+nothing of what the disk holds
+([why](../../architecture/security.md#a-path-the-one-user-names)).
+
+- **What is written as a path.** An absolute path, or `file://` followed by one, whose
+  path is percent-decoded. Refused with `BAD_REPO`: a `file` URL with a host
+  (`localhost` included), a query or a fragment, a path that starts with `./`, `../`
+  or `~/`, a path with a `.` or `..` segment, a path with a control character and a
+  value over 1,024 characters. A relative `dir/name` is no path: it names the
+  repository `dir/name` on the public host.
+- **Which paths are taken.** The path must be, as written, a listed directory or sit
+  under one, and Loom follows no link in it. A listed directory is compared in the
+  spelling the server holds, with the directory's own links resolved at start; the
+  refusal of a path under no listed directory shows that spelling, which is the one
+  to write the path under. Each part below the listed directory must be a directory
+  and no link: a path that is a link or passes through one is refused, whatever the
+  link leads to, so write the path the link leads to. On Linux the server needs
+  permission to search each directory of the path; on macOS it must also be able to
+  list the listed directory and each one below it, and a directory it may search and
+  not list is refused as one it has no permission to look at. On a platform that cannot
+  open a name inside a directory without following a link, no path is taken and no
+  repository job mounts a listed directory: the add is refused as for a listed
+  directory the server cannot look at. Windows is such a platform, and the add answers
+  `SANDBOX_UNAVAILABLE` there first, since the sandbox does not run on it either. The
+  path must hold a repository of its own: a `.git` directory, or a bare repository. On
+  a volume that matches names without regard to letter case the path is compared as
+  typed, so write it in the case the listed directory has.
+- **What the entry is.** Its `repo` is `local/<10 hex>/<name>`: a hash of the stored
+  path, then the last folder's name in lower case without a `.git` suffix (the hash
+  again where that name holds no ASCII letter or digit). The form is kept for these
+  entries. No remote takes a name of that form: a URL that reads as one, such as
+  `https://local/<10 hex>/<name>`, is refused with `BAD_REPO` on every server. An
+  operator entry over a path that `LOOM_CODE_REPOS_JSON` names so is indexed, and takes
+  no added branch: `code.repo.add_branch` on it answers `REMOTE_REFUSED` and says to
+  rename it. The namespace is made of `<name>` and the branch alone: `code-<name>` for a
+  branch named `main` or `master`, `code-<name>-<branch-slug>` for any other, the one
+  the checkout is on included. Two checkouts whose folders have one name get two
+  names, which differ in the hash, and ask for one namespace on one branch: the add of
+  the second answers `REPO_EXISTS`, naming the namespace, where the first holds it, and
+  is added on a branch whose namespace is free, or with a `name` of its own in the call,
+  which stands in the namespace in place of the folder's name. An entry's name is one
+  path: where the hash of a second path agrees with it in all ten digits and its folder
+  has the same name, or an operator's entry holds the name over another path or
+  remote, the add of that path and its branch listing answer `BAD_REPO` on every
+  branch and with any `name`, and say to rename the folder; so does a branch added to
+  an entry whose name an operator's entry has taken since. The stored remote is the
+  path as written, with a repeated or trailing `/` dropped, the provider is `git`, and
+  the join policy is `approval` whatever the call sends, or the `closed` rule a
+  [name registered again](#who-can-read) kept: an `open` namespace admits every member
+  of the org at once, which matters once sign-in is turned on. A path takes no
+  `access_token` and no `git_proxy_identity`.
+- **Who reads a branch.** A branch of the entry
+  [takes its trunk's readers](#branches-take-their-trunks-readers) as any branch does.
+  Its trunk is the entry of the same name on `master` or `main`: one added by path over
+  the same directory, or an operator's entry given that name over a path on the server.
+  `code.repo.add` writes the entry `approval` or stricter, and a branch added to it
+  with `code.repo.add_branch` takes the rule its source holds, so whoever reads either
+  was admitted by an admin until an admin opens one of them with
+  `code.repo.set_access`, which on the trunk
+  [opens each branch that takes its readers](#changing-a-repositorys-access) in the
+  same call, as for any repository; no add makes that call. An operator's `open` entry
+  given that name is a trunk looser than the branch, which then keeps its own readers.
+- **Which branch.** A blank `branch` is the branch the checkout is on, and for a bare
+  repository the one its `HEAD` names. A repository whose `HEAD` names a commit and no
+  branch, or a branch that has no commit yet beside the ones that have, answers
+  `BAD_BRANCH` with
+  `the repository's HEAD names no branch that has a commit; name a branch`: name one in
+  `branch`. A repository with no commit has no branch, and answers `REMOTE_REFUSED`.
+  The index holds what the branch has committed; uncommitted changes and untracked
+  files are not read.
+- **How it is read.** The branch listing, the check before the add, the clone of the
+  mirror and every fetch run in the repository-job sandbox with the listed directory
+  mounted read-only and no network. The sandbox is needed whatever
+  `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` says: a host without it answers
+  `SANDBOX_UNAVAILABLE`. An add with `indexer: external` takes no path: it reads
+  `repo` as a remote and answers `BAD_REPO`.
+
+Each refusal of a path names its reason (`BAD_REPO`):
+
+| The path                                                                                                                                                       | What the call answers                                                                                                                                                                                                                         |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| is not, as written, under a listed directory                                                                                                                   | one sentence, whether the path is there or not, with nothing read from the disk: the path is not under a directory `LOOM_CODE_LOCAL_ROOTS` lists, then the list as the server resolved it                                                     |
+| is under a listed directory that is the server's home or above it                                                                                              | no repository job mounts that directory: replace it on the list with a directory below it (`~/src` can be listed; a list that names the home directory itself loads, and each add under it is refused; `~/src` listed beside it adds nothing) |
+| is under a listed directory that is a system path, such as `/usr`                                                                                              | no repository job mounts it as a repository's directory: list another                                                                                                                                                                         |
+| is under a listed directory that is inside Loom's data directory (its mirrors and checkouts)                                                                   | no path is added from Loom's data directory: list another                                                                                                                                                                                     |
+| is under a listed directory that is not there, or is no directory                                                                                              | the listed directory is not there or is no directory, so no repository job mounts it                                                                                                                                                          |
+| is under a listed directory the server cannot resolve or look at, such as one under a directory it may not search                                              | no repository job mounts that directory                                                                                                                                                                                                       |
+| is under a listed directory where a place every job hides (the next row) is a link or passes through one                                                       | one sentence, wherever the link leads: the place, and that no repository job mounts the listed directory above it; remove the link or list another directory                                                                                  |
+| is in a place every job hides under the listed directory: its `var`, the `var` of the server's working directory or install root, Loom's mirrors and checkouts | repository jobs cannot read the path, and the directory that hides it                                                                                                                                                                         |
+| is a link, or passes through one, below the listed directory                                                                                                   | one sentence, wherever the link leads: a link is not followed, write the path it leads to                                                                                                                                                     |
+| does not exist, or is a file                                                                                                                                   | which of the two                                                                                                                                                                                                                              |
+| is one the server has no permission to look at, or is under one                                                                                                | the path cannot be checked: the server has no permission                                                                                                                                                                                      |
+| holds no `.git` and is no bare repository                                                                                                                      | the path is not a git repository                                                                                                                                                                                                              |
+| is a linked worktree (`git worktree add`)                                                                                                                      | the path of its main repository, which is the one to add                                                                                                                                                                                      |
+| has any other `.git` file (a submodule, a separate git directory)                                                                                              | its git directory is elsewhere and is not read: add the repository that holds it                                                                                                                                                              |
+| has a `.git` that is a link                                                                                                                                    | the link is not followed: add the repository it points to                                                                                                                                                                                     |
+| gets the name another entry holds: the hash agrees in all ten digits and the folder has the same name, or an operator's entry is named so                      | another entry already holds the name this checkout gets: rename the checkout's folder                                                                                                                                                         |
+
+The same directory added again on the same branch, as its path or its `file://` URL,
+answers `REPO_EXISTS`; on another branch it adds that branch. While no directory is
+listed, the user's call with a value written as such a path answers the refusal of a
+path followed by what to set.
+
+An entry added by path is cloned and fetched only while all three hold: the sandbox
+runs, the server is single-user and only this machine reaches it, and a repository job
+reads the stored path under a listed directory it mounts. Turning sign-in on, binding
+or publishing the server beyond this machine, or taking the directory off the list
+stops its clone and every fetch; the index it has stays readable.
+`code.repo.add_branch` on it then answers `REMOTE_REFUSED`, and so does a call that is
+not the user's own, for which nothing is read from the disk
+([what the workers and `loom code` say](../../operations/code-index-operations.md#repositories-added-by-path)).
+To index it on such a server, add the repository by its remote.
+
+The path is stored in the entry's registry row and returned in the answer of the add
+and of an added branch, which only the user gets. Where `code.repos` and
+`code.index_status` show the URL of a network remote (the `repo_remote` state, the
+detail of the `cloning` stage, the `fetch` tier's health record), they show the entry's
+name. A clone or fetch of the entry that fails is recorded as the step, the entry's
+name and git's exit code, such as
+`fetch local/<10 hex>/<name>: git exited 128 (the server log has its words)`: git's own
+words name the path and can quote a line of a file under it, so they go to the server
+log alone. The record stays as written while the entry is skipped, since a skipped
+entry runs no fetch that would replace it.
+
+A job that reads any entry's path under a listed directory, an operator's entry
+included, mounts the listed directory and not the path. A link put at that path that
+leads out of the listed directory then reaches only what every repository job mounts:
+the host's system paths, the server's Python and the toolchains on the job's `PATH`.
+So keep a listed directory, and each directory above it, writable only by the account
+that runs the server. Under a listed directory that no job mounts (the server's home
+or above it, a system path, one inside Loom's data, one that is not there, one the
+server cannot resolve or look at, one where a place a job hides is a link), and in a
+place a job hides under the listed directory it mounts (the table above names them),
+an operator's entry is read with its own path mounted, as under no listed directory,
+and an entry added by path is not read. The path of an entry added by path is never
+what a job mounts: a job of it that finds no listed directory to mount when it starts
+does not start.
+
+The coding-agent plugins find a checkout's index from its remotes, which do not name an
+entry added by path. Name it for them by the last part of its `repo`:
+`LOOM_CODE_REPO=<name>`, a bare name, which matches while one repository the caller
+reads has it
+([the configured repository](../integrations/claude-code.md#the-mcp-entry-and-its-header-helper)).
+Any other client names the entry's namespace on its `code.*` calls.
 
 ## Markdown files as documents
 
@@ -777,6 +1035,9 @@ until `loom code backfill` runs. Every setting is in the
 A repository's id is derived from the host, owner and name of the entry's remote: its
 `git_remote`, or, when the entry names none, the scalar `LOOM_CODE_GIT_REMOTE` for an
 entry of the scalar repository and the remote derived from its `repo` for any other.
+A host written in brackets is that host with its brackets
+(`[2001:db8::1]/owner/name`): write the remote of an entry on such a host as a URL with
+the brackets, as `code.repo.add` stores one, so the entry has the id a checkout names.
 An entry whose remote is a path on the machine takes its id from its `repo`, read as
 the registry key reads a name: `host/owner/name` has the id a checkout of that
 repository names, and `owner/name` (letters, digits, `_` and `-`, and `.` in the name)
@@ -819,7 +1080,9 @@ former one:
 - A memory outside the entry's code namespaces that is tagged `repo:<former id>` is no
   longer linked to the code of the entry's trunk.
 
-An entry's `indexer` key says who builds its index: `local` (the default) or `external`. An
+An entry's `indexer` key says who builds its index: `local` (the default) or `external`, and
+a self-service entry takes it from `code.repo.add`
+([an index another Loom instance builds](#an-index-another-loom-instance-builds)). An
 `external` entry is not cloned, fetched or indexed by this deployment's workers, and no
 replica keeps a mirror of it: another Loom instance builds its index, ships it
 (`code.paths_ingest`), and the `code_paths_apply` worker applies it here. `code.repos` and
@@ -885,6 +1148,88 @@ the token and grant any change to its row takes
 A `code.repo.set_access` row wins over the configured classification and join policy
 and survives restarts. `code.refresh` (writer) and the admin ops always need a grant.
 
+### Branches take their trunk's readers
+
+A branch is read by whoever reads its repository's trunk. A repository with operator
+entries takes its trunk only from them: the entry with `"trunk": true`, else the operator's
+entry on `master` or `main`; with neither, it has no trunk, whatever was added from the
+page. A repository added from the page takes its entry on `master` or `main` registered
+first. A repository with two entries marked `trunk`, two operator entries on `master` and
+`main`, or two page entries on those branches registered in the same second has no trunk,
+and `code.repos` lists its branches with `inheritance_blocked_by: several_trunks`.
+A branch added before a trunk added from the page takes none of that trunk's readers
+(`newer_trunk`). A grant on the trunk, a token claim that names it, a join, an
+org-readable entry and a delegated read within its ceiling all read the branch too, with
+no grant on the branch. This holds only while the branch is classified as its trunk is,
+its join rule is no stricter than the trunk's, and its `inherits_trunk_access` is true.
+Writes and admin ops on a branch keep their own grants, and so does a member's team row
+there.
+
+- `code.repo.add_branch` takes `inherits_trunk_access`, true by default. Send false to
+  keep the new branch's readers its own from creation. On a repository with no trunk yet,
+  and from a branch added before its trunk, true leaves the branch undecided, and the
+  same rule as for a branch registered before the upgrade decides it.
+- An operator entry takes `"inherits_trunk_access": true` or `false`. An entry that
+  leaves it out takes its trunk's readers unless it is restricted or its join rule is
+  stricter.
+- A branch registered before the column existed is undecided, and the code-repos
+  refresher decides it once by the same rule. Until then it keeps its own readers.
+- To keep a branch's readers its own, give it a join rule stricter than its trunk's, or
+  another classification, with `code.repo.set_access`.
+- Branches take their trunk's readers only once every live Loom process runs migration
+  339 ([upgrades](../../operations/upgrades.md#branches-take-their-trunks-readers)).
+
+`code.repos` lists each branch's `inherits_trunk_access`, `inheritance` (`inherits`,
+`from_upgrade` or `off`) and, for `off`, `inheritance_blocked_by`, and the repository's card
+shows one line per branch. A refusal on a branch never names its trunk. How the trunk is
+found and how the gate decides is in
+[branch inheritance](../../architecture/branch-inheritance.md).
+
+#### Changing a repository's access
+
+A change of classification or join rule on the trunk applies to the trunk and to every
+branch that takes its readers, in one `code.repo.set_access` call. Of the branches
+`code.repos` lists to you, the answer names the changed ones in `applied_to` and those
+that keep their own readers in `left_unchanged`. A branch that stops taking the trunk's
+readers while the call runs keeps its own access too. A narrowing change writes the
+branches before the trunk, so a call that stops part way leaves no branch wider than its
+trunk; repeat it. A widening change writes the trunk first, so a call that stops part way
+leaves each branch it had not reached with its own, narrower access: repeated, the call
+names those branches in `left_unchanged` and leaves them, and each is opened or loosened
+on its own. A call that finds the trunk's access changed while it ran answers 503
+`GRANT_BUSY`; send it again. The audit row names every branch the call changed, and
+`audit.list` names to each reader only the branches `code.repos` lists to that reader,
+counting the others in `hidden_branches`.
+
+`code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
+trunk, and empty where the repository has no trunk, on a branch registered before its
+trunk, and on another entry on `master` or `main`. In the card's Settings, the trunk's
+controls say they reach the inheriting branches, and opening a restricted trunk lists the
+branches that keep their own readers and stay as they are. Each branch that keeps its own
+readers has its own controls. Opening one of them asks for that branch's own namespace,
+typed. When opening or loosening the trunk fails on the server's side, the page says that
+a branch the change had not reached keeps its own readers, to be changed on its own row.
+
+A change on a branch that sets it apart from its trunk, classified differently or with a
+stricter join rule, also turns its `inherits_trunk_access` off, and the answer says so in
+`inheritance_turned_off`.
+
+Each branch row has an **Inherit trunk access** switch, which sends `inherits_trunk_access`
+alone:
+
+- Off: the branch's maintainer turns it off in one call.
+- On, on a standard repository: the branch's maintainer turns it on in one call.
+- On, on a restricted repository: only an org admin with a direct admin grant on the
+  branch turns it on (`code.repos` sets `may_turn_on_inheritance` for them). A dry run
+  (`dry_run: true`) answers how many people and accounts with a direct grant on the trunk
+  would read the branch and a `preview_sha256`, and the confirm sends that hash back. If
+  the trunk's grants changed in between, the confirm answers 409 with reason
+  `preview_changed`, and the page previews again.
+
+The switch is off and disabled while something other than its value keeps the branch
+apart from its trunk, such as its classification, its join rule or a trunk added after it:
+its line says why. Turning it on there answers 422 `inherit_not_allowed`.
+
 ## Repository groups
 
 The Repositories page lists the org's [repository groups](repository-groups.md) that hold
@@ -914,8 +1259,8 @@ the same edits from a terminal, are in [repository groups](repository-groups.md)
 
 ## How Loom reads a repository reference
 
-Every operation that takes a repository reference (`repo`, `repos`, `repo_name`,
-`document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
+Every operation that takes a repository reference (`repo`, `repos`, `code_repos`,
+`repo_name`, `document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
 `--repo` and `--source-repo` options of the `loom` commands the Python SDK serves read
 the value by one rule, and so do the coding-agent plugins for a checkout's remotes and
 the repository their settings name (`LOOM_REPO_REMOTE`, `LOOM_CODE_REPO`, `code_repo`). Characters that render as nothing are removed wherever they stand
@@ -1234,7 +1579,7 @@ operation.
 | Adding a repository answers `SANDBOX_UNAVAILABLE`        | this deployment cannot run the sandbox: list the repository in `LOOM_CODE_REPOS_JSON` instead (unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which skips those too), or see the [sandbox requirements](../../operations/code-index-operations.md#repository-job-sandbox)                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Adding a repository answers `AUTH_INSUFFICIENT`          | the message names `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`: only platform admins add repositories and branches on this deployment, with a token of their own that is not scoped to namespaces                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | A self-service card stays at `error`                     | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| A private self-service repository stops fetching         | `LOOM_JWT_SECRET` was rotated; re-enter the token                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| A private self-service repository stops fetching         | `LOOM_JWT_SECRET` was rotated and no longer opens the stored token; the operator sets `LOOM_JWT_SECRET_PREVIOUS` to the old secret and runs `loom secrets reseal`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | An entry is missing from `code.repos`                    | check `loom.code.repos_config_errors`; `code.repos` lists only what the caller may read, plus permitted request-only and adoption rows with `readable: false`. To a caller who may not read it, an entry is listed only once its namespace has an active directory row and, to a caller with no grant or request there, its rule is not `closed` (a flat admin still sees a standard one); a restricted one only as [who can read](#who-can-read) says. A failed read of the directory rows or of the repository's maintainers hides such an entry, and a failed read of the caller's grants hides one listed only for the caller's own grant or request, until a later read succeeds |
 | A deleted repository namespace cannot be found or joined | `namespace.delete` keeps its directory row, inactive, and no ingest pass makes it active again: an admin of the namespace reactivates it with `namespace.register`, or adds the repository again once no entry holds the name ([who can read](#who-can-read))                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Revoking or lowering an admin answers busy               | a revoke on a code namespace first re-reads `loom.code_repos`, so it sees the branches added here from another process, and answers busy while that read fails; retry once the read succeeds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 from server.core.content_tag import CONTENT
 from server.memory.domain.okf_evidence import IMPORT_MAX_ITEMS
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
 class EvidenceChunk(BaseModel):
@@ -55,7 +55,7 @@ class EvidenceEdge(BaseModel):
     created_at: str = ""
 
 
-class MemoryExportEvidenceInput(ReplyChars, PerItemInput):
+class MemoryExportEvidenceInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     # `edges` pages the namespace's live operator_edges.

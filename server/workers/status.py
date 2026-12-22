@@ -146,7 +146,15 @@ def _numbers_and_flags(outcome: Any) -> dict[str, Any]:
 PUBLIC_COUNTS: dict[str, frozenset[str]] = {
     "knowledge_source_retire": frozenset({"expired_silent", "expired_waiting", "silent_over_day"}),
     "decision_cascade": frozenset(
-        {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
+        {
+            "retired",
+            "deleted",
+            "derived_deleted",
+            "kept",
+            "backfilled",
+            "namespaces",
+            "review_records_backfilled",
+        }
     ),
     "doc_decision_links": frozenset(
         {
@@ -166,6 +174,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
     "link_suggestions": frozenset({"done", "skipped", "failed", "suggested", "capped_namespaces"}),
     "discussion_turn_backfill": frozenset({"turn", "marker", "section", "pending"}),
     "knowledge_store_check": frozenset({"checked", "missing", "failed"}),
+    "knowledge_source_probes": frozenset({"planned", "probed", "failed", "skipped", "left"}),
     "knowledge_source_governance": frozenset(
         {
             "released",
@@ -186,6 +195,15 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "index_refreshed",
             "optout_namespaces",
             "optout_rewritten",
+            "rolling_sources",
+            "rolling_removed_sources",
+            "rolling_purged_unrederived",
+            "rolling_expired_retired",
+            "rolling_versions_purged",
+            "rolling_deferred",
+            "rolling_decisions_marked",
+            "rolling_decisions_held",
+            "rolling_overdue",
         }
     ),
     "audit_verifier": frozenset({"lag_seconds", "pending_windows", "windows_closed"}),

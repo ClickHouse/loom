@@ -845,6 +845,17 @@ def _record_schemas(ch: Any, unfinished: Unfinished) -> Step:
     return record_schemas_boot.mode_step(ch, org_deletions.past_batches)
 
 
+def _legal_holds(ch: Any, unfinished: Unfinished) -> Step:
+    """The step ignores `unfinished`: a namespace erasure's `legal_holds.release_erased`
+    writes a hold's ClickHouse row and then its record, and the record keeps the newer
+    version whichever of the two writes first. It leaves out the orgs whose deletion has
+    passed its Postgres batches."""
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import legal_holds_boot
+
+    return legal_holds_boot.mode_step(ch, org_deletions.past_batches)
+
+
 def _shared_copy(ch: Any, unfinished: Unfinished) -> Step:
     from server.erasure.store import scope_reads
     from server.memory.app import shared_boot
@@ -1073,6 +1084,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "heads_copied:knowledge_source_exclusions": _knowledge_source_exclusions,
     # Each record schema name's newest row with its fields; the ClickHouse rows stay.
     "heads_copied:record_schemas": _record_schemas,
+    # Each legal hold's newest row, recorded; the ClickHouse rows stay and serve every read.
+    "heads_copied:legal_holds": _legal_holds,
     # The active keyed records, then their field rows: the field rows' copy keeps those of
     # a record a head holds. The ClickHouse rows stay, the projection the heads publish to.
     "heads_copied:records": _records,
@@ -1669,14 +1682,33 @@ def start_runtime_overrides() -> asyncio.Task[None]:
         while True:
             try:
                 await adopt_runtime_overrides()
+                first = not _OVERRIDES_ADOPTED
                 _OVERRIDES_ADOPTED = True
             except Exception as e:  # noqa: BLE001 — keep the overrides already adopted; retry
                 logging.getLogger(__name__).warning("runtime overrides not adopted: %s", e)
+                first = False
             finally:
                 _warm_event("runtime_overrides").set()
+            if first:
+                _log_rerank_unmatched()
             await asyncio.sleep(max(1.0, float(settings.runtime_overrides_refresh_seconds)))
 
     return asyncio.create_task(_loop(), name="loom-runtime-overrides")
+
+
+def _log_rerank_unmatched() -> None:
+    """Log each rerank token or options entry, and each rerank default, that names no
+    endpoint, once, after the first adopt: an override that completes the URL map logs
+    nothing."""
+    from server.settings import rerank_unmatched
+
+    try:
+        unmatched = rerank_unmatched(settings)
+    except Exception as e:  # noqa: BLE001 — a diagnostic line never stops the overrides loop
+        logging.getLogger(__name__).warning("rerank endpoint entries not checked: %s", e)
+        return
+    for sentence in unmatched:
+        logging.getLogger(__name__).warning("%s", sentence)
 
 
 def _overrides_ready() -> Any:
@@ -1706,8 +1738,9 @@ def start_mirror_loops() -> list[asyncio.Task[None]]:
 
 
 def start_sharded_workers() -> bool:
-    """On a workers pod that does not lead (`leader.runs_shards`), start the code passes
-    over the entries it owns and return True; False elsewhere."""
+    """On a workers pod that does not lead (`leader.runs_shards`), start the sharded
+    workers (the code passes over the entries it owns and the source sync) and return
+    True; False elsewhere."""
     from server.workers import leader as _leader
     from server.workers.supervisor import get_supervisor
 
@@ -1742,7 +1775,8 @@ def start_lease_loop(lease: Any, supervisor: Any, ch: Any) -> asyncio.Task[None]
     async def _on_lost() -> None:
         drain_s = _leader.drain_timeout_s()
         if _leader.runs_shards():
-            # A workers pod (in-process workers) keeps the code passes over its own entries.
+            # A workers pod (in-process workers) keeps the sharded workers: the code passes
+            # over its own entries and the source sync.
             await supervisor.stop_all(drain_timeout_s=drain_s, keep_sharded=True)
         else:
             await supervisor.stop_all(drain_timeout_s=drain_s)

@@ -314,6 +314,11 @@ CLI_TEXT: Mapping[str, str] = {
         "loom docs cat: {address}: replaced by a document you cannot read"
     ),
     "cli.files.turns_alone": "loom docs cat: --turns takes no --lines or -n",
+    "cli.files.turns_one_address": "loom docs cat: --turns reads one address",
+    "cli.files.cat_orgs": (
+        "loom docs cat: the addresses are in more than one org ({orgs}); read each org's "
+        "documents in a cat of its own"
+    ),
     "cli.files.pages_alone": (
         "loom docs cat: --chars and --reply-chars take no --lines, -n or --turns"
     ),
@@ -332,9 +337,13 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.search.live_sources": (
         "live_sources is not read here: loom call knowledge.search prints the live section"
     ),
+    "cli.search.whole_alone": "--whole needs --exact",
     "cli.search.where_revision": "revision {n}",
     "cli.search.speakers_more": "{names} and {n} more",
-    "cli.search.where_from": "from {name}",
+    "cli.search.where_created": "created {at}",
+    "cli.search.where_from": "synced from {name}",
+    "cli.search.where_from_kind": "({kind})",
+    "cli.search.where_authority": "authority {authority}",
     "cli.search.where_recorded": "recorded {at}",
     "cli.search.where_key": "key {path}",
     "cli.search.where_page": "page {n}",
@@ -780,7 +789,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
             # in the code plane's org. A document target may name its own namespace: the
             # token's default is asked only when it names none (`resolve_document`).
             code = args.action == "from-code"
-            later = not args.namespace and bool(_document_target(args))
+            later = not args.namespace and _names_document(args)
             async with docs_session(
                 args, base_url, defaults_namespace=not (code or later), plane=code
             ) as agent:
@@ -795,14 +804,9 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     return asyncio.run(go())
 
 
-def _document_target(args: argparse.Namespace) -> str:
-    """The document the action names (`cat`'s address, a target, `--uri`), '' for none."""
-    return str(
-        getattr(args, "address", None)
-        or getattr(args, "target", None)
-        or getattr(args, "uri", None)
-        or ""
-    )
+def _names_document(args: argparse.Namespace) -> bool:
+    """Whether the action names a document: `cat`'s addresses, a target or `--uri`."""
+    return any(getattr(args, name, None) for name in ("address", "target", "uri"))
 
 
 @contextlib.asynccontextmanager

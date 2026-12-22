@@ -12,7 +12,9 @@ a registered source of the same name in the same org.
 
 The password is stored encrypted at rest (Fernet, key derived from the
 deployment's JWT secret — the code plane's shape) and never leaves this
-process except toward the source itself. A retired row keeps no password.
+process except toward the source itself. Only an add and a rotation seal a new
+one: every other version row carries the stored ciphertext, sealed again only
+when LOOM_JWT_SECRET_PREVIOUS alone opens it. A retired row keeps no password.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from pydantic import ValidationError
 
 from server.core import readiness
 from server.core.datetimes import naive_utc_now_seconds as _now
-from server.core.secrets_at_rest import seal, unseal
+from server.core.secrets_at_rest import resealed, seal, unseal
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import sources
@@ -116,6 +118,7 @@ async def _read_rows(client: Any) -> list[dict[str, Any]]:
 
 
 def row_to_source(r: dict[str, Any]) -> DbSource:
+    sealed = str(r.get("password_enc") or "")
     return DbSource(
         org=str(r.get("org") or ""),
         name=str(r.get("name") or ""),
@@ -124,14 +127,33 @@ def row_to_source(r: dict[str, Any]) -> DbSource:
         secure=bool(r.get("secure", True)),
         database=str(r.get("database") or ""),
         user=str(r.get("user") or ""),
-        password=decrypt_password(str(r.get("password_enc") or "")),
+        password=unseal(_PASSWORD_PURPOSE, sealed, warn=False),  # warned of once, at the read
         namespaces=_namespaces_of(
             r.get("namespaces_json"), org=str(r.get("org") or ""), name=str(r.get("name") or "")
         ),
         created_by=str(r.get("created_by") or ""),
         mapping_json=str(r.get("mapping_json") or ""),
         created_at=r.get("created_at") if isinstance(r.get("created_at"), datetime) else None,
+        password_enc=sealed,
     )
+
+
+# The registered sources whose stored password did not open at this process's last read.
+_UNOPENED: frozenset[tuple[str, str]] = frozenset()
+
+
+def _warn_of_unopened(read: list[DbSource]) -> None:
+    """One warning for each source whose stored password stopped opening since the last
+    read: a listing or a check of such a source reads the registry at every call."""
+    global _UNOPENED
+    unopened = frozenset((s.org, s.name) for s in read if s.password_unopened)
+    for org, name in sorted(unopened - _UNOPENED):
+        logger.warning(
+            "tracker source %s/%s: its stored password no longer decrypts (secret rotated?)",
+            org,
+            name,
+        )
+    _UNOPENED = unopened
 
 
 async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> list[DbSource]:
@@ -155,7 +177,9 @@ async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> l
         # the snapshot, so the read runs outside a best-effort lane.
         with shared_work(), sequential_reads() if force else contextlib.nullcontext():
             rows = await _read_rows(client)
-        sources.set_registered([row_to_source(r) for r in rows if r.get("name") and r.get("host")])
+        read = [row_to_source(r) for r in rows if r.get("name") and r.get("host")]
+        _warn_of_unopened(read)
+        sources.set_registered(read)
         _LOADED_AT = now
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
         degradations.partial("tracker", "sources_registry_unread", e)
@@ -182,7 +206,8 @@ def find(org: str, name: str) -> DbSource | None:
 
 
 def reset_for_tests(rows: list[DbSource] | None = None) -> None:
-    global _LOADED_AT
+    global _LOADED_AT, _UNOPENED
+    _UNOPENED = frozenset()
     sources.set_registered(list(rows or []))
     _LOADED_AT = time.monotonic() if rows else 0.0
 
@@ -190,7 +215,26 @@ def reset_for_tests(rows: list[DbSource] | None = None) -> None:
 # --- writes ----------------------------------------------------------------------
 
 
-def _row(src: DbSource, *, active: bool, now: Any) -> dict[str, Any]:
+def _sealed_password(src: DbSource, new: str | None, *, active: bool) -> str:
+    """The sealed password a version row of `src` holds. A retired row keeps none: no
+    read returns it, and a sealed copy would outlive the source and be sealed again at
+    every root secret rotation. `new`, an add's or a credential rotation's, is sealed.
+    Every other row carries the stored one. One only LOOM_JWT_SECRET_PREVIOUS opens is
+    sealed again under the root secret: the row can be newer than the one `loom secrets
+    reseal` wrote, and has to open once the previous secret is removed. One the root
+    secret opens, or neither opens, is written as it is, so a root secret that does not
+    open it replaces nothing."""
+    if not active:
+        return ""
+    if new is not None:
+        return encrypt_password(new)
+    if src.password and decrypt_password(src.password_enc) != src.password:
+        # Built by hand, or changed since its row was read: the row would not store it.
+        raise ValueError("a source whose password is not its sealed one is written with password=")
+    return resealed(_PASSWORD_PURPOSE, src.password_enc) or src.password_enc
+
+
+def _row(src: DbSource, *, password: str | None, active: bool, now: Any) -> dict[str, Any]:
     return {
         "org": src.org,
         "name": src.name,
@@ -199,9 +243,7 @@ def _row(src: DbSource, *, active: bool, now: Any) -> dict[str, Any]:
         "secure": bool(src.secure),
         "database": src.database,
         "user": src.user,
-        # No read returns a retired row's password, so the row keeps none: a sealed copy
-        # would outlive the source and be sealed again at every rotation.
-        "password_enc": encrypt_password(src.password) if active else "",
+        "password_enc": _sealed_password(src, password, active=active),
         "namespaces_json": json.dumps(src.namespaces, sort_keys=True),
         "created_by": src.created_by,
         "mapping_json": src.mapping_json,
@@ -212,13 +254,18 @@ def _row(src: DbSource, *, active: bool, now: Any) -> dict[str, Any]:
     }
 
 
-async def insert_source(src: DbSource, *, active: bool = True, ch: Any | None = None) -> None:
-    """Write a source (a new version row; the same (org, name) supersedes)."""
+async def insert_source(
+    src: DbSource, *, password: str | None = None, active: bool = True, ch: Any | None = None
+) -> None:
+    """Write a source (a new version row; the same (org, name) supersedes). `password` is
+    a new one, sealed here; without it the row carries the sealed password `src` was read
+    with (`_sealed_password`), and a `src` whose password is not the one its sealed
+    password opens to is refused."""
     from server.core.ch import get_client
 
     client = ch or get_client()
     now = _now()
-    await client.insert(TABLE, [_row(src, active=active, now=now)])
+    await client.insert(TABLE, [_row(src, password=password, active=active, now=now)])
 
 
 async def deactivate_source(org: str, name: str, *, ch: Any | None = None) -> bool:

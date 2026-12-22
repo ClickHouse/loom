@@ -5,12 +5,14 @@ reference show; each op describes its other fields in the comment above each."""
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from collections.abc import Sequence
+from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import AwareDatetime, Field, field_validator
 
 from server.core.input_bounds import ClosedModel
 from server.core.tag_sql import BlankFreeTags
+from server.knowledge.domain.snippet import SNIPPET_MAX, SNIPPET_MIN
 
 # A literal string the text must hold, in any case (1-200 characters).
 LiteralText = Annotated[str | None, Field(min_length=1, max_length=200)]
@@ -36,14 +38,31 @@ SourceKind = Annotated[str, Field(min_length=1, max_length=256)]
 # The most `sources` or `kinds` entries a request may name: the maximum of
 # `search_sources_max`, which bounds each call at run time.
 SOURCE_FILTER_WIRE_MAX = 1000  # not a setting: the wire bound of the setting
-# A ref a search does not serve again, as `exclude` names it: a document hit's or a
-# conversation turn's `ref`, or a memory key.
+# A ref a search does not serve again, as `exclude` names it: a document hit's, a
+# catalogue card hit's or a conversation turn's `ref`, a memory key, or the `catalog://`
+# address a catalogue hit's `next` reads.
 SeenRef = Annotated[str, Field(min_length=1, max_length=512)]
 # The most `exclude` entries a request may name: the maximum of `search_exclude_max`,
 # which bounds each call at run time.
 EXCLUDE_WIRE_MAX = 2000  # not a setting: the wire bound of the setting
 # The date `since` and `until` compare: a document's last change, or its creation.
 DateBasis = Literal["modified", "created"]
+# A bounded ranking preference of a search (`prefer`): a newer passage, a passage of a
+# document neither replaced nor archived, a passage by its source's grade.
+Preference = Literal["recent", "current", "authoritative"]
+# Whether a search also ranks by a model's hypothetical answer to its query (`rewrite`).
+Rewrite = Literal["off", "on"]
+# The most characters each document hit's text keeps (`snippet_chars`); None keeps the
+# whole passage.
+SnippetChars = Annotated[int | None, Field(ge=SNIPPET_MIN, le=SNIPPET_MAX)]
+# A field a projection keeps (`fields`), by its name in the answer.
+FieldName = Annotated[str, Field(min_length=1, max_length=64)]
+# The most names `fields` takes.
+FIELDS_MAX = 64  # not a setting: an answer names fewer fields
+# How a search renders each list of hits (`format`): one object per hit, or a table.
+ReplyFormat = Literal["objects", "table"]
+# The keys a hit list sent as a table puts in its place: absent from an answer of objects.
+TABLE_KEYS = ("columns", "rows", "constants")
 # The most `uri_prefix` entries a search takes, and the longest one.
 URI_PREFIXES_MAX = 8  # not a setting: one OR arm each in every leg's statement
 _URI_PREFIX_MAX_CHARS = 1024  # not a setting: a stored address is no longer
@@ -93,11 +112,46 @@ class DocSetSpec(ClosedModel):
     # Keep documents dated at or before this time, by `date`; one earlier than `since` is
     # refused.
     until: AwareDatetime | None = None
-    # The date `since` and `until` compare: modified (the source's last change, else the
-    # write time) or created (a document with no creation time is left out).
-    date: DateBasis = "modified"
+    # The date `since` and `until` compare: unset, each document's own (a recording copy's
+    # meeting start, every other document's last change); modified, the source's last
+    # change, else the write time; created, when the document was created at its source (a
+    # document with no creation time is left out).
+    date: DateBasis | None = None
 
     @field_validator("uri_prefix")
     @classmethod
     def _clean_prefixes(cls, v: list[str]) -> list[str]:
         return clean_uri_prefixes(v)
+
+
+def known_source_classes(classes: list[str]) -> list[str]:
+    """`source_classes` as a search reads it: each named once, in order. A name outside
+    the provenance classes is refused."""
+    from server.memory.domain.provenance import SOURCE_CLASSES
+
+    unknown = sorted(set(classes) - set(SOURCE_CLASSES))
+    if unknown:
+        raise ValueError(f"source_classes {unknown} are not among {sorted(SOURCE_CLASSES)}")
+    return list(dict.fromkeys(classes))
+
+
+class ShapedSearch(Protocol):
+    """A search whose hits the transport shapes: `knowledge.search`'s or `search.query`'s
+    input."""
+
+    @property
+    def fields(self) -> Sequence[str] | None: ...
+
+    @property
+    def format(self) -> ReplyFormat: ...
+
+
+def shaping_arguments(request: ShapedSearch) -> dict[str, Any]:
+    """The arguments that shape the hits of `request` as a call that continues it sends
+    them: its `fields` when set, and `format` when it asks a table."""
+    out: dict[str, Any] = {}
+    if request.fields is not None:
+        out["fields"] = list(request.fields)
+    if request.format == "table":
+        out["format"] = "table"
+    return out

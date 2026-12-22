@@ -186,8 +186,9 @@ def test_an_offline_native_mint_refuses_without_enrollment(
 
 
 def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ClickHouse answers the doctor's HTTP probes; its session-search, outbound-host and
-    capped-source reads, made with the server's client, report nothing."""
+    """ClickHouse answers the doctor's HTTP probes; its session-search, outbound-host,
+    capped-source and setting-notice reads, made with the server's client, report
+    nothing."""
     monkeypatch.setattr(settings, "ch_host", "ch.example.com")
     monkeypatch.setattr(settings, "ch_port", 8443)
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
@@ -195,6 +196,8 @@ def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doctor, "_doctor_egress", lambda: ((), False))
     capped = ("sources_capped", doctor.PASS, "no mirrored source's bound is above the cap")
     monkeypatch.setattr(doctor, "_doctor_sources_capped_check", lambda: capped)
+    noticed = ("settings_notices", doctor.PASS, "no notice holds for a value in force")
+    monkeypatch.setattr(doctor, "_doctor_settings_notices_check", lambda: noticed)
 
 
 def _doctor(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:

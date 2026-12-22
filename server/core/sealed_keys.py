@@ -24,7 +24,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.secrets_at_rest import seal, unseal
 
 KEY_BYTES: Final = 32
-_LEASE_TTL_S: Final = 60
+_LEASE_TTL_S: Final = 60  # not a setting: each statement under it is bounded by a share of it
 
 
 @dataclass(frozen=True, slots=True)

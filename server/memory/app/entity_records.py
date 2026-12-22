@@ -26,6 +26,7 @@ from server.auth import machines
 from server.core import leases
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import OverloadedError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.naming import is_reserved_name
 from server.identity.app.namespace_ontology import entity_kind
 from server.knowledge.app import item_links_write
@@ -48,8 +49,9 @@ log = logging.getLogger(__name__)
 # not a setting: the records whose aliases and rows one statement pair writes
 CHUNK_RECORDS: Final = 5_000
 FOREIGN_NAMED_MAX: Final = 100  # not a setting: the keys of other origins a result names
+# not a setting: a held lease is renewed, so its TTL is the takeover wait once a writer died
 _LEASE_TTL_S: Final = 60
-_LEASE_WAIT_S: Final = 30
+_LEASE_WAIT_S: Final = 30  # not a setting: a second write of the kind waits, then answers a retry
 _RECORD_REASONS: Final = frozenset({AliasReason.EXTERNAL_KEY, AliasReason.LOOKUP_FORM})
 
 
@@ -105,7 +107,9 @@ async def put_records(
     spec = await entity_kind(org, namespace, kind)
     if spec is None:
         raise ValidationError(
-            f"{kind} is no entity kind of {namespace}", reason="kind_unknown", field="kind"
+            f"{quoted_name(kind)} is no entity kind of {quoted_name(namespace)}",
+            reason="kind_unknown",
+            field="kind",
         )
     if spec.person:
         raise ValidationError(

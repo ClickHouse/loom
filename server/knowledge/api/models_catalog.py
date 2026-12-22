@@ -22,7 +22,7 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Envelope, NextCall, SourceState
+from server.core.read_envelope import Envelope, NextCall
 from server.knowledge.domain.catalog_card import (
     COST_WINDOW_DAYS,
     DESCRIPTION_MAX,
@@ -35,6 +35,8 @@ from server.knowledge.domain.catalog_card import (
     TAG_CHARS_MAX,
     TAGS_MAX,
     CardExample,
+    CardState,
+    CardType,
     ProbeOutcome,
     SourceAuthority,
     hidden_char,
@@ -42,6 +44,7 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, DeletionAction, QualityTier, RungName
+from server.live.domain.model import ProbeState
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
@@ -347,6 +350,39 @@ class QualificationView(BaseModel):
     requalify: bool = False
 
 
+class LinkPatternView(BaseModel):
+    # The link template the spec declares, with one {id}: a link it matches names the
+    # document whose upstream id stands where {id} is.
+    pattern: str
+    # Whether the harness's check of it on the spec's recorded fixtures passed under the
+    # spec's digest; only then does a link resolve through it.
+    proven: bool
+    # When the report that holds the passed check ran; null while unproven.
+    proven_at: datetime | None = None
+    # Why the check failed, the rule and the fixture file, as
+    # `link_pattern:no_match (fixture e0/page-2.json)`; '' when it passed or has not run.
+    reason: str = ""
+
+
+class RevisionView(BaseModel):
+    # The SHA-256 of the revision of the spec a namespace admin asked to qualify, mounted
+    # beside the assigned spec.
+    spec_digest: str
+    # When the qualification was asked for.
+    requested_at: datetime
+    # Each capability word as the revision's report holds it; nothing proven before it.
+    words: dict[str, WordView] = Field(default_factory=dict)
+    # The revision's link pattern and its check; null when it declares none.
+    link_pattern: LinkPatternView | None = None
+    # The revision's qualification report; null before one is stored.
+    qualification: QualificationView | None = None
+    # Whether knowledge.source.worker_assign with this digest would pass now.
+    approvable: bool = False
+    # Why it would not: revision_unqualified, link_pattern_failed or rung_unproven; ''
+    # when approvable.
+    refusal: str = ""
+
+
 class ContractView(BaseModel):
     # The contract's format.
     version: Literal[2] = 2
@@ -375,6 +411,12 @@ class ContractView(BaseModel):
     # reported on: it runs at the worker's next turn. Null when none waits, and for anyone
     # but a namespace admin.
     qualify_requested_at: datetime | None = None
+    # The link pattern the assigned spec declares and its fixture check; null when it
+    # declares none.
+    link_pattern: LinkPatternView | None = None
+    # The revision of the spec a namespace admin asked to qualify, to a namespace admin;
+    # null for anyone else and when none waits for approval.
+    revision: RevisionView | None = None
 
 
 class CatalogItem(BaseModel):
@@ -433,21 +475,32 @@ class PendingItem(BaseModel):
 class ExampleResult(BaseModel):
     # The example's place in the list the card shows, from 0.
     example: int
-    # ok (it found a copy), no_hit (it found none, which flags the card) or unknown (the
-    # probe could not run it, which flags nothing).
+    # ok (its answer shows the expected property), no_hit (it does not, which flags the
+    # card) or unknown (the probe could not run it, which flags nothing).
     outcome: ProbeOutcome
-    # Why it is unknown: an error's kind, or `partial` for a search that found nothing while
-    # it noted a part it could not read; '' otherwise.
+    # Why it is no_hit: `min_hits` (fewer hits than the property asks), `from_source` (too
+    # few from this source), `contains` (no counted hit holds the text) or
+    # `call_refused:<CODE>` (the read was refused with that error code); '' on a no_hit an
+    # earlier build recorded. Why it is unknown: an error's kind, or `partial` for a read
+    # that missed while it noted a part it could not read. '' for ok.
     reason: str = ""
+    # The card's place, from 1, among the catalogue hits a search for the question as a
+    # plain reader answers; 0 when it is not in the first 10; null when that search did not
+    # rank every card (it failed, or served only the cards the question names), or for a
+    # probe that ran before the place was recorded.
+    card_rank: int | None = None
 
 
 class ProbeView(BaseModel):
     # When the probe ran.
     ran_at: datetime
-    # Whether it flags the card: an example found nothing, or `missing_fields` names one.
+    # Whether it flags the card: an example failed, or `missing_fields` names one.
     failing: bool
     # Each example's outcome, in the card's order.
     examples: list[ExampleResult] = Field(default_factory=list)
+    # The share of examples with a `card_rank` whose card ranked first, to three places;
+    # null when none has one.
+    hit_at_1: float | None = None
 
 
 class KnowledgeSourceRate(BaseModel):
@@ -490,9 +543,65 @@ class CostView(BaseModel):
     window_days: int = COST_WINDOW_DAYS
 
 
+class LiveParamView(BaseModel):
+    """One parameter of a live operation, as its approved spec declares it."""
+
+    name: str
+    # string, int, float, bool, datetime, duration, enum, array_string or array_int.
+    type: str
+    required: bool = False
+    # An enum's allowed values.
+    values: list[str] = Field(default_factory=list)
+    # On the first datetime of a pair: the widest span between the two, in seconds.
+    max_range_s: float | None = None
+    # The other datetime of a range.
+    pair: str | None = None
+    # The approved spec's text for it.
+    description: Annotated[str, CONTENT] = ""
+
+
+class LiveOperationView(BaseModel):
+    """The catalogue's view of an approved live operation, with an example `live.query` call."""
+
+    id: str
+    # `<namespace>/<source>/<operation>`: what a call names.
+    address: str
+    # query, get, status or search.
+    kind: str
+    title: str
+    description: Annotated[str, CONTENT] = ""
+    params: list[LiveParamView] = Field(default_factory=list)
+    # The (name, type) of each column it answers, in order.
+    columns: list[tuple[str, str]] = Field(default_factory=list)
+    # What its last golden-parameter probe found: ok, failing or unknown.
+    probe_state: ProbeState = "unknown"
+    # When the last probe ran; null before the first.
+    probed_at: datetime | None = None
+    # Why the last probe failed; "" when it passed or none ran.
+    probe_reason: str = ""
+    # A `live.query` call with the spec's golden parameters, which can be sent unchanged.
+    example: NextCall
+
+
+class LiveCardView(BaseModel):
+    """What a live source's card adds: its operations and the schema cards of its tables."""
+
+    source_name: str
+    # The engine that reads it, such as clickhouse.
+    engine: str
+    # The approved spec's digest.
+    active_spec: str
+    # The approved operations the caller's role and subject admit.
+    operations: list[LiveOperationView] = Field(default_factory=list)
+    # The addresses of its allowed tables' schema cards (`live-card:<source>:<db.table>`).
+    schema_cards: list[str] = Field(default_factory=list)
+    # Whether it runs ad hoc SQL.
+    ad_hoc_sql: bool = False
+
+
 class CatalogCard(BaseModel):
     # source, repository_set or registration.
-    type: Literal["source", "repository_set", "registration"] = "source"
+    type: CardType = "source"
     # The source's name, unique in its namespace.
     name: str
     # The namespace that registers the source.
@@ -507,8 +616,9 @@ class CatalogCard(BaseModel):
     # What kind of owner the copies have: namespace, person or worker; never who.
     owner: Literal["namespace", "person", "worker"]
     # How current the source's copy is: current, behind, not_syncing, paused or unknown,
-    # as a read's coverage names it.
-    state: SourceState
+    # as a read's coverage names it; failed for a live registration that serves while one
+    # of its operations failed its scheduled probe three times in a row.
+    state: CardState
     # The admin's description; null when none is set or a refusing lint finding holds now.
     description: Annotated[str | None, CONTENT] = None
     # The admin's tags of the source.
@@ -571,6 +681,8 @@ class CatalogCard(BaseModel):
     # The source's spend over the last 30 days, to a namespace admin; null for anyone
     # else, when `fields` leaves `cost_30d` out, or when the ledger did not answer.
     cost_30d: CostView | None = None
+    # A live source's operations and schema cards; null for every other card.
+    live: LiveCardView | None = None
     # True on the header of a card an earlier page served (the fields that name it, every
     # other at its default), carrying this page's items or waiting channels of it; left
     # out when false.

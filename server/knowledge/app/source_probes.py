@@ -1,6 +1,8 @@
 """The probe of a document source: an authenticated check and listing with the
-credential, before anything is stored (add, update, rotate) or on request (check),
-bounded as a whole by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S.
+credential, before anything is stored (add, update, rotate), on request (check), or on
+the probe schedule for a failing source (`scheduled_probes`). A request's probe is
+bounded as a whole by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S, a scheduled one by
+LOOM_SOURCE_PROBE_TIMEOUT_S.
 
 Each kind has one probe function, over the items its caller checks (`sample` picks
 them). It answers a `Probe` or raises `SourceUnreachable` / `CredentialRefused`; the
@@ -15,10 +17,13 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
+from server.core.errors import BadConfigError
+from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
@@ -31,8 +36,13 @@ from server.settings import settings
 
 # Titles a probe returns, at most.
 SAMPLE_TITLES = 5
-# Concurrent conversations.info calls of one slack probe.
+# Concurrent conversations.info calls of one slack probe, and user lookups of a recording
+# probe.
 _PROBE_AT_ONCE = 8  # not a setting: a bound on one probe's requests at once
+# The users a recording probe looks up, the first named.
+PROBE_USERS = 20  # not a setting: three rounds of lookups within the probe's time bound
+# The documents a probe counts, at most.
+PROBE_DOCUMENTS = 1000  # not a setting: the probe's listing bound
 # The optional scopes a slack token needs to name members and match them by email.
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")
 
@@ -69,11 +79,22 @@ class Probe:
     # the token reads past meetings' participants, else `unavailable` with the scope.
     participants: Literal["", "available", "unavailable"] = ""
     missing_scope: str = ""
+    # Recording read by scope: the people whose meetings it reads, exclusions removed;
+    # None otherwise.
+    users: int | None = None
+    # Recording read by scope: the index in `config.users` of the first person looked up
+    # whom the store does not know; None when it knows each (`unknown_user_refusal`).
+    unknown_user: int | None = None
 
 
 class SourceUnreachable(Exception):
     def __init__(
-        self, message: str, item_id: str = "", detail: dict[str, Any] | None = None
+        self,
+        message: str,
+        item_id: str = "",
+        detail: dict[str, Any] | None = None,
+        *,
+        unanswered: bool = False,
     ) -> None:
         super().__init__(message)
         # The id the refusal names, when it is about one: an item's, or a filter's `in`
@@ -81,6 +102,21 @@ class SourceUnreachable(Exception):
         self.item_id = item_id
         # What the refusal carries besides its message (`reason`, `retry_after_s`).
         self.detail = detail or {}
+        # Whether the upstream did not answer (`_no_answer`), set by `probe`'s kinds where
+        # they catch the failure; the outage check reads it (`dependency_checks.down`).
+        # `resolve` never sets it: nothing reads its refusals' flag.
+        self.unanswered = unanswered
+
+
+def _no_answer(failure: Exception) -> bool:
+    """Whether a client's `failure`, which a probe answers with its refusal, says the
+    upstream did not answer: a 5xx, or no answer at all, which the clients raise for a
+    timeout or a failed connection too (`failures.dependency_of`)."""
+    return failures.dependency_of(failure) == "upstream"
+
+
+class SourceTimedOut(SourceUnreachable):
+    """The probe ran past its time bound."""
 
 
 class CredentialRefused(Exception):
@@ -171,7 +207,7 @@ async def _probe_gdrive(
     except gdrive.NotFound as e:
         raise SourceUnreachable(f"{e}; share it with the service account") from None
     except gdrive.VendorError as e:
-        raise SourceUnreachable(str(e)) from None
+        raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
     found.sort(key=lambda f: str(f.get("modifiedTime") or ""), reverse=True)
     titles = [str(f.get("name") or "") for f in found[:SAMPLE_TITLES]]
     # A trashed file, or one of a kind the source does not read, lists nothing: add and
@@ -251,7 +287,7 @@ async def _probe_linear(
         if isinstance(e, linear.NotFound):
             raise SourceUnreachable(f"{e}; the key's account must see the project") from None
         if isinstance(e, linear.LinearError):
-            raise SourceUnreachable(str(e)) from None
+            raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
         raise e from None
     found = [node for page in pages for node in page.result()[0]]
     found.sort(key=lambda node: str(node.get("updatedAt") or ""), reverse=True)
@@ -301,7 +337,7 @@ async def _probe_notion(
     except notion.NotFound as e:
         raise SourceUnreachable(f"{e}; share it with the integration") from None
     except notion.VendorError as e:
-        raise SourceUnreachable(str(e)) from None
+        raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
     # A listed page may also be a listed database's.
     found = list({str(p.get("id")): p for p in found}.values())
     found.sort(key=lambda p: str(p.get("last_edited_time") or ""), reverse=True)
@@ -318,12 +354,20 @@ async def _probe_recording(
     if not isinstance(credential, str):
         raise CredentialRefused("a recording source requires its shared credential")
     try:
-        session = await source_sync_recording.open_session(config["provider"], credential)
-        found, lost = await source_sync_recording.list_recordings(session, config["ids"])
+        # A stored provider this build no longer reads is refused by name before any request.
+        session = await source_sync_recording.open_session(str(config.get("provider")), credential)
+        rs = recording_scope.parse(config)[0]
+        read = recording_scope.first_named(config, rs)
+        unknown = None
+        if rs.scope == "ids":
+            found, lost = await source_sync_recording.list_recordings(session, list(rs.ids))
+        else:
+            unknown = await _look_up(session.token, read[:PROBE_USERS])
+            found, lost = await _probe_users(session.token, read, rs.backfill_days), []
     except recording.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except recording.VendorError as e:
-        raise SourceUnreachable(str(e)) from None
+        raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
     if lost:
         raise SourceUnreachable(f"{lost[0]}; check the id and that the account can see it")
     found.sort(key=lambda r: r["modifiedTime"], reverse=True)
@@ -331,11 +375,72 @@ async def _probe_recording(
     # From the token's scopes: no request reads a participant.
     people = source_sync_recording.participants_state(session)
     return Probe(
-        documents=min(len(found), 1000),
+        documents=min(len(found), PROBE_DOCUMENTS),
         sample=titles,
-        more=len(found) > 1000,
+        more=len(found) > PROBE_DOCUMENTS,
         participants=people.state,
         missing_scope=people.missing_scope,
+        users=len(read) if rs.scope != "ids" else None,
+        unknown_user=unknown,
+    )
+
+
+async def _look_up(token: str, looked: list[tuple[int, str]]) -> int | None:
+    """The index in `config.users` of the first of `looked` whom the store does not know,
+    None when it knows each: every one looked up, _PROBE_AT_ONCE at a time."""
+    from server.clients import recording
+
+    gate = asyncio.Semaphore(_PROBE_AT_ONCE)
+
+    async def known(user: str) -> bool:
+        async with gate:
+            return await recording.get_user(token, user) is not None
+
+    try:
+        with upstream_draw.step(batch=len(looked)):
+            async with asyncio.TaskGroup() as group:
+                lookups = [group.create_task(known(u)) for _, u in looked]
+    except ExceptionGroup as failed:
+        raise failed.exceptions[0] from None
+    return next((n for (n, _), t in zip(looked, lookups, strict=True) if not t.result()), None)
+
+
+async def _probe_users(
+    token: str, read: list[tuple[int, str]], backfill_days: int
+) -> list[dict[str, Any]]:
+    """The listing items of the newest window of the first of the users a scope reads
+    (`recording_scope.first_named`)."""
+    from server.clients import recording
+    from server.knowledge.app.recording_discovery import listing_entry
+
+    if not read:
+        return []
+    window = recording_scope.plan_windows(datetime.now(UTC), backfill_days)[0]
+    pages = -(-PROBE_DOCUMENTS // recording.RECORDINGS_PAGE) + 1
+    try:
+        listing = await recording.user_recordings(
+            token, read[0][1], start=window[0], end=window[1], max_pages=pages
+        )
+    except recording.UserGone:
+        return []  # unknown to the store: each sync pass counts the user
+    except recording.PageTokenExpired:
+        raise SourceUnreachable("the store refused a page token; retry") from None
+    return [f for e in listing.meetings if (f := listing_entry(e, user_key="")) is not None]
+
+
+def unknown_user_refusal(found: Probe) -> BadConfigError | None:
+    """The refusal of a probe that found a person the store does not know, naming their
+    index in `config.users`, never their value; None when it found none. An add and an
+    update refuse with it, a check answers it as unreachable, and a scheduled probe
+    records it as failed (`unknown_user`). A rotation goes on: the walk counts such a
+    person (`users_gone`), who must not hold back the credential that replaces a revoked
+    one."""
+    if found.unknown_user is None:
+        return None
+    return BadConfigError(
+        f"config.users[{found.unknown_user}] is not a user of this account",
+        reason="unknown_user",
+        index=found.unknown_user,
     )
 
 
@@ -353,7 +458,7 @@ def _slack_refusal(e: Exception) -> Exception:
     if isinstance(e, slack.CredentialRefused):
         return CredentialRefused(str(e), detail={"reason": "refused"})
     if isinstance(e, slack.VendorError):
-        return SourceUnreachable(str(e))
+        return SourceUnreachable(str(e), unanswered=_no_answer(e))
     return e
 
 
@@ -454,14 +559,16 @@ async def probe(
     *,
     items: list[dict[str, Any]],
     private: bool = False,
+    limit_s: float | None = None,
 ) -> Probe:
     """The kind's probe of `items`, with the options `config` holds (`include`, a
-    recording's provider and ids), bounded by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S as a
-    whole, its waits for the upstream budget included. `private`: a slack source of
-    private channels (`_probe_slack`); no other kind takes it."""
+    recording's provider and ids), bounded as a whole, its waits for the upstream budget
+    included, by `limit_s`, else LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S. SourceTimedOut
+    past it. `private`: a slack source of private channels (`_probe_slack`); no other kind
+    takes it."""
     if private and kind != "slack":
         raise ValueError(f"a {kind} source has no private channels to probe")
-    limit = float(settings.knowledge_source_probe_timeout_s)
+    limit = float(settings.knowledge_source_probe_timeout_s if limit_s is None else limit_s)
     try:
         async with asyncio.timeout(limit):
             with upstream_draw.step(deadline=time.monotonic() + limit):
@@ -469,7 +576,9 @@ async def probe(
                     return await _probe_slack(items, config, credential, private=True)
                 return await PROBES[kind](items, config, credential)
     except TimeoutError:
-        raise SourceUnreachable(f"the source did not answer within {limit:g} s") from None
+        raise SourceTimedOut(
+            f"the source did not answer within {limit:g} s", unanswered=True
+        ) from None
 
 
 async def resolve(
@@ -506,8 +615,10 @@ __all__ = [
     "PROBES",
     "CredentialRefused",
     "Probe",
+    "SourceTimedOut",
     "SourceUnreachable",
     "probe",
     "resolve",
     "sample",
+    "unknown_user_refusal",
 ]

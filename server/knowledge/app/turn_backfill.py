@@ -56,11 +56,12 @@ from server.knowledge.domain.sources import (
     turn_lease_name,
     turn_mapped,
 )
-from server.knowledge.domain.transcripts import drive_export_turn_map, parse_time
+from server.knowledge.domain.transcripts import drive_export_turn_map
 from server.knowledge.store import discussion_turns
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.discussion_turns import PendingDoc
+from server.memory.domain.lineage import item_time_of
 from server.workers import pass_context
 from server.workers.status import set_worker_identity
 
@@ -411,8 +412,10 @@ def _failure_key(row: PendingDoc) -> str:
 
 
 def _item_time(row: PendingDoc) -> datetime | None:
-    """A transcript's item time: its source date, as its sync wrote it."""
-    return parse_time(str(json_object(row.metadata).get("source_modified_at") or ""))
+    """A transcript's item time, as its sync dated it: a meeting's start (its creation
+    time, else, written by a build that stamped none, its source date) and an export's
+    source date (`lineage.item_time_of`)."""
+    return item_time_of(json_object(row.metadata))
 
 
 def _section(row: PendingDoc) -> TurnMap:
@@ -526,11 +529,12 @@ async def _zoom_one(
     are never used: the map is what the stored text gets."""
     # not served: the stored text is mapped into turns; the pass serves none
     metadata = json_object(row.metadata)
+    started = _item_time(row)
     meta = zoom.listing_meta(
         {
             "id": str(metadata.get("ingested_from") or ""),
             "uri": row.source_uri,
-            "modifiedTime": str(metadata.get("source_revision") or ""),
+            "start": started.isoformat() if started else "",
             "name": "",
             "meeting_id": str(metadata.get("source_meeting_id") or ""),
         }

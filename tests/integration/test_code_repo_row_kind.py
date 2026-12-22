@@ -185,7 +185,73 @@ async def test_an_operator_entry_over_an_inactive_access_row_writes_a_fresh_one(
         "include_contrib": 0,
         "include_contrib_paths": [],
         "ignore_file": None,
+        "indexer": "local",
+        "name_stem": "",
     }
+
+
+async def test_an_external_entry_reads_back_whole_as_an_entry_no_worker_clones(org: str) -> None:
+    """An external add's row keeps `indexer` and the indexing columns it was given, and the
+    registry statement reads them, so the entry is one this deployment never clones."""
+    columns = {
+        "embed_exclude": ["tests/**"],
+        "include_contrib": 1,
+        "include_contrib_paths": ["contrib/weave"],
+        "ignore_file": "",
+    }
+    await reg.insert_entry(
+        org=org,
+        namespace="code-shipped",
+        repo="it/row-kind",
+        branch="main",
+        classification="standard",
+        join_policy="open",
+        github_token="",
+        path_prefixes=["src/"],
+        exclude=["gen/**"],
+        created_by="member",
+        exclude_generated=False,
+        indexer="external",
+        columns=columns,
+    )
+    row = await CodeRepo().code_repo_row(org, "code-shipped")
+    assert row is not None
+    stamps = {"created_at", "updated_at", "version"}
+    assert {k: v for k, v in row.items() if k not in stamps} == {
+        "org": org,
+        "namespace": "code-shipped",
+        "repo": "it/row-kind",
+        "git_remote": "https://github.com/it/row-kind.git",
+        "git_branch": "main",
+        "path_prefixes": ["src/"],
+        "exclude": ["gen/**"],
+        "classification": "standard",
+        "join_policy": "open",
+        "github_token_enc": "",
+        "created_by": "member",
+        "active": True,
+        "exclude_generated": False,
+        "scip_producer": "",
+        "row_kind": "page",
+        "git_proxy_identity": "",
+        "base_namespace": "",
+        "forge": "",
+        "depends_on": [],
+        "scip_extra_producers": [],
+        "scip_ts_projects": [],
+        "indexer": "external",
+        "name_stem": "",
+        **columns,
+    }
+    assert await reg.read_registry()
+    (cfg,) = [c for c in repos.registry_repos() if c.org == org]
+    assert repos.externally_indexed(cfg)
+    assert (cfg.embed_exclude, cfg.include_contrib, cfg.include_contrib_paths, cfg.ignore_file) == (
+        ("tests/**",),
+        True,
+        ("contrib/weave",),
+        "",
+    )
 
 
 async def test_a_page_branch_keeps_its_git_proxy_identity_until_it_is_removed(org: str) -> None:
@@ -414,7 +480,9 @@ async def test_a_reseal_clears_a_removed_rows_token_and_seals_an_active_rows_aga
         return None
 
     # The registry's entry alone; the root record and model changes are another test's.
-    monkeypatch.setattr(secrets, "SEALED", [s for s in secrets.SEALED if s[0] == "loom.code_repos"])
+    monkeypatch.setattr(
+        secrets, "STORED", [c for c in secrets.STORED if c.table == "loom.code_repos"]
+    )
     monkeypatch.setattr(secrets, "_check_previous", _nothing)
     monkeypatch.setattr(secrets, "_refuse_pending_model_change", _nothing)
     counts, _, _ = await secrets.reseal_all(_default_client(), dry_run=False)

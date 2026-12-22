@@ -26,6 +26,7 @@ from server.memory.app.decision_review import handle_decision_review, review_aud
 from server.memory.app.pr_block import handle_decision_pr_block
 from server.memory.app.review_queue import handle_decision_review_queue
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 decision_record = Operation(
     name="decision.record",
@@ -51,6 +52,9 @@ decision_precedents = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # Cut where the reply is largest, with no continuation: a call ranks through a memory
+    # search, which may ask a model, as a replay would again.
+    reply_shape=ReplyShape(kind="items", narrow=("top_k",)),
 )
 
 decision_outcome = Operation(

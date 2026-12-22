@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import os
 import pathlib
@@ -15,7 +16,16 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import OrgFree, connect_code_plane, connect_declared, reads, writes
-from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
+from server.cli.code_run import (
+    _held_refresh_lease,
+    _identity,
+    _local_entry,
+    _note,
+    _refresh_lease_lost,
+    _repo_cfg,
+    _require_remote_read,
+    code_command,
+)
 
 if TYPE_CHECKING:
     from server.observability.cost_accumulator import _Accumulator
@@ -48,6 +58,7 @@ async def _register_after_init(cfg: Any) -> None:
 
 
 async def _init(args: argparse.Namespace) -> int:
+    from server.code.app.index.gitrepo import shown_remote
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
@@ -58,6 +69,7 @@ async def _init(args: argparse.Namespace) -> int:
         from server.code.domain.index.state import CLONE_TIMED_OUT
         from server.settings import settings
 
+        await _require_remote_read(cfg)
         print(
             f"cloning {cfg.git_remote} -> {git_dir} (bare; waits for a clone already running, "
             f"then at most {settings.code_bootstrap_clone_timeout_s:.0f}s, "
@@ -75,7 +87,7 @@ async def _init(args: argparse.Namespace) -> int:
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     repo = CodeRepo()
-    await repo.set_state(org, ns, "repo_remote", cfg.git_remote)
+    await repo.set_state(org, ns, "repo_remote", shown_remote(cfg))
     await repo.set_state(org, ns, "repo_branch", cfg.git_branch)
     print(f"seeded code_index_state for ({org}, {ns})")
     await _register_after_init(cfg)
@@ -106,26 +118,52 @@ async def _export_pairs(args: argparse.Namespace) -> int:
 
 
 async def _reconcile(args: argparse.Namespace) -> int:
-    from server.code.app.index import gitrepo
-    from server.code.app.index.dependents import read_owed
-    from server.code.app.index.reconcile import find_stale_paths
     from server.code.store.index import CodeRepo
+    from server.core import leases
     from server.core.ch import get_client
+    from server.embedding.embedder import get_embedder
 
     cfg = _local_entry(_repo_cfg(args))
-    # Without --heal it only reads; with it, it writes the entry `_repo_cfg` resolved.
-    if args.heal:
-        await connect_declared(get_client(), orgs=(cfg.org,))
-    else:
+    if not args.heal:
         await connect_declared(get_client(), org_free=reads("reads"))
-    repo = CodeRepo()
+        await _stale_at_head(CodeRepo(), cfg, args)
+        return 0
+    # Before the connect and the lease: a heal refused for its embedder, or for an entry
+    # added by path that is not read here, records no org and waits for no refresh.
+    embedder = get_embedder()
+    if "fake" in embedder.model_name:
+        print("refusing to heal with the fallback embedder; set OPENAI_API_KEY", file=sys.stderr)
+        return 2
     if not args.no_fetch:
+        await _require_remote_read(cfg)
+    await connect_declared(get_client(), orgs=(cfg.org,))
+    repo = CodeRepo()
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            # Before the head is resolved, as in a backfill: the heal writes at the head it
+            # finds once it holds the entry, not at one the holder it waited for moved past.
+            if not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
+                return 1
+            return await _heal_stale(repo, cfg, args, embedder)
+    except leases.LeaseLost as e:
+        return _refresh_lease_lost(e)
+
+
+async def _stale_at_head(repo: Any, cfg: Any, args: argparse.Namespace) -> tuple[str, list[str]]:
+    """The entry's head, fetched first unless `--no-fetch`, and its indexed paths whose
+    chunks predate their content there, printed."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.reconcile import find_stale_paths
+
+    if not args.no_fetch:
+        await _require_remote_read(cfg)
         await gitrepo.fetch(
             cfg.git_dir,
             cfg.git_remote,
             cfg.git_branch,
             token=cfg.github_token,
             proxy_identity=cfg.git_proxy_identity,
+            by_path=gitrepo.is_path_entry(cfg),
         )
     head = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
     found = await find_stale_paths(
@@ -147,20 +185,21 @@ async def _reconcile(args: argparse.Namespace) -> int:
         print(f"  {path}")
     if found.stale_count > args.show:
         print(f"  … {found.stale_count - args.show} more")
-    if not args.heal:
-        return 0
+    return head, found.stale
+
+
+async def _heal_stale(repo: Any, cfg: Any, args: argparse.Namespace, embedder: Any) -> int:
+    """`reconcile --heal`, under the entry's refresh lease: the stale paths at the head and
+    the dependents an earlier heal owes."""
+    from server.code.app.index.dependents import read_owed
+
+    head, stale = await _stale_at_head(repo, cfg, args)
+    todo = stale[: args.limit] if args.limit else stale
     # A record a killed or failed heal left is run even when nothing is stale: once
     # healed, its files no longer are.
     owed = await read_owed(repo, cfg.org, cfg.namespace)
-    if not found.stale and not owed:
+    if not todo and not owed:
         return 0
-    from server.embedding.embedder import get_embedder
-
-    embedder = get_embedder()
-    if "fake" in embedder.model_name:
-        print("refusing to heal with the fallback embedder; set OPENAI_API_KEY", file=sys.stderr)
-        return 2
-    todo = found.stale[: args.limit] if args.limit else found.stale
     return await _heal_owing(repo, cfg, head, todo, owed, embedder)
 
 

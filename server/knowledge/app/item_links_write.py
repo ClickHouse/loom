@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at_cached, fleet_state
 from server.core import rmt_carry
-from server.core.ch import decision_reads, get_client, query_tag, sequential_reads
+from server.core.ch import decision_reads, get_client, query_step_tag, sequential_reads
 from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import OverloadedError
@@ -565,7 +565,7 @@ async def assert_links(
     declaration lives in no text a later derive could read."""
     if not await links_open():
         raise _not_ready()
-    with query_tag("knowledge.links.assert"):
+    with query_step_tag("knowledge.links.assert"):
         p = await plan(
             item.org,
             item.namespace,
@@ -597,7 +597,7 @@ async def assert_aliases(
         Entry(ItemRef(org, namespace, uri, revision, source_name), writer, aliases=tuple(a))
         for uri, a in owned.items()
     ]
-    with query_tag("knowledge.links.assert"):
+    with query_step_tag("knowledge.links.assert"):
         p = await plan(org, namespace, entries, asserters=(), aliases=reasons, records=False)
         await _write(p, records=None)
     return p.counts
@@ -885,7 +885,7 @@ async def on_wave(ctxs: Sequence[WriteContext]) -> None:
     if not ctxs:
         return
     org = ctxs[0].org
-    with query_tag("knowledge.links.derive"):
+    with query_step_tag("knowledge.links.derive"):
         try:
             await _wave(org, ctxs)
         except Exception as e:  # noqa: BLE001 — a stored document must not fail on its links; its record reads pending
@@ -969,7 +969,7 @@ async def retract_source(src: KnowledgeSource) -> int:
     store error."""
     if (records := await _records_of(src)) is None:
         return 0
-    with query_tag("knowledge.links.retract_source"):
+    with query_step_tag("knowledge.links.retract_source"):
         written = await store.retract_source_rows(
             src.org,
             *records,
@@ -992,7 +992,7 @@ async def mark_source_pending(src: KnowledgeSource) -> int:
     row may exist. The rows written; raises on a store error."""
     if (records := await _records_of(src)) is None:
         return 0
-    with query_tag("knowledge.links.retract_source"):
+    with query_step_tag("knowledge.links.retract_source"):
         return await store.mark_source_pending(
             src.org, *records, actor=writer_actor(), now_ns=time.time_ns()
         )
@@ -1004,7 +1004,7 @@ async def holds_items(src: KnowledgeSource) -> bool:
     source's copies live in. False when no row may exist or the source holds no copy."""
     if (records := await _records_of(src)) is None:
         return False
-    with query_tag("knowledge.links.retract_source"):
+    with query_step_tag("knowledge.links.retract_source"):
         return await store.holds_items(src.org, *records)
 
 
@@ -1108,7 +1108,7 @@ async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callabl
             record_links_deferred(rest)
             done += rest
 
-    with query_tag("knowledge.links.catch_up"):
+    with query_step_tag("knowledge.links.catch_up"):
         try:
             if not (namespace := await _home_of(src)):
                 return 0
@@ -1189,7 +1189,7 @@ async def carry_on_move(doc: DocumentRow, dst: DocumentRow, *, actor: str) -> No
     if not await may_hold_rows():
         return
     try:
-        with query_tag("knowledge.links.move"):
+        with query_step_tag("knowledge.links.move"):
             await _carried(doc, dst, actor)
     except Exception as e:  # noqa: BLE001 — a made move must not fail on the links it carries
         log.warning("links of a moved document in %s not carried: %s", doc.org, type(e).__name__)

@@ -408,7 +408,7 @@ def test_a_postgres_not_yet_migrated_refuses_as_a_pending_copy(
 async def test_reseal_checks_the_postgres_root_record_and_filters_default(
     postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """SEALED's signing_keys entry is skipped there; PG_SEALED's leaves out `default`,
+    """STORED's signing_keys entry is skipped there; STORED_PG's leaves out `default`,
     whose value is the root's record, never reported as opening with neither root."""
     previous, current = "p" * 40, "c" * 40
     monkeypatch.setattr(settings, "jwt_secret", previous)
@@ -422,9 +422,8 @@ async def test_reseal_checks_the_postgres_root_record_and_filters_default(
     monkeypatch.setattr(settings, "jwt_secret_previous", "m" * 40)  # mistyped
     with pytest.raises(secrets_cli.NotTheRoot):
         await secrets_cli._check_previous(ch)
-    entry = next(e for e in secrets_cli.PG_SEALED if e[0] == "loom.signing_keys")
-    assert entry == (
-        "loom.signing_keys",
+    entry = next(e for e in secrets_cli.STORED_PG if e.table == "loom.signing_keys")
+    assert (entry.key, entry.column, entry.path, entry.purpose, entry.where) == (
         ("kid",),
         "sealed_key",
         (),
@@ -436,8 +435,8 @@ async def test_reseal_checks_the_postgres_root_record_and_filters_default(
 async def test_reseal_all_skips_the_clickhouse_signing_keys_under_postgres(
     postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(secrets_cli, "SEALED", secrets_cli.SEALED[:1])
-    assert secrets_cli.SEALED[0][0] == "loom.signing_keys"
+    monkeypatch.setattr(secrets_cli, "STORED", secrets_cli.STORED[:1])
+    assert secrets_cli.STORED[0].table == "loom.signing_keys"
 
     async def no_pending(ch: Any) -> None:
         return None
