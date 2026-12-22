@@ -145,6 +145,9 @@ def _scanner(syntax: CommentSyntax) -> re.Pattern[str]:
 
 
 _SCANNERS: Final = {language: _scanner(s) for language, s in COMMENT_SYNTAX.items()}
+# The characters that can join one operator, so `_kept` keeps a space between two of them.
+# Known limit: `#`, `@` and a backtick are not among them, so a space beside one is
+# layout: `x # -1` prints as `x #-1` does, though PostgreSQL reads `#-` as one operator.
 _OPERATORS: Final = frozenset("-+*/%=<>!&|^~?.")
 _SIGNS: Final = frozenset("-+")
 # The operator characters that join no operator with a sign after them, except for the
@@ -153,16 +156,13 @@ _SIGNS: Final = frozenset("-+")
 # sign: `- -1` is not `--1`, and PostgreSQL reads `%-` and `?-` as one operator each.
 # Known limits: PostgreSQL joins a sign to an operator that holds one of ~ ! @ # % ^ & | `
 # ? (`!=-`, `@>-`), and HCL's `<<-` opens a heredoc, so an edit between `!= -1` and
-# `!=-1`, or between `<<-EOT` and `<< -EOT`, reads unchanged. `#`, `@` and a backtick are
-# not in `_OPERATORS`, so a space beside one is layout: `x # -1` prints as `x #-1` does,
-# though PostgreSQL reads `#-` as one operator.
+# `!=-1`, or between `<<-EOT` and `<< -EOT`, reads unchanged.
 _BEFORE_SIGN: Final = frozenset("=<>*/")
 # over the lines before they are folded, so a string ends at its line: a string, and
-# whitespace with punctuation on either side of it, which `_kept` drops, or keeps between
-# two operator characters. Each whitespace alternative matches a run only from its first
-# character (`(?<!` before a possessive `\s++`): one free to start inside a run would
-# read the rest of it again from each of its characters, quadratic in a run between two
-# words, which neither matches
+# whitespace with punctuation on either side of it, which `_kept` drops or keeps. Each
+# whitespace alternative matches a run only from its first character (`(?<!` before a
+# possessive `\s++`): one free to start inside a run would read the rest of it again from
+# each of its characters, quadratic in a run between two words, which neither matches
 _LAYOUT: Final = {
     language: re.compile(
         f"(?P<string>{_strings(COMMENT_SYNTAX[language])})"

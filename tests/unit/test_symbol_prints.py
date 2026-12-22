@@ -104,7 +104,8 @@ _SCALA = "class Spec {\n  def near(x: Double, tol: Double) = x + -tol\n}\n"
 _VIEW = "CREATE VIEW notes AS\nSELECT 'a ,\nb , c' AS t\nFROM x;\n"
 _HEREDOC = (
     "<?php\nclass Notice\n{\n    const BODY = <<<EOT\nIt's late\nEOT;\n"
-    "    public $limit = array( 1, 2 );\n\n    public function f( $a ) {\n        return $a;\n"
+    "    public $limit = array( 1, 2 );\n    const PAIR = 1 . 2;\n\n"
+    "    public function f( $a ) {\n        return $a;\n"
     "    }\n}\n"
 )
 _COUNTER = (
@@ -113,8 +114,14 @@ _COUNTER = (
 )
 # an operator before a sign, which no lexer here joins into one operator
 _LIMITS = 'syntax = "proto2";\n\nmessage Limits {\n  optional int32 floor = 1 [default = -1];\n}\n'
-# `>` before a sign, which no lexer here joins with it, and `%`, which PostgreSQL does
-_OPEN = "CREATE VIEW open_orders AS\nSELECT id FROM orders WHERE total > -1 AND id % -2 = 0;\n"
+# `>` before a sign, which no lexer here joins with it, `%`, which PostgreSQL does, and
+# `!=` and `#`, which PostgreSQL joins with one too, though the prints do not
+_OPEN = (
+    "CREATE VIEW open_orders AS\nSELECT id FROM orders WHERE total > -1 AND id % -2 = 0\n"
+    "  AND code != -1 AND flags # -1 = 0;\n"
+)
+# HCL's `<<-` heredoc opener
+_TERRAFORM = 'resource "aws_instance" "web" {\n  user_data = <<-EOT\n    echo hi\n  EOT\n}\n'
 
 # path -> (the definition's qualified name, its file)
 _FILES = {
@@ -144,6 +151,7 @@ _FILES = {
     "N.cs": ("root.N::Counter", _COUNTER),
     "l.proto": ("l::Limits", _LIMITS),
     "db/o.sql": ("db.o::open_orders", _OPEN),
+    "w.tf": ("root::aws_instance.web", _TERRAFORM),
 }
 _TEXT = {"body"}  # a comment or a reindent: the text as written only
 _BODY = {"body", "doc_blind"}  # a child's body
@@ -209,6 +217,11 @@ _EDITS = [
     ("l.proto", "[default = -1]", "[default=-1]", _TEXT),
     ("db/o.sql", "total > -1", "total>-1", _TEXT),
     ("db/o.sql", "id % -2", "id %-2", _OWN),  # `%-` is one operator
+    # known limits: a space that changes what the language reads, printed as layout
+    ("db/o.sql", "code != -1", "code !=-1", _TEXT),  # PostgreSQL reads `!=-` as one operator
+    ("db/o.sql", "flags # -1", "flags #-1", _TEXT),  # and `#-`: `#` is no operator character
+    ("w.tf", "<<-EOT", "<< -EOT", _TEXT),  # `<< -EOT` opens no heredoc
+    ("n.php", "1 . 2", "1.2", _TEXT),  # a concatenation, then a number
     # a comment marker inside a string is text
     ("s.prisma", "http://example.com", "http://example.org", _OWN),
     ("s.graphql", "use # cents", "use # pennies", _OWN),
@@ -453,17 +466,18 @@ _PINNED = {
     "a.scala": "cc7f9d1eb1d64b14",
     "l.proto": "bde0ad7af7ec9729",
     "db/ch.sql": "1b285e100c726f7d",
-    "db/o.sql": "b9f23128525d5ffd",
+    "db/o.sql": "093098ab8934c2a1",
     "db/schema.sql": "af26d32b4e09f4ea",
     "db/tax.sql": "6d03b8f7bf8c27c2",
     "db/v.sql": "6b03f9b78cc82672",
     "models/orders.sql": "a22f5107f0ae6c07",
-    "n.php": "0d53acca89e51d26",
+    "n.php": "b41e1a9169e364a8",
     "q.graphql": "341eca7d72c55525",
     "s.graphql": "f4c133d93448833c",
     "s.prisma": "479aa83cd6e906c1",
     "s.thrift": "128151126eaa6c77",
     "t.thrift": "aa0c0fd068bfce96",
+    "w.tf": "a67d86834d05407a",
 }
 
 
