@@ -969,6 +969,7 @@ async def test_an_alias_that_folds_as_another_terms_name_or_alias_is_refused(
     assert refused.value.extra == {
         "reason": "alias_taken",
         "field": "aliases[1]",
+        "alias": "Orders",
         "other_kind": "entity_type",
         "other": "order",
     }
@@ -1028,31 +1029,34 @@ async def test_a_write_is_checked_with_the_aliases_the_term_serves_after_it(
     # The other order of the test above: with `RelatedTo` accepted first, a write that
     # stores `references` following the seed, so serving the seed's `related_to`, is
     # refused though it sends no alias, whether it sends a description or a relation field.
+    # The refusal names that alias, which the request does not hold.
     await _entity(name="RelatedTo")
+    taken = {
+        "reason": "alias_taken",
+        "field": "aliases[0]",
+        "alias": "related_to",
+        "other_kind": "entity_type",
+        "other": "RelatedTo",
+    }
     for fields in ({"description": "Ours."}, {"inverse": "cited_by"}):
         with pytest.raises(ValidationError) as refused:
             await _register(name="references", **fields)
         assert refused.value.message == (
             "Not registered: alias related_to is already the name of entity type RelatedTo."
         )
-        assert refused.value.extra == {
-            "reason": "alias_taken",
-            "field": "aliases[0]",
-            "other_kind": "entity_type",
-            "other": "RelatedTo",
-        }
+        assert refused.value.extra == taken
     assert [r["name"] for r in table.final()] == ["RelatedTo"]
     # Its own aliases in place of the seed's register it, and so does none at all; a write
-    # that then clears its last relation field makes it follow the seed again, and is
-    # refused, though it sends no alias.
+    # that then makes it follow the seed again is refused, whether it clears the last
+    # relation fields or sends all seven at their defaults, an empty alias list included.
     assert (await _register(name="references", aliases=["cites"])).registered
     assert (await _register(name="references", aliases=[])).registered
-    with pytest.raises(ValidationError) as refused:
-        await _register(name="references", inverse="", from_types=[])
-    assert (refused.value.extra["reason"], refused.value.extra["other"]) == (
-        "alias_taken",
-        "RelatedTo",
-    )
+    defaults = {"inverse": "", "direction": "", "authority_class": "", "from_types": []}
+    defaults |= {"to_types": [], "attributes": [], "aliases": []}
+    for fields in ({"inverse": "", "from_types": []}, defaults):
+        with pytest.raises(ValidationError) as refused:
+            await _register(name="references", **fields)
+        assert refused.value.extra == taken
     # An entity type accepted from pending is checked with the aliases it stores.
     await _entity(name="invoice", aliases=["bill"], status="pending")
     await _entity(name="Bills")

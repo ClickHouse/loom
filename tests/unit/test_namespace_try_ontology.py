@@ -442,7 +442,8 @@ async def test_a_preview_of_a_relation_is_checked_with_the_aliases_it_would_serv
     stored: Ontology,
 ) -> None:
     # `references` follows the seed, so a write of it serves `related_to`, sent or not; a
-    # relation whose stored fields this build cannot read is refused, as its register is.
+    # relation whose stored fields this build cannot read is refused, as a register that
+    # does not send all seven relation fields is.
     await stored.ch.insert(
         "loom.namespace_ontology",
         [
