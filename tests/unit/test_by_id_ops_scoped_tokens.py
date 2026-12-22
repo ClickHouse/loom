@@ -2,7 +2,7 @@
 authorizes it on the row's own namespace, as do the ops whose named
 namespace only their handler can authorize (`extraction_policy.get`, and
 `memory.verify` by key) and the listings that read every namespace the caller
-reads (`audit.list`, `erasure.list`), whose handlers scope the statement, and
+reads (`audit.list`, `audit.reads`, `erasure.list`), whose handlers scope the statement, and
 `code.why`, `code.catch_up`, `code.draft_doc` and `code.draft_targets`, whose
 `repo` names a repository whose code namespace their handler authorizes.
 
@@ -47,6 +47,7 @@ _OWN = "11111111-1111-1111-1111-111111111111"
 _FOREIGN = "22222222-2222-2222-2222-222222222222"
 _ROW_SCOPED = [
     "audit.list",
+    "audit.reads",
     "blacklist.remove",
     "code.catch_up",
     "code.draft_doc",
@@ -84,10 +85,11 @@ _ID_OR_KEY_HANDLER_DECIDES = {"memory.verify"}
 # transport's namespace check.
 _ID_HANDLER_DECIDES = {"decision.review"}
 # Row-scoped ops that list rows of every namespace the caller reads: the transport has no
-# one namespace to check, so the op skips its namespace check. `audit.list` authorizes a
-# namespace the call names, and both scope the read that names none. Such an op is
-# read-only: a write that names no namespace takes a decision of its own.
-_LISTS_ACROSS_NAMESPACES = {"audit.list", "erasure.list"}
+# one namespace to check, so the op skips its namespace check. `audit.list` and
+# `audit.reads` authorize a namespace the call names, and all three scope the read that
+# names none. Such an op is read-only: a write that names no namespace takes a decision of
+# its own.
+_LISTS_ACROSS_NAMESPACES = {"audit.list", "audit.reads", "erasure.list"}
 # Row-scoped ops whose `repo` names a repository, or reads the `namespace` a transport may
 # fill: the handler authorizes the repository's code namespace, which the transport cannot
 # know, so the op skips its namespace check.
@@ -229,17 +231,20 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "readable_repository",
         "reach.admits",
     )
-    # memory.apply_everywhere authorizes where it resolves the head it revises,
+    # audit.reads authorizes where it builds the scope its pages read,
+    # memory.apply_everywhere where it resolves the head it revises,
     # decision.review where it finds the decision its id names, erasure.list and
     # erasure.status in the function their handler runs inside `repositories_read_once`,
     # and a worker claim in the function its handler runs before it lists the server's
     # protocol words.
     from server.erasure.app import handlers as erasure_handlers
+    from server.insights.app import reads
     from server.knowledge.app import source_worker_turns
     from server.live.app import query as live_query
     from server.memory.app import apply_everywhere, decision_review
 
     gated_in = {
+        "audit.reads": reads.reads_scope,
         "memory.apply_everywhere": apply_everywhere._resolve,
         "decision.review": decision_review._reviewed_row,
         "erasure.list": erasure_handlers._erasure_list,

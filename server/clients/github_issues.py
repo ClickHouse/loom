@@ -261,9 +261,12 @@ async def installation(app: github_feed.Application) -> Installation:
         )
     except VendorError as e:
         # `_send` tells a rate limit apart first: a 403 or a 404 left is the credential's.
-        if e.status not in (403, 404):
-            raise
-        raise CredentialRefused(str(e), status=e.status) from None
+        # Each refusal's text is written here, with nothing of the caught error's own.
+        if e.status == 404:
+            raise CredentialRefused("github installation: http_404", status=404) from None
+        if e.status == 403:
+            raise CredentialRefused("github installation: http_403", status=403) from None
+        raise
     token = data.get("token") if isinstance(data, dict) else None
     if not isinstance(token, str) or not token:
         raise VendorError("github installation: no token in the answer")

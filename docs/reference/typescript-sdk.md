@@ -150,8 +150,22 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `memory_key_versions`: a memory's version is above 2^53, so the numeric `version` of
   a hit is rounded once it is parsed
   ([the version a report names](../features/runs.md#the-version-a-report-names)).
-- **`Datapack(org, namespace, options | client).agent(name)`** spawns agents
-  that share one client.
+  A fifth argument, `{ membershipCacheS }`, is how long `agent.audience.checkMembers`
+  keeps an answer (0 to 600 seconds, default 600).
+- **Answering for an audience**
+  ([choosing an audience](../guides/audience-scoped-retrieval.md#choosing-an-audience)):
+  `agent.withAudience(audience, (scoped) => ...)` runs the callback with an Agent whose
+  calls (its verbs, `call`, and the sessions, tools and publications it makes) send
+  `X-Loom-Audience` over the client's `audience` and require its echo; calls through
+  `client` directly are not scoped, and a call's own `audience` option wins.
+  `agent.audience.checkMembers(group, persons)` calls `identity.members_in` with the bot's
+  own token for 1 to 1,000 persons, kept `membershipCacheS` for the exact set of persons; a
+  refusal rejects and is never kept. `chooseAudience({ group, membersOk, openPrincipal, conversationPublic })`
+  picks the audience, null to answer the asker alone, and `agent.coverage.askerNote(reply)`
+  returns `WITHHELD_FOR_AUDIENCE` when the reply left out something the asker can read
+  because of its audience, else null.
+- **`Datapack(org, namespace, options | client, agentOptions?).agent(name)`** spawns
+  agents that share one client and the Agent options.
 
 ### Options
 
@@ -168,7 +182,8 @@ refuse it, are sent none; a content answer that does not echo it rejects with
 `headers`, `logger`, `logLevel`, and injectable
 `fetch`, `sleep` and `now` for tests. A function given as `fetch` must honour the
 `redirect: "manual"` every request asks it for. Per call (`CallOptions`): `timeoutMs`,
-`idempotencyKey`, `requestId`, `signal`, `retry` and `runId`, which labels the
+`idempotencyKey`, `requestId`, `signal`, `retry`, `audience` (this call's
+`X-Loom-Audience`, over the client's) and `runId`, which labels the
 call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
 `run_id` on a read filters to the run's own rows). An id that is not a header
 value (a character outside printable ASCII) is not sent.
@@ -480,6 +495,17 @@ const recentAudit = await collect(
   paginate((cursor) => loom.audit.list({ org, namespace, cursor })),
   50,
 );
+```
+
+`auditReads(client, input)` walks `audit.reads` the same way, following each page's
+`next.arguments` until a page answers no `next`; `auditReadsPage` reads one page. It sends no
+namespace unless the input names one, so it reads every namespace the caller administers
+([read receipts](../features/observability/audit.md#read-receipts)):
+
+```ts
+import { auditReads, collect } from "@clickhouse/loom";
+
+const receipts = await collect(auditReads(loom, { org, person: "ana@example.com" }), 200);
 ```
 
 ## AI SDK adapter

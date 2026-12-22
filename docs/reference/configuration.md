@@ -220,6 +220,7 @@ Authentication, tokens and identity providers.
 | `LOOM_AUTH_DELEGATION_LINK_TTL_S` | `int` | `600` | live | Seconds a consent link can be opened; a stale link records nothing. |
 | `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` | `int` | `300` | live | Seconds a delegation access token lives; the bot exchanges again for the next one. |
 | `LOOM_AUTH_DELEGATION_RENEW_NOTICE_DAYS` | `int` | `7` | live | Days before a consent expires that the token exchange and whoami carry a renewal link, which the bot shows the person, at most half of auth_delegation_max_days; 0 sends none. |
+| `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` | `int` | `60` | live | Membership checks one caller may make: a burst of this many, then this many a minute, split across server copies (at least one each); past it 429. An unreadable limiter refuses. |
 
 ### Timeouts, budgets and caches
 
@@ -1948,7 +1949,7 @@ memory.search: legs, fusion, ranking and gates.
 | `LOOM_MEMORY_SEARCH_GRAPH_SEED_RECENT_MEMORIES` | `int` | `5` | live | Newest memories of the identity whose entities seed the graph under recent/both. |
 | `LOOM_MEMORY_SEARCH_GRAPH_SEED_RECENT_MAX` | `int` | `8` | live | Most recent-memory entities added to the graph seeds under recent/both. |
 | `LOOM_MEMORY_SEARCH_BM25_LIVE_TAIL` | `bool` | `True` | live | bm25_hybrid merges the once-a-minute BM25 roll-ups with a live aggregate over rows newer than their mark, so df and corpus size are exact. Off = roll-ups alone (up to ~70 s behind a write). |
-| `LOOM_SEARCH_PAGE_TTL_S` | `int` | `1800` | live | Seconds a parked page stays readable: a `paging=true` memory search's ranked tail, or the hits a reply budget cut from a search. A page past it answers `page_expired`. |
+| `LOOM_SEARCH_PAGE_TTL_S` | `int` | `1800` | live | Seconds a parked page stays readable: a `paging=true` memory search's ranked tail, or the hits a reply budget cut from a search. A page past it answers `page_expired`, and so does an `audit.reads` continuation this long after its page was served. |
 | `LOOM_MEMORY_SEARCH_ENTITY_BOOST_TOP_ENTITIES` | `int` | `20` | live | Entity-boost candidate shape (server/memory/app/search/ann_entity_boosts.py). loom.entity_vectors holds one row per (entity, memory_key) edge, so the lookup ranks distinct entities first, then expands to edges (a flat LIMIT surfaced as few as 1 distinct entity). Distinct entities the lookup keeps; `memory_search_entity_boost_max_pairs` bounds the edge expansion (a hub can carry hundreds), which bounds work rather than results. |
 | `LOOM_MEMORY_SEARCH_ENTITY_BOOST_MAX_PAIRS` | `int` | `400` | live | Most (entity, memory_key) edges the entity-boost lookup expands to. |
 | `LOOM_MEMORY_SEARCH_TRUST_WEIGHT` | `float` | `0.0` | live | Weight on the provenance term (source_class + verified); 0 = off, a strict no-op in every mode. |

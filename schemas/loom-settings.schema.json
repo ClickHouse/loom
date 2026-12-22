@@ -3804,6 +3804,13 @@
           "type": "integer",
           "description": "Seconds the identity_index_reconcile worker waits, instead of its day, after a pass that stopped at its budget with orgs of the round left (1 to 3600)."
         },
+        "identity_members_in_per_minute": {
+          "default": 60,
+          "maximum": 6000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Membership checks one caller may make: a burst of this many, then this many a minute, split across server copies (at least one each); past it 429. An unreadable limiter refuses."
+        },
         "identity_provider": {
           "default": "",
           "enum": [
@@ -8761,7 +8768,7 @@
           "maximum": 86400,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds a parked page stays readable: a `paging=true` memory search's ranked tail, or the hits a reply budget cut from a search. A page past it answers `page_expired`."
+          "description": "Seconds a parked page stays readable: a `paging=true` memory search's ranked tail, or the hits a reply budget cut from a search. A page past it answers `page_expired`, and so does an `audit.reads` continuation this long after its page was served."
         },
         "search_prior_max_boost": {
           "default": 0.1,

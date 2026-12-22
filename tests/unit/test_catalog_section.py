@@ -591,17 +591,17 @@ def _knowledge_fanout(
 ) -> None:
     """The fan-out of `knowledge_search_fanout_kinds` under `all_mine` reads the addressed
     namespace and `read`, leaving `skipped`; any other reads the addressed one alone."""
-    from server.knowledge.app import knowledge_search
+    from server.auth import fanout
     from server.settings import settings
 
-    async def fanout(
-        org: str, namespace: str, namespace_scope: str | None, *, cap: Any = None, kinds: Any = None
-    ) -> tuple[list[str], list[str]]:
+    async def fanned(
+        org: str, namespace_scope: str | None, *, cap: Any = None, kinds: Any = None
+    ) -> fanout.Fanout | None:
         if namespace_scope != "all_mine" or kinds != settings.knowledge_search_fanout_kinds:
-            return [namespace], []
-        return [namespace, *read], list(skipped)
+            return None
+        return fanout.Fanout(org=org, namespaces=(*read, *skipped), cap=len(read))
 
-    monkeypatch.setattr(knowledge_search, "namespaces_to_search", fanout)
+    monkeypatch.setattr(fanout, "fanout_to_search", fanned)
 
 
 def _lines_held(index: RecordingCH, held: dict[str, int]) -> None:

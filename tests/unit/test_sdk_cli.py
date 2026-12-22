@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import Agent, cli, cli_memory, cli_output, credentials, ops
+from loom import Agent, cli, cli_fields, cli_memory, cli_output, credentials, ops
 from loom._address import SERVER_PLACEHOLDER
 from loom.cli_fields import ANY_OP_KEYS, FieldError, FieldForm, build_body, forms, with_flags
 from loom.errors import AuthInsufficient
@@ -41,6 +41,27 @@ def test_fields_are_text_unless_typed() -> None:
     for bad in ("no-equals", "top_k:=five", ":=1"):
         with pytest.raises(argparse.ArgumentTypeError):
             cli._field(bad)
+
+
+@pytest.mark.parametrize(
+    ("value", "printed"),
+    [
+        ("deploy window", "query=deploy window"),
+        ("café", "query=café"),
+        (5, "query:=5"),
+        (True, "query:=true"),
+        (["a", "é"], 'query:=["a", "é"]'),
+        # `name=@file` reads a file, and a terminal shows a tab or a DEL escaped.
+        ("@x", 'query:="@x"'),
+        ("a\tb", 'query:="a\\tb"'),
+        ("a\x7fé", 'query:="a\\u007f\\u00e9"'),
+    ],
+)
+def test_a_value_is_printed_as_the_token_that_sends_it(value: Any, printed: str) -> None:
+    """Fails when a printed token, run as printed, sends other text than the value."""
+    assert cli_fields.token("query", value) == printed
+    assert printed.isprintable()
+    assert cli._field(printed) == ("query", value)
 
 
 def test_data_must_be_an_object(capsys) -> None:

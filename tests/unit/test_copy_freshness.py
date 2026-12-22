@@ -597,9 +597,11 @@ def _called(tree: ast.AST) -> set[str]:
 def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     """Fails when a function of `search.py` that holds a statement over `loom.chunks`
     does not take its WHERE from `_where`, or from `_held_where` and `_leaving_out`
-    together, or when the unchecked `_common_where` is named anywhere but in `_held_where`
-    and in the mirrored search, whose namespaces hold no assigned source: a leg added
-    later cannot read without the check."""
+    together, or when the unchecked `_common_where` is named anywhere but in `_held_where`,
+    in the mirrored search, whose namespaces hold no assigned source, and in `cut_where`,
+    the scope of the read that counts the namespaces an audience cut, which serves no row
+    and counts each whatever the state of its copies: a leg added later cannot read
+    without the check."""
     # A function nested in another is read as part of it.
     functions = {
         node.name: node
@@ -618,8 +620,9 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
             for n in ast.walk(node)
         )
     }
-    assert reading == {"_scan"}
-    for name in reading:
+    assert reading == {"_scan", "_cut_scan"}
+    assert "cut_where" in _called(functions["_cut_scan"])
+    for name in reading - {"_cut_scan"}:
         called = _called(functions[name])
         assert "_where" in called or {"_held_where", "_leaving_out"} <= called, name
 
@@ -637,7 +640,7 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
         }
         unchecked[path.relative_to(APP.parent.parent).as_posix()] = inside
     assert unchecked == {
-        "knowledge/app/search.py": {"_held_where"},
+        "knowledge/app/search.py": {"_held_where", "cut_where"},
         "knowledge/app/source_search.py": {"_statement"},
     }
 

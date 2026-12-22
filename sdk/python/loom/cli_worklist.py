@@ -100,6 +100,7 @@ from typing import Any
 
 from loom import cli_output
 from loom.cli_curator import _line, _plural, _session, _session_options
+from loom.cli_fields import token
 from loom.cli_namespace import REQUESTS_PAGE, pending_requests, request_rows
 from loom.cli_output import notes
 from loom.cli_proposals import _age
@@ -476,16 +477,8 @@ def _call_command(
 ) -> str:
     """A `call <op>` in `namespace` that sends `fields`, printed as the kind's command is;
     a field that is None is left out. The fields follow the session flags, out of the reach
-    of `{ns}`, so a key is sent as it is. `true` is sent as JSON, and so is a text that
-    starts with `@`, which `loom call` would read as a file to send, and one that holds a
-    control character, which a terminal line shows escaped (`_line`)."""
-    words = [
-        f"{name}:={json.dumps(value)}"
-        if value is True or str(value).startswith("@") or not str(value).isprintable()
-        else f"{name}={value}"
-        for name, value in fields.items()
-        if value is not None
-    ]
+    of `{ns}`, so a key is sent as it is, each as `cli_fields.token` writes it."""
+    words = [token(name, value) for name, value in fields.items() if value is not None]
     return _command_line(program, namespace, session, ["call", op, "--namespace", "{ns}"], words)
 
 

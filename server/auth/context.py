@@ -532,6 +532,14 @@ class OrgScopeFilter:
     hidden: tuple[str, ...] = ()
     audience: tuple[str, ...] | None = None
 
+    def collections(self) -> list[str]:
+        """The collections the filter admits, as its collection term binds them
+        (`collections_where`). A ValueError for a filter with no such term, which admits
+        every collection (a platform admin, auth off) or none outside its member list."""
+        if "col_prefix" not in self.params:
+            raise ValueError("collections: the org scope has no collection term")
+        return list(self.params["col_readable"])
+
     def pg_terms(self, bind: Callable[[Any], str]) -> list[str]:
         """The same scope as Postgres terms over `namespace`, for a read of rows Postgres
         holds: `bind` binds a value and returns its placeholder. A ValueError unless

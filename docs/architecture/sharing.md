@@ -261,8 +261,16 @@ The gate decides the audience after the caller, in every form it takes
 caller reads and the audience does not is refused in the words of a namespace that does
 not exist, and a read over many namespaces drops it. What the audience reads is read once
 per request from the cached grant maps, never per namespace. Each search leg an audience
-cut answers `partial` with reason `audience`, so the answer never reads as complete, and
-the answer echoes the audience sent (`audience`, left out when none was). An authority
+cut that does not count what it cut answers `partial` with reason `audience`, so the
+answer never reads as complete. The documents leg, and the memory leg of an `all_mine`
+search, count instead: their ranked reads also rank the namespaces the audience cut,
+which the gate noted after the caller's own check passed, serve none of their rows, and
+count in `withheld.audience` those their ranking windows held ahead of the last row
+served. Such a leg stays `searched` unless the audience also cost it what no count covers
+(the mirrored copies of the namespaces it reads, the memories of one user). An answer
+that lost no candidate reads complete for the audience, and the summary never states the
+count ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)). The
+answer echoes the audience sent (`audience`, left out when none was). An authority
 Loom keeps for an owner, such as a source's registration, is decided for that owner
 alone, never for the audience of the request that reads it. A route that verifies a
 bearer, other than the op endpoint, the download, the chat route and MCP, refuses both a

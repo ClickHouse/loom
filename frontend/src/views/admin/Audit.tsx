@@ -20,10 +20,13 @@ import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { autoResolveReasonText, listAuditLog, type AuditEntry } from "../../api";
 import { listKnowledgeSources } from "../../api/knowledgeSources";
 import { ExposurePanel } from "./Exposure";
+import { AuditReads } from "./AuditReads";
 import { setViewParam, useStore, useIdentity } from "../../lib/state";
+import { oneOf } from "../../lib/oneOf";
+import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { sharedHealth } from "../../lib/sharedReads";
-import { hasOrgAdminClaim } from "../../lib/role";
+import { canSeeReads, hasOrgAdminClaim } from "../../lib/role";
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason, roleReason } from "../../lib/callReason";
 import { parseChTime } from "../../lib/chTime";
@@ -406,11 +409,11 @@ function useSourceKinds(org: string, namespace: string): { kinds: SourceKinds; s
   return { kinds, sources };
 }
 
-type ActivityTab = "events" | "exposure";
+type ActivityTab = "events" | "exposure" | "reads";
 // One name per tab, for its trigger and the document title. Erasures sit with the legal
 // holds they wait on, on Holds and erasures.
-const ACTIVITY_TABS: Record<ActivityTab, string> = { events: "Events", exposure: "Exposure" };
-const activityTab = (v: string): ActivityTab | null => (Object.hasOwn(ACTIVITY_TABS, v) ? (v as ActivityTab) : null);
+const ACTIVITY_TABS: Record<ActivityTab, string> = { events: "Events", exposure: "Exposure", reads: "Reads" };
+const ACTIVITY_TAB_IDS = Object.keys(ACTIVITY_TABS) as ActivityTab[];
 
 /** The period the address names: 30 or 90 days, and 7 for anything else. */
 function periodOf(raw: string | null): words.AuditPeriodDays {
@@ -426,8 +429,14 @@ interface SentFilters {
 
 export function Audit() {
   const identity = useIdentity();
-  const [tab, setTab] = useState<ActivityTab>("events");
+  // `?tab=reads` and `?tab=exposure` open those tabs; Events is no key in the address.
+  const [tab, pickTab] = usePageTab(ACTIVITY_TAB_IDS, "events");
   const whoami = useStore((s) => s.whoami);
+  const mine = useStore((s) => s.myNamespaces);
+  // Reads is an admin's, of any namespace of the org: the server answers each admin the
+  // receipts of what it administers.
+  const seesReads = canSeeReads(whoami, mine);
+  const shownTab: ActivityTab = tab === "reads" && !seesReads ? "events" : tab;
   const [rows, setRows] = useState<AuditEntry[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   // Bumped by Retry after a failed first read.
@@ -774,10 +783,10 @@ export function Audit() {
       <div className="mb-6">
         <PageHeader
           title="Audit log"
-          tab={ACTIVITY_TABS[tab]}
+          tab={ACTIVITY_TABS[shownTab]}
           // An action, not a filter.
           actions={
-            tab === "events" &&
+            shownTab === "events" &&
             canCheck && (
               <Button type="secondary" htmlType="button" iconLeft="search" onClick={() => setChecking(true)}>
                 {CHECK_DOCUMENT}
@@ -786,8 +795,8 @@ export function Audit() {
           }
         >
           {/* What the tab lists: an org-wide reader's events are the org's, Exposure is the
-              namespace's for every reader. */}
-          {tab === "events" && isPlatformAdmin ? (
+              namespace's for every reader, and Reads the org's namespaces the reader administers. */}
+          {(shownTab === "events" && isPlatformAdmin) || shownTab === "reads" ? (
             <ScopeBadge kind="org" value={identity.org} />
           ) : (
             <ScopeBadge kind="namespace" value={identity.namespace} />
@@ -806,7 +815,13 @@ export function Audit() {
         </div>
       </div>
 
-      <Tabs value={tab} onValueChange={(v) => setTab(activityTab(v) ?? "events")}>
+      <Tabs
+        value={shownTab}
+        onValueChange={(v) => {
+          const picked = oneOf(ACTIVITY_TAB_IDS, v);
+          if (picked) pickTab(picked);
+        }}
+      >
         <Tabs.TriggersList className="mb-5" aria-label="Audit log">
           <TabTrigger value="events" icon="history">
             {ACTIVITY_TABS.events}
@@ -814,6 +829,11 @@ export function Audit() {
           <TabTrigger value="exposure" icon="eye">
             {ACTIVITY_TABS.exposure}
           </TabTrigger>
+          {seesReads && (
+            <TabTrigger value="reads" icon="book">
+              {ACTIVITY_TABS.reads}
+            </TabTrigger>
+          )}
         </Tabs.TriggersList>
         <Tabs.Content value="events">
           {writesDropped && (
@@ -946,6 +966,17 @@ export function Audit() {
         <Tabs.Content value="exposure">
           {exposureReason ? <p className="m-0 text-sm text-text-muted">{exposureReason}</p> : <ExposurePanel />}
         </Tabs.Content>
+        {seesReads && (
+          <Tabs.Content value="reads">
+            {shownTab === "reads" && (
+              <AuditReads
+                org={identity.org}
+                period={period}
+                onPeriod={(value) => setAddress("period", value === words.AUDIT_PERIODS[0].value ? null : value)}
+              />
+            )}
+          </Tabs.Content>
+        )}
       </Tabs>
     </PageContainer>
   );

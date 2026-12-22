@@ -10580,11 +10580,14 @@ in ClickHouse as before.
      under rule 75's gate N queues no receipt while a live replica's schema is below 276
      (`read_receipts.MIGRATION_V2`). A person erasure is refused with 503 `OVERLOADED`,
      reason `rollout_incomplete`, until every live replica of every deployment runs 276: an
-     N-1 resuming the saga would skip `speaker.receipts`. N-1 writes its receipts to the
-     ordinary table without the new columns, which read as their defaults, and its
-     `receipt_id` reads as a hash of the row's identity columns, the same at each read. N-1
-     does not read `X-Loom-Unmapped-Person`, so a call it serves records no person and does
-     not name the header in `ignored_args`. Migration 277 removes the ordinary table's
+     N-1 resuming the saga would skip `speaker.receipts`. N answers `audit.reads` the same
+     503 with a 30-second retry under the same condition, before it reads any receipt,
+     and N-1 answers it as an unknown op; `receipt_reads_wait_for_the_fleet` in the
+     mixed-version gate checks both. N-1 writes its receipts to the ordinary table without
+     the new columns, which read as their defaults, and its `receipt_id` reads as a hash of
+     the row's identity columns, the same at each read. N-1 does not read
+     `X-Loom-Unmapped-Person`, so a call it serves records no person and does not name the
+     header in `ignored_args`. Migration 277 removes the ordinary table's
      fixed TTL; N's retention pass puts `retention_read_receipts_days` on both tables, and
      N-1's pass manages neither, so while N-1 holds the workers lease the ordinary table
      may have no TTL. A rollback follows rule 75 for both tables
@@ -13832,8 +13835,10 @@ in ClickHouse as before.
      stands in no brackets and its parser, the URL split included, does not refuse
      it. N reads a row N-1 stored with such a remote by the same key and id, adds
      no branch from it (`REMOTE_REFUSED`), and builds no URL of the Forgejo API and
-     no pull request or issue link of a Forgejo entry for it; both builds hand git
-     the remote as stored.
+     no pull request or issue link of a Forgejo entry for it; whether a build starts
+     a clone or a fetch for it is said by the rule "A clone, a fetch or an
+     `ls-remote` of a repository entry starts for a network remote only when
+     `code.repo.add` takes it".
      On both builds the provider of an entry is the one its remote says where the
      parser takes the remote, and the one its name says beside a remote the parser
      refuses. One refusal differs: where N refuses a remote N-1 takes, the refusal
@@ -14154,7 +14159,7 @@ in ClickHouse as before.
        `op_class`, so such a body that reaches an N-1 replica answers 422
        `VALIDATION_FAILED` and stores nothing; set quotas once the rollout ends, or retry
        until an N replica answers. N-1's `bots.list` carries no `quota`, and the
-       dashboard hides the Quota column for that answer.
+       dashboard's Users → Bots shows a dash for a bot's quota in that answer.
      - A limiter that raises refuses the call with 503 on N under the default
        `ratelimit_on_error: refuse`, and is admitted on N-1, so during the roll the same
        failure is refused or admitted by the build of the replica that answers. N-1 does
@@ -14647,8 +14652,10 @@ in ClickHouse as before.
      `code.repo.remote_branches` and the check `code.repo.add_branch` makes of an
      operator entry's remote, a network remote that reads as such a name
      (`https://local/<10 hex>/<name>`, `git@local:<10 hex>/<name>`), which N-1 takes;
-     a row N-1 wrote for one is fetched by N from its stored remote, as N-1 fetches
-     it, and N adds no branch to it. With a directory listed that a repository job
+     N adds no branch to a row N-1 wrote for one, and whether a build starts a clone
+     or a fetch for it is said by the rule "A clone, a fetch or an `ls-remote` of a
+     repository entry starts for a network remote only when `code.repo.add` takes
+     it". With a directory listed that a repository job
      mounts, a job of N that reads the local remote of any entry under it mounts the
      listed directory and not the path, so an operator entry whose remote is a link
      under a listed directory to a repository outside it is read by N-1 and not by N.
@@ -15187,6 +15194,90 @@ in ClickHouse as before.
      and that N reads the one sent with `X-Loom-Audience: everyone` for that audience,
      refusing the gate's namespace, which `everyone` does not read, as one that does not
      exist.
+
+667. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
+     remote only when `code.repo.add` takes it** (no migration; no stored form differs):
+     N starts a clone, a fetch or an `ls-remote` for a network remote only when the
+     remote is one `code.repo.add` takes, or an `https://` URL it refuses for its
+     user info alone: a user name, or a user name and a token, that holds no `/`,
+     `?`, `#`, `@`, square bracket, backslash, white space or non-printing character,
+     written or percent-encoded. For any other network remote of an entry, a row of
+     the registry or an operator's, N starts no job and shows the fixed reason
+     `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
+     An entry whose mirror the worker holds records it as the failure of its `fetch`
+     tier (kind `egress`), and Health and `loom doctor` name the entry under
+     `code_tier_failing`. An entry not indexed yet shows it as its stage. An indexed
+     entry on a worker without its mirror shows it in the worker log and the mirror
+     counts. This rule is not asked of a path on the server or a `file:///<path>`
+     URL, which N reads as rule 649 says, an entry added by path among them, nor of
+     an entry another Loom instance indexes, for which neither build starts git.
+     N-1, the build before this rule, starts the job or, for a port written with a
+     digit outside ASCII, fails before one. The row, its key, its id
+     and its mirror are the same on both builds, and neither build rewrites or
+     removes anything. While workers of both builds run passes, a pass on N records
+     the refusal and a pass on N-1 that fetches clears it; a replica of N-1 shows a
+     stage reason N wrote as `git clone failed`, and N's tier record under kind
+     `egress` with its own fix for that kind. The refusal holds on every host once
+     every worker, and every replica that clones or fetches for a read, runs N.
+     Before the upgrade an operator rewrites an entry's `git_remote` that N starts
+     no job for as a path on the server or as a remote `code.repo.add` takes. N
+     starts no job for a network remote `code.repo.add` does not take, other than an
+     `https://` URL it refuses for its user info alone. Among them: `host:path` with
+     no login, a `login@host:path` whose login holds a character outside letters,
+     digits, `_`, `.` and `-`, a scheme other than `https` and `ssh` (`git+ssh://`
+     and `ssh+git://` included), a password under `ssh://`, a query or a fragment, a
+     URL with no repository path, a dot segment in the path, a port that is no
+     number, a host outside ASCII, `git@[address]:path`, a square bracket anywhere
+     but around the address in the host position, written or percent-encoded, an
+     SSH URL whose login holds a percent-encoded `/` or `:`, and a remote that
+     reads as `local/<10 hex>/<name>`, the name of an entry added by path
+     (rule 649). The token goes in
+     `github_token`: an `https://` URL that keeps its user name and token is shown
+     with them to the viewers of the entry's namespace. For an entry added with
+     `code.repo.add` or `code.repo.add_branch` whose remote N starts no job for:
+     where the repository has a remote `code.repo.add` takes, its admin removes the
+     entry, which erases its namespace, and adds it by that remote; where it has
+     none, the operator lists the repository over a path on the server. No fleet
+     gate. After a rollback N-1 starts the jobs again and clears the record at its
+     next pass.
+     `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py` and
+     `tests/unit/test_code_git_proxy_wire.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+668. **Org admins list their org's bots, cut to their view** (no migration; wire change):
+     N serves `/v1/admin/bots.list` to org admins as well as platform admins and takes an
+     optional body `{org}`; N-1 serves it to platform admins alone and reads no body. An
+     org admin's listing that reaches an N-1 replica answers 403 `AUTH_INSUFFICIENT`, and
+     Users → Bots reads "Bots are listed for org admins once every replica runs this
+     release." for a caller who holds `org_admin`. A platform admin's body naming an org
+     that reaches N-1 is ignored, so N-1 lists every org the caller is admitted in; the
+     dashboard names no org. N reads each listed org's view for a platform admin too and
+     answers 503 `BACKEND_UNAVAILABLE` while the org's restricted namespaces cannot be
+     read, where N-1 answers, so during the roll the same listing answers or refuses by
+     the build of the replica it reaches. N-1's answer has no `bot_flags`, `use_window_s`,
+     `use_unread`, `audience_groups`, `reads_as_complete` or `use`, and its `reads_as`
+     lists the labels alone, where N's lists each label with the sources that map it:
+     the tab shows a dash for use, audience groups and mappings, `attribution` for a row
+     without `flags`, and no narrowing flag in the registration command. Nothing is
+     stored, so a rollback needs no step. `tests/unit/test_admin_account_routes.py` and
+     `frontend/src/views/admin/Bots.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
+669. **PromQL live sources** (no migration; wire change on `live.source.add`, its row and
+     `live.query`): N registers a Prometheus-compatible API as engine `promql` in the
+     existing `live_sources` columns, its options in `engine_json`, and stores its spec's
+     operations with a `promql` template and a `query` kind. N-1 has no PromQL adapter.
+     Its `live.source.add` refuses `engine: "promql"` and a `promql` field (422), and its
+     re-add, rotate, check, set-spec and approve of a PromQL source answer 422
+     `engine_unavailable`. Its legs on one read `unavailable: registration_refused` with
+     nothing sent, its check pass skips the source and writes nothing, and its probe
+     phase leaves out the operations, whose stored definitions it cannot read. Its
+     `live.source.list` shows the source without its `promql` options and with the check
+     items N stored, whose sentences it reads as stored. A `live.query` call that sends
+     `promql` is refused by N-1 as an unknown field (422). A rollback leaves the PromQL
+     sources in place, serving nothing until N serves again; N-1 removes one as it
+     removes any source. `tests/unit/test_live_engine_seams_mixed.py` checks N-1's side
+     with the adapter removed; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -57,7 +57,10 @@ reading as itself; for a delegation token the bot that holds it and reads as the
 caller (`impersonated_by`) and `strict` (the call reads only what that subject may read,
 within the caller's roles) or `attribution`. `ceiling`, for a bot's token or one acting
 strictly that carries namespace roles, lists those roles, which bound every call
-(`[{"namespace", "role"}]`). A delegation token also gets `delegation_id`, the consent it
+(`[{"namespace", "role"}]`). `holds_own_grant`, for a trusted caller acting for a subject,
+says whether that subject holds a grant of its own (not through a group, `everyone` or a
+public grant) of at least viewer on a namespace of the caller's token, or on a collection
+above one; null when it cannot be read. A delegation token also gets `delegation_id`, the consent it
 reads under, and `consent_expires_at`, when that consent ends (null for a token minted
 without it). From `auth_delegation_renew_notice_days` before that end it also gets
 `renewal_link`, a page where the person extends the consent
@@ -160,7 +163,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused, and the tokens it holds and every consent people gave it in its org revoked, whether or not it delegates now. |
-| `POST /v1/admin/bots.list` | `platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), redirect URIs and identity labels (`reads_as`). |
+| `POST /v1/admin/bots.list` | `org_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`) and its use over the last day (`use`). |
 | `POST /v1/admin/bots.provision_agent` | `platform_admin` | Make the namespace of a trust's agent before its first exchange, as that exchange would, so grants can name the agent first. |
 | `POST /v1/admin/budget.set` | `platform_admin` | Install or clear a per-operation latency-budget override. |
 | `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget, in the orgs and namespaces the caller may read. |
@@ -846,9 +849,16 @@ and `knowledge.source.worker.renew`), `source.worker.write`
   divided by the live serving replicas in `loom.instances` (at least
   `LOOM_REPLICA_COUNT`, which is also the count while those rows cannot be read),
   further divided by `LOOM_WEB_WORKERS` unless the web workers share one bucket file
-  (`LOOM_RATELIMIT_SHARED`). Each keeps the configured burst; `skill.delete` divides its
-  burst the same way, never under one token
-  ([replicas](../operations/replicas.md#rate-limits)).
+  (`LOOM_RATELIMIT_SHARED`). Each keeps the configured burst; `skill.delete` and the
+  `identity.members_in` bucket below divide their burst the same way, never under one
+  token ([replicas](../operations/replicas.md#rate-limits)).
+- `identity.members_in` also draws, in its handler before it reads anything, one token
+  from a bucket of its own keyed (verified token org, the token's bearer, never a person
+  it acts for): a burst of `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` (default 60), then that
+  many a minute. Each copy holds the burst and the rate divided by the copies, never
+  under one token, so a caller whose calls all reach one copy is refused once that
+  copy's share is spent, and a setting below the number of copies admits one call at
+  each. Its 429 reports `tier` `subject`.
 - The org, subject and trust-domain buckets are drawn as soon as the token is verified
   and the body parsed, before authorization reads anything; the namespace and actor
   buckets after authorization. A call refused before its handler starts gets its org

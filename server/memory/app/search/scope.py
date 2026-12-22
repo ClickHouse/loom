@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any
 
-from server.auth.fanout import Fanout, resolve_fanout
+from server.auth.fanout import AudienceCut, Fanout, resolve_fanout
 from server.core.background import create_deferred_task
 from server.core.errors import VectorInputTooLargeError
 from server.core.llm_free import reads_llm_free
@@ -62,6 +62,10 @@ class _SearchRun:
     # caller's namespaces the all_mine fan-out cut at its cap.
     order_authoritative: bool = False
     namespaces_skipped: list[str] = field(default_factory=list)
+    # The caller's namespaces of the fan-out that the request's audience cut, which the
+    # search counts candidates of and serves none of (`audience_count`); None for a search
+    # that reads no fan-out, which counts nothing.
+    audience_cut: AudienceCut | None = None
     # The searched names' canonical forms some namespace does not hide; per namespace,
     # the names its legs bind and the identity that widened them (`identity.search_names`).
     effective_entity_filter: list[str] = field(default_factory=list)
@@ -178,12 +182,14 @@ async def _settle_namespaces(
 ) -> None:
     """The namespaces this search reads, onto `run`. "all_mine" reads the caller's fan-out
     (`server.auth.fanout`: its kinds, its cap) led by the addressed `input.namespace`:
-    membership may only widen the search, never redirect it."""
+    membership may only widen the search, never redirect it. Under an audience it also
+    notes the fan-out's namespaces the audience cut."""
     run.namespaces = [input.namespace]
     if run.fanout_task is not None:
         fanout = await run.fanout_task
         run.namespaces, run.namespaces_skipped = fanout.split(input.namespace)
         run.order_authoritative = fanout.ordered
+        run.audience_cut = fanout.audience_cut
     actual_work["namespace_count"] = len(run.namespaces)
 
 

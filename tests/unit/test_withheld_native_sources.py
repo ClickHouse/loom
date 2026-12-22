@@ -97,8 +97,9 @@ async def test_the_term_names_the_address_alone_outside_its_subquery() -> None:
     assert params["wh_org"] == ORG and params["wh_tagged"] == [(NS, "source:wiki")]
     assert Withheld().sql({}) == "" and Withheld(org=ORG).sql({}) == ""
     # A counted statement marks a withheld native document held.
-    held, stale = TAGGED.held_sql({})
+    held, stale, audience = TAGGED.held_sql({})
     assert held.startswith("(namespace, source_uri) IN (SELECT") and stale == "0"
+    assert audience == ""
 
 
 async def test_a_native_term_marks_its_task_s_statements_as_decision_statements() -> None:
