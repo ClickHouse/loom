@@ -1043,34 +1043,35 @@ async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callabl
     `exhausted()`. The copies derived. Re-raises `ClaimNested`, which a caller that
     already holds a claim gets: a programming error. Any other failure is logged; a wave
     that fails once its heads are read marks its copies `pending`, as a failed document
-    wave does, and every later turn takes them up again."""
+    wave does, and every later turn takes them up again; the copies of that wave and of
+    the ones after it are counted deferred, and the copies the waves before it derived
+    are answered."""
     if not await links_open():
         return 0
     todo = list(dict.fromkeys(uris))[: WAVE_MAX * CATCH_UP_WAVES]
-    derived = 0
+    derived = done = 0  # the copies derived, and those of the waves that ended
+
+    async def waves(namespace: str, items: list[str]) -> None:
+        nonlocal derived, done
+        for wave in batched(items, WAVE_MAX):
+            if exhausted():
+                return
+            derived += await _caught_up(src.org, namespace, list(wave))
+            done += len(wave)
+
     with query_tag("knowledge.links.catch_up"):
         try:
             if not (namespace := await _home_of(src)):
                 return 0
-            derived = await _waves(src.org, namespace, todo, exhausted)
+            await waves(namespace, todo)
             more = await _pending_after(src, namespace, todo, exhausted)
             todo += more
-            derived += await _waves(src.org, namespace, more, exhausted)
+            await waves(namespace, more)
         except ClaimNested:
             raise
         except Exception as e:  # noqa: BLE001 — a copy's links must not fail its sync; every later turn takes them up again
-            record_links_deferred(len(todo) - derived)
+            record_links_deferred(len(todo) - done)
             log.warning("links of copies in %s deferred: %s", src.org, type(e).__name__)
-    return derived
-
-
-async def _waves(org: str, namespace: str, uris: list[str], exhausted: Callable[[], bool]) -> int:
-    """`_caught_up` over `uris`, WAVE_MAX at a time, until `exhausted()`."""
-    derived = 0
-    for wave in batched(uris, WAVE_MAX):
-        if exhausted():
-            break
-        derived += await _caught_up(org, namespace, list(wave))
     return derived
 
 

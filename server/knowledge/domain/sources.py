@@ -1148,6 +1148,20 @@ def json_object(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def removed_at(detail: str, source_id: str) -> datetime | None:
+    """When the stored sync state `detail` says `knowledge.source.remove` retired the
+    source `source_id` (`REMOVAL_MARK`); None when it names no removal, another source's,
+    or a time it cannot read."""
+    mark = json_object(detail).get(REMOVAL_MARK)
+    if not isinstance(mark, dict) or mark.get("source_id") != source_id:
+        return None
+    try:
+        at = datetime.fromisoformat(str(mark.get("at")))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else None
+
+
 # The key of a source's stored options (`options_json`) that turns `discover_org_wide`
 # on; written only as true, and only once every live process reads it
 # (`access_list.DISCOVERABILITY_MIGRATION`).
@@ -1188,9 +1202,10 @@ CHECKS_HELD_RECORDED = 500  # not a setting: it bounds one source's stored sync 
 # The held files a source's status lists, by address; `checks_held_total` counts all.
 CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely on
 
-# The sync state's `status` of a source retired because its owner's authority is gone for
-# good (`sources.retire_owner_inactive`).
-OWNER_INACTIVE = "owner_inactive"
+# The sync state's mark of a source `knowledge.source.remove` retired: its id and when, as
+# {"source_id": ..., "at": ISO time}. Only a removal writes it, so the governance pass's
+# link repair (`source_governance._retired_links`) reaches no other retirement.
+REMOVAL_MARK = "removal"
 
 # The parts of a stored sync state a reader sees, with their types. The rest
 # (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,

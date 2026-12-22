@@ -575,21 +575,31 @@ tenths of what is left of the lease's block, a wave's at half of what is left of
 claim's. A cut pass ends as a failed one does and leaves the rest of the block its time:
 the removal's is logged, and a wave's fails the wave as any of its failed steps does.
 For a day after a removal, the governance pass retracts what the removed source still
-holds (`source_governance._retired_links`). It runs first in the pass's sources leg,
-within a tenth of the leg's time, so no backlog of sources starves it. Each removed
-source costs one read of its namespace's derivation records, filtered by the source,
-while it holds nothing. One that holds an item whose record reads `pending` or
-`current` is retracted under the source's turn lease, so no turn of the source still
-writes, and cut at the end of that tenth. A busy lease, a cut retraction or a source
-the pass did not reach marks the pass behind, and a later pass that day takes it up; by
-the day's end every turn that raced the removal has long ended. Only a removal retracts
-a source's links, so the pass leaves two kinds of retired source alone. One retired
-with its namespace (the namespace deleted or erased, or its repository removed) is told
-by its namespace reading inactive or by an open erasure that may cover it; the ledger is
-read again under the lease, since an erasure's first step waits for that lease before
-its later steps delete what the pass would write. One retired because its owner's
-authority is gone has a sync state that reads `owner_inactive`; its links stay with its
-copies, and a copy its retirement deletes loses them as any deletion does.
+holds (`source_governance._retired_links`). Only a removal retracts a source's links,
+so the pass takes a retired source only while its sync state carries the mark
+`knowledge.source.remove` writes once the source's row is retired: the source's id and
+the removal's time. Every other retirement writes no mark and is left alone whatever its
+namespace reads now: a source retired with its namespace (deleted, erased, or its
+repository removed), a namespace registered again within the day included; one retired
+because its owner's authority is gone, whose links stay with its copies until each is
+deleted; and one whose connected account was disconnected. A marked source whose
+namespace reads inactive, or that an open erasure may cover, is left to the namespace's
+collector or the erasure. The pass runs first in its sources leg, within a tenth of the
+leg's time, and takes the marked sources oldest removal first, so each is reached once
+those removed before it are done: every attempt keeps the pages it finished. Each costs
+one read of its namespace's derivation records, filtered by the source, while it holds
+nothing. One that holds an item whose record reads `pending` or `current` is retracted
+under the source's turn lease, so no turn of the source still writes, once the reads
+under the lease find no active source of the name, the mark still there and no erasure
+opened since that may cover the namespace (an erasure's first step waits for that lease
+before its later steps delete). The retraction is cut at the end of the tenth, and a cut
+or failed one lets the lease expire by its two-minute TTL rather than release it: a
+statement already sent runs on to its deadline, within the TTL, and lands before any
+erasure can start. A busy lease, a cut retraction or a source the pass did not reach
+marks the pass behind, and a later pass that day takes it up; by the day's end every
+turn that raced the removal has long ended. A mirrored source added again under its name
+gets a new id, and its row replaces the removed one's: the removed id's leftovers are not
+read again, and stay until each item is written again or purged.
 A declarer's links survive the removal; only their item's deletion removes them. A
 moved item's live links and aliases are written again under its new address at new
 versions with their `asserted_at` kept, before the old address's tombstone retracts
