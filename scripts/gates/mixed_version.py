@@ -744,6 +744,15 @@ def _answers_past_time(answer: dict[str, Any]) -> bool:
     return isinstance((answer.get("coverage") or {}).get("clock"), str)
 
 
+def outline_resumes(tree: Path) -> bool:
+    """Whether the build at `tree` serves `knowledge.outline` from a position: its outline
+    input takes the resume fields, whatever other bases it has."""
+    models = tree / "server" / "knowledge" / "api" / "models_knowledge.py"
+    return models.is_file() and bool(
+        re.search(r"class KnowledgeOutlineInput\([^)]*\bReplyResume\b", models.read_text())
+    )
+
+
 class Scenario:
     """The checks, each run in both directions between the two builds."""
 
@@ -3016,8 +3025,7 @@ class Scenario:
         build whose outline takes no such fields serves the call from the start and names
         them in `ignored_args`, which the Python SDK raises as `NotAppliedError`; one that
         takes them serves it as N does."""
-        models = self.builds["N-1"].tree / "server" / "knowledge" / "api" / "models_knowledge.py"
-        base_knows = "class KnowledgeOutlineInput(ReplyResume)" in models.read_text()
+        base_knows = outline_resumes(self.builds["N-1"].tree)
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
         uri = "gate://continued-outline"
         text = "# Guide\n\n" + "".join(

@@ -956,17 +956,24 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
 
 
 @pytest.mark.parametrize(
-    "changed",
-    [{"namespace": "other"}, {"lesson_namespaces": ["other"]}, {"token_budget": 1}],
+    ("changed", "refusal"),
+    [
+        ({"namespace": "other"}, "cannot change this answer's scope"),
+        ({"lesson_namespaces": ["other"]}, "outside its bounded schema"),
+        ({"token_budget": 1}, "outside its bounded schema"),
+    ],
     ids=["namespace", "lesson-namespaces", "token-budget"],
 )
 def test_a_code_read_unlike_the_cut_next_a_reply_named_is_checked_as_sent(
-    offline: list, monkeypatch: pytest.MonkeyPatch, changed: dict[str, Any]
+    offline: list, monkeypatch: pytest.MonkeyPatch, changed: dict[str, Any], refusal: str
 ) -> None:
     """Fails when what the host and the connection set on a code read is accepted from a
     call other than the `cut.next` a reply named: another namespace changes the answer's
-    scope, and the others are no input the tool offers."""
+    scope, and the others are no input the tool offers. The call names only the one field
+    it changes, so the check of that field is what refuses it."""
     follow, first = _cut_code_read()
+    host_set = {"namespace", "lesson_namespaces", "token_budget"}
+    sent = {k: v for k, v in follow.items() if k not in host_set} | changed
 
     async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
         return first
@@ -976,8 +983,8 @@ def test_a_code_read_unlike_the_cut_next_a_reply_named_is_checked_as_sent(
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "run")
         await tool.call("loom_code_symbol", {"name": "authorize_request"}, origin="model_tool")
-        with pytest.raises(AssistantUpstreamError, match="a tool"):
-            await tool.call("loom_code_symbol", {**follow, **changed}, origin="model_tool")
+        with pytest.raises(AssistantUpstreamError, match=refusal):
+            await tool.call("loom_code_symbol", sent, origin="model_tool")
         await tool.call("loom_code_symbol", follow, origin="model_tool")
 
     asyncio.run(scenario())
