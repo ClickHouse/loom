@@ -6953,6 +6953,11 @@ fn knowledge_source_list_org() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.list_org:next"
     );
+    assert_eq!(
+        encoded["sync_concurrency"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.list_org:sync_concurrency"
+    );
 }
 #[test]
 fn knowledge_catalog() {

@@ -21,7 +21,7 @@ export const REMOVAL_BY_KIND: Record<CredentialKind, string> = {
     "Goes when it expires, when the person or an admin revokes it (delegation.revoke), when a platform admin disables the bot (/v1/admin/bots.disable), or when an erasure of the person ends it.",
   bot_key: "Goes when a platform admin disables the bot (/v1/admin/bots.disable) or an operator runs loom bot disable.",
   sign_in_connection:
-    "Goes when an org admin deletes the sign-in connection (org.sso.delete, from the API or an SDK: loom call org.sso.delete connection_id=<id>); no dashboard page holds it.",
+    "Goes when an org admin deletes the sign-in connection (org.sso.delete with its connection_id, from the API, an SDK or loom call); no dashboard page holds it.",
   signing_key: ROTATED,
   model_provider: ROTATED,
   service_secret: ROTATED,

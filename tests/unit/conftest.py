@@ -466,7 +466,8 @@ def pooled_guard(
     a function that takes the statement first, or an object, whose `fetch`, `fetchrow`,
     `fetchval` and `execute` it wraps. A stand-in for a dedicated connection takes no
     helper: the guard is not shown that connection's statements. It takes the strict guard
-    over the census with it: without the census the guard reads no Postgres table."""
+    over the census with it: without the census the guard checks no delete from a Postgres
+    content table."""
     import inspect
 
     from server.core import governance_journal
