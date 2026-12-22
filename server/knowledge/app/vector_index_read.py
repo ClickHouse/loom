@@ -480,6 +480,7 @@ async def _clustered_candidates(
         cids=cids,
         count=count,
         multiplier=multiplier,
+        seconds=vi.SEARCH_READ_SECONDS,
         ch=ch,
     )
     return rows, clamped
@@ -521,9 +522,9 @@ async def ivf_page(
 ) -> tuple[list[search.ChunkHit] | None, dict[str, tuple[int, int]]]:
     """The request's page over `namespaces`, read through their clusters: the top-K live
     chunks by cosine distance, then by key, and the probes asked for and read of each
-    namespace whose probes were clamped. No page when a statement failed or the page
-    is short; the process then skips those namespaces' clustered reads for
-    `INDEX_SKIP_SECONDS`, and the caller scans."""
+    namespace whose probes were clamped. No page when a statement failed or passed its
+    time limit, or the page is short; the process then skips those namespaces'
+    clustered reads for `INDEX_SKIP_SECONDS`, and the caller scans."""
     clamped: dict[str, tuple[int, int]] = {}
     try:
         hits = await _ivf_whole_page(q, namespaces, ch, clamped)

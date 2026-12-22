@@ -90,8 +90,11 @@ log = logging.getLogger(__name__)
 
 QUERY_TAG: Final = "worker.knowledge_vector_index.ivf"
 _CLASS: Final = "documents"
-# The copy table as `system.parts` names it.
+# The copy table as `system.parts` names it, and as the build's failures are counted
+# (`build.failed_builds`): the alert then names the clustered copy, not the graph's table.
 _PARTS_TABLE: Final = split_table(copy_repo.COPY_TABLE)[1]
+# What a build fails for, each counted from 0 at every pass.
+_FAIL_REASONS: Final = (vi.RECALL_CHECK_FAILED, vi.DELETES_UNAPPLIED)
 ONE_CLUSTER: Final = "one_cluster"
 # The deletes of a namespace's rewritten rows ClickHouse may hold unapplied before its
 # rewrite begins no batch: a table past `number_of_mutations_to_delay` unapplied
@@ -205,11 +208,13 @@ class _Turn:
     async def generation(self, *, fresh_rows: int = 0) -> ivf.Centroids:
         """The centroids of the generation the build trained, as a read will route by
         them once it serves: with the probes and multiplier its check settled on so far,
-        and `fresh_rows` in the fresh tier, as `_serve` records them."""
+        and `fresh_rows` in the fresh tier, as `_serve` records them. Read with
+        sequential consistency: `train` may have written it in this same turn."""
         g = int(self.detail["generation"])
-        held = await vector_centroids.read_generation(
-            self.org, self.namespace, _CLASS, "", model=self.env.model, generation=g
-        )
+        with own_write_reads():
+            held = await vector_centroids.read_generation(
+                self.org, self.namespace, _CLASS, "", model=self.env.model, generation=g
+            )
         if held is None:
             raise LookupError(f"generation {g} of the build is gone")
         return ivf_routers.centroids_of(held, g, {**self.detail, "fresh_rows": fresh_rows})
@@ -335,6 +340,7 @@ async def _train(t: _Turn) -> str | None:
             dim=held.matrix.shape[1],
             ids=(int(ids[0]), int(ids[-1])),
             per=ivf.SAMPLE_PER_CLUSTER,
+            seed=g,
         )
         if len(sample):
             matrix = await asyncio.to_thread(ivf.recentre, sample, cids, ids)
@@ -735,7 +741,14 @@ async def read_candidates(
     query's nearest `probes` clusters, clamped, with the fresh tier and the emptied ids."""
     cids, _clamped = ivf.probe_ids(vector, cents, probes, thresholds.scan_rows(_CLASS))
     return await copy_repo.candidates_ivf(
-        org, namespace, model=model, vector=vector, cids=cids, count=count, multiplier=multiplier
+        org,
+        namespace,
+        model=model,
+        vector=vector,
+        cids=cids,
+        count=count,
+        multiplier=multiplier,
+        seconds=copy_repo.FILL_SECONDS,
     )
 
 
@@ -780,7 +793,7 @@ async def _serve(t: _Turn, sizes: dict[int, int]) -> str:
 
 
 async def _fail(t: _Turn, reason: str, value: str) -> str:
-    """Write the build, held as `value`, failed for `reason`, counted for its index, or
+    """Write the build, held as `value`, failed for `reason`, counted under the copy, or
     `waiting` when a newer reset asks for no more of it: a namespace that serves a
     generation, which passed its check, keeps it, and one that serves none is read as
     one cluster. Every other generation it holds is deleted once no read routes by
@@ -794,7 +807,7 @@ async def _fail(t: _Turn, reason: str, value: str) -> str:
     d["reason"] = reason
     t.log("failed", reason=reason, recall=d.get("recall"), probes=d.get("probes"))
     written = await t.write(vi.FAILED)
-    build.record_failed(DOCUMENT_INDEX, reason)
+    build.record_failed(_PARTS_TABLE, reason)
     return written
 
 
@@ -875,6 +888,7 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     inside the budget of the worker's pass: none with every index turned off for the
     deployment, and none while a process below the centroids' migration is live. Its
     outcomes are named `ivf.<outcome>`; with no such namespace it reads nothing."""
+    build.seed_reasons(_PARTS_TABLE, _FAIL_REASONS)
     asked = [s for s in after.states if s.method == vi.IVF]
     if not asked or budget.switched_off():
         return {}

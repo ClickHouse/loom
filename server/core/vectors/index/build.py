@@ -406,7 +406,7 @@ _BUILDS: Any = None
 # reader's thread.
 _FAILED: Counter[tuple[str, str]] = Counter()
 _FAILED_LOCK = threading.Lock()
-_FAIL_REASONS = (vi.RECALL_CHECK_FAILED, vi.DELETES_UNAPPLIED)
+_FAIL_REASONS = (vi.RECALL_CHECK_FAILED,)
 
 
 def failed_builds() -> dict[tuple[str, str], int]:
@@ -416,12 +416,12 @@ def failed_builds() -> dict[tuple[str, str], int]:
         return dict(_FAILED)
 
 
-def _seed_reasons(spec: IndexSpec) -> None:
-    """Export a 0 for each reason before the first failure, so a rule that reads the
-    increase sees that failure too."""
+def seed_reasons(table: str, reasons: Sequence[str]) -> None:
+    """Export a 0 for each of `reasons` of the index table `table` before its first
+    failure, so a rule that reads the increase sees that failure too."""
     with _FAILED_LOCK:
-        for reason in _FAIL_REASONS:
-            _FAILED.setdefault((spec.index_name, reason), 0)
+        for reason in reasons:
+            _FAILED.setdefault((table, reason), 0)
 
 
 async def _drop(plane: Plane, org: str, namespace: str) -> None:
@@ -803,15 +803,16 @@ async def _fail(turn: _Turn, reason: str) -> str:
     """Write the build as failed for `reason`, and count it (`failed_builds`)."""
     turn.detail["reason"] = reason
     written = await turn.write(vi.FAILED)
-    record_failed(turn.plane.spec, reason)
+    record_failed(turn.plane.spec.index_name, reason)
     return written
 
 
-def record_failed(spec: IndexSpec, reason: str) -> None:
-    """Count one build of `spec`'s index written as failed for `reason`
-    (`failed_builds`), whichever method's build it was."""
+def record_failed(table: str, reason: str) -> None:
+    """Count one build of the index table `table` written as failed for `reason`
+    (`failed_builds`): the graph's table for an `hnsw` build, the clustered copy's for
+    an `ivf` one."""
     with _FAILED_LOCK:
-        _FAILED[(spec.index_name, reason)] += 1
+        _FAILED[(table, reason)] += 1
 
 
 async def _sample(turn: _Turn) -> tuple[list[Key], int, int]:
@@ -1063,7 +1064,7 @@ async def run_once(plane: Plane) -> dict[str, int]:
     off for the deployment no index is built or verified, and every namespace whose
     method is `hnsw` is turned off as one set to `brute_force` is. The plane's other
     builds then take their turns over the same read (`Plane.after_pass`)."""
-    _seed_reasons(plane.spec)
+    seed_reasons(plane.spec.index_name, _FAIL_REASONS)
     started = time.monotonic()
     with own_write_reads():
         states = await index_state.build_states(plane.spec)

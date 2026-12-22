@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from server.core.ch import sequential_reads_var
+from server.core.ch import class_timeout_s, sequential_reads_var
 from server.core.past_time import record_bound_ns
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -87,6 +87,8 @@ class _CH:
         self.clustered = clustered or []
         self.clustered_error = clustered_error
         self.calls: list[tuple[str, str, dict[str, Any], dict[str, Any] | None]] = []
+        # The time limit each clustered read ran under, in seconds.
+        self.clustered_limits: list[float] = []
 
     async def query_all(
         self,
@@ -98,6 +100,7 @@ class _CH:
         params = params or {}
         if "FROM loom.chunk_ivf" in sql:
             self.calls.append(("clustered", sql, params, settings))
+            self.clustered_limits.append(class_timeout_s("read"))
             if self.clustered_error is not None:
                 raise self.clustered_error
             return [r for r in self.clustered if r["namespace"] in params["nss"]][: params["c"]]
@@ -900,8 +903,9 @@ def test_the_answer_carries_the_methods_and_the_skipped_namespaces(
 
 
 async def test_a_clustered_namespace_is_read_through_its_copy(clock: ManualClock) -> None:
-    """With no serving centroids the copy is read whole, as one cluster, and the keyed
-    read gives the hits; the namespace is ranked `ivf` beside an indexed one."""
+    """With no serving centroids the copy is read whole, as one cluster, within the
+    time limit of a search's index read, and the keyed read gives the hits; the
+    namespace is ranked `ivf` beside an indexed one."""
     _hold(_state())
     _hold_clustered("kb")
     ch = _CH(
@@ -919,6 +923,7 @@ async def test_a_clustered_namespace_is_read_through_its_copy(clock: ManualClock
     sql, params, _ = ch.of("clustered")
     assert "ORDER BY distance ASC LIMIT {c:UInt32}" in sql
     assert "cid IN" not in sql and "cids" not in params
+    assert ch.clustered_limits == [vi.SEARCH_READ_SECONDS]
     assert params["nss"] == ["kb"] and "scan" not in ch.kinds()
     assert report.applied() == []
 

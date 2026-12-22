@@ -265,10 +265,17 @@ CHUNK_ROWS: Final = (
     "AND doc_superseded_at IS NULL"
 )
 # Up to `per` live copy rows of each cluster of a generation's id range: a retrain that
-# keeps the ids takes each one's mean, so every cluster that holds a row is sampled.
+# keeps the ids takes each one's mean, so every cluster that holds a row is sampled. A
+# cluster's rows are picked by their key's hash, about `take` of the rows it holds
+# (`held`, counted on the narrow `cid` first), so only the picked rows' vectors are cast,
+# and a granule with no picked row is not read for its vectors: the larger the clusters,
+# the smaller the share of the copy a retrain reads.
 SAMPLE_CLUSTERS: Final = (
+    f"WITH (SELECT (groupArray(cid), groupArray(n)) FROM ({CLUSTER_SIZES})) AS held "
     f"SELECT cid, CAST(embedding AS Array(Float32)) AS v FROM {COPY_TABLE} "
     f"WHERE {_NS} AND cid BETWEEN {{lo:UInt32}} AND {{hi:UInt32}} "
+    "AND cityHash64(source_uri, chunk_idx, doc_version, {seed:UInt64}) "
+    "% greatest(transform(cid, held.1, held.2, toUInt64(0)), {take:UInt64}) < {take:UInt64} "
     f"AND length(embedding) = {{dim:UInt32}} AND {_LIVE_COPY} LIMIT {{per:UInt32}} BY cid"
 )
 SAMPLE_COPY: Final = (
@@ -501,13 +508,23 @@ async def sample_clusters(
     dim: int,
     ids: tuple[int, int],
     per: int,
+    seed: int,
     ch: CHClient | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Up to `per` live copy vectors of `dim` values of each cluster id from `ids[0]`
-    to `ids[1]`, as float16 rows, and each one's cluster id."""
+    to `ids[1]`, as float16 rows, and each one's cluster id: about twice `per` of each
+    cluster's rows picked by their key's hash under `seed`, so `per` are left after the
+    stale versions among them."""
     return await _sampled(
         SAMPLE_CLUSTERS,
-        {**_ns(org, namespace, model), "lo": ids[0], "hi": ids[1], "per": per},
+        {
+            **_ns(org, namespace, model),
+            "lo": ids[0],
+            "hi": ids[1],
+            "per": per,
+            "take": 2 * per,
+            "seed": seed,
+        },
         rows=per * (ids[1] - ids[0] + 1),
         dim=dim,
         ch=ch,
@@ -661,13 +678,15 @@ async def candidates_ivf(
     cids: Sequence[int] | None,
     count: int,
     multiplier: float,
+    seconds: int,
     ch: _Reads | None = None,
 ) -> list[dict[str, Any]]:
     """The `count` live, shown copy rows of the namespace nearest `vector` that the
     request may read, codes first: the rows of the clusters `cids`, or of the whole copy
     for None. The label condition of the current request over the namespace keeps a row
     the reader may not see out of the shortlist; the keyed read of the hits is the
-    authority. Each row holds the namespace, key and distance."""
+    authority. Each row holds the namespace, key and distance. The read has `seconds`,
+    in ClickHouse and in this process."""
     params: dict[str, Any] = {
         "org": org,
         "model": model,
@@ -692,4 +711,5 @@ async def candidates_ivf(
         f"WHERE {' AND '.join(where)} ORDER BY distance ASC LIMIT {{c:UInt32}} "
         + vector_search_settings(limit=count, fetch_multiplier=multiplier, table=COPY_TABLE)
     )
-    return await (ch or _default_client()).query_all(sql, params=params)
+    with statement_timeout(seconds):
+        return await (ch or _default_client()).query_all(sql, params=params)

@@ -244,7 +244,7 @@ class _World:
             [c for c, _ in found], dtype=np.uint32
         )
 
-    async def sample_clusters(self, org, namespace, *, model, dim, ids, per, ch=None):
+    async def sample_clusters(self, org, namespace, *, model, dim, ids, per, seed, ch=None):
         taken: Counter[int] = Counter()
         found = []
         for r in self.copy.values():
@@ -305,7 +305,7 @@ class _World:
         return {key: d for d, key in near[:count]}
 
     async def candidates_ivf(
-        self, org, namespace, *, model, vector, cids, count, multiplier, ch=None
+        self, org, namespace, *, model, vector, cids, count, multiplier, seconds, ch=None
     ):
         probed = len(cids) - 1
         self.candidate_reads.append((multiplier, probed))
@@ -381,8 +381,15 @@ def world(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture
 def failed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The reasons of the failures the builds counted, each under the copy's table,
+    which the alert names: the graph's table would read as an `hnsw` build's."""
     out: list[str] = []
-    monkeypatch.setattr(build, "record_failed", lambda spec, reason: out.append(reason))
+
+    def record(table: str, reason: str) -> None:
+        assert table == "chunk_ivf"
+        out.append(reason)
+
+    monkeypatch.setattr(build, "record_failed", record)
     return out
 
 
@@ -610,6 +617,12 @@ async def test_no_turn_with_every_index_turned_off(
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 1 << 30)
     assert await ivf_build.run_once(_after([w.state(method=vi.HNSW)])) == {}
     assert w.writes == []
+    # each reason of the copy is exported from 0, so the first failure is an increase
+    counted = build.failed_builds()
+    assert {reason for table, reason in counted if table == "chunk_ivf"} == {
+        vi.RECALL_CHECK_FAILED,
+        vi.DELETES_UNAPPLIED,
+    }
 
 
 async def test_no_turn_beside_a_process_below_the_centroids_migration(

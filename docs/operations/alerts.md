@@ -743,7 +743,9 @@ Raise the bound the queued rows name under `limit` once the builds in flight mov
 
 ## LoomVectorBuildFailed
 
-In the last hour a vector index build wrote `failed`, for the `reason` the alert names.
+In the last hour a vector index build wrote `failed`, for the `reason` the alert names,
+under the table the build writes: `index` is the graph's table (`chunk_vectors`) for an
+`hnsw` build and the coded copy (`chunk_ivf`) for an `ivf` build.
 `recall_check_failed`: on 30 of its namespace's own chunks the build's read found fewer
 of the exact neighbours than its floor. An `hnsw` index stays unread, and its
 namespace's searches scan. An `ivf` namespace's build raised the codes multiplier and

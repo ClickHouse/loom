@@ -12,7 +12,8 @@ group of moved rows deleted in more than one statement, cut short of its bound o
 it, or by a delete system.mutations does not name by its namespace's tag; a rewrite
 batch's keys held in a cluster already missed, or matched by another set's row or a row
 outside the generation's ids; a recall sample that keeps the rows first in key order of
-those it picked; a generation read back in another order or with another value; and a
+those it picked; a retrain sample that picks every row of a large cluster, or none of a
+small one; a generation read back in another order or with another value; and a
 delete of the generations below one that deletes the serving one.
 """
 
@@ -157,7 +158,7 @@ async def test_a_sample_is_read_into_float16_rows_and_their_clusters(tmp_path: P
         assert np.allclose(row, stored[i], rtol=1e-2, atol=1e-3)
     # every cluster of a range, at most `per` rows each
     vectors, cids = await copy_repo.sample_clusters(
-        ORG, NS, model=MODEL, dim=DIM, ids=(3, 4), per=1, ch=kept
+        ORG, NS, model=MODEL, dim=DIM, ids=(3, 4), per=1, seed=1, ch=kept
     )
     assert vectors.shape == (2, DIM) and sorted(cids.tolist()) == [3, 4]
     # a width the rows do not hold samples none
@@ -165,6 +166,29 @@ async def test_a_sample_is_read_into_float16_rows_and_their_clusters(tmp_path: P
         ORG, NS, model=MODEL, dim=8, rows=10, of=4, seed=1, from_copy=True, ch=kept
     )
     assert vectors.shape == (0, 8) and cids.tolist() == []
+
+
+@local
+async def test_a_retrain_sample_picks_about_take_rows_of_each_cluster(tmp_path: Path) -> None:
+    """Fails when the retrain sample casts every row of a cluster to keep `per` of
+    them, or picks by one share of the whole range, which leaves a small cluster with
+    none: a cluster of 120 rows yields about `take` of them however large `per` is, and
+    one of 2 rows yields both."""
+    kept = KeptCH(tmp_path, *SETUP)
+    await kept.insert(
+        "loom.chunk_ivf",
+        [_copy_row(f"doc://{i}", cid=3, seed=0) for i in range(120)]
+        + [_copy_row(f"doc://small-{i}", cid=4, seed=0) for i in range(2)],
+    )
+    params = {"org": ORG, "ns": NS, "model": MODEL, "lo": 3, "hi": 4, "dim": DIM}
+
+    picked = await kept.query_all(
+        f"SELECT cid, count() AS n FROM ({copy_repo.SAMPLE_CLUSTERS}) GROUP BY cid ORDER BY cid",
+        params={**params, "per": 100, "take": 4, "seed": 1},
+    )
+
+    counts = {int(r["cid"]): int(r["n"]) for r in picked}
+    assert 0 < counts[3] < 20 and counts[4] == 2
 
 
 @local
