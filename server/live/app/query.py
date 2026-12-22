@@ -1002,16 +1002,17 @@ async def _plan(
     """`out` with each call that read rows filled in, fitted to the reply budget.
 
     A call's need is what its rows add to the reply, from the sizes measured as they were
-    read. The reply with no rows at all (the skeleton) is measured once, with each call
-    that can store its rows answered as a cut whose handle and `next` are as long as any
-    it is given, so the cuts never take the reply past the budget; a call that answers
-    whole leaves that room unused. What the skeleton leaves is shared by
-    `fairshare.allocate`. A call within its share answers whole; another answers the
-    whole rows that fit its share, found by bisection, and `store` keeps all its rows for
-    its `next`. A call whose first row needs more than all that is left answers
-    `reply_budget_too_small`, and its share goes to the others. The filled reply is
-    measured again, and what it is over taken from the largest previews; a routed call
-    arrives fitted to its own share and is never cut."""
+    read and, for a reply sent fenced, what the fence adds to each (`_fence_sizes`). The
+    reply with no rows at all (the skeleton) is measured once, with each call that can
+    store its rows answered as a cut whose handle and `next` are as long as any it is
+    given, so the cuts never take the reply past the budget, and with the line that says
+    what the fences mean when a row is fenced; a call that answers whole leaves that room
+    unused. What the skeleton leaves is shared by `fairshare.allocate`. A call within its
+    share answers whole; another answers the whole rows that fit its share, found by
+    bisection, and `store` keeps all its rows for its `next`. A call whose first row
+    needs more than all that is left answers `reply_budget_too_small`, and its share goes
+    to the others. The filled reply is measured again, and what it is over taken from the
+    largest previews; a routed call arrives fitted to its own share and is never cut."""
     reason = budget.cut_reason
     for d in done:
         if d.fmt == "table":
@@ -1021,16 +1022,24 @@ async def _plan(
         for d in done:
             d.inline = len(d.table.rows)
         return await asyncio.to_thread(_fill, out, done, reason)
+    fenced = False
     for d in done:
         if d.fmt == "csv":
             sizes = await asyncio.to_thread(formats.row_sizes, d.table, d.fmt, d.constants)
         else:
             sizes = formats.row_sizes(d.table, d.fmt, d.constants)
+        # A csv text names no class, so the transport sends it as written.
+        if budget.fences_copied_text and d.fmt != "csv":
+            if fences := await asyncio.to_thread(_fence_sizes, d):
+                sizes = [size + fence for size, fence in zip(sizes, fences, strict=True)]
+                fenced = True
         d.prefix = list(itertools.accumulate(sizes, initial=0))
     # The transport names what set every budget it binds; one that names nothing is the
     # call's, never a planner that raises.
     bound_by = budget.bound_by or "call"
-    skeleton = _measure(_fill(out, done, reason, placeholder=store is not None), budget)
+    skeleton = _measure(
+        _fill(out, done, reason, placeholder=store is not None), budget, noted=fenced
+    )
     available = max(0, budget.chars - skeleton)
     for d in done:
         first = d.prefix[1] if len(d.prefix) > 1 else 0
@@ -1079,13 +1088,14 @@ def _trim(done: Sequence[_Done], over: int) -> bool:
     return bool(previews)
 
 
-def _measure(out: LiveQueryOutput, budget: ReplyBudget) -> int:
+def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) -> int:
     """The reply by `units.reply_chars`, which is MCP's measure and bounds HTTP's, with
     what the transport adds after the handler: the clamp of the call's `reply_chars` in
     `applied` and the request's `degraded` notes. When the transport fences copied text
     (`ReplyBudget.fences_copied_text`, MCP), the reply is measured fenced, as a page of a
     search cut's live hits is sent (`prompt_fence.fence_untrusted`), with the line before
-    the text block that says what the markers mean."""
+    the text block that says what the markers mean; with `noted`, that line is counted
+    though `out` holds no fenced text, as for the skeleton of a reply whose rows are."""
     payload = out.model_dump(mode="json")
     if budget.clamped_from is not None:
         payload = read_envelope.with_clamp(payload, budget)
@@ -1095,8 +1105,27 @@ def _measure(out: LiveQueryOutput, budget: ReplyBudget) -> int:
     if budget.fences_copied_text:
         nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
         payload, count = prompt_fence.fence_untrusted(payload, nonce)
-        note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
+        note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count or noted else 0
     return units.reply_chars(payload) + note
+
+
+def _fence_sizes(d: _Done) -> list[int]:
+    """The characters the transport's fence (`prompt_fence.fence_untrusted`) adds to each
+    of `d`'s rows as its answer writes them; [] when it fences no cell of the call."""
+    rendered = formats.render(d.table, d.fmt, len(d.table.rows), d.constants)
+    # The cells a table's fence reads, as `_entry` writes them.
+    cells = {
+        "columns": list(d.table.columns),
+        "constants": rendered.constants,
+        "rows": rendered.rows,
+    }
+    fenced, count = prompt_fence.fence_untrusted(cells, prompt_fence.new_nonce())
+    if not count:
+        return []
+    return [
+        0 if new is row else units.reply_chars(new) - units.reply_chars(row)
+        for new, row in zip(fenced["rows"], rendered.rows, strict=True)
+    ]
 
 
 def _fill(

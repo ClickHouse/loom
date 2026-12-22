@@ -338,7 +338,9 @@ names.
 
 The calls of a request share the reply budget, the `reply_chars` the request sends or
 the transport's ceiling. Each call needs what its rows add to the reply, measured as they
-were read. The budget left after the reply's other fields is shared in equal parts, and a
+were read and, over MCP, as they are sent: a row copied from outside Loom with the fences
+around its text, and the reply with the line before the text that says what they mean.
+The budget left after the reply's other fields is shared in equal parts, and a
 part a call does not need goes back to the others: a call within its share answers whole
 beside a large one, which answers the rest. A call larger than its share answers the
 whole rows that fit, a preview, never a row cut in two, with:
@@ -350,9 +352,10 @@ whole rows that fit, a preview, never a row cut in two, with:
 - `cut.next`, the call that reads the next page. Call it as given.
 
 A call whose first row alone needs more than the budget leaves answers `refused` with
-`reason: reply_budget_too_small`, and `rewrite` gives `min_reply_chars` and `bound_by`
-(`call`, `connection` or `transport_ceiling`); its share goes to the other calls. A
-request over HTTP with no `reply_chars` has no budget, and every call answers whole.
+`reason: reply_budget_too_small`, and `rewrite` gives `min_reply_chars`, a `reply_chars`
+that holds that row, and `bound_by` (`call`, `connection` or `transport_ceiling`); its
+share goes to the other calls. A request over HTTP with no `reply_chars` has no budget,
+and every call answers whole.
 
 A page read sends `handle`, `offset` and `limit` (1000 rows by default, at most 10,000),
 and may send `format`. It sends no `calls`, and none of `deadline_ms`, `max_age_s` and
@@ -387,11 +390,11 @@ is one hit: `rank` (its place in the answer's live list), `id`, `title`, `url`,
 `source_class` is `external`, so an MCP reply fences each row's title and excerpt as the
 search reply does ([copied text](provenance.md#copied-text-reaching-a-model)), in rows of
 objects or in a table. Such a page is fitted to its budget as it is sent, fences and the
-line before the text that says what they mean included, so the call `cut.next_live`
-names answers within the search's `reply_chars`. Rows are filed under the namespace of each hit's source, so a page
-lists one namespace's rows before the next and `rank` gives the answer's order. The
-handle lives `live_handle_ttl_s` seconds, under the caller's identity and principal set,
-and a namespace or user erasure deletes its rows as any handle's. Past
+line before the text that says what they mean included, so the call `cut.next_live` names
+answers within the search's `reply_chars`. Rows are filed under the namespace of each
+hit's source, so a page lists one namespace's rows before the next and `rank` gives the
+answer's order. The handle lives `live_handle_ttl_s` seconds, under the caller's identity
+and principal set, and a namespace or user erasure deletes its rows as any handle's. Past
 `live_handle_max_bytes_per_org`, while the fleet is still upgrading, or when the handle's
 write fails, the cut keeps its counts with no `cut.next_live`, and its `degraded` says so
 (`<op>: live_handle_unstored`). On an MCP connection whose tools reach no `live.query`,

@@ -590,9 +590,9 @@ class _Fit:
     def placeholders(
         self, is_live: Sequence[bool], k: int
     ) -> tuple[NextCall | None, NextCall | None]:
-        """The continuations a cut keeping the first `k` items, `is_live` marking the live
-        ones in serve order, names, as long as the real ones, for a measure: the stored
-        items' (none when it leaves out live items alone) and the live items'."""
+        """The `next` and `next_live` placeholders of a cut that keeps the first `k` items,
+        as long as the real ones, for a measure; `is_live` marks the live items in serve
+        order. No `next` when only live items are left out."""
         live_left_out = sum(is_live[k:])
         stored = len(is_live) - k - live_left_out
         return (
@@ -836,7 +836,7 @@ def derived_of(shape: ReplyShape, paths: Iterable[str]) -> list[str]:
 async def _fit_items(fit: _Fit) -> Fitted:
     lists = lists_at(fit.payload, fit.shape.paths)
     flat = [item for _, items in lists for item in items]
-    is_live = _live_flags(fit, lists)
+    is_live, stored = _live_flags(fit, lists)
     # The list of the first item in serve order, which a clip measures it in.
     first = next((path for path, items in lists if items), "")
     empty = _shortened(fit, lists, flat, 0, False)
@@ -846,16 +846,16 @@ async def _fit_items(fit: _Fit) -> Fitted:
     # item: the skeleton left them out.
     riding = _riding_sizes(fit, lists)
     sizes = [size for path, items in lists for size in fit.measure.entries(path, items)]
-    lean = _lean_skeleton(fit, empty, is_live)
+    lean = _lean_skeleton(fit, empty, is_live, stored)
     # A reply that keeps its one stored item alone, clipped or whole, before live items
     # leaves out live items alone: its first item is measured against the lean skeleton.
-    head = lean if lean is not None and is_live.count(False) == 1 else base
-    all_stored = _all_stored_size(lean, is_live, sizes, riding)
+    head = lean if lean is not None and stored == 1 else base
+    all_stored = _all_stored_size(lean, stored, sizes, riding)
     k, used = 0, base
     if all_stored is not None and all_stored <= fit.chars:
         # Every stored item fits whole: the cut leaves out live items alone, and each live
         # item after them is measured as such a cut is.
-        k, used = is_live.count(False), all_stored
+        k, used = stored, all_stored
     if k == 0 and head > fit.chars:
         raise await _too_small(fit, lists, is_live, flat, key, head, all_stored)
     for size in sizes[k:]:
@@ -909,10 +909,11 @@ async def _fit_items(fit: _Fit) -> Fitted:
     return await _fitted(fit, lists, is_live, flat, k, payload, cut)
 
 
-def _live_flags(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> list[bool]:
-    """Whether each of `lists`' items, in serve order, is live (`ReplyShape.live_paths`).
-    Live lists come last, so the stored items lead."""
-    return [path in fit.shape.live_paths for path, items in lists for _ in items]
+def _live_flags(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> tuple[list[bool], int]:
+    """Whether each of `lists`' items, in serve order, is live (`ReplyShape.live_paths`),
+    and how many are stored. Live lists come last, so the stored items lead."""
+    is_live = [path in fit.shape.live_paths for path, items in lists for _ in items]
+    return is_live, is_live.count(False)
 
 
 def _skeleton(fit: _Fit, empty: dict[str, Any], is_live: list[bool], k: int) -> int:
@@ -923,24 +924,24 @@ def _skeleton(fit: _Fit, empty: dict[str, Any], is_live: list[bool], k: int) -> 
     return fit.measure.whole(fit.with_cut(empty, marked, *fit.placeholders(is_live, k)))
 
 
-def _lean_skeleton(fit: _Fit, empty: dict[str, Any], is_live: list[bool]) -> int | None:
-    """The skeleton of a cut that keeps every stored item and leaves out live ones, which
-    names the live items' continuation alone: such a cut names no `next`. None for a reply
-    that holds no stored item before live ones, whose cuts are all measured against the
-    skeleton that keeps no item."""
-    stored = is_live.count(False)
+def _lean_skeleton(
+    fit: _Fit, empty: dict[str, Any], is_live: list[bool], stored: int
+) -> int | None:
+    """The skeleton of a cut that keeps every one of the `stored` stored items and leaves
+    out live ones, which names the live items' continuation alone: such a cut names no
+    `next`. None for a reply that holds no stored item before live ones, whose cuts are
+    all measured against the skeleton that keeps no item."""
     return _skeleton(fit, empty, is_live, stored) if 0 < stored < len(is_live) else None
 
 
 def _all_stored_size(
-    lean: int | None, is_live: list[bool], sizes: list[int], riding: Mapping[int, int]
+    lean: int | None, stored: int, sizes: list[int], riding: Mapping[int, int]
 ) -> int | None:
-    """The size of the reply that keeps every stored item whole and leaves out every live
-    one: the lean skeleton `lean` (`_lean_skeleton`) and the stored items with what rides
-    beside them. None when there is no lean skeleton."""
+    """The size of the reply that keeps every one of the `stored` stored items whole and
+    leaves out every live one: the lean skeleton `lean` (`_lean_skeleton`) and the stored
+    items with what rides beside them. None when there is no lean skeleton."""
     if lean is None:
         return None
-    stored = is_live.count(False)
     return lean + sum(sizes[:stored]) + sum(size for at, size in riding.items() if at < stored)
 
 

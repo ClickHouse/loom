@@ -1200,6 +1200,30 @@ def test_a_live_page_a_search_cut_names_fits_its_budget_fenced(
     assert len(text) <= budget and reply_chars(structured) <= budget
 
 
+@pytest.mark.parametrize("fmt", ["objects", "table"])
+def test_a_live_page_read_at_the_least_its_refusal_names_serves_its_first_row(
+    monkeypatch: pytest.MonkeyPatch, fmt: str
+) -> None:
+    """Fails when `live.query` sizes the rows of a page sent fenced as if unfenced: the
+    refusal of a budget too small for the first row named a least without the fences and
+    the note, and the page read again at that `reply_chars` held no row and a `next` at
+    the offset it read, so following `next` read the same page again. Read at the least
+    the refusal names, the page serves its first row within that budget and reads on."""
+    from server.code.domain.units import reply_chars
+
+    hits = _live_hits(3, content="Refunds are paid back within five working days. " * 3)
+    structured, _ = _live_page(monkeypatch, hits, format=fmt, reply_chars=1_000)
+    (page,) = structured["calls"]
+    assert page["status"] == "refused" and page["reason"] == "reply_budget_too_small"
+    least = page["rewrite"]["min_reply_chars"]
+    structured, text = _live_page(monkeypatch, hits, format=fmt, reply_chars=least)
+    (page,) = structured["calls"]
+    assert page["status"] == "ok" and page["row_count"] == 1
+    assert page["cut"]["next"]["arguments"]["offset"] == 1
+    assert text.startswith(UNTRUSTED_NOTE)
+    assert len(text) <= least and reply_chars(structured) <= least
+
+
 def test_the_full_profile_lists_an_output_schema_the_fenced_half_passes() -> None:
     """The `full` listing sends each tool's `outputSchema` for the client to check
     `structuredContent` against, and the half is fenced there too: a fenced live hit whose
