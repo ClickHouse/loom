@@ -822,16 +822,17 @@ async def test_clickhouse_only_registers_no_statement_guard(
     from server import wiring
 
     monkeypatch.setattr(ch, "_STATEMENT_GUARDS", [])
+    monkeypatch.setattr(pg_mirrors, "_mirrors", {})
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    registered = pg_mirrors.tables()
     wiring.wire()
-    assert ch._STATEMENT_GUARDS == [] and pg_mirrors.tables() == registered
+    assert ch._STATEMENT_GUARDS == [] and pg_mirrors.tables() == []
     sql = "SELECT * FROM loom.namespaces"
     assert await ch._guard_statement(sql, None, {"a": 1}) == {"a": 1}
     monkeypatch.setattr(pg, "enabled", lambda: True)
     wiring.wire()
     wiring.wire()
     assert ch._STATEMENT_GUARDS == [pg_mirrors.guard]
+    assert pg_mirrors.tables() == ["loom.code_repos", "loom.namespaces"]
 
 
 async def test_a_registered_mirror_is_not_one_without_postgres(
