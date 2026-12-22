@@ -768,7 +768,9 @@ def test_the_checks_catch_a_seeded_miss():
 def test_the_scan_follows_constants_loops_and_helpers():
     """A delete through a module constant, an imported one, a loop over a module tuple, or
     a delete helper given the table is a site of the function that names it; the helper is
-    not, and a Postgres statement in a module with no `pg` part counts on Postgres."""
+    not, nor is a function that passes its own parameter on to one, and a helper's
+    statement may write `loom.` before the table. A Postgres statement in a module with no
+    `pg` part counts on Postgres."""
     helpers = (
         "_PURGE = 'DELETE FROM loom.memory_chunks'\n"
         "TABLE = 'loom.memory_records'\n"
@@ -778,6 +780,12 @@ def test_the_scan_follows_constants_loops_and_helpers():
         "\n"
         "async def by_key(table, where, ch):\n"
         "    await ch.execute(f'ALTER TABLE {table} DELETE WHERE {where}')\n"
+        "\n"
+        "async def off_model(table, ch):\n"
+        "    await ch.execute(f'DELETE FROM loom.{table} WHERE org = 1')\n"
+        "\n"
+        "async def each_off_model(table, ch):\n"
+        "    await off_model(table, ch)\n"
         "\n"
         "async def purge(ch):\n"
         "    await ch.execute(_PURGE)\n"
@@ -798,6 +806,9 @@ def test_the_scan_follows_constants_loops_and_helpers():
         "\n"
         "async def kinds(ch):\n"
         "    return await seeded.by_key(TABLE, 'org = 1', ch)\n"
+        "\n"
+        "async def vectors(ch):\n"
+        "    return await seeded.each_off_model('memory_embeddings', ch)\n"
     )
     found = delete_sites(
         [
@@ -815,6 +826,7 @@ def test_the_scan_follows_constants_loops_and_helpers():
         ],
         "server.memory.app.seeded:cache": ["loom.llm_response_cache"],
         "server.memory.app.seeded:kinds": ["loom.memory_records"],
+        "server.memory.app.seeded:vectors": ["loom.memory_embeddings"],
     }
 
 

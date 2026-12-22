@@ -2515,7 +2515,6 @@ def test_a_delete_of_a_deleted_source_clears_a_snapshot_left_behind(world: World
 
 
 def test_forget_takes_one_version_bound() -> None:
-
     for bounds in ({}, {"before": 2, "only": 1}):
         with pytest.raises(ValueError, match="before or only"):
             asyncio.run(datasets_repo.forget("o", "ns", ["u"], **bounds))

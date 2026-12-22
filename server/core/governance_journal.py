@@ -460,15 +460,15 @@ _PATHS: dict[str, PathRule] = {
         ),
     ),
     "reembed.delete_old": PathRule(
-        "replace",
+        "housekeeping",
         frozenset(
             {"loom.memory_embeddings", "loom.entity_vectors", "loom.conversation_embeddings"}
         ),
         "cli",
         reason=(
-            "deletes the vectors of another embedding model that `loom reembed --delete-old` "
-            "replaced with ones of the configured model; an org whose rows wait for theirs "
-            "keeps its old ones"
+            "deletes the vectors of another embedding model, which no search reads, after "
+            "`loom reembed --delete-old` wrote the configured model's for each row it "
+            "embeds; an org whose rows wait for theirs keeps its old ones"
         ),
     ),
     "store.derived": PathRule(
@@ -686,7 +686,8 @@ _PATHS: dict[str, PathRule] = {
             "erasure or a redact may have passed it, with the answers quoting its memory "
             "keys: the erasure or the redact that passed it recorded their removal, and "
             "where neither is known what goes is a cached answer, which the next ask "
-            "stores again"
+            "stores again; and deletes an answer a negative outcome marked wrong, which "
+            "the next ask answers again"
         ),
     ),
     # A writer can store a procedure under a mined decision's key: `memory.set` keeps the
@@ -761,9 +762,9 @@ _PATHS: dict[str, PathRule] = {
         "op",
         reason=(
             "deletes a row a running or recent erasure raced or left, which the erasure "
-            "recorded; where an erasure is only presumed (its ledger or the waiting erasures "
-            "could not be read), the row the same call just wrote; and the index copies of "
-            "a namespace with no index, which no search reads"
+            "recorded; where an erasure is only presumed (its ledger or directory could not "
+            "be read), the row the same call just wrote; and the index copies of a "
+            "namespace with no index, which no search reads"
         ),
         governance=GOVERNANCE_TABLES,
     ),

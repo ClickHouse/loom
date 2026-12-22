@@ -655,9 +655,10 @@ async def delete_off_model(
     namespace: str | None = None,
     keep_orgs: frozenset[str] = frozenset(),
 ) -> None:
-    """Delete the off-model rows a run replaced. `keep_orgs`: orgs whose old-model rows
-    have no new-model copy yet (switched off, or rewritten while the run read them);
-    their old vectors are all they have."""
+    """Delete the off-model rows, which no search reads, after a run wrote the configured
+    model's for each row it embeds. `keep_orgs`: orgs whose old-model rows have no
+    new-model copy yet (switched off, or rewritten while the run read them); their old
+    vectors are all they have."""
     where = [f"embedding_model != '{model}'"]
     params: dict[str, Any] = {}
     if org:

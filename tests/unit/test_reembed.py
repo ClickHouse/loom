@@ -90,6 +90,9 @@ def test_the_old_models_vectors_go_on_the_re_embeds_delete_path(census_guard):
     raises: the deletes of `--delete-old` name the path that covers their three tables."""
     import asyncio
 
+    import pytest
+
+    from server.core import governance_journal
     from server.memory.app.reembed import REEMBED_TABLES, delete_off_model
 
     class _Statements:
@@ -101,6 +104,9 @@ def test_the_old_models_vectors_go_on_the_re_embeds_delete_path(census_guard):
 
     ch = _Statements()
     census_guard(ch)
+    with pytest.raises(governance_journal.GovernanceBypass):  # the guard sees these deletes
+        asyncio.run(ch.execute("DELETE FROM loom.memory_embeddings WHERE org = 'o'"))
+    ch.executed.clear()
     for table in REEMBED_TABLES:
         asyncio.run(delete_off_model(ch, table, "new-model", org="o"))
     assert ch.executed == [
