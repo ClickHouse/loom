@@ -1382,6 +1382,49 @@ async def test_an_ask_reads_the_recheck_state_of_the_rows_its_own_legs_added(
     assert due_keys(run.ranked, ["searched", "injected"]) == ["injected"]
 
 
+@pytest.mark.asyncio
+async def test_an_ask_marks_a_memory_set_passage_by_the_heads_of_its_parent_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an injected passage of a due fact's memory.set chunks reaches the answer
+    unmarked: the reader shows no label, `recheck_due_keys` misses it, and an answer that
+    cites it is stored as a precedent."""
+    from server.memory.app.ask import pool
+    from server.memory.app.precedents import _has_recheck_time
+    from server.memory.store import reads
+
+    passed = _NOW - timedelta(days=1)
+    asked: list[Any] = []
+
+    async def parents(org: str, namespace: str, keys: list[str], **kw: Any) -> list[Any]:
+        asked.append((org, namespace, keys, kw["agent"], kw["user_id"]))
+        return [
+            {"memory_key": "incident", "status": "active", "recheck_at": passed},
+            {"memory_key": "incident", "status": "active", "recheck_at": None},
+            {"memory_key": "runbook", "status": "active", "recheck_at": _NOW + timedelta(days=9)},
+        ]
+
+    monkeypatch.setattr(reads, "key_recheck_heads", parents)
+    monkeypatch.setattr("server.core.datetimes.naive_utc_now", lambda: _NOW)
+    due = _hit(memory_key="chunk:memory.set:incident:2", source="chunk")
+    ahead = _hit(memory_key="chunk:memory.set:runbook:0", source="chunk")
+    turn = _hit(memory_key="chunk:s:1", source="chunk")  # a conversation's: no fact
+    search = SimpleNamespace(org="o", namespace="ns", scope="private", agent="a", user_id=None)
+    run = SimpleNamespace(search_input=search, ranked=[due, ahead, turn])
+    await pool._mark_recheck(run)
+    assert asked == [("o", "ns", ["incident", "runbook"], "a", None)]
+    assert due.recheck_due and due._recheck_at == passed and _has_recheck_time(due)
+    assert not ahead.recheck_due and _has_recheck_time(ahead)
+    assert not turn.recheck_due and not _has_recheck_time(turn)
+    assert due_keys(run.ranked, [due.memory_key, ahead.memory_key]) == [due.memory_key]
+    # A read that bounds no writer reads every writer of the key.
+    asked.clear()
+    due._recheck_read = False
+    run.search_input = SimpleNamespace(org="o", namespace="ns", scope="shared", agent="a")
+    await pool._mark_recheck(run)
+    assert asked == [("o", "ns", ["incident"], None, None)]
+
+
 def test_a_hit_whose_guidance_was_dropped_still_keeps_the_precedent_check() -> None:
     from server.memory.app.precedents import _has_recheck_time
 
@@ -1448,6 +1491,11 @@ def test_a_fact_row_whose_recheck_state_no_read_settled_keeps_an_answer_out_of_t
     assert store(_hit(version=3)) == 0
     # A chunk is no fact row and a shared copy holds no recheck time: neither has one to miss.
     assert store(_hit(version=3, memory_key="chunk:s:1", source="chunk")) == 1
+    # A passage of a fact's memory.set chunks holds its parent's recheck time.
+    passage = _hit(version=3, memory_key="chunk:memory.set:incident:2", source="chunk")
+    assert store(passage) == 0
+    passage._recheck_read = True
+    assert store(passage) == 1
     shared = _hit(version=3)
     shared._row_identity = (SHARED_AGENT, "-", "-")
     assert not precedents._has_recheck_time(shared)

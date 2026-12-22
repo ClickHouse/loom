@@ -40,16 +40,20 @@ log = logging.getLogger(__name__)
 
 def _has_recheck_time(m: Any) -> bool:
     """Whether a window row can fall due with no write, which a stored answer cannot see:
-    its head carries a recheck time, or it is a fact row of `loom.memory` whose head no
-    read settled (a shared copy holds no recheck time)."""
+    its head carries a recheck time, or it is a fact row of `loom.memory` or a passage of
+    one's memory.set chunks whose head no read settled (a shared copy holds no recheck
+    time)."""
+    from server.memory.app.handlers import chunk_parent_key
+
     if getattr(m, "_recheck_at", None) is not None:
         return True
-    return (
-        getattr(m, "source", "") in ("fact", "anchor")
+    source = getattr(m, "source", "")
+    of_fact = (
+        source in ("fact", "anchor")
         and getattr(m, "_row_identity", None) is not None
         and not is_shared_row(m)
-        and not getattr(m, "_recheck_read", True)
-    )
+    ) or (source == "chunk" and bool(chunk_parent_key(str(getattr(m, "memory_key", "")))))
+    return of_fact and not getattr(m, "_recheck_read", True)
 
 
 # ---------------------------------------------------------------------------

@@ -858,20 +858,30 @@ async def _mark_recheck(run: _AskRun) -> None:
     """The recheck state of the pool's fact rows that a leg of the ask added without it
     (identifier injection and its chase, the completions): read from their heads in one
     statement, as the search reads it for its own hits, so the due list, the reader's
-    label and the precedent check see them. Fail-open: a failed read leaves them unmarked."""
+    label and the precedent check see them. A passage of a key's memory.set chunks is its
+    parent fact's: the writers of the key share the chunks, so it is due when a head of the
+    key the ask may read is, and has a recheck time when one of them has. Fail-open: a
+    failed read leaves them unmarked."""
     from server.core.datetimes import naive_utc_now
+    from server.identity.app.request_scope import request_scope
+    from server.memory.app.handlers import chunk_parent_key
     from server.memory.app.search.dispute_mark import MARK_TIMEOUT_S
     from server.memory.domain import recheck
-    from server.memory.store.reads import guidance_heads
+    from server.memory.store.reads import guidance_heads, key_recheck_heads
     from server.memory.store.rows import IdentityKey
 
     unread: dict[IdentityKey, list[_MemorySearchHit]] = {}
-    org, home = str(run.search_input.org), str(run.search_input.namespace)
+    passages: dict[str, list[_MemorySearchHit]] = {}
+    search = run.search_input
+    org, home = str(search.org), str(search.namespace)
     for h in run.ranked:
+        if not isinstance(h, _MemorySearchHit) or h._recheck_read:
+            continue
+        if h.source == "chunk" and (parent := chunk_parent_key(h.memory_key)):
+            passages.setdefault(parent, []).append(h)
+            continue
         if (
-            not isinstance(h, _MemorySearchHit)
-            or h._recheck_read
-            or h._row_identity is None
+            h._row_identity is None
             or h.source not in ("fact", "anchor")
             or is_shared_row(h)  # a shared copy holds no recheck time
         ):
@@ -879,11 +889,30 @@ async def _mark_recheck(run: _AskRun) -> None:
         agent, user_id, session_id = h._row_identity
         key = (org, h.namespace or home, agent, user_id, session_id, h.memory_key)
         unread.setdefault(key, []).append(h)
-    if not unread:
+    if not unread and not passages:
         return
+
+    async def parent_heads() -> list[dict[str, Any]]:
+        if not passages:
+            return []
+        # The writers the chunk legs read: the agent of a private, agent-bound read, and
+        # the user named.
+        agent = getattr(search, "agent", "*")
+        bound = getattr(search, "scope", "private") == "private" and agent not in ("*", "-")
+        return await key_recheck_heads(
+            org,
+            home,
+            list(passages),
+            scope=request_scope(),
+            agent=agent if bound else None,
+            user_id=getattr(search, "user_id", None),
+        )
+
     try:
         # Bounded as the search's own head read is: the state is advisory.
-        heads = await asyncio.wait_for(guidance_heads(list(unread)), MARK_TIMEOUT_S)
+        heads, parents = await asyncio.wait_for(
+            asyncio.gather(guidance_heads(list(unread)), parent_heads()), MARK_TIMEOUT_S
+        )
     except Exception as e:  # noqa: BLE001 — the recheck state is advisory
         degradations.partial("memory.ask", "recheck_state_unread", e)
         return
@@ -895,6 +924,16 @@ async def _mark_recheck(run: _AskRun) -> None:
         for h in hits:
             h._recheck_at, h._recheck_read = head.get("recheck_at"), True
             h.recheck_due = recheck.read_fields(head, now)["recheck_due"]
+    of_key: dict[str, list[dict[str, Any]]] = {}
+    for head in parents:
+        of_key.setdefault(str(head["memory_key"]), []).append(head)
+    for parent, hits in passages.items():
+        held = of_key.get(parent, [])
+        times = [t for head in held if (t := head.get("recheck_at")) is not None]
+        due = any(recheck.read_fields(head, now)["recheck_due"] for head in held)
+        for h in hits:
+            h._recheck_at, h._recheck_read = min(times, default=None), True
+            h.recheck_due = due
 
 
 async def _tag_belt(ranked: list[Any], search_input: Any) -> list[Any]:

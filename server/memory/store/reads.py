@@ -790,6 +790,60 @@ async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[
     return {identity_key(r): r for r in rows}
 
 
+# What a head's recheck state is read from (`recheck.read_fields`).
+_RECHECK_HEAD_COLUMNS = (
+    "memory_key",
+    "recheck_at",
+    "status",
+    "redacted_at",
+    "expires_at",
+    "valid_to",
+)
+
+
+async def key_recheck_heads(
+    org: str,
+    namespace: str,
+    memory_keys: Sequence[str],
+    *,
+    scope: ReadFilters,
+    agent: str | None = None,
+    user_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """The live head of each of `memory_keys` under every identity of the namespace that
+    `scope` may read, of `agent` and `user_id` where given: its key and the columns its
+    recheck state is read from. What a passage of a key's memory.set chunks, which every
+    writer of the key shares, is due by. Under Postgres, the authority's heads."""
+    if not memory_keys:
+        return []
+    if pg.enabled():
+        heads = await pg_memory.live_key_heads(org, namespace, memory_keys, scope=scope)
+        return [
+            {c: h.get(c) for c in _RECHECK_HEAD_COLUMNS}
+            for h in heads
+            if agent in (None, h.get("agent")) and user_id in (None, h.get("user_id"))
+        ]
+    params: dict[str, Any] = {"org": org, "ns": namespace, "keys": sorted(set(memory_keys))}
+    writer = ""
+    if agent is not None:
+        params["agent"] = agent
+        writer += " AND agent = {agent:String}"
+    if user_id is not None:
+        params["uid"] = user_id
+        writer += " AND user_id = {uid:String}"
+    return await _default_client().query_all(
+        f"""
+        SELECT {", ".join(_RECHECK_HEAD_COLUMNS)}
+        FROM loom.memory FINAL
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+             AND memory_key IN {{keys:Array(String)}}{writer}
+        WHERE tombstoned_at IS NULL{scope_and(scope, params)}
+        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        """,
+        params=params,
+    )
+
+
 # What a row is dated by: when it happened, as its writer stated it, else its write time.
 _DATE_COLUMNS = ("valid_at", "created_at")
 
