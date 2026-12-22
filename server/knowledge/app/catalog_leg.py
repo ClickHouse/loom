@@ -110,7 +110,8 @@ StateKey = tuple[str, str, str]  # (org, namespace, state key)
 _NEVER = datetime.min.replace(tzinfo=UTC)  # the last refresh of a namespace never refreshed
 # not a setting: how old a namespace's marker grows before the index lane refreshes the
 # namespace with no change seen. knowledge.source.add and .remove, and a
-# knowledge.source.update of a card's text or contract, refresh it at once
+# knowledge.source.update of a card's `description`, `item_descriptions` or contract,
+# refresh it at once
 # (`catalog_section.start_refresh`); an assignment, a worker's registration or commit, a
 # namespace's deactivation and the item lists, modes and tiers a sync changes reach the
 # index on the next pass when they wrote the source's registry row, else this long after

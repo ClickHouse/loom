@@ -72,18 +72,22 @@ def test_the_card_fields_are_every_entrys_fields_and_fields_of_the_update() -> N
     ("changed", "refreshes"),
     [
         ({"description": "Holds the chat"}, 1),
+        ({"item_descriptions": {"channel:a": "Escalations."}}, 1),
+        ({"tags": ["team:support"]}, 0),  # no line holds a tag
+        ({"authority": "primary"}, 0),
         ({"mode_choices": '{"documents":{"days":28,"name":"rolling","ttl_s":null}}'}, 1),
         ({"lag_bounds": '{"content":600}'}, 1),
         ({"description": "Holds the chat", "terms_override": '{"copies":"forbidden"}'}, 1),
         ({"archived_on": date(2026, 1, 1)}, 0),
     ],
 )
-def test_a_text_or_contract_change_refreshes_the_index_once(
+def test_a_change_of_what_a_line_holds_refreshes_the_index_once(
     changed: dict[str, Any], refreshes: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a mode choice leaves the card's index line on its old mode and tier
-    until the index lane's revisit, or when a write that changes the card's text and its
-    contract starts two refreshes of the namespace."""
+    until the index lane's revisit, when a write that changes the card's text and its
+    contract starts two refreshes of the namespace, or when a change no line holds, a
+    tag's or the authority's, starts one."""
     from server.knowledge.app import catalog_section
 
     started: list[tuple[str, str]] = []

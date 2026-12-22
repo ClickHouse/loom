@@ -92,8 +92,8 @@ class CardUpdate:
     changes: Callable[[CardContext, Mapping[str, Any]], Mapping[str, Any]]
     # What runs once a write changed one of the entry's columns, after the sources lease.
     after: Callable[[KnowledgeSource], None] | None = None
-    # The card columns the entry's changes write, when they are not its fields' names.
-    columns: tuple[str, ...] = ()
+    # The card columns whose change runs `after`; empty for the columns its fields name.
+    after_on: tuple[str, ...] = ()
     # The fields whose changes read `ctx.names`, when sent.
     needs_names: tuple[str, ...] = ()
     # Whether the entry's changes read `ctx.detail`.
@@ -224,19 +224,25 @@ def _lifecycle_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, A
 # Every card field of knowledge.source.update. A change that adds one appends its entry,
 # and `update_card` writes every sent card field of every entry in one row.
 CARD_UPDATES: tuple[CardUpdate, ...] = (
-    CardUpdate(_TEXT_FIELDS, _text_changes, after=start_index),
+    # The text a card's index line holds: its description's first sentence and its items'.
+    CardUpdate(
+        _TEXT_FIELDS,
+        _text_changes,
+        after=start_index,
+        after_on=("description", "item_descriptions"),
+    ),
     CardUpdate(
         ("archived_on", "preferred_sources"),
         _lifecycle_changes,
         needs_names=("preferred_sources",),
     ),
     CardUpdate(("examples",), _example_changes, after=_start_probe),
-    # A mode choice changes the mode and tier the card's index line shows.
+    # A contract change moves the mode and tier the card's index line shows.
     CardUpdate(
         contract_admin.CONTRACT_FIELDS,
         contract_admin.changes,
         after=start_index,
-        columns=contract_choice.CONTRACT_COLUMNS,
+        after_on=contract_choice.CONTRACT_COLUMNS,
         needs_detail=True,
     ),
 )
@@ -739,12 +745,12 @@ async def update_card(
 
 
 def _after(src: KnowledgeSource, before: Mapping[str, Any], row: Mapping[str, Any]) -> None:
-    """Each `after` of an entry whose columns the write changed, once, however many such
-    entries name it."""
+    """Each `after` of an entry whose `after_on` columns the write changed, once, however
+    many such entries name it."""
     hooks = [
         u.after
         for u in CARD_UPDATES
-        if u.after is not None and any(before[c] != row[c] for c in u.columns or u.fields)
+        if u.after is not None and any(before[c] != row[c] for c in u.after_on or u.fields)
     ]
     for hook in dict.fromkeys(hooks):
         hook(src)
