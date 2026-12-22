@@ -291,7 +291,7 @@ class ContextPackOutput(BaseModel):
     # sections (at most 200, 400 plus 500 its guides share, and 300 tokens). The body of a
     # section that holds text copied from outside Loom or read live sits inside its tag
     # between `<<data <section> <nonce>>>` and `<</data <nonce>>>` lines, the same bytes
-    # for the same body; a cut never leaves such a fence open.
+    # for the same body; the pack's own cut never leaves such a fence open.
     rendered: Annotated[str, CONTENT]
     # Each section's body by name, in block order, unfenced; sections that rendered
     # nothing are absent.

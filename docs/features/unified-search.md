@@ -977,7 +977,7 @@ working memory, profile, pins or a guide change.
   fenced in `rendered`: its body sits inside its tags between `<<data SECTION NONCE>>` and `<</data NONCE>>`
   ([copied text](./provenance.md#copied-text-reaching-a-model)). The nonce is drawn from the server's fence secret
   and the section's text, so the same section is the same bytes in every pack and the stable prefix holds. The
-  section's budget counts the markers, a cut of the pack never leaves a fence open, and the pack's first line says
+  section's budget counts the markers, the pack's own cut never leaves a fence open, and the pack's first line says
   what the markers mean. `sections` and `blocks` hold each body unfenced, and `section_meta.<section>.copied` is
   true for a fenced section.
 - A pack makes no LLM call in any mode; it costs embeddings and ClickHouse reads. Its memory search keeps the mode's
