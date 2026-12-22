@@ -1355,7 +1355,7 @@ def _doctor_egress() -> tuple[tuple[Any, ...], bool]:
 class _Served:
     """Which model configuration serves, as the doctor grades it: whether the environment's
     settings do (`HealthState.models_served`); where a saved configuration serves instead
-    (False), its embedder, None where this environment's LOOM_JWT_SECRET does not open it;
+    (False), its embedder, None where no root this environment holds opens it;
     why the gateway check refuses the saved configuration ('' when it does not); and,
     where which serves is unknown (None), why the read failed
     (`HealthState.models_unread`)."""
@@ -1372,8 +1372,10 @@ def _doctor_models_served() -> _Served:
     `_doctor_saved_configurations` reads, as the server picks it at boot
     (`provider_runtime.load_active_configuration`): the environment's settings with none
     saved or a reset to them, else the saved configuration, whose envelope is opened in
-    memory with this environment's LOOM_JWT_SECRET, as the server opens it, to read its
-    embedder and which keys it holds; no key's value leaves this function. Read whatever
+    memory with the roots this environment holds, as the server opens it, to read its
+    embedder and which keys it holds; no key's value leaves this function. An envelope
+    sealed under a sealing root the key manager has not unwrapped (the `sealing_root`
+    line, which runs first, asks it) leaves which serves unread. Read whatever
     the environment's embedder is, as the saved one replaces it. Where the gateway check
     refuses the saved configuration the server keeps the environment's settings, holds
     model work and starts without the embedder check, so they are graded as served. That
@@ -1381,6 +1383,7 @@ def _doctor_models_served() -> _Served:
     deployment's runtime overrides are adopted first (`_doctor_overrides`), whichever doctor
     line asks first: it grades as a running server's configuration refresh does, while a
     boot checks before it adopts them."""
+    from server.core.secrets_at_rest import SealingUnavailable
     from server.insights.app.provider_credentials import open_configuration
     from server.insights.app.provider_runtime import gateway_refusal, setup_embedder
     from server.insights.domain.provider_setup import saved_configuration
@@ -1395,6 +1398,8 @@ def _doctor_models_served() -> _Served:
         setup = open_configuration(str(saved["envelope"]), warn=False)
     except ValueError:
         return _Served(False)
+    except SealingUnavailable as e:
+        return _Served(None, unread=str(e))
     if refusal := gateway_refusal(setup):
         return _Served(True, refused=refusal)
     return _Served(False, setup_embedder(setup))

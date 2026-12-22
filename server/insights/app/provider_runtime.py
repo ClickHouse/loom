@@ -35,6 +35,9 @@ _environment_settings: dict[str, Any] | None = None
 # Why the stored configuration was not applied ('' when it was): /v1/health says so.
 _refused = ""
 _maintenance_config_id: str | None = None
+# The committed configuration held unopened, sealed under a sealing root the key manager
+# has not unwrapped here ('' when none): `sealed_configuration_held`.
+_sealed_held = ""
 
 
 def environment_settings() -> dict[str, Any]:
@@ -220,6 +223,15 @@ def committed_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
         raise RuntimeError(f"{unopened_refusal()} before starting Loom.") from None
 
 
+def sealed_configuration_held() -> str:
+    """The committed configuration this process holds unopened, as it is sealed under a
+    sealing root the key manager has not unwrapped here; '' when there is none. Its load
+    holds model work (`load_active_configuration`'s `hold_sealed`) and the refresh loop
+    applies it once the root opens, so which embedder serves is not known before; the
+    boot's embedder check after the load (`boot.require_embedder`) skips meanwhile."""
+    return _sealed_held
+
+
 def _hold_admission(config_id: str, refusal: str = "") -> None:
     """Close admission for `config_id`; a transition already holding it (a
     refused configuration's hold, an earlier change) hands it over. `refusal`
@@ -321,7 +333,7 @@ async def load_active_configuration(
     if pending is not None:
         _hold_admission(str(pending["config_id"]))
     active = committed_configuration(rows)
-    global _applied_version, _maintenance_config_id
+    global _applied_version, _maintenance_config_id, _sealed_held
     if active is None:
         return
     if str(active["version"]) == _applied_version:
@@ -335,9 +347,11 @@ async def load_active_configuration(
     except SealingUnavailable:
         if not hold_sealed:
             raise
+        _sealed_held = str(active["config_id"])
         if pending is None and _maintenance_config_id is None:
             _hold_admission(str(active["config_id"]))
         return
+    _sealed_held = ""
     target = _embedding_target(setup)
     changed = target != current_embedding()
     if setup is not None and _refuse(setup, pending is None, str(active["config_id"])):

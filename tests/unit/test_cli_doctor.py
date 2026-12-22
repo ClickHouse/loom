@@ -193,7 +193,8 @@ def test_the_doctor_fails_a_missing_embedder_key_where_the_embedder_that_serves_
     named = "The configuration saved in Settings → Models & keys serves text-embedding-3-large"
     assert detail.startswith(named) == (kind == "saved-cannot-embed")
     if kind == "saved-unopened":
-        assert "LOOM_JWT_SECRET does not open" in detail and "not checked" in detail
+        assert "does not open with LOOM_JWT_SECRET or LOOM_JWT_SECRET_PREVIOUS" in detail
+        assert "not checked" in detail
     assert (f"could not be read ({_UNREAD})" in detail) == (kind == "unread")
 
 
@@ -456,7 +457,7 @@ def test_the_doctor_does_not_check_a_saved_configuration_its_secret_does_not_ope
     tell whether it holds the key, so the line warns that it is not checked, and the
     session line says so, with how to check it. No log line: the line says it."""
     from server.cli import doctor
-    from server.insights.app.ops import UNOPENED_GAP
+    from server.insights.app.ops import unopened_gap
     from server.settings import settings
 
     client = _ConfigurationCH([_saved_row(monkeypatch, keys={})])
@@ -468,11 +469,51 @@ def test_the_doctor_does_not_check_a_saved_configuration_its_secret_does_not_ope
     lines = {n: (g, d) for n, g, d in doctor._problem_checks(doctor._doctor_problems())}
     grade, detail = lines["problem:embedder_key_missing"]
     assert grade == doctor.WARN
-    assert "LOOM_JWT_SECRET does not open, so whether its embedder embeds is not checked" in detail
+    assert (
+        "does not open with LOOM_JWT_SECRET or LOOM_JWT_SECRET_PREVIOUS, so whether its embedder "
+        "embeds is not checked"
+    ) in detail
     assert not [r for r in caplog.records if "no longer decrypts" in r.getMessage()]
     _session_search_reads(monkeypatch, _SessionPartsCH())
     assert doctor._doctor_session_search_checks() == [
-        ("session_search", doctor.WARN, f"{UNOPENED_GAP[0]} Fix: {UNOPENED_GAP[1]}")
+        ("session_search", doctor.WARN, "{} Fix: {}".format(*unopened_gap()))
+    ]
+
+
+@pytest.mark.doctor_models_read
+def test_a_saved_configuration_under_a_sealing_root_not_unwrapped_leaves_which_serves_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server holds model work while the key manager has not unwrapped the sealing root a
+    saved configuration is sealed under, so which embedder serves is not known: the doctor
+    grades it as a read of which serves that failed, naming why, on the embedder line and
+    the session line. Fails with the 503 stopping the doctor, or graded as an envelope no
+    root opens."""
+    from server.cli import doctor
+    from server.core.secrets_at_rest import SealingUnavailable
+    from server.insights.app import provider_credentials
+
+    client = _ConfigurationCH([_saved_row(monkeypatch, keys={})])
+    _keyless_environment(monkeypatch, client)
+    monkeypatch.setattr(doctor, "_doctor_egress", lambda: ((), False))
+
+    def sealed(envelope: str, *, warn: bool = True) -> Any:
+        raise SealingUnavailable()
+
+    monkeypatch.setattr(provider_credentials, "open_configuration", sealed)
+    why = str(SealingUnavailable())
+    assert doctor._doctor_models_served() == doctor._Served(None, unread=why)
+    lines = {n: (g, d) for n, g, d in doctor._problem_checks(doctor._doctor_problems())}
+    grade, detail = lines["problem:embedder_key_missing"]
+    assert grade == doctor.WARN and f"could not be read ({why})" in detail
+    _session_search_reads(monkeypatch, _SessionPartsCH())
+    assert doctor._doctor_session_search_checks() == [
+        (
+            "session_search",
+            doctor.WARN,
+            "not checked: session search by meaning — which model configuration serves "
+            f"could not be read: {why} Fix: see the problem:embedder_key_missing line",
+        )
     ]
 
 
@@ -1285,7 +1326,7 @@ def test_the_doctors_session_line_for_the_embedder_follows_which_configuration_s
     read of the saved configurations answers."""
     from server.cli import doctor
     from server.embedding import embedder
-    from server.insights.app.ops import UNOPENED_GAP
+    from server.insights.app.ops import unopened_gap
     from server.settings import settings
 
     is_fake = embedder.embedder_is_fake  # the real one, which the reads replace
@@ -1322,7 +1363,7 @@ def test_the_doctors_session_line_for_the_embedder_follows_which_configuration_s
             "not checked: session search by meaning — which model configuration serves "
             f"could not be read: {_UNREAD} Fix: see the problem:{problem} line",
         ),
-        "unopened": (doctor.WARN, f"{UNOPENED_GAP[0]} Fix: {UNOPENED_GAP[1]}"),
+        "unopened": (doctor.WARN, "{} Fix: {}".format(*unopened_gap())),
     }
     if session in ("gap", "saved-gap"):
         [(name, line_grade, line)] = lines

@@ -2153,7 +2153,10 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     the environment's (`_saved_refusal`). A committed row the load refuses to start on
     raises its RuntimeError first (`provider_runtime.committed_setup`): an envelope that
     does not open, or a reset whose embedding settings differ from the environment's.
-    Return otherwise; rows that cannot be read leave the refusal to `require_embedder`,
+    The committed envelope may be sealed under a sealing root, which the key manager is
+    asked to unwrap first (`sealing.unwrap_once`), as the boot's sealing refresh does
+    after enrolling. Return otherwise; rows that cannot be read, and an envelope sealed
+    under a root the key manager does not unwrap, leave the refusal to `require_embedder`,
     which stays the authority: a configuration committed after this read decides there.
     Under the Postgres authority it reads Postgres before `require_storage_authority`, so
     it first refuses a Postgres that is not the deployment ClickHouse records, as
@@ -2161,8 +2164,10 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     Under the ClickHouse authority it first refuses a ClickHouse that records another
     authority, as `require_storage_authority` does. Neither writes. Why it runs before
     enrolling: docs/architecture/llm-architecture.md#selection."""
+    from server.auth import sealing
     from server.core import pg, pg_profile
     from server.core.error_summary import error_summary
+    from server.core.secrets_at_rest import SealingUnavailable
     from server.insights.app.provider_runtime import committed_setup
     from server.insights.domain.provider_setup import committed_configuration
 
@@ -2186,10 +2191,21 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
         )
         return
     active = committed_configuration(rows)
-    # As the load: `committed_setup` raises where it refuses to start, and answers None for
-    # a reset, where the environment's refusal stands.
-    if active is not None and (setup := committed_setup(active)) is not None:
-        refused = _saved_refusal(setup)
+    if active is not None:
+        await sealing.unwrap_once()
+        try:
+            # As the load: `committed_setup` raises where it refuses to start, and answers
+            # None for a reset, where the environment's refusal stands.
+            setup = committed_setup(active)
+        except SealingUnavailable:
+            logging.getLogger(__name__).warning(
+                "embedder check before enrolling: the saved model configuration is sealed "
+                "under a sealing root the key manager has not unwrapped; the check after "
+                "enrolling decides"
+            )
+            return
+        if setup is not None:
+            refused = _saved_refusal(setup)
     if refused is not None:
         _refuse_embedder(refused)
 
@@ -2221,14 +2237,26 @@ def require_embedder() -> None:
 
     Skipped while the gateway check refuses the committed configuration: its keys are
     not installed, model work is held until a replacement is saved, so nothing embeds,
-    and the process has to start for the dashboard that saves the replacement."""
-    from server.insights.app.provider_runtime import refused_configuration
+    and the process has to start for the dashboard that saves the replacement. Skipped
+    too while the committed configuration is sealed under a sealing root the key manager
+    has not unwrapped (`provider_runtime.sealed_configuration_held`): its embedder is not
+    known, and model work is held until the refresh loop opens and applies it."""
+    from server.insights.app.provider_runtime import (
+        refused_configuration,
+        sealed_configuration_held,
+    )
 
     if refusal := refused_configuration():
         logging.getLogger(__name__).warning(
             "Embedder not checked: model work is held, as the saved model configuration "
             "is not applied: %s",
             refusal,
+        )
+        return
+    if sealed_configuration_held():
+        logging.getLogger(__name__).warning(
+            "Embedder not checked: model work is held until the key manager unwraps the "
+            "sealing root the saved model configuration is sealed under"
         )
         return
     if (refused := embedder_refusal()) is not None:

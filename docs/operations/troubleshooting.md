@@ -234,14 +234,15 @@ lists the checks that prove a call reached the intended provider.
 - **Cause:** the embedder the process serves, from the environment or from the
   configuration saved in Settings → Models & keys, needs a key the process has in
   neither. No other embedder stands in for it.
-- **Check:** `loom doctor` with the deployment's settings, `LOOM_JWT_SECRET` included,
-  shows `problem:embedder_key_missing`. It is a FAIL for the environment's embedder when
+- **Check:** `loom doctor` with the deployment's settings, its roots included
+  (`LOOM_JWT_SECRET`, and the sealing root where one is set), shows
+  `problem:embedder_key_missing`. It is a FAIL for the environment's embedder when
   no configuration saved in Settings → Models & keys is active (none saved, a reset to
   the environment's settings, or a deployment no server has booted yet), and a FAIL
   naming the saved configuration when one is active and neither it nor the environment
   holds the key its embedder needs, or it saves that key empty. It is a WARN when the
-  saved embedder has its key and only the environment's lacks one, when that secret does
-  not open the saved configuration, when the doctor cannot read the saved
+  saved embedder has its key and only the environment's lacks one, when none of those
+  roots opens the saved configuration, when the doctor cannot read the saved
   configurations, naming what stopped the read, or while the gateway check refuses the
   saved configuration, which `problem:model_configuration_refused` then names; the
   `session_search` line names that hold too, with its fix. With a saved configuration,
@@ -289,13 +290,12 @@ lists the checks that prove a call reached the intended provider.
   `problem:local_embedder_extra_missing`: FAIL when the embedder that serves is a `local`
   model, the environment's where no configuration saved in Settings → Models & keys is
   active and the saved configuration's where one is. Where only the environment names a
-  `local` model, it is a WARN while a saved configuration serves, when the doctor's
-  `LOOM_JWT_SECRET` does not open that configuration, when it cannot read which serves,
-  naming what stopped the read, or while the gateway check refuses the saved
-  configuration (`problem:model_configuration_refused`). It stays a FAIL in each of these
-  cases when the environment's search rerank default names `builtin:local`, as the server
-  refuses that default before it reads any saved configuration or applies a runtime
-  override.
+  `local` model, it is a WARN while a saved configuration serves, when none of the
+  doctor's roots opens that configuration, when it cannot read which serves, naming what
+  stopped the read, or while the gateway check refuses the saved configuration
+  (`problem:model_configuration_refused`). It stays a FAIL in each of these cases when the
+  environment's search rerank default names `builtin:local`, as the server refuses that
+  default before it reads any saved configuration or applies a runtime override.
 - **Fix:** `make install` (or `pip install -e ".[dev,local-embedder]"`, or
   `uv sync --extra local-embedder` with your other extras), then start the server again.
   Without the package, a search rerank default of `builtin:local` needs another reranker

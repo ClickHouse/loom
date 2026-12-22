@@ -252,8 +252,8 @@ class HealthState:
     # The embedder of the configuration saved in Settings → Models & keys that serves: in
     # a server, the one it applied (`embedder.applied_saved_embedder`); in the
     # doctor, where one serves (`models_served` False), as it read it from the envelope.
-    # None where the environment's settings serve, and where the doctor's LOOM_JWT_SECRET
-    # does not open the envelope.
+    # None where the environment's settings serve, and where no root the doctor holds
+    # opens the envelope.
     saved_embedder: SavedEmbedder | None = None
     # Why the server refuses to start on a search rerank default, read from the values the
     # process started with (`settings_overrides.as_started`), as the boot reads them
@@ -341,10 +341,12 @@ def _saved_serves(state: HealthState) -> str:
     saved embedder embeds is graded on its own line (`_saved_embedder_problem`)."""
     if state.models_served is False:
         if state.saved_embedder is None:
+            from server.core.secrets_at_rest import root_names
+
             return (
                 "the configuration saved in Settings → Models & keys serves instead, which "
-                "this environment's LOOM_JWT_SECRET does not open, so whether its embedder "
-                "embeds is not checked"
+                f"does not open with {root_names()}, so whether its embedder embeds is not "
+                "checked"
             )
         return (
             "the configuration saved in Settings → Models & keys serves "

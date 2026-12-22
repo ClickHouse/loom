@@ -31,6 +31,7 @@ def clean_runtime(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(runtime, "_environment_settings", None)
     monkeypatch.setattr(runtime, "_maintenance_config_id", None)
     monkeypatch.setattr(runtime, "_refused", "")
+    monkeypatch.setattr(runtime, "_sealed_held", "")
     gate = ModelWorkGate()
     monkeypatch.setattr(runtime, "get_model_work_gate", lambda: gate)
     monkeypatch.setattr(runtime, "_refresh_calibration", AsyncMock())
@@ -595,13 +596,15 @@ async def test_a_configuration_under_an_unwrapped_sealing_root_holds_model_work_
     gate = runtime.get_model_work_gate()
     with pytest.raises(SealingUnavailable):
         await runtime.load_active_configuration()
-    assert not gate.closed
+    assert not gate.closed and runtime.sealed_configuration_held() == ""
     await runtime.load_active_configuration(hold_sealed=True)
     assert gate.closed and runtime._applied_version == ""
+    assert runtime.sealed_configuration_held() == "sealed"
     unwrapped = True
     await runtime.load_active_configuration()
     assert runtime.settings.embedding_model == "text-embedding-test"
     assert runtime._applied_version == "125" and not gate.closed
+    assert runtime.sealed_configuration_held() == ""
 
 
 @pytest.mark.asyncio

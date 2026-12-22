@@ -156,10 +156,12 @@ embedder that serves, when it is the fake or lacks its key or the fastembed pack
 line naming the cause, with the fix of `problem:fake_embedder`,
 `problem:embedder_key_missing` or `problem:local_embedder_extra_missing`. That embedder is
 the environment's where no configuration saved in Settings → Models & keys serves, and the
-saved configuration's where one does: the doctor opens it with its `LOOM_JWT_SECRET`, as a
-server does, and grades its embedder with the keys it holds and then the environment's.
-Where that secret does not open it, or the doctor cannot read which serves, whatever the
-environment's embedder, the line is a `WARN` saying search by meaning is not checked.
+saved configuration's where one does: the doctor opens it with its roots
+(`LOOM_JWT_SECRET`, and the sealing root where one is set), as a server does, and grades
+its embedder with the keys it holds and then the environment's. Where none of them opens
+it, the key manager not unwrapping the sealing root among the reasons, or the doctor
+cannot read which serves, whatever the environment's embedder, the line is a `WARN` saying
+search by meaning is not checked.
 While the gateway check refuses the saved configuration, the line in `ops.health` and in
 the doctor names that hold (`model_configuration_refused`), with that problem's fix,
 whatever the embedder. `sources_capped` counts the mirrored sources assigned to a worker

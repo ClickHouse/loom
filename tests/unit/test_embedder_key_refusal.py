@@ -356,15 +356,16 @@ def test_an_embedding_call_names_the_saved_configuration_its_process_applied(
 def test_the_lifespan_checks_the_embedder_before_it_enrolls_and_once_the_saved_keys_load() -> None:
     """The environment's embedder once ClickHouse is connected, before Postgres, the
     migrations and the participant enrollment; the served one in load_model_configuration,
-    once the saved keys are installed (the workers child's test pins its order), before
-    this process takes the workers lease or starts anything that serves."""
+    which open_sealed_values runs once the sealing root's refresh has started and which
+    checks once the saved keys are installed (the workers child's test pins its order),
+    before this process takes the workers lease or starts anything that serves."""
     wanted = [
         "ch.connect",
         "boot.require_embedder_before_enrolling",
         "boot.start_postgres",
         "boot.run_fenced_boot_migrations",
         "register_process",
-        "boot.load_model_configuration",
+        "boot.open_sealed_values",
         "emitter.start",
         "_leader.decide_supervisor",
         "boot.build_embedder",
@@ -376,14 +377,23 @@ def test_the_lifespan_checks_the_embedder_before_it_enrolls_and_once_the_saved_k
 async def test_the_workers_child_checks_the_embedder_once_the_saved_keys_are_loaded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The workers child starts the sealing root's refresh, which unwraps a key-manager
+    root, then loads the saved configuration holding one sealed under a root still
+    unopened, then checks the embedder. Fails with the check before the load, or the load
+    before the refresh."""
     from server import worker_main
+    from server.auth import sealing
     from server.insights.app import provider_runtime
 
     calls: list[str] = []
 
-    async def load(rows: Any = None) -> None:
+    async def refresh() -> Any:
+        calls.append("sealing.start_refresh_loop")
+        return object()
+
+    async def load(rows: Any = None, *, hold_sealed: bool = False) -> None:
         await asyncio.sleep(0)
-        calls.append("load_active_configuration")
+        calls.append(f"load_active_configuration(hold_sealed={hold_sealed})")
 
     def refuse() -> None:
         calls.append("require_embedder")
@@ -392,12 +402,18 @@ async def test_the_workers_child_checks_the_embedder_once_the_saved_keys_are_loa
     async def start() -> None:
         calls.append("emitter.start")
 
+    monkeypatch.setattr(sealing, "on_unwrap", lambda reopen: None)
+    monkeypatch.setattr(sealing, "start_refresh_loop", refresh)
     monkeypatch.setattr(provider_runtime, "load_active_configuration", load)
     monkeypatch.setattr(boot, "require_embedder", refuse)
     monkeypatch.setattr("server.observability.get_emitter", lambda: SimpleNamespace(start=start))
     with pytest.raises(embedder.EmbedderExtraMissing):
         await worker_main._start_services(object())
-    assert calls == ["load_active_configuration", "require_embedder"]
+    assert calls == [
+        "sealing.start_refresh_loop",
+        "load_active_configuration(hold_sealed=True)",
+        "require_embedder",
+    ]
 
 
 class _Reached(Exception):
@@ -624,6 +640,61 @@ async def test_a_saved_configuration_the_secret_does_not_open_refuses_as_its_loa
         await boot.require_embedder_before_enrolling(object())
     later = await _after_enrolling(monkeypatch, rows)
     assert type(later) is RuntimeError and str(later) == str(early.value)
+
+
+@pytest.mark.asyncio
+async def test_a_configuration_sealed_under_a_root_not_unwrapped_holds_model_work_unchecked(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A committed configuration sealed under a sealing root the key manager has not
+    unwrapped: the check before enrolling asks the key manager first, then leaves the
+    decision to the load, which holds model work, and `require_embedder` lets the process
+    start while it is held, though neither the environment's embedder nor that
+    configuration's has its key. Once the root opens, the load applies the configuration
+    and the check refuses, naming it. Fails when the boot refuses for the environment's
+    embedder while the configuration is held, or asks the key manager after reading it."""
+    from server.auth import sealing
+    from server.core.secrets_at_rest import SealingUnavailable
+    from server.insights.app import provider_runtime
+
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    rows = [_sealed({})]
+    _saved(monkeypatch, rows)
+    asked: list[str] = []
+    unwrapped = False
+    real_open = provider_runtime.open_configuration
+
+    async def unwrap_once() -> None:
+        asked.append("unwrap")
+
+    def open_configuration(envelope: str, **kwargs: Any) -> Any:
+        asked.append("open")
+        if not unwrapped:
+            raise SealingUnavailable()
+        return real_open(envelope, **kwargs)
+
+    monkeypatch.setattr(sealing, "unwrap_once", unwrap_once)
+    monkeypatch.setattr(provider_runtime, "open_configuration", open_configuration)
+    with caplog.at_level(logging.WARNING, logger="server.boot"):
+        await boot.require_embedder_before_enrolling(object())
+        assert asked == ["unwrap", "open"]
+        assert await _after_enrolling(monkeypatch, rows) is None
+    assert provider_runtime.sealed_configuration_held() == "c2"
+    assert provider_runtime.get_model_work_gate().closed
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
+        "embedder check before enrolling: the saved model configuration is sealed under a "
+        "sealing root the key manager has not unwrapped; the check after enrolling decides",
+        "Embedder not checked: model work is held until the key manager unwraps the sealing "
+        "root the saved model configuration is sealed under",
+    ]
+    unwrapped = True
+    await provider_runtime.load_active_configuration(hold_sealed=True)
+    assert provider_runtime.sealed_configuration_held() == ""
+    with pytest.raises(embedder.EmbedderKeyMissing) as refused:
+        boot.require_embedder()
+    assert refused.value.message.startswith(
+        "The configuration saved in Settings → Models & keys serves text-embedding-3-large"
+    )
 
 
 @pytest.mark.asyncio

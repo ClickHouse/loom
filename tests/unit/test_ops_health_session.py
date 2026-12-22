@@ -293,7 +293,7 @@ async def test_where_a_saved_configuration_serves_its_embedder_decides_the_gap(
         )
         assert gap.repair == problem.fix
     [unopened] = await ops_mod.session_search_checks(_CH(), models_served=False)
-    assert (unopened.status, unopened.detail, unopened.repair) == ("warn", *ops_mod.UNOPENED_GAP)
+    assert (unopened.status, unopened.detail, unopened.repair) == ("warn", *ops_mod.unopened_gap())
     [unread] = await ops_mod.session_search_checks(_CH(), models_served=None)
     assert (unread.name, unread.status) == ("session_search", "warn")
     assert unread.detail == (
@@ -323,7 +323,7 @@ async def test_the_fake_embedders_gap_follows_which_configuration_serves(
     [saved] = await ops_mod.session_search_checks(_CH(), models_served=False, saved_embedder=embeds)
     assert (saved.status, saved.detail) == ("ok", _BY_MEANING)
     [unopened] = await ops_mod.session_search_checks(_CH(), models_served=False)
-    assert (unopened.status, unopened.detail, unopened.repair) == ("warn", *ops_mod.UNOPENED_GAP)
+    assert (unopened.status, unopened.detail, unopened.repair) == ("warn", *ops_mod.unopened_gap())
     [unread] = await ops_mod.session_search_checks(_CH(), models_served=None)
     assert (unread.status, unread.detail) == (
         "warn",
