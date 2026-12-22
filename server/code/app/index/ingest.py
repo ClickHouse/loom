@@ -693,6 +693,7 @@ async def _facet_stage(
         )
         stats.facets_read = True
     if is_contract_path(path, pf.lang):
+        stats.contracts_read = True
         wrote |= await _reconcile_facets(
             repo, org, ns, path, contracts, commit_sha, table="code_contract_facets"
         )
@@ -962,7 +963,7 @@ _RETIRED_STATS = (
 def _count_retired(stats: FileIngestStats, retired: FileIngestStats) -> None:
     for name in _RETIRED_STATS:
         setattr(stats, name, getattr(retired, name))
-    stats.facets_read = True
+    stats.facets_read = stats.contracts_read = True
 
 
 async def retire_file(
@@ -988,7 +989,7 @@ async def retire_file(
 async def replace_file(repo: CodeRepo, org: str, ns: str, **read: Any) -> FileIngestStats:
     """`ingest_file` for a settler, which vouches that no earlier row of the path is live:
     also retires the rows of a file no parser takes, those of one whose chunking failed but
-    for its file row, and the test facets of a file that carries none now."""
+    for its file row, and the facets of a file that is not read for any now."""
     stats = await ingest_file(repo, org, ns, **read)
     path, model, commit = stats.path, read["embedding_model"], read["commit_sha"]
     unparsed = stats.skipped and not stats.excluded
@@ -1002,8 +1003,11 @@ async def replace_file(repo: CodeRepo, org: str, ns: str, **read: Any) -> FileIn
             commit_sha=commit,
             keep_file_row=not unparsed,
         )
-    elif not stats.facets_read:
-        await _reconcile_facets(
-            repo, org, ns, path, [], commit, table="code_test_facets", snapshot=stats.skipped
-        )
+    else:
+        if not stats.facets_read:
+            await _reconcile_facets(
+                repo, org, ns, path, [], commit, table="code_test_facets", snapshot=stats.skipped
+            )
+        if not stats.contracts_read and not stats.skipped:  # read by the head's language alone
+            await _reconcile_facets(repo, org, ns, path, [], commit, table="code_contract_facets")
     return stats

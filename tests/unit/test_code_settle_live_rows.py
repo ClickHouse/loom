@@ -528,6 +528,10 @@ async def test_a_failed_retire_of_an_oversize_file_keeps_its_file_row(
 _READS_LESS = {
     "no-parser": ({"tool": "not a script\n"}, {"tool": "#!/usr/bin/env python3\n" + B["x.py"]}),
     "chunker-raises": ({"x.py": A["x.py"]}, {"x.py": B["x.py"]}),
+    "language-changed": (
+        {"tool": "#!/usr/bin/env bash\necho ok\n"},
+        {"tool": "#!/usr/bin/env python3\n" + B["x.py"]},
+    ),
     "facets-only-b-had": (
         {"x.py": A["x.py"]},
         {

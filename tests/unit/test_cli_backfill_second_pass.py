@@ -92,6 +92,9 @@ class _Store:
     async def live_facets_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return []
 
+    async def live_contracts_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
+        return []
+
 
 @pytest.mark.parametrize("held", ["", "model calls are held"])
 @pytest.mark.asyncio

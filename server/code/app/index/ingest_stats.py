@@ -29,6 +29,7 @@ class FileIngestStats:
     skipped: bool = False
     edges_only: bool = False  # dependents re-extraction: chunks/symbols untouched
     facets_read: bool = False  # its test facets were key-diffed or retired
+    contracts_read: bool = False  # and its contract facts
     # A generated file indexed for its declarations only (no chunks)
     declared_only: bool = False
     # The stages this call ran (all four unless a heal scoped it), and whether it found
