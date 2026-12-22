@@ -560,8 +560,7 @@ async def _absorb(row: dict[str, Any], run: _LedgerRun | _JobRun) -> dict[str, A
     if out.landed:
         await ia.announce(out.orgs)
     result = {"lines": lines, "rows": out.rows, "landed": out.landed, "owed": out.owed}
-    # A pass that only deleted the copies of orgs the source let go keeps the orgs named.
-    return {"status": "done", "orgs": out.orgs or orgs, "result": json.dumps(result)}
+    return {"status": "done", "orgs": out.orgs, "result": json.dumps(result)}
 
 
 async def _saving[T](

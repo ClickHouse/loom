@@ -8,8 +8,9 @@ the source by the orgs' row count and hash, and attached (`ATTACH PARTITION … 
 which appends parts beside the other orgs' and fires no materialized view (the views' own
 tables are copied as tables). Each unit is recorded once attached, so a run resumes. Until
 the orgs are served here, a unit copied again replaces the orgs' rows an earlier pass
-attached, since the orgs held nothing here before the first pass; once they are served
-here (the Postgres copy committed), no unit deletes a row of theirs (`_Unit._after_commit`)."""
+attached, since each org held nothing here, and no other absorb's record named it, when it
+joined the absorb's record; once they are served here (the Postgres copy committed), no
+unit deletes a row of theirs (`_Unit._after_commit`)."""
 
 from __future__ import annotations
 
@@ -231,7 +232,7 @@ def held_rows(client: Any, database: str, orgs: Sequence[str]) -> dict[str, dict
     """This side's tables an absorb copies that hold rows of `orgs`: table -> org -> rows.
     Until the Postgres copy commits, a pass deletes the orgs' rows in each unit it copies,
     and every row of an org that left the source (`_Unit._drop_ours`, `drop_orgs`): those
-    are the absorb's own copies only when its first pass found none."""
+    are the absorb's own copies only when none were here as each org joined its record."""
     where, params = _where(orgs, None)
     out = {}
     for name in sorted(org_tables(client, database)):
@@ -657,8 +658,9 @@ class _Unit:
         return rows, kept
 
     def _drop_ours(self, pid: str | None) -> None:
-        """Delete the orgs' rows an earlier pass attached to this unit: the orgs were not
-        here before the absorb's first pass, so every such row is the absorb's own copy."""
+        """Delete the orgs' rows an earlier pass attached to this unit: each org held no
+        row here when it joined the absorb's record, and no other absorb takes it while that
+        record names it, so every such row is the absorb's own copy."""
         n, _ = org_tally(self.dst, self.a.target.database, self.table, self.a.orgs, pid)
         if n:
             _delete_orgs(self.dst, self.a.target.database, self.table.name, self.a.orgs, pid)
@@ -877,7 +879,8 @@ def _delete_orgs(dst: Any, database: str, table: str, orgs: Sequence[str], pid: 
 
 def copied_objects(dst: Any, database: str, orgs: Sequence[str], root: str) -> list[str]:
     """The objects under this deployment's root that rows of `orgs` here name: the copies
-    an absorb made of the source's, as the orgs were new here at its first pass."""
+    an absorb made of the source's, as each org was new here when it joined the absorb's
+    record."""
     out: set[str] = set()
     for table in absorb_objects.CH_TABLES:
         out |= {
@@ -895,8 +898,9 @@ def copied_objects(dst: Any, database: str, orgs: Sequence[str], root: str) -> l
 def drop_orgs(dst: Any, database: str, orgs: Sequence[str]) -> dict[str, int]:
     """Delete every row of `orgs` from this deployment's tables an absorb copies: those an
     absorb's earlier passes copied of orgs the source no longer holds, which never landed
-    here and which no one but the absorb wrote (the orgs were new here at its first pass,
-    and nothing of theirs is served before the last pass lands them). Table -> rows."""
+    here and which no one but the absorb wrote (each org was new here when it joined the
+    absorb's record, and nothing of theirs is served before the last pass lands them).
+    Table -> rows."""
     out = {}
     for name, table in org_tables(dst, database).items():
         n, _ = org_tally(dst, database, table, orgs, None)

@@ -141,7 +141,9 @@ def _departed(
     monkeypatch.setattr(
         cc,
         "begun_absorbs",
-        lambda client, db, prefix: {k: cc.recorded_orgs(v) for k, v in records.items()},
+        lambda client, db, prefix: {
+            k: cc.recorded_orgs(v) for k, v in records.items() if k.startswith(prefix)
+        },
     )
     monkeypatch.setattr(
         ia,
@@ -203,7 +205,7 @@ def test_a_named_absorb_whose_source_let_one_of_its_orgs_go_deletes_its_copies(
     # acme, and refuses once nothing of them is left here.
     held[:] = ["zeta"]
     assert (absorb("acme", "globex"), lines) == (
-        [],
+        ["acme"],
         [
             "  acme left the source since an earlier pass: the run deletes what was copied "
             "of them here and copies nothing"
@@ -215,7 +217,7 @@ def test_a_named_absorb_whose_source_let_one_of_its_orgs_go_deletes_its_copies(
         "_track_orgs",
         lambda self, done, committed, say: dropped.append(self.orgs_left(done, committed)),
     )
-    assert absorb("acme", "globex", apply=True) == []
+    assert absorb("acme", "globex", apply=True) == ["acme"]
     assert (dropped, runs[2:]) == ([["acme"]], [])
     records[named][cc.ORGS_RECORD] = cc.Done(json.dumps([]), 0, 0)
     with pytest.raises(ia.AbsorbRefused, match="^x holds none of acme, globex now$"):
@@ -326,7 +328,9 @@ def test_a_released_source_s_next_org_names_the_absorb_its_earlier_one_began(
     monkeypatch.setattr(
         cc,
         "begun_absorbs",
-        lambda client, db, prefix: {k: cc.recorded_orgs(v) for k, v in records.items()},
+        lambda client, db, prefix: {
+            k: cc.recorded_orgs(v) for k, v in records.items() if k.startswith(prefix)
+        },
     )
     monkeypatch.setattr(
         ia, "_move_row", lambda client, db, key, role: {"state": "moved"} if key == whole else None
@@ -428,7 +432,9 @@ def test_a_pass_of_some_orgs_names_an_absorb_of_some_of_them_begun_under_another
     monkeypatch.setattr(
         cc,
         "begun_absorbs",
-        lambda client, db, prefix: {k: cc.recorded_orgs(v) for k, v in begun.items()},
+        lambda client, db, prefix: {
+            k: cc.recorded_orgs(v) for k, v in begun.items() if k.startswith(prefix)
+        },
     )
     monkeypatch.setattr(ia, "_move_row", lambda client, db, key, role: None)
     monkeypatch.setattr(ia, "_target_checks", lambda *args: pytest.fail("ran the first pass"))
@@ -475,8 +481,8 @@ def test_every_pass_refuses_a_person_the_source_revoked_outright(
         assert not postgres, "read the two Postgres"
         return "revoked on the source's ClickHouse"
 
-    monkeypatch.setattr(ia, "_target_checks", lambda *args: None)
-    monkeypatch.setattr(ia, "_refuse_custom_retention", lambda *args: None)
+    for name in ("_target_checks", "_refuse_begun_elsewhere", "_refuse_custom_retention"):
+        monkeypatch.setattr(ia, name, lambda *args: None)
     monkeypatch.setattr(absorb_revocations, "ch_refusal", ch_refusal)
     request = ia.Request(clickhouse="http://source:8123", dry_run=True)
     checked = _checked(Side() if postgres else None)
@@ -716,6 +722,22 @@ async def test_every_org_of_the_source_is_named_before_a_row_of_it_lands(
     assert asked == [()]
     assert fleet.orgs == {("acme", t.id), ("globex", t.id), ("hooli", t.id)}
     assert fleet.rows[t.id]["orgs"] == ["acme", "globex", "hooli"]
+
+
+@pytest.mark.parametrize("named", [["acme", "globex"], []])
+async def test_a_pass_that_only_deletes_copies_saves_and_indexes_the_orgs_it_deleted(
+    fleet: _Store, monkeypatch: pytest.MonkeyPatch, named: list[str]
+) -> None:
+    """A pass none of whose orgs the source holds now deletes what earlier passes copied of
+    acme (`_drop_left`): its row names acme, and the org index finds it by acme, an erasure
+    of acme included, also on a run of every org, of which the source then holds none."""
+    monkeypatch.setattr(ia, "source_orgs", lambda request: [])
+    monkeypatch.setattr(ia, "absorb", lambda request, say, stop: ia.Outcome(["acme"]))
+    t = await h.handle_absorb(InstanceAbsorbInput(from_clickhouse=URL, orgs=named, apply=True))
+    await _pass()
+    assert fleet.rows[t.id]["status"] == "done"
+    assert fleet.rows[t.id]["orgs"] == ["acme"]
+    assert ("acme", t.id) in fleet.orgs
 
 
 async def test_a_refused_absorb_fails_with_its_report_and_keeps_no_credentials(
@@ -1002,7 +1024,11 @@ def _resumed_preflight(
 
     monkeypatch.setattr(cc, "held_orgs", held_orgs)
     monkeypatch.setattr(cc, "held_rows", lambda client, database, orgs: {})
-    monkeypatch.setattr(cc, "begun_absorbs", lambda client, database, prefix: dict(begun))
+    monkeypatch.setattr(
+        cc,
+        "begun_absorbs",
+        lambda client, database, prefix: {k: v for k, v in begun.items() if k.startswith(prefix)},
+    )
     monkeypatch.setattr(ia, "_landed", lambda dst, database, key: False)
     for name in ("_refuse_custom_retention", "_refuse_unrevoked", "_check_bucket_objects"):
         monkeypatch.setattr(ia, name, lambda *args: None)
@@ -1028,12 +1054,45 @@ def test_a_resumed_pass_checks_an_org_the_source_took_on_since_as_new_here(
     asked.clear()
     assert ia._preflight(request, _checked(), ["acme"], done, False, lambda line: None) == {}
     assert asked == []
-    # One another absorb of the source began here is refused as on a first pass.
+    # One another absorb of the source began here, and copied rows of, is refused as on a
+    # first pass: toward that absorb, not toward a merge its next pass would delete.
     _resumed_preflight(
-        monkeypatch, set(), {"absorb:d:*": ["acme"], "absorb:d:sandbox": ["sandbox"]}
+        monkeypatch, {"sandbox"}, {"absorb:d:*": ["acme"], "absorb:d:sandbox": ["sandbox"]}
     )
     with pytest.raises(ia.AbsorbRefused, match="an absorb of sandbox from x was begun here"):
         ia._preflight(request, _checked(), ["acme", "sandbox"], done, False, lambda line: None)
+
+
+@pytest.mark.parametrize("resuming", [False, True])
+def test_an_org_another_deployment_s_absorb_names_here_waits_until_that_absorb_lands(
+    monkeypatch: pytest.MonkeyPatch, resuming: bool
+) -> None:
+    """Two deployments each hold an org named sandbox. The absorb from d2 recorded sandbox
+    here and has not landed: until it lands each of its passes deletes sandbox's rows here
+    as its own copies, so a pass from d that brings sandbox, first or resumed, is refused,
+    before the rows held here, whose refusal advises a merge that absorb would delete. Once
+    it landed, sandbox is checked as any org new here."""
+    done = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)} if resuming else {}
+    other = "absorb:d2:sandbox,zeta"
+    asked = _resumed_preflight(
+        monkeypatch, {"sandbox"}, {"absorb:d:*": ["acme"], other: ["sandbox", "zeta"]}
+    )
+    request = ia.Request(clickhouse="http://source:8123", live=True)
+    with pytest.raises(ia.AbsorbRefused) as refused:
+        ia._preflight(request, _checked(), ["acme", "sandbox"], done, False, lambda line: None)
+    assert str(refused.value) == (
+        "an absorb begun here and not landed names sandbox from deployment d2: each of its "
+        "passes deletes the rows of its orgs here as its own copies. Let it land, then bring "
+        "these with `loom instance merge`, which adds to them"
+    )
+    assert asked == []
+    monkeypatch.setattr(ia, "_landed", lambda dst, database, key: key == other)
+    with pytest.raises(ia.AbsorbRefused, match="this deployment already holds sandbox"):
+        ia._preflight(request, _checked(), ["acme", "sandbox"], done, False, lambda line: None)
+    # An org of the same deployment's absorb is that absorb's, never another deployment's.
+    asked = _resumed_preflight(monkeypatch, set(), {"absorb:d:*": ["acme"]})
+    assert ia._preflight(request, _checked(), ["acme"], {}, False, lambda line: None) == {}
+    assert asked == [["acme"]]
 
 
 def test_a_resumed_pass_checks_this_postgres_for_the_orgs_new_to_the_absorb(
@@ -1076,7 +1135,8 @@ def test_a_pass_refuses_while_a_process_of_the_source_beats_in_its_postgres(
         def serving(self) -> list[str]:
             return ["h1 (blue)"]
 
-    for name in ("_target_checks", "_refuse_custom_retention", "_check_bucket_objects"):
+    checks = ("_target_checks", "_refuse_begun_elsewhere", "_refuse_custom_retention")
+    for name in (*checks, "_check_bucket_objects"):
         monkeypatch.setattr(ia, name, lambda *args: None)
     monkeypatch.setattr(ia, "_bucket_objects", lambda *args: {})
     monkeypatch.setattr(ia, "_serving", lambda src, database: [])

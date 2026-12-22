@@ -679,7 +679,9 @@ def test_a_named_absorb_resumes_its_record_once_the_source_holds_only_its_orgs(
     monkeypatch.setattr(
         cc,
         "begun_absorbs",
-        lambda client, db, prefix: {k: cc.recorded_orgs(v) for k, v in begun.items()},
+        lambda client, db, prefix: {
+            k: cc.recorded_orgs(v) for k, v in begun.items() if k.startswith(prefix)
+        },
     )
     monkeypatch.setattr(
         instance_absorb,
@@ -726,7 +728,9 @@ def test_a_landed_absorb_of_the_whole_source_that_brought_none_of_the_orgs_keeps
     monkeypatch.setattr(
         cc,
         "begun_absorbs",
-        lambda client, db, prefix: {k: cc.recorded_orgs(v) for k, v in begun.items()},
+        lambda client, db, prefix: {
+            k: cc.recorded_orgs(v) for k, v in begun.items() if k.startswith(prefix)
+        },
     )
     monkeypatch.setattr(
         instance_absorb,
@@ -821,7 +825,11 @@ def _resumed(
     records = {k: {cc.ORGS_RECORD: cc.Done(json.dumps(v), len(v), 0)} for k, v in begun.items()}
     monkeypatch.setattr(instance_absorb, "_checked", lambda request, say: checked)
     monkeypatch.setattr(cc, "recorded", lambda client, db, key: records.get(key, {}))
-    monkeypatch.setattr(cc, "begun_absorbs", lambda client, db, prefix: dict(begun))
+    monkeypatch.setattr(
+        cc,
+        "begun_absorbs",
+        lambda client, db, prefix: {k: v for k, v in begun.items() if k.startswith(prefix)},
+    )
     monkeypatch.setattr(
         instance_absorb,
         "_move_row",
@@ -848,11 +856,11 @@ def test_a_pass_none_of_whose_orgs_the_source_holds_now_deletes_what_was_copied_
     else would; a dry run says so and deletes nothing."""
     dropped, fenced = _resumed(monkeypatch, ["initech"], {"absorb:d1:acme": ["acme"]})
     request = instance_absorb.Request(clickhouse="http://source:8123", orgs=("acme",))
-    assert instance_absorb.absorb(request) == instance_absorb.Outcome([])
+    assert instance_absorb.absorb(request) == instance_absorb.Outcome(["acme"])
     assert dropped == []
     assert "acme left the source since an earlier pass: the run deletes" in capsys.readouterr().out
     run = dataclasses.replace(request, dry_run=False)
-    assert instance_absorb.absorb(run) == instance_absorb.Outcome([])
+    assert instance_absorb.absorb(run) == instance_absorb.Outcome(["acme"])
     assert (dropped, fenced) == ([(["acme"], False)], [])
 
 
@@ -906,7 +914,7 @@ def test_a_run_of_every_org_of_a_source_that_holds_none_resumes_the_absorb_of_al
         )
     else:
         assert (out, fenced, dropped) == (
-            instance_absorb.Outcome([]),
+            instance_absorb.Outcome(["acme", "globex"]),
             [],
             [(["acme", "globex"], False)],
         )

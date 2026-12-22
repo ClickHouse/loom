@@ -253,8 +253,14 @@ instead of replacing:
   copies, the SLI roll-up's included (`held_rows`, such as a ledger row of a token minted
   here for it), as the Postgres side refuses its rows (`consolidate_pg.held`). A later
   pass refuses the same of each org new to the absorb's record, one the source took on
-  since, before the record names it: each pass deletes the orgs' rows in the units it
-  copies as its own (`instance_absorb._preflight`). So their
+  since, before the record names it, and one another absorb of the source began here
+  (`_refuse_beside_named`): each pass deletes the orgs' rows in the units it copies as its
+  own (`instance_absorb._preflight`). Every pass also refuses an org new to its record
+  that an absorb from another deployment names in its record here and has not landed
+  (`_refuse_begun_elsewhere`): that absorb records an org before its first rows land, and
+  until it lands each of its passes deletes the org's rows here, those of an org of the
+  same name another absorb landed meanwhile included. Once it landed, the org's rows are
+  held here, refused as above. So their
   rows collide with none: ids are random, every content key starts with `org`, and
   accounts are rows of their org. Each source partition's rows of the orgs are read
   into a staging copy of this deployment's table, checked there against the source's by
@@ -368,8 +374,8 @@ instead of replacing:
   released, took them on and let that absorb's orgs go. Under the Postgres authority an
   absorb takes the whole source once, and such an org comes by a merge. A later run copies
   again only a partition whose parts or tally changed, after deleting the orgs' rows the
-  earlier pass attached there (an org held nothing here when it joined, so those
-  rows are the absorb's own). Under the ClickHouse authority an org with no directory row
+  earlier pass attached there (an org held nothing here when it joined, and no other
+  absorb takes it while the record names it, so those rows are the absorb's own). Under the ClickHouse authority an org with no directory row
   here serves as its tokens claim, so a token for the orgs used here between passes would
   write rows that the next copy of their unit deletes: the plan of a pass while the source
   serves says to use none until the last run lands. A pass while the source serves

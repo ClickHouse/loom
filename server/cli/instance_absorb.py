@@ -362,8 +362,9 @@ def _drop_left(
 ) -> Outcome:
     """A pass of an absorb that did not land, none of whose orgs the source holds now: it
     copies nothing and deletes what earlier passes copied of them here
-    (`_Landing._track_orgs`). Refused when nothing of them is left here, and once the
-    Postgres copy committed, when any change of the orgs refuses."""
+    (`_Landing._track_orgs`), and its outcome names the orgs whose copies it deletes.
+    Refused when nothing of them is left here, and once the Postgres copy committed, when
+    any change of the orgs refuses."""
     side = checked.pg_side
     committed = side is not None and side.copied(absorb_id)
     copy = _Landing(
@@ -379,7 +380,7 @@ def _drop_left(
         )
     else:
         copy._track_orgs(done, committed, say)
-    return Outcome([])
+    return Outcome(left)
 
 
 def record_key(deployment_id: str, orgs: list[str], held_there: list[str]) -> str:
@@ -391,9 +392,12 @@ def record_key(deployment_id: str, orgs: list[str], held_there: list[str]) -> st
     return f"{_key_prefix(deployment_id)}{'*' if whole else ','.join(orgs)}"
 
 
+_ABSORB_PREFIX = "absorb:"  # the start of every absorb's record key
+
+
 def _key_prefix(deployment_id: str) -> str:
     """The start of the record key of every absorb from the source `deployment_id`."""
-    return f"absorb:{deployment_id}:"
+    return f"{_ABSORB_PREFIX}{deployment_id}:"
 
 
 def _absorb_key(checked: _Checked, orgs: list[str]) -> str:
@@ -501,8 +505,9 @@ def _refuse_beside_whole(checked: _Checked) -> None:
 
 
 def _refuse_beside_named(checked: _Checked, orgs: list[str]) -> None:
-    """Refuse a first pass once an absorb of some of its orgs was begun here under another
-    record, landed or not: the pass would copy them again, and its first pass refuses the
+    """Refuse orgs new to the absorb, each on a first pass and then any the source took on
+    since, once an absorb of some of them from the same source was begun here under another
+    record, landed or not: the pass would copy them again, and `_target_checks` refuses the
     rows that absorb copied as held here, toward a merge that absorb's next pass deletes.
     Each such absorb goes on with its own --org, and the orgs none of them brought come by
     theirs."""
@@ -527,6 +532,31 @@ def _refuse_beside_named(checked: _Checked, orgs: list[str]) -> None:
         f"{them.format(which, source.describe)} begun here, which this pass would copy "
         f"again: {', then '.join(steps) or 'each landed here already'}"
     )
+
+
+def _refuse_begun_elsewhere(checked: _Checked, orgs: list[str]) -> None:
+    """Refuse orgs new to the absorb that an absorb from another deployment names in its
+    record here and has not landed. That absorb records an org before the org's first rows
+    land, and until it lands each of its passes deletes the org's rows here, in every unit
+    it copies, as its own copies: those of an org of the same name this absorb would land
+    meanwhile. Once it landed it deletes nothing, and the org's rows are held here
+    (`_target_checks`)."""
+    from server.cli import consolidate_ch as cc
+
+    dst, target = checked.here
+    database, ours = target.database, _key_prefix(checked.deployment_id)
+    begun = {
+        key.removeprefix(_ABSORB_PREFIX).partition(":")[0]: sorted(set(named) & set(orgs))
+        for key, named in cc.begun_absorbs(dst, database, _ABSORB_PREFIX).items()
+        if not key.startswith(ours) and set(named) & set(orgs) and not _landed(dst, database, key)
+    }
+    if begun:
+        which = "; ".join(f"{', '.join(o)} from deployment {d}" for d, o in sorted(begun.items()))
+        raise AbsorbRefused(
+            f"an absorb begun here and not landed names {which}: each of its passes deletes "
+            "the rows of its orgs here as its own copies. Let it land, then bring these "
+            "with `loom instance merge`, which adds to them"
+        )
 
 
 def _landed(dst: Any, database: str, key: str) -> bool:
@@ -618,9 +648,11 @@ def _preflight(
     # which joins the record unchecked otherwise, and whose rows here each pass's copy
     # would then delete as its own.
     fresh = sorted(set(orgs) - set(cc.recorded_orgs(done))) if resuming else orgs
-    _target_checks(dst, target.database, checked.telemetry.here, fresh)
     if resuming and fresh:
         _refuse_beside_named(checked, fresh)
+    # Before the rows held here, whose refusal advises a merge that absorb would delete.
+    _refuse_begun_elsewhere(checked, fresh)
+    _target_checks(dst, target.database, checked.telemetry.here, fresh)
     _refuse_custom_retention(src, source.database, orgs, side)
     _refuse_unrevoked(checked, orgs)
     found = {"ClickHouse": _bucket_objects(src, source.database, orgs)}
