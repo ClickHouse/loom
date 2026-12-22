@@ -57,7 +57,7 @@ from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
 from server.code.store import index as code_store
 from server.core import readiness
 from server.core.background import detached_task
-from server.core.ch import decision_reads, set_query_tag
+from server.core.ch import set_query_tag
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations, metrics_gauges
 from server.observability.budgets import request_time_left_s
@@ -608,17 +608,14 @@ async def _active_entries(
     An entry another Loom instance indexes is not among `local_repos`: what is left from
     the time this deployment indexed it is swept. A workers pod in Postgres mode leaves
     out the entries it has not kept for the shards' grace, and the rows whose mirror they
-    are: another pod owns them now. The registry read is a decision statement: a sweep
-    removes the mirror, checkouts and caches of a row it leaves out."""
+    are: another pod owns them now."""
     cfgs = repos.local_repos()
     if repos.config_error_count():
         return None
     try:
-        with decision_reads():
-            listed = await code_store.CodeRepo().registry_rows()
         rows = [
             (r, repo_registry.row_git_dir(r))
-            for r in listed
+            for r in await code_store.CodeRepo().registry_rows()
             if r.get("active") and r.get("row_kind") != "access"
         ]
     except Exception as e:  # noqa: BLE001 — an unreadable registry or row: sweep nothing

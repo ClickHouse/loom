@@ -279,9 +279,7 @@ async def _read_changes() -> None:
 
 async def read_registry(ch: Any | None = None) -> bool:
     """Read loom.code_repos into the snapshot now. False when that read failed
-    and the last snapshot was kept, noted; True with self-service off. A decision
-    statement: the authorization gate reads the snapshot before it asks `registered`,
-    and a retirement is listed from it."""
+    and the last snapshot was kept, noted; True with self-service off."""
     global _LOADED_AT
     if not settings.code_self_service_enabled:
         return True
@@ -290,11 +288,8 @@ async def read_registry(ch: Any | None = None) -> bool:
             await _read_changes()
         else:
             from server.code.store.index import CodeRepo
-            from server.core.ch import decision_reads
 
-            with decision_reads():
-                rows = await CodeRepo(ch).registry_rows()
-            set_registry_repos(*_snapshot(rows))
+            set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
         _LOADED_AT = time.monotonic()
         return True
     except Exception as e:  # noqa: BLE001 — keep the last snapshot, which answers stale

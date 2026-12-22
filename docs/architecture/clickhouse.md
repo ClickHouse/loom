@@ -3379,15 +3379,16 @@ the repository's ref rows; the read of its rows into the snapshot each process s
 which the gate reads before it asks and the reconcile pass lists the retired repositories
 from; the count of an org's repositories that its repository cap admits or refuses an add
 on; the row `code.repo.set_access` refuses as removed or replaces; the row the registrar
-opens, narrows or widens a namespace's directory row by; a removed page entry's live row,
-counted and then written inactive; and the active rows whose mirrors, checkouts and caches
-a host's sweeps keep (`tests/unit/test_ch_decision_settings.py`, where a new decision
-statement adds its own). Other reads keep the cache: a sequential read is not a decision
-read, so the mirror candidate stream, whose every candidate still passes the permission
-check, keeps what the cache skips, and so do the registry's reads that refuse nothing,
-the repository counts of a quota report and the join policy the retirement row of an
-operator entry keeps. No statement under `server/` turns the query cache or the
-condition cache on, in SQL text, a settings mapping or the JSON default of
+registers, opens, narrows or widens a namespace's directory row by; the live row a page
+entry's removal writes inactive; the active rows whose mirrors, checkouts and caches a
+host's sweeps keep; and the namespaces it or the directory classifies restricted, which
+`loom sql-access` refuses a grant's scope on (`tests/unit/test_ch_decision_settings.py`,
+where a new decision statement adds its own). Other reads keep the cache: a sequential
+read is not a decision read, so the mirror candidate stream, whose every candidate still
+passes the permission check, keeps what the cache skips. So do the registry's reads that
+refuse nothing: the repository counts of a quota report and the join policy the
+retirement row of an operator entry keeps. No statement under `server/` turns the query
+cache or the condition cache on, in SQL text, a settings mapping or the JSON default of
 `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS` (`tests/unit/test_clickhouse_statement_lint.py`).
 
 ## Invariants

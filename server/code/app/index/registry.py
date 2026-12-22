@@ -167,7 +167,7 @@ async def register_taken_back(
 async def _access_row(cfg: Any, client: Any) -> dict[str, Any] | None:
     """The namespace's registry row read now; None for an inactive one, which a removed
     branch added from the page leaves behind and which decides nothing. A decision
-    statement: the directory row is opened, narrowed or widened by the answer."""
+    statement: the directory row is registered, opened, narrowed or widened by the answer."""
     from server.code.store.index import CodeRepo
     from server.core.ch import decision_reads
 

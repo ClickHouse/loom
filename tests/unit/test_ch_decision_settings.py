@@ -39,6 +39,7 @@ from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
 from server.identity.store import instance_transfers
+from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.app import access_explain, item_links_write, source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
@@ -443,6 +444,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "restricted namespaces of several orgs": lambda c: _restricted_rows(
         lambda: namespace_classification.restricted_sets(["acme", "globex"])
     ),
+    # `loom sql-access grant` refuses a scope that names one of them.
+    "restricted namespaces a SQL grant refuses": lambda c: sql_access_store.restricted(
+        "acme",
+        ch=c,  # type: ignore[arg-type]
+    ),
     "mirror permission check": _mirror_check,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
@@ -696,8 +702,9 @@ REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], b
     "repository count": (lambda c: repo_registry.active_count("acme", c), False),
     # `code.repo.set_access` refuses a removed branch on it, or writes its next version.
     "row an access change replaces": (lambda c: repo_registry.live_row(_ENTRY, c), True),
-    # The registrar opens, narrows or widens the namespace's directory row by it, under
-    # claims that make the read current (`tests/unit/test_registry_narrow_only.py`).
+    # The registrar registers, opens, narrows or widens the namespace's directory row by
+    # it, under claims that make the read current
+    # (`tests/unit/test_registry_narrow_only.py`).
     "row a directory write follows": (lambda c: code_registry._access_row(_ENTRY, c), False),
     # The authorization gate reads the snapshot before it asks `registered`, and the
     # vocabulary reconcile pass names the retired repositories from it; a caller that
