@@ -142,38 +142,49 @@ async def test_a_reseal_marks_the_org_and_a_read_then_opens_its_token(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A process on the new root alone opens no token sealed under the old one, and after
-    `loom secrets reseal` its next read takes the org and opens it. Fails when the reseal
-    leaves the org unmarked (the process keeps no token until a restart) or marks an org
-    whose token it did not rewrite."""
+    `loom secrets reseal` its next read takes each org it sealed again and opens its token:
+    an org with a change row and one with none yet, as a copied org has. Fails when the
+    reseal leaves such an org unmarked (the process keeps no token until a restart), gives
+    two orgs one seq, or marks an org whose token it did not rewrite."""
     from server.cli import secrets
 
     old, new = "the-root-secret-before-the-rotation", "the-root-secret-after-the-rotation"
     resealed, kept = unique_org("repos-resealed"), unique_org("repos-opens")
+    unmarked = unique_org("repos-unmarked")
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
     monkeypatch.setattr(settings, "jwt_secret", old)
     token = repo_registry.encrypt_token("ghp_before")
     await pg_code_repos.put(_entry(resealed, "code-a", github_token_enc=token))
+    await pg_code_repos.put(_entry(unmarked, "code-c", github_token_enc=token))
     monkeypatch.setattr(settings, "jwt_secret", new)
     token = repo_registry.encrypt_token("ghp_after")
     await pg_code_repos.put(_entry(kept, "code-b", github_token_enc=token))
     assert await repo_registry.read_registry()
     assert {c.org: c.github_token for c in repos.registry_repos()} == {
         resealed: "",
+        unmarked: "",
         kept: "ghp_after",
     }
+    conn = await asyncpg.connect(dsn)
+    try:
+        await conn.execute("DELETE FROM loom.code_repos_changes WHERE org = $1", unmarked)
+    finally:
+        await conn.close()
     before = await _changes(dsn)
 
     monkeypatch.setattr(settings, "jwt_secret_previous", old)  # the reseal's own environment
     registry = next(t for t in secrets.PG_SEALED if t[0] == pg_code_repos.TABLE)
-    assert await secrets._reseal_pg_table(*registry, dry_run=True) == (1, [])
+    assert await secrets._reseal_pg_table(*registry, dry_run=True) == (2, [])
     assert await _changes(dsn) == before
-    assert await secrets._reseal_pg_table(*registry, dry_run=False) == (1, [])
+    assert await secrets._reseal_pg_table(*registry, dry_run=False) == (2, [])
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
 
     after = await _changes(dsn)
-    assert after[resealed] > before[resealed] and after[kept] == before[kept]
+    assert min(after[resealed], after[unmarked]) > max(before.values())
+    assert after[resealed] != after[unmarked] and after[kept] == before[kept]
     assert await repo_registry.read_registry()
     assert {c.org: c.github_token for c in repos.registry_repos()} == {
         resealed: "ghp_before",
+        unmarked: "ghp_before",
         kept: "ghp_after",
     }

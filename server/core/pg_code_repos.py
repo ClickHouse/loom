@@ -197,13 +197,7 @@ async def mark(conn: Any, org: str) -> None:
     process re-reads the org at its next read (`changes_after`). Call it after the
     transaction's row locks on loom.code_repos, so no two writers take the change lock and
     a row lock in opposite orders."""
-    await conn.execute(_CHANGE_LOCK)
-    await conn.execute(
-        "INSERT INTO loom.code_repos_changes (org, change_seq) "
-        "VALUES ($1, nextval('loom.code_repos_change_seq')) "
-        "ON CONFLICT (org) DO UPDATE SET change_seq = EXCLUDED.change_seq",
-        org,
-    )
+    await mark_orgs(conn, [org])
 
 
 async def mark_orgs(conn: Any, orgs: Sequence[str]) -> None:

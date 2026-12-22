@@ -369,7 +369,7 @@ async def _reseal_pg_table(
                 if table == pg_code_repos.TABLE:
                     # A process reads a registry row again only once its org is marked:
                     # until then one that could not open the old token fetches with none.
-                    await pg_code_repos.mark_orgs(conn, [change[0] for change in changes])
+                    await pg_code_repos.mark_orgs(conn, [org for org, *_ in changes])
         count += len(changes)
         if len(rows) < _PG_BATCH:
             return count, unopened

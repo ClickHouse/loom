@@ -213,7 +213,7 @@ def _marked(sent: list[tuple[str, tuple[Any, ...]]], org: str = ORG) -> list[Any
     change lock (`pg_code_repos.mark`)."""
     *write, (lock, _), (change, args) = sent
     assert lock == pg_code_repos._CHANGE_LOCK
-    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == (org,)
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == ([org],)
     return write
 
 
