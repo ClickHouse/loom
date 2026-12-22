@@ -143,16 +143,20 @@ each turn; it reads none of the service's configuration. The service names its r
 (a lower-case letter, then up to 31 lower-case letters, digits or `_`) and its
 connection to the upstream (`ref`: lower-case letters, digits and `-`), and claims with
 the same reader and digest: a claim is offered only the sources whose reader and digest
-it lists. Assigning a held source another digest is a revision, accepted only once a
-qualification turn proved it
-([qualify and approve a revision](document-worker-as-a-service.md#qualify-and-approve-a-revision)),
-so keep the digest while the service reads the same thing. `listed` names one container
+it lists. The digest is any SHA-256, in lower-case hex, that the service pins, such as
+the hash of its crawl configuration. Assigning a held source another digest is a
+revision, accepted only once a qualification turn of the revision proved it
+([qualify and approve a revision](document-worker-as-a-service.md#qualify-and-approve-a-revision)):
+the service claims with `features: ["qualify_revision"]` and runs that turn itself, so
+a service that runs no qualification turns can never have a new digest approved. Keep
+the digest while the service reads the same thing. `listed` names one container
 the service lists on each pass, here the site's root, and `selected` names 1 to 1,000
-documents; every reader of the namespace sees these ids. A source keeps 2,000 documents
-unless `--max-documents` says otherwise.
+documents; every reader of the namespace sees these ids. A source keeps at most 2,000
+documents unless `--max-documents` says otherwise.
 
 **Claim a turn.** The service sends each operation as `POST /v1/<op>` with its own
-token:
+token, so for these calls `LOOM_API_KEY` holds the service account's token, not the
+administrator's that assigned the source:
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/knowledge.source.worker.claim" \
@@ -200,22 +204,27 @@ a source assigned with `--access mirrored`, each put also carries `access`: the
 {
   "access": {
     "emails": ["ana@example.com", "li@example.com"],
-    "checked_at": "2024-03-19T16:40:00Z"
+    "checked_at": "<when the service read the list, ISO 8601 with an offset>"
   }
 }
 ```
 
 The copy is then read only by the readers its list admits, while `checked_at` is within
-the source's `permission_lag_bound_s`; a group admits nobody (`groups_not_expanded`). A
+the source's `permission_lag_bound_s`; a group admits nobody until the source's
+memberships are known (`groups_not_expanded`). A
 put without `access` on a mirrored source answers `access_missing` and stores nothing,
 and a put with it on any other source is refused with 422
 ([access lists on worker uploads](../architecture/access-lists.md)).
 
 **List what Loom holds.** `knowledge.source.worker.stored` answers a page of the
-source's copies, each one's `document_id`, `revision`, `content_sha256` and whether it
-is `searchable`, never its text. With `document_ids`, up to 500 ids from a page of the
-listing, it answers only their copies, so the service fetches and puts only a document
-whose revision Loom does not hold or whose copy is not searchable. Without
+source's copies, each one's `document_id`, `revision`, `content_sha256`, whether it
+is `searchable` and, on a mirrored source, `access_checked_at`, when its list was read,
+never its text. With `document_ids`, up to 500 ids from a page of the listing, it
+answers only their copies, so the service fetches and puts only a document whose
+revision Loom does not hold or whose copy is not searchable, and on a mirrored source
+also one whose `access_checked_at` is older than half the claim's
+`permission_lag_bound_s`: a list older than the bound admits nobody, so an unchanged
+document is put again with its list read anew. Without
 `document_ids` it pages every copy (send each answer's `next` back as `after` until it
 is empty), which a full turn does once to find the copies its listing no longer named.
 Skipping what Loom holds saves calls: `put` and `commit` share one bucket per namespace,
@@ -235,15 +244,23 @@ sends no budget field paces itself.
 `checkpoint` the next turn resumes from (opaque, at most 4,096 bytes), and the turn's
 counts so far. A commit whose `seq` Loom already holds answers `ok` and writes nothing,
 so a retry is safe. The last commit says `done`, and one whose turn failed names an
-`error`, such as `upstream_unavailable`, after which Loom retries the source with a
-wait that doubles at each failure.
+`error`. After `rate_limited`, `upstream_unavailable`, `timeout`, `protocol` or
+`internal`, Loom retries the source with a wait that doubles at each failure, six hours
+at most. After `reconnect_required`, `tool_not_allowed`, `server_off` or
+`mapping_changed`, no turn starts until a person acts on the source. `access_revoked`
+retires every copy of the source
+([turn errors](../architecture/document-sources.md#a-worker-subjects-turn)).
 
 Removals ride a commit's `observations`. `gone` (the upstream deleted the document) and
 `denied` (the service's account can no longer read it) are accepted in any turn.
 `absent` (the listing did not contain it) is accepted only in a turn whose claim
 answered `full: true`, of a `listed` source, from a commit that says
-`listing: complete` with `counts.listed` above zero. At the end of a full listing the
-service names each copy the listing did not contain, at most 40 a commit
+`listing: complete` with `counts.listed` above zero and no `error`. It is evidence only
+when this turn read the listing from its start: a turn that resumed a full listing
+from a checkpoint names only part of it, so it sends no `absent` and no
+`absence_checked`, and Loom would otherwise retire every copy the earlier turn listed.
+At the end of a full listing read whole in the turn, the service names each copy the
+listing did not contain, at most 40 a commit
 (`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS`), and its last commit sends
 `absence_checked`, which says that it compared every copy:
 
