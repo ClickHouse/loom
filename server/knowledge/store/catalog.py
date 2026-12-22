@@ -1050,7 +1050,7 @@ async def mirror_costs_of(
 
 
 TABLE_INDEX = "loom.knowledge_catalog_index"
-INDEX_MIGRATION = 326  # the migration that creates the catalogue index
+INDEX_MIGRATION = 327  # the migration that creates the catalogue index
 INDEX_READ_MAX = 100_000  # not a setting: index rows of one namespace one read returns
 INDEXED_NAMESPACES_MAX = 100_000  # not a setting: namespaces one read of the indexed ones returns
 

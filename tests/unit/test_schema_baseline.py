@@ -396,7 +396,7 @@ def test_the_journal_files() -> None:
         "324_item_link_writers.sql",
         "325_entity_records.sql",
         "326_knowledge_source_card_contract.sql",
-        "326_knowledge_catalog_index.sql",
+        "327_knowledge_catalog_index.sql",
     ]
 
 
