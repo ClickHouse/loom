@@ -366,7 +366,7 @@ _SOURCE_ADD = {
         {"members_notified": True},
         {"kind_options": {"private_channels": {"access": "namespace"}, "audience_attested": True}},
     ],
-    ids=["dry-run", "without-attestation", "with-attestation", "with-audience-attestation"],
+    ids=["dry-run", "members-not-notified", "members-notified", "audience-attested"],
 )
 def test_an_add_is_refused_on_mcp_whatever_it_carries(
     monkeypatch: pytest.MonkeyPatch, loom_op: bool, extra: dict
