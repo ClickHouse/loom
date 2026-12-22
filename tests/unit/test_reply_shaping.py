@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import ValidationError
+from server.core.errors import ReplyBudgetTooSmallError, ValidationError
 from server.core.read_envelope import NextCall, ReplyBudget, lists_at
 from server.knowledge.api.models_docset import TABLE_KEYS
 from server.knowledge.api.models_knowledge import (
@@ -472,17 +472,21 @@ async def test_a_table_is_fitted_as_it_is_sent():
 async def test_a_fenced_table_is_measured_and_fitted_as_it_is_sent():
     """Fails when a table of copied hits sent to a client whose model reads the structured
     content is measured with its rows unfenced: each row is fenced as the hit it stands
-    for, by the columns and constants beside it, and a cut table fits its budget fenced."""
+    for, by the columns and constants beside it, and a cut table fits its budget fenced.
+    `shaped_measure` keeps the transport's `fenced`."""
     from server.code.domain.units import reply_chars
 
     op, asked = "knowledge.search", _knowledge(format="table")
     hits = [_doc(i, source_class="imported", content="x" * 80) for i in range(6)]
 
-    def sent(payload: dict[str, Any]) -> int:
-        fenced, _ = prompt_fence.fence_untrusted(shaped(payload, op, asked), "0a1b2c3d")
-        return reply_chars(fenced)
+    def fenced_chars(payload: dict[str, Any]) -> int:
+        return reply_chars(prompt_fence.fence_untrusted(payload, "0a1b2c3d")[0])
 
-    measure = Measure(whole=sent, ascii=True, form=list_form(op, asked), fenced=True)
+    def sent(payload: dict[str, Any]) -> int:
+        return fenced_chars(shaped(payload, op, asked))
+
+    measure = shaped_measure(Measure(whole=fenced_chars, ascii=True, fenced=True), op, asked)
+    assert measure.fenced and measure.whole({"results": hits}) == sent({"results": hits})
     table, _ = prompt_fence.fence_untrusted(
         tabulate_items({"results": hits}, ["results"]), prompt_fence.new_nonce()
     )
@@ -527,9 +531,13 @@ def _sections(n: int) -> dict[str, Any]:
 
 
 async def test_a_table_fit_keeps_its_first_estimate_of_the_hits_that_fit():
-    """Each list's columns and constants are counted once, with its first hit: fails when
-    the fit's estimate falls short of the reply sent, so that it parks the rest again for
-    each hit it then gives back, or overshoots it, so that a hit that fits is left out."""
+    """Each list's columns and constants are counted once, with its first hit, as the table
+    of the whole list sends them. For hits that hold the same fields, fails when the fit's
+    estimate falls short of the reply sent, so that it parks the rest again for each hit it
+    then gives back, or overshoots it, so that a hit that fits is left out. For hits whose
+    fields differ the estimate may overshoot by the columns only later hits carry, and the
+    first hit is still served when it fits alone
+    (`test_a_table_refusal_names_a_budget_its_retry_is_served_at`)."""
     payload, asked = _sections(3), _search(format="table")
     measure = shaped_measure(HTTP_MEASURE, "search.query", asked)
     shape = OPERATIONS_BY_NAME["search.query"].reply_shape
@@ -558,6 +566,50 @@ async def test_a_table_fit_keeps_its_first_estimate_of_the_hits_that_fit():
         # Every list but the one cut keeps all its hits or none of them.
         kept = {path: len(items) for path, items in lists_at(fitted.payload, shape.paths)}
         assert sum(kept[path] != len(lists[path]) and kept[path] != 0 for path in kept) <= 1
+
+
+async def test_a_table_refusal_names_a_budget_its_retry_is_served_at():
+    """Fails when the first hit of a table is charged with the head of the hits after it:
+    a tracker record with no clip field, whose later records carry columns it lacks, is
+    refused for a budget at which a reply of it alone fits, and refused again there."""
+    first = {"namespace": "tracker", "kind": "issue", "number": 1, "title": "Bug"}
+    later = [
+        {
+            "namespace": "tracker",
+            "kind": "pull",
+            "number": n,
+            "title": f"Fix {n}",
+            "state": "open",
+            "url": f"https://tracker.example.com/{n}",
+            "labels": ["bug", "billing"],
+            "milestone": f"v{n}",
+            "assignee": f"dev{n}",
+            "repo": f"acme/api-{n}",
+        }
+        for n in range(2, 6)
+    ]
+    payload = {"tracker": {"results": [first, *later]}}
+    asked = _search(format="table")
+    measure = shaped_measure(HTTP_MEASURE, "search.query", asked)
+    shape = OPERATIONS_BY_NAME["search.query"].reply_shape
+    assert shape is not None
+
+    async def fit(chars: int) -> Any:
+        return await fit_reply(
+            payload,
+            ReplyBudget(chars, "call", None),
+            op="search.query",
+            args={},
+            shape=shape,
+            measure=measure,
+        )
+
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await fit(50)
+    least = refused.value.extra["min_reply_chars"]
+    fitted = await fit(least)
+    assert fitted.payload["tracker"]["results"] == [first]
+    assert HTTP_MEASURE.whole(shaped(fitted.payload, "search.query", asked)) <= least
 
 
 # ------------------------------------------------------------------ the transports

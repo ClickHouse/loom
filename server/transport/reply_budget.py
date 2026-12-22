@@ -773,6 +773,11 @@ async def _fit_items(fit: _Fit) -> Fitted:
             break
         k += 1
     room, clip = fit.chars - base, None
+    if k == 0 and flat and base + fit.measure.entry(first, flat[0]) + riding.get(0, 0) <= fit.chars:
+        # The first item's size counted the head of a table of every item (`Measure.form`),
+        # with columns that only later items carry: a table of it alone may fit, and
+        # `whole` decides.
+        k = 1
     if k == 0 and flat:
         # The first item does not fit whole: it is clipped, or a page that holds lead text
         # serves that text alone, or the reply of no item that would be left is refused for

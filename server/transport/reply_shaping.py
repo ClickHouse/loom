@@ -22,6 +22,7 @@ hits they stand for (`prompt_fence.fence_untrusted`).
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Collection, Iterable, Mapping
 from types import MappingProxyType
 from typing import Any, Final
@@ -113,10 +114,8 @@ def shaped_measure(measure: Measure, op: str, input_obj: Any) -> Measure:
     form = list_form(op, input_obj)
     if form is None:
         return measure
-    return Measure(
-        whole=lambda payload: measure.whole(shaped(payload, op, input_obj)),
-        ascii=measure.ascii,
-        form=form,
+    return dataclasses.replace(
+        measure, whole=lambda payload: measure.whole(shaped(payload, op, input_obj)), form=form
     )
 
 
