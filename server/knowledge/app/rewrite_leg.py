@@ -53,8 +53,9 @@ def clamp(input: KnowledgeSearchInput) -> Applied | None:
     """`rewrite: "on"` served off before any model call, and why: the deployment turned
     it off (`search_rewrite_enabled`), the read may call no model (`reads_llm_free`), or
     nothing ranks by a vector (`order_recent`, a lexical `search_mode`). None when the leg
-    may run. A setting is named in `Applied(setting=...)` itself, where
-    tests/unit/test_live_settings.py knows the name is no read."""
+    may run."""
+    # Each setting is named in `Applied(setting=...)` itself, the spelling the live
+    # settings scanner reads as a name and not a read.
     if not settings.search_rewrite_enabled:
         return Applied(
             field="rewrite", requested="on", served="off", setting="search_rewrite_enabled"
