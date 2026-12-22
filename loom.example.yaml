@@ -4505,6 +4505,11 @@ settings:
   # whose name the query names exactly is served whatever its similarity. [live]
   # mcp_loom_search_catalog_min_similarity: 0.3
 
+  # The most a caller's own catalogue card reads of the last 30 days lift a card, as a
+  # share of the best score, among the 20 after the exact names, which stay first. 0 =
+  # off. [live]
+  # search_catalog_usage_prior_weight: 0.0
+
   # loom_search's profile leg: sections the words missed pass by cosine against
   # `label\nvalue` at this hard floor. 0 = lexical only. [restart]
   # mcp_loom_search_profile_min_similarity: 0.38

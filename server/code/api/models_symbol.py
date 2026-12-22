@@ -39,7 +39,7 @@ from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 EDIT_TEST_CONTEXT_LINES = 10
 # An edit-context batch reads at most this many names, files, git diffs and caller lessons
@@ -56,7 +56,7 @@ _EditName = Annotated[
 ]
 
 
-class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput):
+class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput):
     name: str = Field(
         default="",
         description="Name, path:symbol, path:line, or file with clues.",
@@ -108,7 +108,7 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInp
 # ============================================================
 
 
-class CodeSymbolInput(_NamedNamespace, ReplyChars, PerItemInput):
+class CodeSymbolInput(_NamedNamespace, ReplyResume, PerItemInput):
     # bare, qualified, or partially qualified name — or `path:line` / `path:symbol`
     # ("src/Foo.cpp:123"), which resolves to the innermost function
     # containing that line: a grep hit or review comment becomes the whole
@@ -441,7 +441,7 @@ class CodeSymbolOutput(BaseModel):
 # ============================================================
 
 
-class CodeCallersInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyChars, PerItemInput):
+class CodeCallersInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyResume, PerItemInput):
     # Bare, qualified or partly qualified name of the seed symbol, or `path:line` for the
     # innermost function containing that line.
     name: str = ""
@@ -688,7 +688,7 @@ class CodeCallersOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyChars, PerItemInput):
+class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyResume, PerItemInput):
     """Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast
     radius. Diff-shaped is the CI/pre-commit question — "I changed these
     files: what feels it, which tests reach it, and what usually changes

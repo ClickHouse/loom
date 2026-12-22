@@ -323,6 +323,20 @@ in ClickHouse as before.
     way `loom docs cat --reply-chars` prints the pages it read, names the character it
     stopped at and exits 2. N-1 still refuses a `lines` range of more than 2,000 lines,
     so `loom docs cat -n` asks for 2,000 lines a call. Nothing is stored.
+    A cut reply's `cut.next` that replays the call carries `reply_offset`,
+    `reply_item_offset` and `reply_set`. N-1 never names such a continuation, so nothing
+    it sends depends on N, but one N built that lands on N-1 is answered from the start,
+    with the fields named in `ignored_args`: the SDKs raise `NotAppliedError` rather than
+    read the first page again, and an MCP agent reads `ignored_args`. A past-time
+    `knowledge.get` `next` also names its unit in `reply_unit`, which N-1 names in
+    `ignored_args` as it serves the read from the start, and N-1 refuses a past-time
+    `chars` continuation with `PAST_TIME_UNSUPPORTED`, as it refuses `chars` at a past
+    time. `conversation.search`'s `page` is named in `ignored_args` there, so N-1 runs
+    the search again and answers its first hits; the SDKs raise `NotAppliedError`. A
+    `memory.search` page parked by a cut is in the stored page format N-1 serves, but
+    N-1 does not read its `reply_cut` key: it writes a `memory_served_daily` row for each
+    hit it serves from that page, which the first call already recorded. Nothing stored
+    needs undoing: the parked pages expire with their TTL.
     `memory.set_from_messages`'s `proposed` and `expire_offered_before` do not hold on an
     N-1 replica, which names them in `ignored_args`, serves the capture's facts as before
     and expires nothing; an N-1 worker that replays a request N queued with them ignores
@@ -14024,7 +14038,31 @@ in ClickHouse as before.
      checks the gate; the mixed-version gate checks the 503 while N-1 serves and the answer
      once it stops.
 
-628. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
+628. **Catalogue card reads and card hit addresses** (no migration; wire change on
+     `search.query`). N's `knowledge.get` of a card's `catalog://` address from its
+     start leaves a `catalog_card` read receipt, which N-1 does not write, and N's
+     `catalog` section counts the caller's own such receipts when
+     `search_catalog_usage_prior_weight` is above 0. The setting starts at 0, so nothing
+     reads them until an operator sets it, which waits until every replica runs N:
+     before then only N's reads are counted, which lifts fewer cards and admits none.
+     N's card hits carry `source_uri`, `ref` and `matched_by`, which a client of N-1
+     does not find. N filters the `catalog` section by `sources` and `kinds`, where N-1
+     skips it (`filtered_out`), and takes either with `catalog` as the one section that
+     honours them, which N-1 refuses with 422 `sources_without_section`; `catalog` in
+     `sections` is rule 612's change. N takes a card hit's ref in `exclude`, which N-1
+     reads as a memory key and so serves the card. A cut N parks lists a dropped card hit
+     by its card in the version 3 list, beside the call's arguments, which N-1 validates;
+     N-1 counts such a ref in `withheld.changed_since_page` and serves the other refs. A
+     rollback leaves three things behind: N's `catalog_card` receipts in
+     `loom.read_receipts`, which N-1 does not read and which retention and the erasure of
+     a namespace or a user remove; the `out_catalog_hits` key on N's `loom.agent_events`
+     rows, which N-1 does not read; and N's parked card refs, which N-1 counts as above
+     until their lists expire after `search_page_ttl_s`.
+     `tests/unit/test_catalog_section.py`, `tests/unit/test_loom_search_plan.py` and
+     `tests/unit/test_parked_refs.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+629. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
      remote only when `code.repo.add` takes it** (no migration; no stored form differs):
      N starts a clone, a fetch or an `ls-remote` for a network remote only when the
      remote is one `code.repo.add` takes, or an `https://` URL it refuses for its

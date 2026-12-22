@@ -1463,6 +1463,7 @@
  "runtime_overrides_refresh_seconds": 10.0,
  "schema_status_ttl_s": 60.0,
  "search_archived_down_rank_factor": 0.5,
+ "search_catalog_usage_prior_weight": 0.0,
  "search_exclude_max": 200,
  "search_fusion_rrf_k": 60,
  "search_fusion_weights": "",

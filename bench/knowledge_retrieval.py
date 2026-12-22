@@ -223,6 +223,9 @@ FIXED_FIELDS = (
     "lifecycle",
     # The fixture's documents name no author kind, so `machine_authored` would move no hit.
     "machine_authored",
+    # The fixture is upserted, not mirrored from a source, so `include_per_item`, which
+    # scopes mirrored copies, would move no hit.
+    "include_per_item",
     "order",
     "cursor",
     "include_hidden",

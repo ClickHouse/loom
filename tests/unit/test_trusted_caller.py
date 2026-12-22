@@ -190,7 +190,9 @@ def test_a_strict_caller_acts_for_a_person_within_its_own_roles(
     )
 
 
-def test_an_attribution_caller_acts_for_a_person_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_attribution_caller_acts_for_a_person_with_its_own_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from server.auth import gateway
     from server.transport import http as http_mod
 

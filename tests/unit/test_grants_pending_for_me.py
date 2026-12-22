@@ -95,7 +95,6 @@ def _wire(
     Returns the store and the gate checks made."""
     import server.auth.aliases as aliases
     import server.auth.authz as authz
-    import server.auth.context as ctx
 
     checked: list[tuple[str, str, Role]] = []
     store = _Store(rows)
@@ -114,7 +113,7 @@ def _wire(
     monkeypatch.setattr(grants_repo, "pending_to_decide", store)
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
     monkeypatch.setattr(authz, "CachedGate", _Gate)
-    monkeypatch.setattr(ctx, "current_auth", lambda: auth)
+    monkeypatch.setattr(grants_mod, "current_auth", lambda: auth)
     return store, checked
 
 
@@ -617,9 +616,7 @@ def test_a_request_read_without_has_admin_is_an_error_not_an_administered_one() 
 
 @pytest.mark.asyncio
 async def test_pending_for_me_without_a_principal_is_empty(monkeypatch) -> None:
-    import server.auth.context as ctx
-
-    monkeypatch.setattr(ctx, "current_auth", lambda: None)
+    monkeypatch.setattr(grants_mod, "current_auth", lambda: None)
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
     assert out.rows == []
 

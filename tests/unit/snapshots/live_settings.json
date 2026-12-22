@@ -561,6 +561,7 @@
  "run_stuck_idle_seconds",
  "schema_status_ttl_s",
  "search_archived_down_rank_factor",
+ "search_catalog_usage_prior_weight",
  "search_exclude_max",
  "search_fusion_rrf_k",
  "search_fusion_weights",

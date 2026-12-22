@@ -8540,6 +8540,13 @@
           "type": "number",
           "description": "The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived source's or namespace's hit score by; a namespace's archived_down_rank_factor overrides it for its hits."
         },
+        "search_catalog_usage_prior_weight": {
+          "default": 0.0,
+          "maximum": 0.06,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "The most a caller's own catalogue card reads of the last 30 days lift a card, as a share of the best score, among the 20 after the exact names, which stay first. 0 = off."
+        },
         "search_exclude_max": {
           "default": 200,
           "maximum": 2000,
