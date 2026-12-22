@@ -693,16 +693,15 @@ async def _settle_abandoned(
     """Read again at the head each path an abandoned commit (`pass_stream.ABANDONED_KEY`)
     may have left a wrong row for, then clear the row, so prose discovery and branch
     comparisons stop waiting. Only once `git_head` is the head; while a commit is in flight
-    the next pass does it. The paths are each commit's diff from its base under the entry's
-    prefixes: each one the head has and the entry takes is read again (`heal`), whatever its
-    file row says, as a round writes its tables one after another; every other one is
-    tombstoned. What a cut or a failure leaves keeps the row, with those paths recorded
-    beside it (`pass_stream.keep_paths_left`) for the next pass to read alone. A failed read
-    of the head's ignore file or `.gitattributes` keeps the row too, as the paths they refuse
-    would stay live. A commit the mirror lacks stays in the row until a full
-    `loom code backfill` run that can clear it (`code_backfill._clear_abandoned`)."""
+    the next pass does it. The paths are each commit's whole diff from its base, as the
+    entry's prefixes may have narrowed since: each one the head has and the entry takes is
+    read again (`heal`), whatever its file row says, as a round writes its tables one after
+    another; every other one is tombstoned. What a cut or a failure leaves keeps the row,
+    with those paths recorded beside it (`pass_stream.keep_paths_left`) for the next pass to
+    read alone. A failed read of the head's ignore file or `.gitattributes` keeps the row too,
+    as the paths they refuse would stay live. A commit the mirror lacks stays in the row until
+    a full `loom code backfill` run that can clear it (`code_backfill._clear_abandoned`)."""
     from server.code.app.index import gitrepo
-    from server.code.app.index.denylist import under_prefixes
     from server.core.ch import own_write_reads
 
     org, ns = cfg.org, cfg.namespace
@@ -728,8 +727,7 @@ async def _settle_abandoned(
                     f"a commit that left the branch ({sha[:12]}) is not in the mirror: "
                     "run a full `loom code backfill` with no failed file to settle the index"
                 )
-        paths = sorted(p for p in changed if under_prefixes(cfg.path_prefixes, p))
-        if paths:
+        if paths := sorted(changed):
             # The heal and the tombstones too: each replaces only the rows it reads as live,
             # and a replica behind the abandoned commit hides that commit's rows
             with own_write_reads():

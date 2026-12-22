@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import subprocess
 from pathlib import Path
@@ -558,6 +559,33 @@ async def test_a_file_the_mirror_lacks_holds_the_row_whatever_its_name(
         await run.source(name)
         await code_backfill._clear_abandoned(run, code_backfill._unread(0, run.counters))
     assert await _row(store) == row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settler", ["settle", "backfill"])
+async def test_a_path_outside_narrowed_prefixes_keeps_no_row_of_the_commit(
+    tmp_path: Path, settler: str
+) -> None:
+    """The entry's prefixes narrow while the commit is abandoned. new.py has its chunks and no
+    file row, so nothing but the settler finds it."""
+    store, work, a, b = await _a_then_b(tmp_path)
+    store.fail_inserts_into = "code_files"
+    await _round_of(store, work, a, b)
+    store.fail_inserts_into = ""
+    await _abandon(store, a, f"{a}..{b}:1")
+    assert _of(store, "code_chunks", "new.py")
+    cfg = dataclasses.replace(_entry(work), path_prefixes=("tests/",))
+    if settler == "settle":
+        await ingest_pass._settle_abandoned(store, cfg, a, CodeIngestResult())
+        assert await _row(store) == ""
+    else:
+        run = _backfill_run(store, work, a, abandoned=await _row(store))
+        run.cfg = cfg
+        await code_backfill._retire_gone(run, sorted(A), {"errors": 0})
+    outside = [p for p in B if p != SQL_TEST]
+    assert {
+        t: rows for t in TABLES if (rows := [r for p in outside for r in _of(store, t, p)])
+    } == {}
 
 
 @pytest.mark.asyncio

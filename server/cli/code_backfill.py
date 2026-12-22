@@ -760,14 +760,18 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
     """Tombstone the namespace's live files that `tree`, the whole listing of the
     run's commit, does not have, with the ingest worker's rule for a deleted file
     (`tombstone_file`); each is counted as `retired`. A file outside the entry's path
-    prefixes that the commit still has is kept. A file whose tombstones fail is named
+    prefixes that the commit still has is kept, except by a run that settles a commit, which
+    may have written it before the prefixes narrowed. A file whose tombstones fail is named
     on stderr and counted in `errors`, and the next full run retires it. Until a run
     retires every one, the run keeps `abandoned_slice` (`_clear_abandoned`). The listing and
     each file's rows are read sequentially: a lagging replica would hide a file an ingest
     pass wrote a moment ago, and the run would leave it live."""
+    from server.code.app.index.denylist import under_prefixes
     from server.code.app.index.ingest import retire_file, tombstone_file
     from server.core.ch import own_write_reads
 
+    if run.abandoned:
+        tree = [p for p in tree if under_prefixes(run.cfg.path_prefixes, p)]
     with own_write_reads():
         live = {path for path, _commit, _blob in await run.repo.file_identities(run.org, run.ns)}
         if run.abandoned:
