@@ -169,11 +169,12 @@ def package_scopes(
 
 
 class PackageTree(NamedTuple):
-    """What a walk of a checkout finds (`package_tree`): its package scopes, and each
-    directory that holds a `node_modules`."""
+    """What a walk of a checkout finds (`package_tree`): its package scopes, each
+    directory that holds a `node_modules`, and each dot-directory it passes over."""
 
     scopes: list[tuple[str, Path, dict]]
     linking: list[Path]
+    hidden: list[Path]
 
 
 def package_tree(
@@ -188,12 +189,15 @@ def package_tree(
     that names nothing. A `package.json` that is a link counts only where `linked`: the
     compiler follows it, while scip-typescript passes over it (`Packages.symbol`:
     `fs.lstatSync(p).isFile()`). Also each directory the walk passes that holds a
-    `node_modules`, from which a file below it can resolve a package's name, sorted."""
+    `node_modules`, from which a file below it can resolve a package's name, and each
+    dot-directory it passes over, each list sorted."""
     found = []
     linking = []
+    hidden = []
     for top, dirs, files in os.walk(root):
         if "node_modules" in dirs:
             linking.append(Path(top))
+        hidden += [Path(top, d) for d in dirs if d.startswith(".")]
         # the walk does not go into what the list leaves out
         dirs[:] = [d for d in dirs if d != "node_modules" and not d.startswith(".")]
         if "package.json" in files and (linked or not os.path.islink(Path(top, "package.json"))):
@@ -207,7 +211,7 @@ def package_tree(
         data = data if isinstance(data, dict) else {}
         name = data.get("name")
         out.append((name if isinstance(name, str) else "", pj.parent, data))
-    return PackageTree(out, sorted(linking))
+    return PackageTree(out, sorted(linking), sorted(hidden))
 
 
 def _expand_pattern(

@@ -1095,42 +1095,35 @@ memory the workers process has. The full index of such a tree takes about an hou
   counts for an alias, so the one package of a checkout counts for none. A package's own
   files import it by its name, by its `exports`, and a `#` import by the `imports` of the
   nearest `package.json`, named or not, read as the compiler reads one, past comments and
-  trailing commas, one in a dot-directory, which the walk of the package scopes passes
-  over, among them where a config's `include` or `files` names the directory (by its
-  path, or by a component that begins with a dot, as `**/.storybook/**/*` names
-  `.storybook`, where `**/*` names no dot-directory) or the window adds, deletes or
-  relinks a path in the package (the targets of its `imports` and `exports` lie inside
-  it), with no link and no alias,
-  under `node16`, `nodenext` and `bundler`
+  trailing commas, with no link and no alias, under `node16`, `nodenext` and `bundler`
   resolution (which `moduleResolution` names or `module` implies; the config the harness
   generates for a member with none is `nodenext`; one whose `extends` chain cannot be
-  read counts as any), or through a link back to it in a `node_modules` inside the
-  package, as pnpm installs a nested workspace package's, outside a dot-directory or in
-  one a config's `include` or `files` names, or in or above its directory or that of a
-  config it holds, from any of its files, one whose nearest
+  read counts as any). They also import it through a link back to it in a `node_modules`
+  inside the package, as pnpm installs a nested workspace package's, or in or above its
+  directory or that of a config it holds, from any of their files, one whose nearest
   `package.json` is another, or one the compiler cannot parse and reads as `{}`, among
-  them, by every entry where its name does not reach it.
+  them, by every entry where its name does not reach it. A dot-directory counts as a
+  plain one: the walk of the package scopes passes over it, and the check walks each but
+  `.git` for its `package.json` files and its `node_modules`, since a file there joins a
+  project through an `include` or `files` entry or through another file's import.
   Where one of the package's own sources holds a literal whose value begins with the
   package's name, or with `#`, its escapes read as the compiler reads them
-  (`"\u0040x/lib"` is `@x/lib`), or where one begins with a UTF-16 byte order mark, as a
-  source the compiler decodes as UTF-16 does, which the check, reading bytes, counts
-  whatever it holds, each config the package holds innermost, whose
-  directory holds it, or whose `include` or `files` reach into it, its own or those its
-  `extends` chain gives it, read from the directory of the config that sets them (any
-  package, where a config of the chain cannot be read, one in a dot-directory among them
-  where the window touches a path in it), reaches it so, under its own
-  suffixes (under unknown ones, any module whose name begins with an entry's name), by
-  each target as written, and where the config lies in the package and sets `outDir` or
-  `declarationDir`, which the compiler reads an output path below as its source below
-  the root of the sources, by any module of the package with the target's file name,
-  and any module of it for a pattern target. A window that moves such an import rebuilds
-  those configs' projects, not every member, and the config check then counts it: every
-  member the window rebuilds converts whole, and with no member list, where the configs
-  read are the checkout's `tsconfig.json`, with a `package.json` beside it or not, and
-  each package's, the whole workspace. Without the rewrite only a package a
+  (`"\u0040x/lib"` is `@x/lib`), or begins with a UTF-16 byte order mark, which the
+  check, reading bytes, counts whatever the source holds, each config the package holds
+  innermost, whose directory holds it, or whose `include` or `files` reach into it, its
+  own or those its `extends` chain gives it, read from the directory of the config that
+  sets them (any package, where a config of the chain cannot be read), reaches it so,
+  under its own suffixes (under unknown ones, any module whose name begins with an
+  entry's name), by each target as written, and where the config lies in the package and
+  sets `outDir` or `declarationDir`, which the compiler reads an output path below as its
+  source below the root of the sources, by any module of the package with the target's
+  file name, and any module of it for a pattern target. A window that moves such an
+  import rebuilds those configs' projects, not every member, and the config check then
+  counts it: every member the window rebuilds converts whole, and with no member list,
+  where the configs read are the checkout's `tsconfig.json`, with a `package.json` beside
+  it or not, and each package's, the whole workspace. Without the rewrite only a package a
   `node_modules/<name>` leads to counts, in or above a member's directory or a directory
-  its `include` or `files` reach outside it or below a dot-directory, or below one of
-  those, as pnpm links a
+  its `include` or `files` reach outside it, or below one of those, as pnpm links a
   package into the `node_modules` of each package that depends on it, since the
   compiler resolves a file's import from the file's own directory up; each
   `node_modules` is read once for every config. The compiler resolves such a package by

@@ -3269,7 +3269,7 @@ def test_a_package_is_linked_by_any_node_modules_entry_on_the_way_up(
         ("@x/lib", lib, {}),
         ("@x/other", other, {}),
     ]
-    dots = _MOD._DotWalks(root, _MOD._rewrite())  # no dot-directory here
+    dots = _MOD._DotWalks(root, _MOD._rewrite(), [])  # no dot-directory here
     (app / "node_modules/@x").mkdir(parents=True)
     assert _MOD._Links(root, [app], packages, dots).up(str(app)) == frozenset()
     (root / "node_modules/@x").mkdir(parents=True)
@@ -3457,28 +3457,76 @@ def test_a_hash_import_in_a_scope_a_config_s_directory_holds_counts_however_its_
     assert out.returncode == (0 if moves else 1), out.stderr
 
 
-def test_a_dotted_include_a_shared_base_config_gives_is_matched_once_a_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("where", [".storybook", "tools"], ids=["dot-directory", "plain"])
+@pytest.mark.parametrize(
+    "case", ["link-in-the-scope", "node-modules-by-name", "node-modules-by-hash-import"]
+)
+def test_a_file_a_config_imports_from_a_dot_directory_resolves_as_in_a_plain_one(
+    tmp_path: Path, where: str, case: str
 ) -> None:
-    """`tsconfig.base.json` at the root includes `**/.storybook/**/*` with no
-    `${configDir}`, so the entry resolves from the root for each of `a` and `b`, which
-    extend it: the walk for the dot-directories it can match runs once a check
-    (`_DotWalks.matching`), for both configs."""
-    shared = {"compilerOptions": _NATIVE, "include": ["**/.storybook/**/*"]}
-    _write(tmp_path, "tsconfig.base.json", json.dumps(shared))
-    for name in ("a", "b"):
-        _write(tmp_path, f"packages/{name}/package.json", json.dumps({"name": f"@x/{name}"}))
-        config = {"extends": "../../tsconfig.base.json"}
-        _write(tmp_path, f"packages/{name}/tsconfig.json", json.dumps(config))
+    """`app`'s NodeNext config, under `[".native", ""]`, includes `src`, whose `a.ts`
+    exports from `<where>/src/use.ts`, in `app`, a dot-directory the walk of the package
+    scopes does not go into or a plain one. `use.ts` imports `#feature`, which
+    `<where>/package.json` maps to `./shared/index.js` through `<where>/shared`, a link
+    to `app`'s `src/shared`; or `@x/lib`, or `#dep`, which the `package.json` maps to
+    `@x/lib`, through `<where>/node_modules/@x/lib`, a link to `lib`. Adding
+    `src/shared/index.native.ts`, or `lib`'s `src/index.native.ts`, moves the import
+    (tsc 5.9.3), in a dot-directory as in a plain one, which the config check counts."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
+    config["include"] = ["src"]
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/a.ts", f'export {{ f }} from "../{where}/src/use.js";\n')
+    scope = tmp_path / "packages/app" / where
+    spec = {"link-in-the-scope": "#feature", "node-modules-by-name": "@x/lib"}.get(case, "#dep")
+    _write(scope, "src/use.ts", f'import {{ f }} from "{spec}";\nexport {{ f }};\n')
+    imports = {"#feature": "./shared/index.js", "#dep": "@x/lib"}
+    _write(scope, "package.json", json.dumps({"type": "module", "imports": imports}))
+    if case == "link-in-the-scope":
+        _write(tmp_path, "packages/app/src/shared/index.ts", "export const f = 1;\n")
+        (scope / "shared").symlink_to("../src/shared")
+        added = "packages/app/src/shared/index.native.ts"
+    else:
+        lib = {"name": "@x/lib", "type": "module", "exports": {".": "./src/index.js"}}
+        _write(tmp_path, "packages/lib/package.json", json.dumps(lib))
+        _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+        (scope / "node_modules/@x").mkdir(parents=True)
+        (scope / "node_modules/@x/lib").symlink_to("../../../../lib")
+        added = "packages/lib/src/index.native.ts"
     base = _commit(tmp_path, "base")
-    _write(tmp_path, "packages/a/src/b.ts", "export const b = 1;\n")
-    _commit(tmp_path, "b")
-    walks: list[tuple[Path, list[str]]] = []
-    walk = _MOD._dot_directories
-    monkeypatch.setattr(_MOD, "_dot_directories", lambda *args: walks.append(args) or walk(*args))
-    added = ["packages/a/src/b.ts"]
-    assert not _MOD.sources_moved(tmp_path, base, added, [], ["packages/a", "packages/b"])
-    assert walks == [(tmp_path.resolve(), [".storybook"])]
+    _write(tmp_path, added, "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    out = _run("has-config", tmp_path, added, "--base", base, "packages/app")
+    assert out.returncode == 0, out.stderr
+
+
+@pytest.mark.parametrize("include", ["../**/.storybook/**/*", "../outside/.storybook/**/*"])
+def test_the_config_check_walks_no_directory_outside_the_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, include: str
+) -> None:
+    """The checkout's `tsconfig.json` includes `include`, which reaches the directory above
+    the checkout, beside which `outside/.storybook` lies, and its `.up` is a link to that
+    directory. The check reads no file outside the checkout but its `node_modules`
+    chain, so a window that adds `src/g.ts` walks no directory there: a dot-directory
+    below one that holds the checkout is one of the checkout's, which the walk of its
+    package scopes records, and one that is a link is not walked."""
+    repo = tmp_path / "repo"
+    _write(tmp_path, "outside/.storybook/deep/use.ts", "export const a = 1;\n")
+    config = {"compilerOptions": _NATIVE, "include": ["src", include]}
+    _write(repo, "tsconfig.json", json.dumps(config))
+    _write(repo, "src/a.ts", "export const a = 1;\n")
+    _write(repo, ".storybook/main.ts", "export const m = 1;\n")
+    (repo / ".up").symlink_to("..")
+    base = _commit(repo, "base")
+    _write(repo, "src/g.ts", "export const g = 1;\n")
+    _commit(repo, "g")
+    walked: list[str] = []
+    walk = os.walk
+    monkeypatch.setattr(os, "walk", lambda top, *a, **k: walked.append(top) or walk(top, *a, **k))
+    assert not _MOD.sources_moved(repo, base, ["src/g.ts"], [], [])
+    assert walked and all(Path(top).resolve().is_relative_to(repo.resolve()) for top in walked)
 
 
 def test_the_config_check_counts_a_linked_package_s_earlier_source_without_the_rewrite(
