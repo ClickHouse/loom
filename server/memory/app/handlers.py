@@ -1296,9 +1296,12 @@ async def finish_delete_check(
     if moved_on is not None:
         answer = moved_on
     else:
-        tombstoned, downgraded = await _retire_derived(
-            existing, version=tombstone, op="memory.delete_version", only_its_chunks=True
-        )
+        # A retry and the worker run this outside the delete's own block, whose removal its
+        # first call recorded: what the check retires goes on that removal's path.
+        with governance_journal.journalled_by("memory.delete_version"):
+            tombstoned, downgraded = await _retire_derived(
+                existing, version=tombstone, op="memory.delete_version", only_its_chunks=True
+            )
         answer = MemoryDeleteVersionOutput(
             tombstoned=True,
             version=tombstone,
