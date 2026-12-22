@@ -156,13 +156,14 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
     timeout cut off."""
     params = report.get("params", {})
     named = params.get("rerank", report.get("settings", {}).get(QUERY_RERANK_SETTING))
-    reranker = _as_served(named)
+    # A sent rerank is never empty (the harness refuses one), so this reads it as sent.
+    reranker = served_default_reranker(named) if isinstance(named, str) else named
     if setting == QUERY_RERANK_SETTING and "rerank" in params:
         return (
             "they send rerank, which overrides it: run each arm on --op search.query without"
             " --param rerank"
         )
-    if setting in RERANKER_SETTINGS and reranker in ("", "none"):
+    if setting in RERANKER_SETTINGS and reranker == "none":
         return "they rerank nothing, and only a reranked search reads it: run each arm with" + (
             " --param rerank naming a builtin reranker"
             if setting == RERANKER_TIMEOUT_SETTING
