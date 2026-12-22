@@ -161,14 +161,14 @@ async def reader_actors(org: str, me: str) -> list[str]:
     if not me:
         return []
     from server.auth.aliases import subject_aliases
-    from server.auth.context import current_auth
+    from server.auth.context import current_auth, process_caller
     from server.memory.domain.trust import actor_for
 
     auth = current_auth()
     subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
     if not subject:
         return [me]
-    sa = bool(auth.is_service_account) if auth is not None else False
+    sa = process_caller(auth) if auth is not None else False
     spellings = await subject_aliases(org, subject)
     return list(dict.fromkeys([me, *(actor_for(s, is_service_account=sa) for s in spellings)]))
 

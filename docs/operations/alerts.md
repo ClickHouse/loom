@@ -701,6 +701,36 @@ First step: set `LOOM_OIDC_JIT_ORG_MODE=fixed` and restart the first cell, which
 personal orgs and leaves every existing org serving, then list the new orgs with
 `org.list(origin="jit")`.
 
+## LoomDelegationRefusals
+
+Delegation refusals were more than a fifth of the delegation tokens issued plus those
+refusals for 15 minutes, at more than 3 a minute (`loom.auth.delegation`, outcomes
+`refused`, `inactive` and `unavailable` against those and `issued`). A per-request check
+that passes is not counted, so one bot that keeps calling with a token whose person left
+can fire it while its exchanges succeed. Bots that read as people get no token, or their
+calls answer 401 or 503.
+
+First step: the outcome that rose.
+
+- `unavailable`: a consent, bot or account read failed, ran past its deadline or was shed,
+  or a replica's revocation list is stale, so nothing could be judged and each answer was
+  a 503. Check ClickHouse (and Postgres under the Postgres memory authority) as for
+  [LoomInstanceBackendUnavailable](#loominstancebackendunavailable).
+- `inactive`: `auth_delegation_enabled` was turned off, a bot was disabled, or a person
+  was deactivated (SCIM, or no live grant left). A request answers 401 with the reason
+  `delegation_inactive` while the setting is off, for a disabled bot until the revocation
+  list holds its cutoff, and for a person whose account is not active. At the token
+  endpoint, `inactive` is a redemption or exchange answered `invalid_grant` for a revoked
+  bot or person, an inactive account or an unprovisioned person. A disabled bot's
+  redemption and exchange answer `invalid_client` at its key proof, and with the setting
+  off the token endpoint answers `unauthorized_client` before any key is proved: neither
+  is counted. Once the revocation list holds a disabled bot or a SCIM deactivation, the
+  request answers `revoked` instead (or `invalid` where SCIM refuses first), which this
+  metric does not count. Turn the setting back on if that was not meant, or tell the
+  bot's owner which people left.
+- `refused`: consents were revoked or expired, or a bot presents codes or refresh grants
+  that do not hold. The people need to approve the bot again through a new consent link.
+
 ## LoomRetentionRestampBehind
 
 A table's oldest retention change is not on the rows written before it after two days.

@@ -407,17 +407,29 @@ async def handle_grants_pending_for_me(
     on a namespace with no admin where the gate admits them as its admin, as
     `grants.approve` does. `grants_repo.pending_to_decide` reads both, a window at a time
     (`_decidable`). The caller is the request's principal (all spellings); their
-    own requests are not approvals."""
+    own requests are not approvals. A delegation token is shown only the requests on the
+    namespaces its role map names at admin, the only ones read for it."""
     from server.auth.aliases import subject_aliases
     from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is None or not auth.subject:
         return GrantsPendingForMeOutput(rows=[])
+    # A delegation token decides only where its role map names admin, never on the rest
+    # of the person's namespaces, so the statement reads those alone.
+    within = (
+        [ns for ns, _ in auth.ns_roles if auth.effective_role(input.org, ns) == Role.ADMIN]
+        if auth.act
+        else None
+    )
+    if within == []:
+        return GrantsPendingForMeOutput(rows=[])
     subjects = await subject_aliases(input.org, auth.subject)
     flat_admin = auth.has_role(Role.ADMIN) and not auth.has_ns_roles()
     claim = _claim_names(auth, input.org) if flat_admin else []
-    rows = await _decidable(auth, input.org, subjects, claim=claim, limit=input.limit)
+    rows = await _decidable(
+        auth, input.org, subjects, claim=claim, within=within, limit=input.limit
+    )
     return GrantsPendingForMeOutput(rows=[_pending_entry(r) for r in rows])
 
 
@@ -456,20 +468,21 @@ async def _decidable(
     subjects: list[str],
     *,
     claim: list[str] | None,
+    within: list[str] | None,
     limit: int,
 ) -> list[PendingGrant]:
-    """The requests the caller decides: those in the namespaces they administer, and those
-    on the namespaces with no admin that `claim` reaches (`_claim_names`). One on a
-    namespace with no admin waits on whoever the gate admits as its admin (the org's
-    admins, whom `namespace.adopt` also admits, and a flat admin token whose claim covers
-    it): it is kept only where the gate admits the caller as the namespace's admin, the
-    check `grants.approve` makes, so a restricted namespace, which no org authority or
-    claim of `*` reaches, is never named to them. The gate runs after the read, so windows are read
-    until `limit` rows pass, the rows run out or `_MAX_WINDOWS` were read; then one more
-    read takes the requests in the caller's own namespaces, which need no gate. One
-    `CachedGate` hands every check the caller's grants from the cached grant map, and one
-    registry read answers a window's platform admin checks of whether a namespace is a
-    repository."""
+    """The requests the caller decides, read in the namespaces of `within` alone (None:
+    every one): those in the namespaces they administer, and those on the namespaces with
+    no admin that `claim` reaches (`_claim_names`). One on a namespace with no admin waits
+    on whoever the gate admits as its admin (the org's admins, whom `namespace.adopt` also
+    admits, and a flat admin token whose claim covers it): it is kept only where the gate
+    admits the caller as the namespace's admin, the check `grants.approve` makes, so a
+    restricted namespace, which no org authority or claim of `*` reaches, is never named
+    to them. The gate runs after the read, so windows are read until `limit` rows pass,
+    the rows run out or `_MAX_WINDOWS` were read; then one more read takes the requests in
+    the caller's own namespaces, which need no gate. One `CachedGate` hands every check
+    the caller's grants from the cached grant map, and one registry read answers a
+    window's platform admin checks of whether a namespace is a repository."""
     from server.auth import authz, fail_closed
     from server.auth.directory import repositories_read_once
 
@@ -479,7 +492,7 @@ async def _decidable(
     after: grants_repo.PendingCursor | None = None
     for _ in range(_MAX_WINDOWS):
         rows, after = await grants_repo.pending_to_decide(
-            org, subjects, claim=claim, after=after, limit=max(limit, _WINDOW)
+            org, subjects, claim=claim, within=within, after=after, limit=max(limit, _WINDOW)
         )
         unchecked = {r.namespace for r in rows if not r.has_admin} - admitted.keys()
         with repositories_read_once(sorted(unchecked)):
@@ -497,7 +510,7 @@ async def _decidable(
         if after is None:
             return kept
     own, _ = await grants_repo.pending_to_decide(
-        org, subjects, claim=[], after=after, limit=limit - len(kept)
+        org, subjects, claim=[], within=within, after=after, limit=limit - len(kept)
     )
     return kept + own
 

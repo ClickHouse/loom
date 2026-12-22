@@ -643,8 +643,9 @@ class AuthSettings(BaseModel):
     # Under the Postgres authority, seconds a registered OAuth client is kept while no
     # sign-in has used it; one a sign-in used is kept 90 days after its registration.
     oauth_unused_client_seconds: Annotated[int, LIVE] = Field(default=86400, ge=60)
-    # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
-    # deployment-wide; past it /oauth/token answers 429 until older ones age out.
+    # Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a
+    # workload's, and a delegating bot's for every person it reads as; past it
+    # /oauth/token answers 429 until older ones age out.
     workload_exchanges_per_trust: int = Field(default=50000, ge=1)
     # Workload-token exchanges one agent of a trust (a token with an agent claim) may
     # make in 10 minutes, so one agent's loop cannot spend the trust's. A trust without
@@ -930,14 +931,17 @@ class AuthSettings(BaseModel):
     policy_namespace_rows_ttl_seconds: Annotated[int, LIVE] = Field(default=300, gt=0)
 
     # Lets bots registered with delegation consented ask people for consent to read as them,
-    # and records each approval. No endpoint exchanges an approval's code for a token, so a
-    # bot reads with its own roles. Off: no consent link is issued and no approval is
-    # recorded.
+    # records each approval and issues the tokens it allows. Off: no consent link is
+    # issued, no approval is recorded, no delegation token is issued and every one already
+    # issued is refused. Turn it on once every replica runs a build that serves the
+    # authorization page.
     auth_delegation_enabled: Annotated[bool, LIVE] = False
     # Days a consent lasts from its approval.
     auth_delegation_max_days: Annotated[int, LIVE] = Field(default=90, ge=1, le=365)
     # Seconds a consent link can be opened; a stale link records nothing.
     auth_delegation_link_ttl_s: Annotated[int, LIVE] = Field(default=600, ge=60, le=3600)
+    # Seconds a delegation access token lives; the bot exchanges again for the next one.
+    auth_delegation_token_ttl_s: Annotated[int, LIVE] = Field(default=300, ge=60, le=900)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.

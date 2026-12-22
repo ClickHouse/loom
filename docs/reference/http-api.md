@@ -53,7 +53,9 @@ always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a
 `acting_for_mode`, when the request acts for a subject, says how: `strict` (the call reads
 only what that subject may read, within the caller's roles) or `attribution`. `ceiling`, for
 a bot's token or one acting strictly that carries namespace roles, lists those roles, which
-bound every call (`[{"namespace", "role"}]`).
+bound every call (`[{"namespace", "role"}]`). A delegation token also gets `act`, the bot
+that holds it and reads as the person in `subject` (`sa:<bot>`), and `delegation_id`, the
+consent it reads under ([bots that read as a person](../architecture/delegation.md)).
 
 ### Health and keys
 

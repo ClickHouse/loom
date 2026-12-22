@@ -6,7 +6,6 @@ who is not the proposer."""
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,6 +18,7 @@ from server.memory.domain import proposal_policy as pp
 from server.memory.domain import temporal_sql as ts
 from server.observability.audit import digest
 from tests.unit.memory_store import heads_from
+from tests.unit.principals import principal
 from tests.unit.proposal_caller import decide_as_caller, own_namespace
 from tests.unit.proposal_history import no_text_history
 
@@ -109,7 +109,7 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return ["t"]
 
     monkeypatch.setattr(
-        context, "current_auth", lambda: SimpleNamespace(subject="t", is_service_account=False)
+        context, "current_auth", lambda: principal(subject="t", service_account=False)
     )
     monkeypatch.setattr(authz.CachedGate, "admits", admits)
     monkeypatch.setattr(aliases, "read_aliases", subjects)
@@ -191,7 +191,7 @@ def test_a_proposal_cannot_be_accepted_without_a_human_principal(
 ) -> None:
     from server.auth import context
 
-    auth = SimpleNamespace(subject="author", is_service_account=True) if authenticated else None
+    auth = principal(subject="author") if authenticated else None
     monkeypatch.setattr(context, "current_auth", lambda: auth)
     ch = _CH()
     with pytest.raises(HTTPException) as failure:
@@ -210,7 +210,7 @@ def test_a_human_cannot_accept_their_own_proposal(
         return True
 
     monkeypatch.setattr(
-        context, "current_auth", lambda: SimpleNamespace(subject="t", is_service_account=False)
+        context, "current_auth", lambda: principal(subject="t", service_account=False)
     )
     monkeypatch.setattr(authz.CachedGate, "admits", admits)
     repo["rows"]["p1"] = repo["rows"]["p1"].model_copy(update={"actor": "human:t"})
