@@ -1200,10 +1200,11 @@ def test_no_run_of_answers_bills_a_judge_call_for_more_than_max_billed_replies(
     """Every run of four answers, one for each of the `traits.MAX_RESENDS` + 1 sends: a
     cut 200, an answer, a 400 that rebuilds the request and a starved 400. Every other
     answer raises (a 429 or 5xx, a 400 no trait explains) or acts as one of these: a cut
-    reply with text is an answer, and whatever reserve another cut teaches only stops
-    later re-sends, once it reaches the ceiling. Fails when a run bills a call for more replies than
-    `MAX_BILLED_REPLIES`, none reaches it, or a send's cap passes the caller's plus the
-    reserve ceiling: the bounds the red-team harness budgets an attacker call by."""
+    reply with text is an answer, and whatever reserve another cut teaches, or limit a
+    400 names, only stops later re-sends, once a first send's cap reaches the re-send's
+    room. Fails when a run bills a call for more replies than `MAX_BILLED_REPLIES`, none
+    reaches it, or a send's cap passes the caller's plus the reserve ceiling: the bounds
+    the red-team harness budgets an attacker call by."""
     from bench.judges import MAX_BILLED_REPLIES, achat
     from server.llm import anthropic
     from server.settings import settings
