@@ -170,8 +170,8 @@ dimensions, a 1.23 GB download) or `local:qwen3-0.6b` (1024 dimensions, a 1.12 G
 download), or a hosted model such as `text-embedding-3-large` with its key. Loom
 rebuilds the stored vectors, and requests wait until the rebuild finishes: with either
 of those two, one stored text at a time, and a memory has two, its text and its key, so
-10,000 short memories take up to about three hours with `local:qwen3-0.6b` and two and
-a quarter with `local:arctic-m-v2`
+10,000 short memories take up to about three and a quarter hours with `local:qwen3-0.6b`
+and two and a half with `local:arctic-m-v2`, each 64 of them loading the model again
 ([the deployment guide](https://github.com/ClickHouse/loom/blob/main/docs/operations/deployment.md#local-embedding-models)
 gives the time per text). In a
 deployment's server process, `local:arctic-m-v2` takes about 2.2 GB of memory, up to
