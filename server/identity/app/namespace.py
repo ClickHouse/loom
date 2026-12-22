@@ -596,9 +596,8 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
         raise AuthInsufficientError(
             unwielded_note(refusal, noted, person), reason="restrict_would_lock_out"
         ) from refused
-    # Decided here and not by the gate, which notes what it admits. An owner completing
-    # the registration passed no admin check in `require_admin_of_existing`, so without
-    # this note the call's stored answer would record none.
+    # Decided here and not by the gate, which notes what it admits: a stored answer of
+    # the call records this check too.
     note_admitted(person, input.org, input.namespace, Role.ADMIN)
     return trust.actor_for(person.subject, is_service_account=False)
 
@@ -661,7 +660,9 @@ async def require_admin_of_existing(
     `owner_may_complete=False` refuses the auto-registered owner who holds no admin. A
     restore passes it, since it writes grants (completing the registration grants
     nothing); so does a change of the attribution opt-out list, which only an admin
-    reads."""
+    reads. The stored answer of a call this admits for a token records admin on the
+    namespace, whether the caller holds it or completes as the owner."""
+    from server.auth.authz import note_admitted
     from server.auth.context import current_auth
 
     auth = current_auth()
@@ -687,8 +688,13 @@ async def require_admin_of_existing(
             raise AuthInsufficientError(
                 f"{quoted_scope(org, namespace)} is restricted and cannot be made public"
             )
-    completes = owner_may_complete and await owner_completes(existing, org, namespace, caller)
-    if not completes and not await _is_admin(auth, org, namespace, caller):
+    if owner_may_complete and await owner_completes(existing, org, namespace, caller):
+        # Decided here by what the row and the grants of others say, which no stored
+        # answer records. The answer records the admin this check asks of anyone else:
+        # an owner who holds none is not served it, and a repeat of their key is decided
+        # here again.
+        note_admitted(auth, org, namespace, Role.ADMIN)
+    elif not await _is_admin(auth, org, namespace, caller):
         raise await registration.not_admin_error(org, namespace, caller)
 
 

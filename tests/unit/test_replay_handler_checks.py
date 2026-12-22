@@ -315,10 +315,11 @@ def test_a_register_repeat_is_answered_by_its_handler(
 
 def _a_first_write_named_the_caller_owner(
     served: _Served, monkeypatch: pytest.MonkeyPatch, namespace: str
-) -> dict[str, Any]:
+) -> set[str]:
     """The registry row of `namespace` as a first write left it, naming the caller its
     owner, where nobody holds a grant: the row `registers` and `namespace.register` find.
-    The caller is a person on a token that does not name `namespace`."""
+    The caller is a person on a token that does not name `namespace`. Answers the
+    namespaces someone else holds a grant on, empty until a case adds one."""
     row = {
         "namespace": namespace,
         "classification": "standard",
@@ -326,6 +327,7 @@ def _a_first_write_named_the_caller_owner(
         "owner_email": "alice",
         "active": True,
     }
+    others: set[str] = set()
 
     async def _row(_org: str, name: str, **_: Any) -> dict[str, Any] | None:
         return row if name == namespace else None
@@ -333,54 +335,68 @@ def _a_first_write_named_the_caller_owner(
     async def _own_spelling(_org: str, subject: str) -> list[str]:
         return [subject]
 
-    async def _nobody_else(*_a: Any, **_k: Any) -> set[str]:
-        return set()
+    async def _held_by_others(_org: str, asked: list[str], *_a: Any, **_k: Any) -> set[str]:
+        return others & set(asked)
 
     served.registered.update(row)
     served.grants[namespace] = None
     monkeypatch.setattr(namespace_app.namespaces_repo, "fetch_row", _row)
     monkeypatch.setattr(namespace_app, "subject_aliases", _own_spelling)
-    monkeypatch.setattr(namespace_app.grants_repo, "held_by_others", _nobody_else)
+    monkeypatch.setattr(namespace_app.grants_repo, "held_by_others", _held_by_others)
     _sign_in(served.env, monkeypatch, _token(person=True, role=Role.WRITER))
-    return row
+    return others
 
 
 @_TRANSPORTS
-def test_an_owners_completion_records_no_check_and_its_repeat_is_served(
+def test_an_owners_completion_repeat_is_answered_by_its_handler(
     served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
-    """The owner a first write named completes the registration by what the row and the
-    grants of others say (`namespace.owners_complete`), and holds no role on the name: the
-    gate refuses the same caller there at viewer and at writer. Fails when the stored
-    answer of the completion, or of a dry run by `namespace.register` itself, records a
-    check, which would refuse the caller it admitted, or when the owner's repeat of
-    either key is not the stored body with the replay marker, or runs a handler."""
-    _a_first_write_named_the_caller_owner(served, monkeypatch, "owned")
+    """Fails when the completion of a registration by the owner a first write named, or
+    its dry run by `namespace.register` itself, repeated with its key, is answered the
+    stored body or the replay marker. The owner holds no role on the name (the gate
+    refuses the same caller there at viewer and at writer) and the answer records admin,
+    so the handler answers each repeat: as the first call while the row names the owner
+    and nobody else holds a grant there, and with 403 AUTH_INSUFFICIENT once someone
+    does, as the same call with no key. Fails also when the stored answer is not served
+    to the owner once they hold admin there, or is served by running a handler."""
+    others = _a_first_write_named_the_caller_owner(served, monkeypatch, "owned")
     for role in ("VIEWER", "WRITER"):
         asked = {"org": "o", "namespace": "home", "other": "owned", "role": role}
         assert _answer(served, served.asks, asked, transport) == (_MISSING, False)
     key = f"key-{transport}"
     body = {"org": "o", "namespace": "owned", "other": "owned"}
     assert _status(served, served.registers, body, transport, key) == (_FOUND, False)
-    assert list(served.env.wired.checks.values()) == [{}]
-    runs, reach = len(served.handled), len(served.reach)
-    assert _status(served, served.registers, body, transport, key) == (_FOUND, True)
-    assert (served.handled[runs:], served.reach[reach:]) == ([], [])
+    assert list(served.env.wired.checks.values()) == [{"owned": "ADMIN"}]
+    runs = len(served.handled)
+    assert _status(served, served.registers, body, transport, key) == (_FOUND, False)
+    assert served.handled[runs:] == ["owned"]
     dry = {"org": "o", "namespace": "owned", "owner_email": "alice", "dry_run": True}
-    first, replayed = _status(served, _REGISTER, dry, transport, f"dry-{key}")
-    assert (first["registered"], first["namespace"], replayed) == (False, "owned", False)
-    assert list(served.env.wired.checks.values()) == [{}, {}]
-    assert _status(served, _REGISTER, dry, transport, f"dry-{key}") == (first, True)
-    assert served.reach[reach:] == []
+    for _call in range(2):
+        previewed, replayed = _status(served, _REGISTER, dry, transport, f"dry-{key}")
+        assert (previewed["registered"], previewed["namespace"]) == (False, "owned")
+        assert not replayed
+    assert list(served.env.wired.checks.values()) == [{"owned": "ADMIN"}] * 2
+    stored = dict(served.env.wired.stored)
+    others.add("owned")
+    refused = (403, "AUTH_INSUFFICIENT") if transport == "http" else "AUTH_INSUFFICIENT"
+    for op, sent, sent_key in ((served.registers, body, key), (_REGISTER, dry, f"dry-{key}")):
+        assert _status(served, op, sent, transport, sent_key) == refused
+        assert _status(served, op, sent, transport, "") == refused
+    assert served.env.wired.stored == stored
+    served.grants["owned"] = Role.ADMIN
+    runs = len(served.handled)
+    assert _status(served, served.registers, body, transport, key) == (_FOUND, True)
+    assert served.handled[runs:] == []
 
 
+@_TRANSPORTS
 def test_an_accept_repeat_is_answered_by_its_handler(
-    served: _Served, monkeypatch: pytest.MonkeyPatch
+    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     """Fails when `grants.accept_invite`, repeated with its key, is answered a stored body
     or the replay marker: its handler answers each call, with the role the accepter holds
     then and with 404 once that grant is gone, as the same call with no key, and no answer
-    is stored. The op is served over HTTP alone."""
+    is stored."""
     secret = "the-links-secret"
     link = invite_domain.Invite(
         org="o",
@@ -430,13 +446,15 @@ def test_an_accept_repeat_is_answered_by_its_handler(
     _sign_in(served.env, monkeypatch, _token(person=True))
     body = {"org": "o", "namespace": "home", "secret": secret}
     accepted = {"namespace": "home", "role": "writer", "kind": "memory"}
-    assert _status(served, _ACCEPT, body, "http", "key") == (accepted, False)
+    key = f"key-{transport}"
+    assert _status(served, _ACCEPT, body, transport, key) == (accepted, False)
     assert (granted, read_now) == (["writer"], [])
-    assert _status(served, _ACCEPT, body, "http", "key") == (accepted, False)
+    assert _status(served, _ACCEPT, body, transport, key) == (accepted, False)
     assert (granted, read_now) == (["writer"], ["alice"])
     granted.clear()
-    assert _status(served, _ACCEPT, body, "http", "key") == (404, "RESOURCE_NOT_FOUND")
-    assert _status(served, _ACCEPT, body, "http", "") == (404, "RESOURCE_NOT_FOUND")
+    gone = (404, "RESOURCE_NOT_FOUND") if transport == "http" else "RESOURCE_NOT_FOUND"
+    assert _status(served, _ACCEPT, body, transport, key) == gone
+    assert _status(served, _ACCEPT, body, transport, "") == gone
     assert served.env.wired.stored == {}
 
 
@@ -938,10 +956,9 @@ _UNNOTED_CALLERS = {
     ),
     ("server/identity/app/namespace.py", "admit_restrict"): "notes its verdict itself",
     ("server/identity/app/namespace.py", "require_admin_of_existing"): (
-        "asks `row_in_scope` at admin after the restricted gate, except of the owner a "
-        "first write named, whom `owners_complete` admits by the row and the grants of "
-        "others: that owner need hold no role on the name, so a recorded role would "
-        "refuse their own retry"
+        "asks `row_in_scope` at admin after the restricted gate, and notes admin itself "
+        "for the owner a first write named, whom `owners_complete` admits by the row and "
+        "the grants of others: an owner who holds no admin has their repeat run the handler"
     ),
     ("server/identity/app/org_admin.py", "own_authority"): (
         "admits by the token's own flat role, which a stored answer does not record"
@@ -1040,7 +1057,7 @@ def test_every_handler_that_decides_with_a_check_that_keeps_nothing_is_listed() 
     off the token (`authz.org_wide_admin`, `authz.is_platform_admin`,
     `authz.require_platform_admin`), by the token's own role map or write claim
     (`effective_role`, `can_write`), by the sharing reads (`sharing.readable`,
-    `sharing.roles`), by `agents.owns` or by what a row says of its owner
-    (`namespace.owners_complete`, a collection's `owner`), nor a call a function outside
-    the handler packages makes."""
+    `sharing.roles`), by `agents.owns`, by a collection's `owner` or by a rule of the
+    namespace (the join rule of `namespace.join`), nor a call a function outside the
+    handler packages makes."""
     assert _unnoted_callers() == set(_UNNOTED_CALLERS)

@@ -860,31 +860,31 @@ or a check of another org, stores no answer. The restricted-namespace predicates
 org-wide and platform roles a handler reads from the token, the role map and the write
 claim a handler reads from the token itself (the membership ops, the new name of
 `collection.create`, and a new name of `namespace.register` or `namespace.restore` under
-a token with no role map), a collection a handler reads through the sharing reads
-(`sharing.readable`, `sharing.roles`) and what a row says of its owner
-(`namespace.owners_complete`, a collection's `owner`) record nothing. A stored answer
-whose handler admitted the caller by one of these is served to any token of the same
-org, subject and pinned end user that passes the role gate and the checks the answer
-records: a token whose role map does not reach the namespace reads the answer the first
-call was given, and nothing is written for it. An op whose handler admits by something
-no stored answer records keeps none (`replays=False`): `grants.accept_invite`, which the
-link's secret and its maker's standing admit, answers every repeat from its handler.
+a token with no role map), the join rule of `namespace.join`, a collection a handler
+reads through the sharing reads (`sharing.readable`, `sharing.roles`) and a collection's
+`owner` record nothing. A stored answer whose handler admitted the caller by one of
+these is served to any token of the same org, subject and pinned end user that passes
+the role gate and the checks the answer records: a token whose role map does not reach
+the namespace reads the answer the first call was given, and so does a repeat of a join
+once its grant is revoked or the namespace closed; nothing is written for either.
+`grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
+stored answer (`replays=False`): its handler answers every repeat.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
 by their own rule and record it at admin; the repeat's check also asks that the token
 names the namespace, so a caller whose token does not name it has the call run. A keyed
 retry of `tracker.source.remove` that is not served its stored answer answers
 `NOT_A_SOURCE` once the removal landed, and a client reads that as done; a retry of
 `tracker.source.set_mapping` writes the same mapping again.
-`namespace.register` records at admin the check that admits turning a namespace
-restricted. A repeat by a caller the restricted gate does not admit at admin there has
-the call run, and the handler refuses the update. For the owner a first write named, who
-completes the registration without the admin check, that check is the only one the call
-records. What admits that owner is the row that names them while nobody else holds a
-grant there, and they need hold no role on the name: a recorded role would have their
-own retry run again, and refused where the call named another owner. So their completion
-that does not turn the namespace restricted, and its dry run, record nothing. A repeat
-of the key is answered what the first call was and writes nothing, also once someone
-else holds a grant there or the row names another owner.
+`namespace.register` records admin on a registered name it updates: by the gate's
+check for its admin, and by its own note for the check that admits turning a namespace
+restricted and for the owner a first write named. What admits that owner is the row that
+names them while nobody else holds a grant there, which no stored answer records, and
+they need hold no role on the name. A repeat by a caller the gate does not admit at
+admin there has the call run. The handler refuses the update, except from that owner,
+whom it admits again while their right holds, a dry run included: it answers them 403
+once someone else holds a grant there, the row names another owner or the namespace is
+restricted. A retry of a completion that named another owner therefore answers 403 once
+the first call landed.
 
 The answer of a row-scoped op also records the namespace its handler admitted the caller
 on as the one that holds the row, and a repeat of the key is served it only once

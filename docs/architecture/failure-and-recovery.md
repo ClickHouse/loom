@@ -60,14 +60,16 @@ is logged and counted (`store_failed`), and one resend runs the call again, exce
 ops that record their key with what they write
 ([idempotency](../reference/http-api.md#idempotency)).
 
-**What a stored answer asks again:** each role the gate's check admitted the first call's
-handler at on a namespace, and for a call addressed by a row's id the op's role on the
-namespace that held the row. An admission that is no such check records nothing: an
-org-wide or platform role, a role map or a write claim the handler reads from the token
-itself, and the owner a first write named, who completes that namespace's registration
-holding no role on it. An op whose handler admits by something no answer records keeps
-none, as `grants.accept_invite` does, which the link's secret and its maker's standing
-admit ([row-scoped operations](security.md#row-scoped-operations)).
+**What a stored answer asks again:** each role the first call's handler recorded on a
+namespace, and for a call addressed by a row's id the op's role on the namespace that
+held the row. An admission that is not the gate's check of a role on a namespace records
+nothing: an org-wide or platform role a handler reads from the token, a role map or a
+write claim the handler reads from the token itself, and the join rule of
+`namespace.join`. `namespace.register` records admin for the owner a first write named,
+who completes that namespace's registration holding none, so that owner's retry runs.
+`grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
+stored answer (`replays=False`): its handler answers every repeat
+([row-scoped operations](security.md#row-scoped-operations)).
 
 ### The write deadline
 

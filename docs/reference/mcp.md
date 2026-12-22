@@ -993,7 +993,7 @@ cause and fix, is in the [errors reference](./errors.md).
   `retryable: true` and `reason: "idempotency_unavailable"`. Nothing ran, so send it
   again with the same key. A stored answer needs no claim, so it is still served while
   only the claim store is down, once the caller holds each role the first call's
-  handler was admitted at on a namespace, and that of a call addressed by a row's id
+  handler recorded on a namespace, and that of a call addressed by a row's id
   once the caller also holds the op's role on the namespace that held the row;
   otherwise the call runs and its result carries no `_meta.idempotentReplay`. A
   duplicate sent while the first call with the key still runs is a tool result with

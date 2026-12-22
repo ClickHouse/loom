@@ -302,9 +302,9 @@ async def test_an_unreadable_classification_refuses_as_the_servers(
 
 
 async def test_the_restriction_keeps_its_admin_check_for_the_stored_answer(world: _World) -> None:
-    """Fails when an admitted restriction keeps no admin check of its own: the stored
-    answer of an owner completing the registration, whom `require_admin_of_existing`
-    asks none, would then be served to a repeat with no check."""
+    """Fails when an admitted restriction keeps no admin check of its own for the call's
+    stored answer: it reads the restricted gate's answer itself, and the gate notes only
+    what it admits."""
     asked = NamespaceRegisterInput(
         org=ORG, namespace=NS, owner_email=ADMIN, classification="restricted"
     )
@@ -317,9 +317,10 @@ async def test_the_restriction_keeps_its_admin_check_for_the_stored_answer(world
 
 
 async def test_an_owner_completing_the_registration_keeps_the_admin_check(world: _World) -> None:
-    """The owner a first write named completes the registration without the admin check,
-    so the restriction's own is the one the call's stored answer records. The owner holds
-    the direct admin grant the restricted gate asks for."""
+    """The owner a first write named completes the registration without the gate's admin
+    check, and the call's stored answer records admin: the completion notes it, and so
+    does the restriction. The owner holds the direct admin grant the restricted gate asks
+    for."""
     world.row(tags=[AUTO_REGISTER_TAG])
     request_work.begin()
 

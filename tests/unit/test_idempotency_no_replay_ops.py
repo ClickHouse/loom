@@ -4,9 +4,9 @@ A keyed call of any op that is not read-only stores its answer for a resend unde
 same key, so an op whose answer must not be stored declares `replays=False`: a resend
 runs it again. These are the writes whose answer carries an invite link, a token, a
 pending challenge, a source worker's work or budget share, a read under the caller's
-access now, the role the caller holds now, other orgs' rows, or a status that asks the
-caller to retry, and two admin reads that are idempotent but keep no replay for the same
-reasons.
+access now, the role an invitation's accepter holds now, other orgs' rows, or a status
+that asks the caller to retry, and two admin reads that are idempotent but keep no replay
+for the same reasons.
 """
 
 from __future__ import annotations
