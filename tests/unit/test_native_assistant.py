@@ -100,7 +100,7 @@ def _planned_symbol_request() -> tuple[str, dict[str, Any]]:
             "include_examples": False,
             "lead": False,
             "token_budget": settings.assistant_max_tool_result_chars // 8,
-            "reply_chars": settings.assistant_max_tool_result_chars,
+            "reply_chars": settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS,
             "org": "org",
         },
     )
@@ -718,7 +718,7 @@ def test_model_followup_is_adaptive_and_bounded(
         "loom_memory_get",
         {
             "memory_key": "policy",
-            "reply_chars": settings.assistant_max_tool_result_chars,
+            "reply_chars": settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS,
             "org": "org",
             "namespace": "ns",
         },
@@ -770,7 +770,7 @@ def test_the_model_reads_a_long_document_on_by_its_cut_next(
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, _ = run()
     assert state.turns == 3 and len(pages) == 2
-    assert pages[1] == {**follow, "reply_chars": bound, "org": "org"}
+    assert pages[1] == {**follow, "reply_chars": bound - tools.RESULT_HEADROOM_CHARS, "org": "org"}
 
 
 def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
@@ -825,7 +825,7 @@ def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, _ = run()
     assert state.turns == 3 and len(searches) == 2
-    assert searches[1] == {**follow, "reply_chars": bound}
+    assert searches[1] == {**follow, "reply_chars": bound - tools.RESULT_HEADROOM_CHARS}
     assert [r.result for r in state.receipts if r.op == "knowledge.search"][-2:] == [first, rest]
 
 

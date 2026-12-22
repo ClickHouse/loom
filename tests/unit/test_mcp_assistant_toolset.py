@@ -1,7 +1,8 @@
 """`?toolset=assistant` is a fixed set of reads, and nothing else is callable on it.
 
-The listing carries exactly the roster's read-only ops (no `loom_op`, no `loom_search`); a
-`tools/call` for any other tool is refused before its handler, whatever the token allows;
+The listing carries exactly the roster's read-only ops (`loom_search` from its registry
+entry, no `loom_op`); a `tools/call` for any other tool is refused before its handler,
+whatever the token allows;
 `loom_op` is not routed; and every call is ledgered as consumer `loom-assistant` with the
 reads that record usage told not to, whatever the model sent.
 """
@@ -62,7 +63,43 @@ def test_the_listing_is_exactly_the_roster(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(settings, "mcp_code_tools", False)
     expected = {OPERATIONS_BY_NAME[n].mcp_tool_name for n in MCP_ASSISTANT_OPS}
     assert _listed("assistant") == expected
-    assert "loom_op" not in expected and "loom_search" not in expected
+    assert "loom_op" not in expected and "loom_search" in expected
+
+
+def test_loom_search_lists_its_registry_schema_less_what_the_connection_sets() -> None:
+    listed = {d["name"]: d for d in asyncio.run(mcp._tools_descriptor(toolset="assistant"))}
+    props = set(listed["loom_search"]["inputSchema"]["properties"])
+    fields = set(OPERATIONS_BY_NAME["search.query"].input_model.model_fields)
+    assert props <= fields
+    assert {"query", "contains", "contains_whole", "bodies", "page"} <= props
+    # The answer's namespace is the token's: none is offered, and neither is the scope.
+    assert not props & {"namespace", "namespace_scope", "explain", "consumer", "run_id"}
+
+
+def test_a_loom_search_call_reads_the_answers_namespace_alone(
+    bound: list[dict[str, Any]],
+) -> None:
+    with pytest.raises(_Stop):
+        _call(
+            "loom_search",
+            {"query": "q", "namespace_scope": "all", "explain": True, "consumer": "x"},
+        )
+    assert bound[0]["namespace_scope"] == "this" and bound[0]["explain"] is False
+    assert bound[0]["consumer"] == "loom-assistant"
+
+
+def test_an_assistant_search_hit_keeps_its_version() -> None:
+    from server.transport.assistant_call import set_assistant_call
+    from server.transport.lean_results import lean_search_result
+
+    payload = {"memory": {"results": [{"memory_key": "k", "version": 3, "similarity": 0.4}]}}
+    set_assistant_call(True)
+    try:
+        assert lean_search_result(payload, {"query": "q"}) is payload
+    finally:
+        set_assistant_call(False)
+    trimmed = lean_search_result(payload, {"query": "q"})
+    assert "version" not in trimmed["memory"]["results"][0]
 
 
 def test_assistant_never_joins_a_union() -> None:

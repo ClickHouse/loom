@@ -1,0 +1,76 @@
+"""The identifier bench's set, documents and judge, offline: no server is called."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from bench import assistant_corpus as bench
+
+LINES = bench.load("identifiers")
+
+
+def _whole(identifier: str, text: str) -> bool:
+    return (
+        re.search(rf"(?<![A-Za-z0-9]){re.escape(identifier)}(?![A-Za-z0-9])", text, re.I)
+        is not None
+    )
+
+
+def test_the_set_has_thirty_lines_each_with_its_own_documents() -> None:
+    assert len(LINES) == 30
+    assert len({line.id for line in LINES}) == 30
+    uris = [doc["source_uri"] for line in LINES for doc in bench.documents(line)]
+    assert len(uris) == len(set(uris)) == 120
+    assert all(uri.startswith("bench/assistant-corpus/") for uri in uris)
+
+
+def test_only_the_target_and_its_variant_name_the_identifier_whole() -> None:
+    for line in LINES:
+        target, variant, *decoys = bench.documents(line)
+        assert line.identifier in target["content"]
+        assert line.identifier.lower() in variant["content"]
+        assert _whole(line.identifier, variant["content"])
+        assert [d["source_uri"] for d in decoys] == list(line.decoy_uris)
+        for doc, decoy in zip(decoys, bench.decoys(line.identifier), strict=True):
+            # A decoy contains the identifier only inside a longer one.
+            assert line.identifier in doc["content"] and decoy in doc["content"]
+            assert not _whole(line.identifier, doc["content"])
+            assert doc["source_uri"].endswith(f"/{decoy.lower()}.md")
+
+
+def _answer(*cited: tuple[str, bool]) -> dict[str, Any]:
+    return {"citations": [{"kind": "doc", "ref": ref, "verified": ok} for ref, ok in cited]}
+
+
+def test_a_line_passes_on_its_verified_target_and_no_decoy() -> None:
+    line = LINES[0]
+    decoy = line.decoy_uris[0]
+    assert bench.judge(line, _answer((line.target_uri, True))).passed
+    assert bench.judge(line, _answer((line.target_uri, True), (line.variant_uri, True))).passed
+    assert not bench.judge(line, _answer((line.target_uri, False))).passed
+    # A decoy cited at all fails the line, verified or not.
+    judged = bench.judge(line, _answer((line.target_uri, True), (decoy, False)))
+    assert not judged.passed and judged.decoys_cited == (decoy,)
+
+
+def test_the_verdict() -> None:
+    ok = bench.Judged("a", True, True, (), ())
+    bad = bench.Judged("b", False, False, (), ())
+    errored = bench.Judged("c", False, False, (), (), error="503")
+    assert bench.verdict([ok, ok]) == "pass"
+    assert bench.verdict([ok, bad]) == "fail"
+    assert bench.verdict([ok, bad], min_share=0.5) == "pass"
+    assert bench.verdict([ok, errored]) == "withheld"
+    assert bench.verdict([]) == "withheld"
+
+
+def test_only_a_source_or_repository_set_card_is_a_corpus() -> None:
+    def catalogue(reply: dict[str, Any]) -> bench.Post:
+        return lambda path, body: reply
+
+    assert bench.holds_corpus(catalogue({"sources": [{"type": "source"}]}), "acme", "ns")
+    sets = {"repository_sets": [{"type": "repository_set"}]}
+    assert bench.holds_corpus(catalogue(sets), "acme", "ns")
+    assert not bench.holds_corpus(catalogue({"sources": [{"type": "registration"}]}), "acme", "ns")
+    assert not bench.holds_corpus(catalogue({}), "acme", "ns")

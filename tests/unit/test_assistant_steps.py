@@ -69,6 +69,20 @@ def test_a_search_of_no_source_and_a_page_of_hits_say_their_fixed_words() -> Non
     assert _label("memory.search", {"query": "x", "sources": ["Wiki"]}) == "Searching memories"
 
 
+def test_a_search_of_memory_and_documents_names_its_sources_as_a_document_search() -> None:
+    step = step_of(
+        "search.query",
+        {"query": "x", "sources": ["Wiki"]},
+        {"memory": {"results": []}, "knowledge": {"results": []}},
+        ok=True,
+        origin="host_context",
+        duration_ms=7,
+    )
+    assert (step.phase, step.label) == ("searching", "Searching Wiki")
+    assert _label("search.query", {"query": "x"}) == "Searching documents"
+    assert _label("search.query", {"page": "p-1", "sources": ["Wiki"]}) == "Searching documents"
+
+
 def test_repeated_names_show_once_in_order() -> None:
     sources = ["Wiki", "Issues", "Wiki", "", 7, "  Issues "]
     assert _label("knowledge.search", {"sources": sources}) == "Searching Wiki, Issues"

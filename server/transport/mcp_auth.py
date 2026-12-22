@@ -86,8 +86,8 @@ def _not_accessible_result(
 ) -> dict[str, Any]:
     """A namespace the token may not read in `org`, the org the call acts in (a code or
     tracker index's refusal names it), refused to a call needing `role`. `assistant`: the
-    connection is the assistant toolset, which reaches neither loom_search nor loom_op, so
-    neither is suggested.
+    connection is the assistant toolset, which reaches no loom_op and whose loom_search
+    reads the token's one namespace, so neither is suggested.
     `away`: the call acts in an org other than the caller's, where no default fills an
     omitted namespace, so omitting it is not suggested.
     `unverified`: the check itself failed (a grant could not be read), so a collection's

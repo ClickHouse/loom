@@ -982,8 +982,12 @@ async def _tools_descriptor(
             # is developer prose.
             input_schema = strip_model_docstring(input_schema)
         if is_assistant(toolset):
+            # `loom_search` reads the token's namespace whatever a call names
+            # (`mcp_auth._screen_tool_call`), so its listing offers none, as elsewhere.
+            dropped = {"namespace"} if op.name in SYNTHETIC_TOOL_OPS else set()
             input_schema = _without(
-                input_schema, set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS
+                input_schema,
+                set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS | dropped,
             )
             if isinstance(input_schema.get("properties"), dict):
                 input_schema["properties"] = capped_list_properties(

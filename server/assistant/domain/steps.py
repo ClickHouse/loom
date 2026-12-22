@@ -46,6 +46,7 @@ PHASE_BY_OP: Final[Mapping[str, Phase]] = {
     "knowledge.search": "searching",
     "knowledge.list": "searching",
     "knowledge.grep": "searching",
+    "search.query": "searching",
     "code.search": "searching",
     "help.search": "searching",
     "facts.traverse": "searching",
@@ -85,6 +86,7 @@ LABEL_BY_OP: Final[Mapping[str, str]] = {
     "knowledge.search": "Searching documents",
     "knowledge.list": "Listing documents",
     "knowledge.grep": "Searching document lines",
+    "search.query": "Searching documents",
     "code.search": "Searching code",
     "help.search": "Searching Loom's docs",
     "facts.traverse": "Walking the graph",
@@ -134,7 +136,7 @@ HOST_LABEL: Final[Mapping[Phase, str]] = {
 
 # The searches whose `sources` the label names: the op refuses any name that is not an
 # active source the token reads, so each one it served is a catalogue source name.
-_SOURCE_NAMED_OPS: Final = frozenset({"knowledge.search"})
+_SOURCE_NAMED_OPS: Final = frozenset({"knowledge.search", "search.query"})
 
 
 def step_of(
