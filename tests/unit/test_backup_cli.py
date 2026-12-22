@@ -12,31 +12,44 @@ import asyncio
 import getpass
 import hashlib
 import json
+import logging
 import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from server.cli import backup, doctor
-from server.core import backup_points, instances, patch_parts, pg
+from server.core import backup_groups as bg
+from server.core import backup_points, governance_journal_keys, instances, patch_parts, pg
+from server.core import governance_journal_store as journal_store
 from server.core.backup_groups import backup_path, parse_path
 from server.core.backup_points import Attempt, PointRow
 from server.core.ch_names import database
 from server.core.governance_journal_keys import retirable, retire_data_keys
+from server.core.governance_journal_store import DataKeyDestroyed, Pending
 from server.core.patch_parts import Unfolded
 from server.core.paths import MIGRATIONS_DIR
 from server.core.retention_stamps import EPOCH
-from server.core.schema.journal import migration_number
+from server.core.schema.journal import live_tables, migration_number, through_target
 from server.knowledge.app import connected_restore
 from server.observability import otel_probes
 from server.settings import settings
-from tests.fixtures.governance import MemoryJournalStore
+from tests.fixtures.governance import (
+    Clock,
+    MemoryJournalStore,
+    genesis_pending,
+    journal_env,
+    outbox_row,
+)
 
 NOW = datetime(2026, 6, 1, 12, 0)
-HEAD = max(n for f in MIGRATIONS_DIR.glob("*.sql") if (n := migration_number(f.name)) is not None)
+NUMBERS = {n for f in MIGRATIONS_DIR.glob("*.sql") if (n := migration_number(f.name)) is not None}
+HEAD = max(NUMBERS)
+GONE = max(set(range(HEAD)) - NUMBERS)  # a head no migration file of this build holds
 ENGINES = {
     "loom.backup_points": "MergeTree",
     "loom.memory": "ReplicatedMergeTree",
@@ -61,9 +74,12 @@ class _CH:
         self.ops: dict[str, tuple[str, str]] = {}
         self.tables: int | None = 0  # tables of the target database; None: no database
         self.views: list[str] = []
+        self.codec: list[dict[str, Any]] = []  # the codec settings system.settings lists
+        self.settings: dict[str, Any] = {}  # statement -> the settings it went with
 
     async def execute(self, sql: str, params: Any = None, settings: Any = None) -> None:
         self.sent.append(sql)
+        self.settings[sql] = settings
         if m := re.search(r"SETTINGS id = '([^']+)'", sql):
             self.ops[m[1]] = self.ends[sql.split()[0]]
 
@@ -73,6 +89,8 @@ class _CH:
             return list(self.mutations)
         if "FROM system.view_refreshes" in sql:
             return [{"view": v} for v in self.views]
+        if "FROM system.settings" in sql:
+            return list(self.codec)
         return []
 
     async def query_one(self, sql: str, params: Any = None, settings: Any = None) -> Any:
@@ -466,9 +484,14 @@ def test_a_month_is_retired_once_it_ended_before_the_replay_start_less_the_margi
 def test_the_keys_no_restorable_backup_needs_are_destroyed_and_none_without_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    ring = journal_env(monkeypatch)
+    clock = Clock(datetime(2026, 3, 5, tzinfo=UTC)).install(monkeypatch)
     store = MemoryJournalStore()
-    for period in ("2026-03", "2026-04", "2026-05"):
-        store.objects[f"keys/data/{period}"] = b"sealed"
+    asyncio.run(store.append([genesis_pending(ring)]))
+    asyncio.run(store.append([Pending.from_row(outbox_row(datetime(2026, 3, 5, tzinfo=UTC)))]))
+    clock.at = datetime(2026, 4, 2, tzinfo=UTC)
+    asyncio.run(store.append([Pending.from_row(outbox_row(datetime(2026, 4, 2, tzinfo=UTC)))]))
+    _, march, april = _stored(store)
     starts: list[datetime | None] = [None]
     asked: list[int] = []
 
@@ -478,17 +501,61 @@ def test_the_keys_no_restorable_backup_needs_are_destroyed_and_none_without_one(
 
     monkeypatch.setattr(backup_points, "oldest_replay_start", oldest)
 
-    def retire(now: datetime) -> list[str]:
+    def retire() -> list[str]:
         return asyncio.run(
-            retire_data_keys(store, ch=None, now=now, margin=timedelta(minutes=10))  # type: ignore[arg-type]
+            retire_data_keys(
+                store,
+                ch=None,  # type: ignore[arg-type]
+                now=datetime(2026, 6, 10, tzinfo=UTC),
+                margin=timedelta(minutes=10),
+            )
         )
 
-    assert retire(datetime(2026, 6, 10, tzinfo=UTC)) == []
-    assert asyncio.run(store.data_key_periods()) == ["2026-03", "2026-04", "2026-05"]
-    starts[0] = datetime(2026, 5, 2, 12)
-    assert retire(datetime(2026, 6, 10, tzinfo=UTC)) == ["2026-03", "2026-04"]
-    assert asyncio.run(store.data_key_periods()) == ["2026-05"]
-    assert asked == [settings.governance_journal_object_lock_days] * 2
+    # No completed backup younger than the lock: nothing is destroyed.
+    assert retire() == []
+    assert asyncio.run(store.data_key_periods()) == ["2026-03", "2026-04"]
+    # A replay from mid-April opens no record appended in March.
+    starts[0] = datetime(2026, 4, 15, 12)
+    assert retire() == ["2026-03"]
+    with pytest.raises(DataKeyDestroyed) as raised:
+        asyncio.run(journal_store.open_body(store, march))
+    assert raised.value.period == "2026-03"
+    # The chain, signed over the sealed text, still verifies from its genesis, and the
+    # month after still opens.
+    assert asyncio.run(journal_store.verify_range(store)).ok
+    assert asyncio.run(journal_store.open_body(store, april))["actor"] == "alice@example.com"
+    assert retire() == []
+    assert asked == [settings.governance_journal_object_lock_days] * 3
+
+
+def _stored(store: MemoryJournalStore) -> list[journal_store.StoredRecord]:
+    async def read() -> list[journal_store.StoredRecord]:
+        return [r async for r in store.read()]
+
+    return asyncio.run(read())
+
+
+def test_a_failed_key_retirement_keeps_the_exit_code_and_logs_one_warning(
+    world: _World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def present(ch: Any) -> str:
+        return ""
+
+    async def unreachable(*args: Any, **kwargs: Any) -> list[str]:
+        raise journal_store.JournalUnavailable("bucket unreachable (EndpointConnectionError)")
+
+    monkeypatch.setattr(backup, "_destination_missing", present)
+    monkeypatch.setattr(backup, "run_connected", lambda go, **_: asyncio.run(go(world.ch)))
+    monkeypatch.setattr(journal_store, "open_store", lambda: MemoryJournalStore())
+    monkeypatch.setattr(governance_journal_keys, "retire_data_keys", unreachable)
+    args = argparse.Namespace(groups=["memory"], full=False, json=False)
+    with caplog.at_level(logging.WARNING, logger=backup.__name__):
+        assert backup._cmd_run(args) == 0
+    (warning,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert warning.getMessage() == (
+        "governance journal: data keys not retired: bucket unreachable (EndpointConnectionError)"
+    )
+    assert world.rows[-1].status == "completed"
 
 
 # -- restore --------------------------------------------------------------------------------
@@ -540,6 +607,10 @@ def offline(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:
             [("memory", _path("memory", 5, head=HEAD + 1))],
             f"newer than this build's {HEAD}: restore with a Loom build",
         ),
+        (
+            [("memory", _path("memory", 5, head=GONE))],
+            f"this build's migrations no longer hold {GONE}: restore with a Loom build that does",
+        ),
     ],
 )
 def test_a_restore_refuses_paths_it_cannot_restore_together(
@@ -556,6 +627,11 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
     ch = offline.ch
     ch.views = ["usage_rollup"]
     ch.tables = None  # the database does not exist yet
+    # The codec settings this user may turn on go with each RESTORE; one held is not sent.
+    ch.codec = [
+        _codec_setting("enable_quantized_codec", value=0, readonly=0),
+        _codec_setting("allow_suspicious_codecs", value=0, readonly=0),
+    ]
     # The governance group brings back the row of the backup that was running.
     offline.running = [Attempt("memory", NOW - timedelta(minutes=5), "running", EPOCH, "", {})]
     governance, memory = _path("governance", 10), _path("memory", 5, since=20)
@@ -573,7 +649,10 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
         "SYSTEM START VIEW loom.usage_rollup",
         "migrate None",
     ]
-    assert all("enable_quantized_codec = 1 ASYNC" in s for s in ch.sent if s.startswith("RESTORE"))
+    restores = [s for s in ch.sent if s.startswith("RESTORE")]
+    assert all(s.endswith("' ASYNC") for s in restores)
+    coded = {"enable_quantized_codec": 1, "allow_suspicious_codecs": 1}
+    assert [ch.settings[s] for s in restores] == [coded, coded]
     (restored,) = offline.rows
     assert restored.point == NOW - timedelta(minutes=5)
     assert restored.detail == {"error": "restored copy"}
@@ -584,6 +663,93 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
         "after 2026-06-01T11:40:00.000Z"
     ) in out
     assert "memory: mutations were in flight from 2026-06-01T11:40:00.000Z" in out
+
+
+@pytest.mark.parametrize(
+    ("refusal", "beat", "says"),
+    [
+        (
+            "a worker reported a recent pass: stop every server and worker before "
+            "connected-account restore cleanup",
+            [],
+            "loom backup restore: a worker reported a recent pass",
+        ),
+        ("", [{"instance_id": "i-1"}], "loom.instances holds a live heartbeat"),
+    ],
+)
+def test_a_restore_refuses_a_live_process_after_the_first_migrate(
+    offline: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    refusal: str,
+    beat: list[Any],
+    says: str,
+) -> None:
+    async def refuse(ch: Any) -> str:
+        return refusal
+
+    async def live(ch: Any, *, all_deployments: bool = False) -> list[Any]:
+        assert all_deployments
+        return beat
+
+    monkeypatch.setattr(connected_restore, "offline_refusal", refuse)
+    monkeypatch.setattr(instances, "read_live", live)
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 2
+    assert says in capsys.readouterr().err
+    assert offline.ch.sent == [f"migrate {HEAD}"]
+
+
+def test_a_failed_first_migrate_restores_nothing(
+    offline: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def migrate(target: int | None) -> int:
+        offline.ch.sent.append(f"migrate {target}")
+        return 1
+
+    monkeypatch.setattr(backup, "_migrate", migrate)
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 1
+    assert f"loom migrate --target {HEAD} failed: nothing was restored" in capsys.readouterr().err
+    assert offline.ch.sent == [f"migrate {HEAD}"]
+
+
+def test_a_failed_final_migrate_names_the_head_and_both_ways_on(
+    offline: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def migrate(target: int | None) -> int:
+        offline.ch.sent.append(f"migrate {target}")
+        return 0 if target is not None else 1
+
+    monkeypatch.setattr(backup, "_migrate", migrate)
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 1
+    out, err = capsys.readouterr()
+    # The next step is printed before the migrate that failed.
+    assert out.startswith("next: loom restore-cleanup")
+    assert (
+        f"loom migrate failed after the restore. The database is complete at migration head "
+        f"{HEAD}, with its views running. Run loom migrate again. If a migration's precheck "
+        f"refused: with the Loom build whose newest migration is {HEAD}, run the step above, "
+        "then serve"
+    ) in err
+    assert offline.ch.sent[-1] == "migrate None"
+
+
+def _codec_setting(name: str, *, value: int, readonly: int) -> dict[str, Any]:
+    return {
+        "name": name,
+        "value": str(value),
+        "readonly": readonly,
+        "min": None,
+        "max": None,
+        "disallowed_values": [],
+    }
+
+
+def test_a_restore_sends_no_codec_setting_the_server_holds_or_lacks(offline: _World) -> None:
+    # A server before the codec lists neither; one that holds it on needs none sent.
+    offline.ch.codec = [_codec_setting("enable_quantized_codec", value=1, readonly=1)]
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 0
+    (restore,) = [s for s in offline.ch.sent if s.startswith("RESTORE")]
+    assert offline.ch.settings[restore] == {}
 
 
 def test_a_restore_refuses_a_database_that_holds_a_table(
@@ -611,7 +777,7 @@ def test_a_backup_from_another_database_names_the_setting_to_change(
     assert "migrate None" not in offline.ch.sent
 
 
-def test_the_dry_run_prints_the_plan_and_connects_to_nothing(
+def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
     world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(backup, "_run_step", _never)
@@ -619,12 +785,31 @@ def test_the_dry_run_prints_the_plan_and_connects_to_nothing(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     governance, memory = _path("governance", 5, since=10), _path("memory", 5)
     assert backup.restore_groups([("governance", governance), ("memory", memory)], apply=False) == 0
-    assert capsys.readouterr().out.splitlines() == [
+    lines = capsys.readouterr().out.splitlines()
+    # The tables are those this build's migrations create through the backup's head.
+    at_head = {f"loom.{t}" for t in live_tables(through_target(MIGRATIONS_DIR.glob("*.sql"), HEAD))}
+    governance_tables = sorted(at_head & bg.GOVERNANCE_TABLES)
+    memory_tables = sorted(at_head & bg.MEMORY_TABLES)
+    assert "loom.backup_points" in governance_tables and "loom.memory" in memory_tables
+    restores = [
+        f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "
+        f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>' ASYNC"
+        for group, path, tables in (
+            ("governance", governance, governance_tables),
+            ("memory", memory, memory_tables),
+        )
+    ]
+    assert lines == [
         f"would run: loom migrate --target {HEAD}",
-        "would stop every refreshable view of the database and wait for its refreshes",
-        f"would empty the governance tables, then RESTORE them FROM Disk('backups', '{governance}/')",
-        f"would empty the memory tables, then RESTORE them FROM Disk('backups', '{memory}/')",
-        "would start the views again",
+        "would send, for each refreshable view: SYSTEM PAUSE VIEW loom.<view> (SYSTEM STOP "
+        "REPLICATED VIEW on a Replicated or Shared database), then wait until none refreshes",
+        *(f"would send: TRUNCATE TABLE {t}" for t in governance_tables),
+        restores[0],
+        "would record each restored running row of loom.backup_points as failed",
+        *(f"would send: TRUNCATE TABLE {t}" for t in memory_tables),
+        restores[1],
+        "would send, for each refreshable view: SYSTEM START VIEW loom.<view> (SYSTEM START "
+        "REPLICATED VIEW on a Replicated or Shared database)",
         "next: loom reconcile --restored clickhouse --point 2026-06-01T11:50:00.000Z",
         "  governance: mutations were in flight from 2026-06-01T11:50:00.000Z; the replay starts "
         "there",
@@ -652,12 +837,10 @@ def _restorable_rows(now: datetime, content_age: timedelta) -> list[dict[str, An
     ]
 
 
-def test_the_gauges_probe_reads_each_groups_age_and_recovery_point(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    now = datetime.now(UTC).replace(tzinfo=None)
-    rows = _restorable_rows(now, timedelta(hours=3))
-    columns = list(rows[0])
+def _probe(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """`_probe_backups` over `rows` as the probe client answers `RESTORABLE_SQL`: the series
+    by name, each as {table_group: value}."""
+    columns = ["table_group", "head", "newest", "completed", "oldest"]
     result = SimpleNamespace(
         column_names=columns, result_rows=[[r[c] for c in columns] for r in rows]
     )
@@ -666,11 +849,86 @@ def test_the_gauges_probe_reads_each_groups_age_and_recovery_point(
     monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
     series = otel_probes._probe_backups()
     assert sql == [backup_points.RESTORABLE_SQL]
-    ages = {labels["table_group"]: v for v, labels in series["backup_point_age_seconds"]}
+    return {name: {labels["table_group"]: v for v, labels in s} for name, s in series.items()}
+
+
+def _head(group: str, head: int, oldest: datetime, newest: datetime | None) -> dict[str, Any]:
+    """One row of `RESTORABLE_SQL`: a group with no completed point at the head reads the
+    epoch as its newest."""
+    return {
+        "table_group": group,
+        "head": head,
+        "newest": newest or datetime(1970, 1, 1),
+        "completed": int(newest is not None),
+        "oldest": oldest,
+    }
+
+
+def test_the_gauges_probe_reads_each_groups_age_and_recovery_point(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC).replace(tzinfo=None)
+    series = _probe(monkeypatch, _restorable_rows(now, timedelta(hours=3)))
+    ages = series["backup_point_age_seconds"]
     assert set(ages) == {"governance", "memory", "content"}
     assert 600 <= ages["memory"] < 660 and 10_800 <= ages["content"] < 10_860
-    points = {labels["table_group"]: v for v, labels in series["backup_recovery_point_seconds"]}
+    points = series["backup_recovery_point_seconds"]
     assert points == {"governance": 3600, "memory": 3600, "content": 86_400}
+
+
+def test_after_a_migration_every_age_runs_from_the_head_content_has_a_backup_at(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC).replace(tzinfo=None)
+    before = now - timedelta(hours=2)  # every group's last backup before the migration
+    h1, h2 = HEAD - 1, HEAD
+    # Governance and memory are backed up every 30 minutes at the new head; the content
+    # backup at it has been running for 90 minutes.
+    rows = [
+        *(_head(g, h1, before - timedelta(days=1), before) for g in ("governance", "memory")),
+        _head("content", h1, before - timedelta(days=1), before),
+        *(
+            _head(g, h2, now - timedelta(minutes=100), now - timedelta(minutes=10))
+            for g in ("governance", "memory")
+        ),
+        _head("content", h2, now - timedelta(minutes=90), None),
+    ]
+    ages = _probe(monkeypatch, rows)["backup_point_age_seconds"]
+    assert all(7200 <= ages[g] < 7260 for g in ("governance", "memory", "content"))
+    # Content completes at the new head: every group ages from its point there.
+    rows[-1] = _head("content", h2, now - timedelta(minutes=90), now - timedelta(minutes=5))
+    ages = _probe(monkeypatch, rows)["backup_point_age_seconds"]
+    assert 600 <= ages["governance"] < 660 and 300 <= ages["content"] < 360
+
+
+def test_a_group_with_only_failed_backups_ages_from_its_oldest_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC).replace(tzinfo=None)
+    rows = _restorable_rows(now, timedelta(hours=3))
+    rows[1] = _head("memory", HEAD, now - timedelta(hours=5), None)
+    ages = _probe(monkeypatch, rows)["backup_point_age_seconds"]
+    assert 18_000 <= ages["memory"] < 18_060 and 600 <= ages["governance"] < 660
+
+
+def test_the_backup_ages_hold_whatever_time_zone_the_server_renders_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The read renders its times in UTC for clients without a UTC session, and a time a
+    # client answers in the server's zone is converted, not stripped of it.
+    assert "toTimeZone(maxIf(point, s = 'completed'), 'UTC') AS newest" in (
+        backup_points.RESTORABLE_SQL
+    )
+    assert "toTimeZone(min(point), 'UTC') AS oldest" in backup_points.RESTORABLE_SQL
+    tokyo = ZoneInfo("Asia/Tokyo")
+    now = datetime.now(UTC)
+    rows = [
+        {**r, "newest": r["newest"].astimezone(tokyo), "oldest": r["oldest"].astimezone(tokyo)}
+        for r in _restorable_rows(now, timedelta(hours=3))
+    ]
+    ages = _probe(monkeypatch, rows)["backup_point_age_seconds"]
+    assert 600 <= ages["memory"] < 660 and 10_800 <= ages["content"] < 10_860
+    assert backup_points._time("2026-06-01 12:00:00.000+09:00") == datetime(2026, 6, 1, 3)
 
 
 def test_the_doctor_line_grades_the_restorable_set(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -314,9 +314,9 @@ async def _run_lightweight(
 ) -> dict[str, int]:
     """Send each statement as lightweight UPDATEs under the patch guard. The run stops at
     a statement the guard cannot take, and the entries it did not finish go on once the
-    fold worker has folded the table. Nothing is sent while a backup runs."""
-    if await backup_points.backup_running(ch):
-        return {"paused_for_backup": 1}
+    fold worker has folded the table. No statement is sent while a backup runs: one that
+    starts mid-run stops it before the next statement, and the rest wait for a later
+    pass."""
     used, rows = await store.patch_bytes(table, ch=ch)
     patches = _Patches(
         used=used,
@@ -330,6 +330,8 @@ async def _run_lightweight(
     for statement in statements:
         if time.monotonic() - started > _SEND_BUDGET_S:
             return {"restamped": sent, "left_for_next_pass": len(statements) - sent}
+        if await backup_points.backup_running(ch):
+            return {"restamped": sent, "paused_for_backup": 1}
         outcome = await _send(ch, table, statement, columns, patches, now)
         if outcome == "fold":
             return {"restamped": sent, "waiting_for_fold": 1}

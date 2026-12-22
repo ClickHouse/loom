@@ -151,3 +151,25 @@ def live_objects(files: Iterable[Path]) -> set[str]:
             else:
                 names.discard(name)
     return names
+
+
+_TABLE_DDL = re.compile(
+    r"\b(CREATE|DROP)\s+(?:OR\s+REPLACE\s+)?TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?"
+    r"(?:`?(\w+)`?\.)?`?([A-Za-z_]\w*)`?",
+    re.IGNORECASE,
+)
+
+
+def live_tables(files: Iterable[Path]) -> set[str]:
+    """The `loom` tables, views left out, that a replay of `files` leaves, named bare:
+    each `CREATE TABLE` and `DROP TABLE` applied in migration order."""
+    names: set[str] = set()
+    for path in sorted_migrations(files):
+        for m in _TABLE_DDL.finditer(without_comments(path.read_text("utf-8"))):
+            if m[2] not in (None, "loom"):
+                continue
+            if m[1].upper() == "CREATE":
+                names.add(m[3])
+            else:
+                names.discard(m[3])
+    return names

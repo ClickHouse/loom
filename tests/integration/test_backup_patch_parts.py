@@ -1,151 +1,175 @@
-"""A native BACKUP after a retention restamp, taken with the reads and the fold that
-`loom backup run` uses (`server/core/patch_parts.py`). The restamp's lightweight UPDATE
-leaves a patch part, which BACKUP does not copy, so the run folds the patches into the
-parts first: the restored table then holds the stamps the live one answers.
+"""`loom backup run` over lightweight-update patch parts, on a database pair of the test's
+own (`_backup_database.own_database`).
 
-The table is a scratch copy of `loom.documents`, which carries the block-number
-columns a patch part names its rows by, backed up to the `backups` disk that
-`dev/ci_start_clickhouse.sh` mounts. Skips without LOOM_CH_HOST, without that disk, and
-where the restamp writes no patch part (lightweight updates off)."""
+A retention restamp's lightweight UPDATE leaves a patch part, which BACKUP does not copy.
+The run folds and probes each group's tables first, so a restore holds the stamps the live
+table answered at the backup's point; a row deleted before it stays deleted and a row
+written after it is absent. While a run is open the restamp writes no patch part, and a
+patch part written during the BACKUP anyway (the restamp bypassed, as a build that does
+not know the pause writes one) takes the backup once more under a `-r1` path.
+
+Skips without LOOM_CH_HOST, without the `backups` disk, and where the restamp of
+`loom.documents` is a mutation (lightweight updates off): it then writes no patch part."""
 
 from __future__ import annotations
 
 import asyncio
-import os
-import uuid
-from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
 
 import pytest
 
-from server.core import patch_parts
+from server.cli import backup
+from server.core import backup_points, patch_parts
+from server.core.backup_groups import parse_path
 from server.core.datetimes import naive_utc_now
 from server.erasure.domain.retention_restamp import Entry, Statement
 from server.erasure.store.retention_restamp import lightweight_update, restamp_sql
+from server.erasure.workers import retention_restamp
 from server.storage import retention_state
-from tests.integration._eventually import eventually
-from tests.integration._resources import unique_org
+from tests.integration._backup_database import OwnDatabase, own_database  # noqa: F401 — a fixture
 
-pytestmark = [
-    pytest.mark.skipif(
-        not os.environ.get("LOOM_CH_HOST"),
-        reason="LOOM_CH_HOST not set — integration tests require a live CH",
-    ),
-    pytest.mark.oldest_clickhouse,
-]
+pytestmark = [pytest.mark.recovery, pytest.mark.oldest_clickhouse]
+
+TABLE = "loom.documents"
+ORG = "acme"
 
 
-@pytest.fixture
-async def ch() -> AsyncIterator[Any]:
-    from server.core.ch import get_client
-
-    c = get_client()
-    await c.connect()
-    yield c
-    await c.disconnect()
+async def _lightweight(ch: Any) -> None:
+    lightweight = await retention_state.lightweight_tables(ch)
+    if retention_state.rewrite_path(TABLE, lightweight):
+        pytest.skip("a restamp of loom.documents is a mutation here: it writes no patch part")
 
 
-@pytest.fixture
-async def scratch(ch: Any) -> AsyncIterator[str]:
-    """A table created from `loom.documents`' DDL; it and its restore are dropped."""
-    if not await ch.query_one("SELECT name FROM system.disks WHERE name = 'backups'"):
-        pytest.skip("this ClickHouse has no 'backups' disk (dev/clickhouse-ci/backups.xml)")
-    table = f"backup_it_{uuid.uuid4().hex[:8]}"
-    ddl = (await ch.query_one("SHOW CREATE TABLE loom.documents"))["statement"]
-    await ch.execute(ddl.replace("loom.documents", f"loom.{table}", 1))
-    try:
-        lightweight = await retention_state.lightweight_tables(ch)
-        if retention_state.rewrite_path(f"loom.{table}", lightweight):
-            pytest.skip("a restamp of this table is a mutation here: it writes no patch part")
-        yield table
-    finally:
-        for name in (table, f"{table}_restored"):
-            await ch.execute(f"DROP TABLE IF EXISTS loom.{name} SYNC")
+def _statement(days: int) -> Statement:
+    """The restamp worker's statement for namespace `eng` of the org, at `days`."""
+    return Statement((Entry(ORG, "eng", naive_utc_now(), days),))
 
 
-async def _restamp(ch: Any, table: str, org: str, days: int) -> None:
-    """The restamp worker's statement for namespace `eng` of `org`, at `days`."""
-    statement = Statement((Entry(org, "eng", naive_utc_now(), days),))
-    set_clause, where, params = restamp_sql(statement, retention=True, warm=False)
-    await lightweight_update(table, set_clause, where, params, ch=ch)
+async def _restamp(ch: Any, days: int) -> None:
+    """The restamp's lightweight UPDATE, sent past the worker and so past its pause."""
+    set_clause, where, params = restamp_sql(_statement(days), retention=True, warm=False)
+    await lightweight_update(TABLE, set_clause, where, params, ch=ch)
 
 
-async def _patched_tables(ch: Any) -> set[str]:
-    return {u.table.removeprefix("loom.") for u in await patch_parts.unfolded(ch)}
+async def _write(ch: Any, uris: list[str], days: int = 30) -> None:
+    await ch.execute(
+        f"INSERT INTO {TABLE} (org, namespace, source_uri, content, version, retention_days)"
+        " SELECT {org:String}, 'eng', arrayJoin({uris:Array(String)}), 'a document', 1,"
+        " {days:UInt16}",
+        params={"org": ORG, "uris": uris, "days": days},
+        settings={"async_insert": 0},
+    )
 
 
-async def _patched_since(ch: Any, table: str, since: datetime) -> set[str]:
-    await patch_parts.flush_part_log(ch)
-    written = await patch_parts.patches_written_since([table], since, ch=ch)
-    return {t.removeprefix("loom.") for t, _ in written}
+async def _stamps(ch: Any) -> list[tuple[str, int]]:
+    rows = await ch.query_all(
+        f"SELECT source_uri, retention_days FROM {TABLE} FINAL WHERE org = {{org:String}}"
+        " ORDER BY source_uri",
+        params={"org": ORG},
+    )
+    return [(str(r["source_uri"]), int(r["retention_days"])) for r in rows]
 
 
-async def _differing(ch: Any, table: str) -> int:
-    return await patch_parts.probe(table, await patch_parts.patched_partitions(table, ch=ch), ch=ch)
-
-
-async def _days(ch: Any, table: str) -> list[int]:
-    rows = await ch.query_all(f"SELECT DISTINCT retention_days AS d FROM {table} ORDER BY d")
-    return [int(r["d"]) for r in rows]
-
-
-async def _step_one(ch: Any) -> datetime:
-    """The backup's point, a second after the last write: event_time counts whole seconds,
-    so a patch part written just before stays out of the part log read."""
-    await asyncio.sleep(1)
-    return (await ch.query_one("SELECT now() AS t"))["t"]
-
-
-async def _fold(ch: Any, table: str) -> None:
-    for partition in await patch_parts.patched_partitions(table, ch=ch):
-        await patch_parts.fold(table, partition, wait=True, ch=ch)
-    assert await _differing(ch, table) == 0
-
-
-async def _merge_patches_away(ch: Any, scratch: str) -> None:
-    """A merge applies the patches; the server removes them about half a minute later,
-    and the unfolded read lists them no more."""
-    await ch.execute(f"OPTIMIZE TABLE loom.{scratch} FINAL")
-
-    async def gone() -> bool:
-        return scratch not in await _patched_tables(ch)
-
-    await eventually(gone, max_wait=120, interval=2, description="the merged patch parts to go")
+async def _differing(ch: Any) -> int:
+    return await patch_parts.probe(TABLE, await patch_parts.patched_partitions(TABLE, ch=ch), ch=ch)
 
 
 @pytest.mark.asyncio
-async def test_a_backup_after_the_fold_restores_the_restamped_stamps(ch: Any, scratch: str) -> None:
-    table = f"loom.{scratch}"
-    org = unique_org("backup")
+async def test_a_restore_holds_the_restamped_stamps_and_no_deleted_or_later_row(
+    own_database: OwnDatabase,  # noqa: F811 — the fixture
+) -> None:
+    ch = own_database.ch
+    await _lightweight(ch)
+    await _write(ch, [f"doc://{i}" for i in range(5)])
     await ch.execute(
-        f"INSERT INTO {table} (org, namespace, source_uri, content, version, retention_days)"
-        " SELECT {org:String}, 'eng', concat('doc://', toString(number)), 'a document', 1, 30"
-        " FROM numbers(5)",
-        params={"org": org},
-        settings={"async_insert": 0},
+        f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND source_uri = 'doc://4'",
+        params={"org": ORG},
+        settings={"lightweight_deletes_sync": 2},
     )
-    # No merge applies the patch before the fold does.
-    await ch.execute(f"SYSTEM STOP MERGES {table}")
-    await _restamp(ch, table, org, 90)
-    assert await _days(ch, table) == [90]
+    # No merge applies the patch before the run's fold: the probe tells it apart.
+    await ch.execute(f"SYSTEM STOP MERGES {TABLE}")
+    try:
+        await _restamp(ch, 90)
+        assert TABLE in {u.table for u in await patch_parts.unfolded(ch)}
+        assert await _differing(ch) > 0
+    finally:
+        await ch.execute(f"SYSTEM START MERGES {TABLE}")
+    assert await _stamps(ch) == [(f"doc://{i}", 90) for i in range(4)]
 
-    # No patch part is written while the run's steps go, and the restore holds the stamps
-    # the live table answers.
-    since = await _step_one(ch)
-    assert scratch in await _patched_tables(ch)
-    # The probe tells the unfolded patch apart.
-    assert await _differing(ch, table) > 0
-    await ch.execute(f"SYSTEM START MERGES {table}")
-    await _fold(ch, table)
-    await ch.execute(f"BACKUP TABLE {table} TO Disk('backups', '{scratch}')")
-    assert scratch not in await _patched_since(ch, table, since)
-    await ch.execute(f"RESTORE TABLE {table} AS {table}_restored FROM Disk('backups', '{scratch}')")
-    assert await _days(ch, f"{table}_restored") == await _days(ch, table) == [90]
+    paths = await asyncio.to_thread(
+        own_database.backup_run, "governance", "memory", "content", full=True
+    )
+    await _write(ch, ["doc://later"])
+    await asyncio.to_thread(own_database.lose)
+    await asyncio.to_thread(own_database.restore, paths)
+    assert await _stamps(ch) == [(f"doc://{i}", 90) for i in range(4)]
 
-    # A restamp during the steps writes a patch part the backup may lack. The part log
-    # lists it even once a merge has applied it and the server has removed it.
-    since = await _step_one(ch)
-    await _restamp(ch, table, org, 120)
-    await _merge_patches_away(ch, scratch)
-    assert scratch in await _patched_since(ch, table, since)
+
+@pytest.mark.asyncio
+async def test_a_restamp_while_a_run_is_open_writes_no_patch_part(
+    own_database: OwnDatabase,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = own_database.ch
+    await _lightweight(ch)
+    await _write(ch, ["doc://0", "doc://1"])
+    passes: list[dict[str, int]] = []
+    other_backups = backup._other_backups
+
+    async def a_restamp_pass_then(c: Any) -> bool:
+        # Between the fold and the BACKUP: the run's `running` row is recorded.
+        now = naive_utc_now()
+        statements = [_statement(120)]
+        retention = frozenset({retention_state.RETENTION})
+        passes.append(
+            await retention_restamp._run_lightweight(c, TABLE, statements, retention, now)
+        )
+        return await other_backups(c)
+
+    monkeypatch.setattr(backup, "_other_backups", a_restamp_pass_then)
+    out = await backup.run_group("content", full=True, quiet=True, ch=ch)
+    assert passes == [{"restamped": 0, "paused_for_backup": 1}]
+    assert (out.status, parse_path(out.path).retake) == ("completed", False)
+    assert await _stamps(ch) == [("doc://0", 30), ("doc://1", 30)]
+    # The run recorded its end, so the next pass restamps.
+    assert not await backup_points.backup_running(ch)
+    outcome = await retention_restamp._run_lightweight(
+        ch, TABLE, [_statement(120)], frozenset({retention_state.RETENTION}), naive_utc_now()
+    )
+    assert outcome == {"restamped": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_patch_part_written_during_the_backup_takes_it_once_more(
+    own_database: OwnDatabase,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = own_database.ch
+    await _lightweight(ch)
+    await _write(ch, ["doc://0", "doc://1"])
+    poll = backup._poll
+    forced: list[datetime] = []
+
+    async def a_patch_part_during_the_first(*args: Any, **kwargs: Any) -> tuple[str, str, int]:
+        if not forced:
+            forced.append(naive_utc_now())
+            await _restamp(ch, 60)
+            # The part log counts whole seconds and reads 5 s before a point: the retake's
+            # point comes after that, so only the first attempt sees the part.
+            await asyncio.sleep(6)
+        return await poll(*args, **kwargs)
+
+    monkeypatch.setattr(backup, "_poll", a_patch_part_during_the_first)
+    out = await backup.run_group("content", full=True, quiet=True, ch=ch)
+    assert (out.status, out.code) == ("completed", 0)
+    assert out.path.endswith("-r1") and parse_path(out.path).retake
+    (attempt,) = await backup_points.attempts("content", "failed", ch=ch)
+    assert out.point is not None and attempt.point < out.point
+    assert attempt.detail["error"].startswith("patch part patch-")
+    assert attempt.detail["error"].endswith(
+        f"on {TABLE} written during the backup; taking it again"
+    )
+    (done,) = await backup_points.attempts("content", "completed", ch=ch)
+    assert done.detail["retaken"] is True and done.detail["path"] == out.path
+    assert await _stamps(ch) == [("doc://0", 60), ("doc://1", 60)]

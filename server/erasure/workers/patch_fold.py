@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Final
 
 from server.core import patch_parts
@@ -55,11 +55,14 @@ async def fold_pass(ch: Any) -> dict[str, int]:
         (r for r in rows if now - r.oldest >= FOLD_AGE or r.table in full), key=lambda r: r.oldest
     )
     waiting = failed = 0
-    margin = timedelta(seconds=retention_state.CLOCK_MARGIN_S)
     for r in due[:PARTITIONS_PER_PASS]:
+        # Only a fold created at or after the oldest unfolded patch covers it: APPLY
+        # PATCHES skips a patch written after the fold was created, and `unfolded` lists
+        # the partition until a later fold. A clock skew costs one more fold, never a
+        # partition left unfolded.
         try:
             folded = await store.check_or_submit_fold(
-                r.table, r.partition_id, since=r.oldest - margin, ch=ch
+                r.table, r.partition_id, since=r.oldest, ch=ch
             )
         except MutationFailed as e:
             log.warning("patch_fold: %s", e)

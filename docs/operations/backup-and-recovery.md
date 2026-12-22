@@ -75,7 +75,8 @@ partition once its oldest patch part that no finished fold covers is 10 minutes 
 once when a table's patch parts pass half of `max_uncompressed_bytes_in_patches`, so a patch
 row stays unfolded for less than one 30-minute backup interval. `loom.patch.rows_unfolded`
 and `loom.patch.oldest_unfolded_age_seconds` report each table, and `LoomPatchFoldBehind`
-fires past 30 minutes. While a backup of any group runs, the restamp writes no patch part.
+fires past 30 minutes. While a backup of any group runs, the restamp writes no patch part:
+a pass that is sending when a backup starts stops before its next statement.
 A ClickHouse-only deployment runs no restamp and writes none. The
 [portable dump](#the-portable-dump) reads every table through `SELECT`, which applies the
 patch parts, and needs no fold.
@@ -101,7 +102,9 @@ the order given. For each group it:
    restore;
 6. syncs each replicated table from its replicas (`SYSTEM SYNC REPLICA … LIGHTWEIGHT`) and
    backs up from the connected replica, so a backup runs with one replica down;
-7. sends `BACKUP … ASYNC` and polls `system.backups` until it ends;
+7. sends `BACKUP … ASYNC` and polls `system.backups` until it ends. One still in progress
+   12 hours after the point fails the run, so no later run reads its `running` row as
+   stale while it goes on; the server goes on with the backup;
 8. flushes the part log on every replica and looks for a patch part written since the
    point. One found records the backup as failed and takes it once more with `-r1`; a
    second fails the run;
@@ -190,13 +193,15 @@ content backup takes hours.
 
 `loom backup restore --from <group>=<path>` (once per group) restores the paths
 `loom backup run` printed, all of one migration head: take each group's path at the head
-`loom doctor` names. It is a dry run without `--apply`. Run it with every server and worker
-of the deployment stopped and `LOOM_CH_DATABASE` set to the source's database: a backup
-holds each table under the name it was taken under. The target is a fresh database, either
-on another ClickHouse whose Keeper or `keeper_map_path_prefix` is its own, or on the same
-server after `RENAME DATABASE <db> TO <db>_damaged` (where the database engine allows it)
-and a `DROP TABLE` of each KeeperMap table of the renamed copy, whose Keeper paths the
-restored database takes. Keep the damaged copy until the reconcile and the census pass.
+`loom doctor` names. It is a dry run without `--apply`, which prints each statement it
+would send, with the tables this build's migrations create through the backup's head. Run
+it with every server and worker of the deployment stopped and `LOOM_CH_DATABASE` set to the
+source's database: a backup holds each table under the name it was taken under. The target
+is a fresh database, either on another ClickHouse whose Keeper or `keeper_map_path_prefix`
+is its own, or on the same server after `RENAME DATABASE <db> TO <db>_damaged` (where the
+database engine allows it) and a `DROP TABLE` of each KeeperMap table of the renamed copy,
+whose Keeper paths the restored database takes. Keep the damaged copy until the reconcile
+and the census pass.
 
 With `--apply` it:
 
@@ -207,8 +212,9 @@ With `--apply` it:
 4. stops every refreshable view of the database and waits for its refreshes, so none folds
    a partly restored source;
 5. empties each group's tables of what the migration wrote into them and restores them
-   (`RESTORE … ASYNC`), then records every `running` backup row the governance group
-   brought back as failed;
+   (`RESTORE … ASYNC`, with the vector codec settings the migration created the coded
+   tables under), then records every `running` backup row the governance group brought
+   back as failed;
 6. starts the views again and prints the next step from the earliest replay start of the
    paths: the `loom reconcile` command under the Postgres authority, else the time after
    which removals are issued again;

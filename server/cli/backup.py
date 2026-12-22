@@ -31,7 +31,7 @@ from server import __version__
 from server.cli._apply import add_apply_flags
 from server.cli._ch import disconnect, run_connected, writes
 from server.cli._proc import run_interruptible
-from server.cli.restore import StepTime, _timed
+from server.cli.restore import StepTime, timed
 from server.core import backup_points, patch_parts
 from server.core.backup_groups import (
     DESTINATION_RE,
@@ -47,6 +47,7 @@ from server.core.backup_groups import (
     parse_path,
     restore_statement,
     tables_of,
+    truncate_statement,
 )
 from server.core.backup_points import Attempt, PointRow
 from server.core.ch import set_query_tag
@@ -291,6 +292,7 @@ class _Run:
     engines: dict[str, str]
     retake: bool
     point: datetime = EPOCH
+    started: float = 0.0  # time.monotonic() at the point
     detail: dict[str, Any] = field(default_factory=dict)
 
     def row(self, status: backup_points.Status, finished: datetime, **extra: Any) -> PointRow:
@@ -376,7 +378,7 @@ async def _record_end(attempt: Attempt, error: str, finished: datetime, ch: Any)
 async def _attempt(run: _Run, *, full: bool, quiet: bool, ch: Any) -> Outcome | None:
     """One attempt at a group's backup, from its `running` row to its end; None when it is
     to be taken once more."""
-    run.point = await _server_now(ch)
+    run.point, run.started = await _server_now(ch), time.monotonic()
     head = await backup_points.migration_head(ch)
     run.detail = {
         "schema_head": head,
@@ -435,7 +437,10 @@ async def _take(run: _Run, head: int, *, full: bool, quiet: bool, ch: Any) -> Ou
     backup_id = "loom-" + path.replace("/", "-")
     step = time.monotonic()
     await ch.execute(backup_statement(tables, dest, backup_id=backup_id, base=base_dest))
-    status, error, size = await _poll(backup_id, BACKUP_ENDS, ch)
+    # A run ends within RUNNING_STALE of its point, so no later run reads its `running` row
+    # as stale while it goes on; a BACKUP still in progress then goes on in the server.
+    limit = RUNNING_STALE.total_seconds() - (time.monotonic() - run.started)
+    status, error, size = await _poll(backup_id, BACKUP_ENDS, ch, limit_s=limit)
     if status != "BACKUP_CREATED":
         raise _Failed(error or status)
     log.info("backup %s: BACKUP took %.1f s", group, time.monotonic() - step)
@@ -527,8 +532,12 @@ async def _base(group: Group, point: datetime, ch: Any) -> Attempt | None:
     return None
 
 
-async def _poll(op_id: str, ends: frozenset[str], ch: Any) -> tuple[str, str, int]:
-    """(status, error, bytes) of a BACKUP or RESTORE sent ASYNC, once it ended."""
+async def _poll(
+    op_id: str, ends: frozenset[str], ch: Any, *, limit_s: float | None = None
+) -> tuple[str, str, int]:
+    """(status, error, bytes) of a BACKUP or RESTORE sent ASYNC, once it ended, or once
+    `limit_s` seconds passed. A restore, which an operator runs and watches, has no limit."""
+    deadline = None if limit_s is None else time.monotonic() + limit_s
     while True:
         row = await ch.query_one(
             "SELECT status, error, total_size FROM system.backups WHERE id = {id:String}",
@@ -539,6 +548,8 @@ async def _poll(op_id: str, ends: frozenset[str], ch: Any) -> tuple[str, str, in
         status = str(row["status"])
         if status in ends:
             return status, _first_line(str(row["error"] or "")), int(row["total_size"] or 0)
+        if deadline is not None and time.monotonic() >= deadline:
+            return status, f"{op_id} is still {status} in system.backups after {limit_s:.0f} s", 0
         await asyncio.sleep(POLL_S)
 
 
@@ -609,8 +620,10 @@ def _refusal(pairs: Sequence[tuple[str, str]]) -> tuple[dict[Group, BackupPath],
             "one head. loom doctor names the newest head at which every group has a backup"
         )
     (head,) = heads
-    numbers = {migration_number(f.name) for f in MIGRATIONS_DIR.glob("*.sql")} - {None}
-    newest = max(n for n in numbers if n is not None)
+    numbers = {
+        n for f in MIGRATIONS_DIR.glob("*.sql") if (n := migration_number(f.name)) is not None
+    }
+    newest = max(numbers)
     if head > newest:
         return {}, (
             f"loom backup restore: the backup was taken at migration head {head}, newer than "
@@ -688,18 +701,18 @@ def restore_groups(
     code = _run_step(_fresh_target)
     if code:
         return code
-    with _timed(steps, "migrate"):
+    with timed(steps, "migrate"):
         code = _migrate(head)
     if code:
         print(f"loom migrate --target {head} failed: nothing was restored", file=sys.stderr)
         return 1
-    with _timed(steps, "restore"):
+    with timed(steps, "restore"):
         code = _run_step(lambda ch: _restore_tables(ch, parsed))
     if code:
         return code
     for line in _next_steps(parsed):
         print(line)
-    with _timed(steps, "migrate"):
+    with timed(steps, "migrate"):
         code = _migrate(None)
     if code:
         print(
@@ -715,12 +728,39 @@ def restore_groups(
 
 
 def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
+    """What `--apply` runs and sends after its fresh-target check. The tables are the ones
+    this build's migrations create through `head`, which the migrated target holds; the
+    statement that stops a view depends on the database engine the migrate creates, so
+    both forms are named."""
+    from server.core.paths import MIGRATIONS_DIR
+    from server.core.schema import view_cutover
+    from server.core.schema.journal import live_tables, through_target
+
+    existing = [
+        f"loom.{t}" for t in live_tables(through_target(MIGRATIONS_DIR.glob("*.sql"), head))
+    ]
+    (stop, start), (coordinated_stop, coordinated_start) = (
+        view_cutover.stop_start(engine) for engine in ("Atomic", "Replicated")
+    )
+    on_shared = "on a Replicated or Shared database"
     print(f"would run: loom migrate --target {head}")
-    print("would stop every refreshable view of the database and wait for its refreshes")
+    print(
+        f"would send, for each refreshable view: {stop} loom.<view> ({coordinated_stop} "
+        f"{on_shared}), then wait until none refreshes"
+    )
     for group, p in parsed.items():
+        tables = tables_of(group, existing)
         dest = destination(settings.backup_destination, p.path)
-        print(f"would empty the {group} tables, then RESTORE them FROM {dest}")
-    print("would start the views again")
+        for table in tables:
+            print(f"would send: {truncate_statement(table)}")
+        restore_id = f"loom-restore-{group}-<id>"
+        print(f"would send: {restore_statement(tables, dest, restore_id=restore_id)}")
+        if group == "governance":
+            print("would record each restored running row of loom.backup_points as failed")
+    print(
+        f"would send, for each refreshable view: {start} loom.<view> ({coordinated_start} "
+        f"{on_shared})"
+    )
     for line in _next_steps(parsed):
         print(line)
     print("would run: loom migrate")
@@ -774,6 +814,12 @@ async def _fresh_target(ch: Any) -> int:
 async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
     from server.core import governance_journal, instances, pg_mirrors
     from server.core.schema import view_cutover
+    from server.core.schema.vector_codec_ddl import (
+        CHAIN_SETTING,
+        CODEC_SETTING,
+        CODEC_SETTINGS_SQL,
+        CodecSettings,
+    )
     from server.knowledge.app.connected_restore import offline_refusal
 
     if refused := await offline_refusal(ch):
@@ -820,6 +866,10 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
             return 1
         await asyncio.sleep(POLL_S)
     existing = await _existing_tables(ch)
+    # A coded vector table restores only with the codec settings the migrate created it
+    # under (`vector_codec_ddl`): each one this user may turn on.
+    codec = CodecSettings.from_rows(await ch.query_all(CODEC_SETTINGS_SQL))
+    coded = {name: 1 for name in (CODEC_SETTING, CHAIN_SETTING) if codec.settable(name)}
     with (
         pg_mirrors.publishing(),
         governance_journal.ungoverned("a restore writes back the rows a backup held"),
@@ -829,7 +879,7 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
             tables = tables_of(group, existing)
             for table in tables:
                 await _truncate(ch, table)
-            code = await _restore_group(ch, group, p, tables)
+            code = await _restore_group(ch, group, p, tables, coded)
             if code:
                 return code
             if group == "governance":
@@ -842,16 +892,16 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
 
 
 async def _truncate(ch: Any, table: str) -> None:
-    """Empty a table of what the restore's own migrate wrote into it: `RESTORE` refuses a
-    table that holds a row."""
-    await ch.execute(f"TRUNCATE TABLE {table}", settings={"alter_sync": 2})
+    await ch.execute(truncate_statement(table), settings={"alter_sync": 2})
 
 
-async def _restore_group(ch: Any, group: Group, p: BackupPath, tables: list[str]) -> int:
+async def _restore_group(
+    ch: Any, group: Group, p: BackupPath, tables: list[str], coded: dict[str, int]
+) -> int:
     dest = destination(settings.backup_destination, p.path)
     restore_id = f"loom-restore-{group}-{uuid.uuid4().hex[:12]}"
     step = time.monotonic()
-    await ch.execute(restore_statement(tables, dest, restore_id=restore_id))
+    await ch.execute(restore_statement(tables, dest, restore_id=restore_id), settings=coded)
     status, error, _ = await _poll(restore_id, RESTORE_ENDS, ch)
     if status == "RESTORED":
         log.info("restore %s: RESTORE took %.1f s", group, time.monotonic() - step)

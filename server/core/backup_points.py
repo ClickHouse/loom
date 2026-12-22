@@ -14,8 +14,16 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from server.core.backup_groups import GROUPS, Group, HeadRow, RestorableSet, restorable_set
+from server.core.backup_groups import (
+    GROUPS,
+    RUNNING_STALE,
+    Group,
+    HeadRow,
+    RestorableSet,
+    restorable_set,
+)
 from server.core.ch import decision_settings
+from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import EPOCH, read_time
 
@@ -32,10 +40,12 @@ _LAST: Final = """
     GROUP BY table_group, point
 """
 
-# The restorable set's input: one row per (table_group, schema_head).
+# The restorable set's input: one row per (table_group, schema_head). Its times are
+# rendered in UTC whatever the session's time zone: the doctor and the gauge probe read it
+# through clients of their own, and measure ages against the UTC clock.
 RESTORABLE_SQL: Final = f"""
-SELECT table_group, head, maxIf(point, s = 'completed') AS newest,
-       countIf(s = 'completed') AS completed, min(point) AS oldest
+SELECT table_group, head, toTimeZone(maxIf(point, s = 'completed'), 'UTC') AS newest,
+       countIf(s = 'completed') AS completed, toTimeZone(min(point), 'UTC') AS oldest
 FROM (
     SELECT table_group, point, s, JSONExtractUInt(detail, 'schema_head') AS head
     FROM ({_LAST})
@@ -43,11 +53,11 @@ FROM (
 GROUP BY table_group, head
 """
 
-# A backup of any group still running: the restamp pauses on it. A row older than the
-# stale bound is a run that ended without recording its end.
+# A backup of any group still running: the restamp pauses on it. A row older than
+# RUNNING_STALE is a run that ended without recording its end.
 RUNNING_SQL: Final = f"""
 SELECT count() AS n FROM ({_LAST})
-WHERE s = 'running' AND point >= now64(3) - INTERVAL 12 HOUR
+WHERE s = 'running' AND point >= now64(3) - INTERVAL {int(RUNNING_STALE.total_seconds())} SECOND
 """
 
 # The oldest replay start of a completed backup a restore could still take: the point, or
@@ -109,10 +119,11 @@ async def record(row: PointRow, *, ch: _CHClient | None = None) -> None:
 
 
 def _time(value: Any) -> datetime:
-    """A time as a client reads it, or as JSON text (the doctor's HTTP read)."""
+    """A time as a client reads it, or as JSON text (the doctor's HTTP read), as naive
+    UTC: an aware one is converted, a naive one is UTC already."""
     if isinstance(value, str):
-        return datetime.fromisoformat(value).replace(tzinfo=None)
-    return read_time(value)
+        value = datetime.fromisoformat(value)
+    return to_naive_utc(value) if isinstance(value, datetime) else EPOCH
 
 
 def head_rows(rows: Iterable[Mapping[str, Any]]) -> list[HeadRow]:
@@ -136,7 +147,7 @@ async def restorable(ch: _CHClient | None = None) -> RestorableSet:
 
 
 async def backup_running(ch: _CHClient | None = None) -> bool:
-    """Whether a backup of any group started in the last 12 hours and recorded no end."""
+    """Whether a backup of any group started within RUNNING_STALE and recorded no end."""
     ch = ch or _default_client()
     row = await ch.query_one(RUNNING_SQL)
     return bool(int((row or {}).get("n") or 0))

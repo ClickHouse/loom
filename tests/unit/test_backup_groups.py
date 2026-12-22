@@ -94,7 +94,7 @@ def test_the_statements_name_each_table_and_the_id() -> None:
     assert based.endswith("SETTINGS id = 'loom-2', base_backup = Disk('backups', 'b/') ASYNC")
     assert bg.restore_statement(tables_, dest, restore_id="r-1") == (
         "RESTORE TABLE loom.chunks, TABLE loom.documents FROM Disk('backups', 'content/x/') "
-        "SETTINGS id = 'r-1', enable_quantized_codec = 1 ASYNC"
+        "SETTINGS id = 'r-1' ASYNC"
     )
 
 

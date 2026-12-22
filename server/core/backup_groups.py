@@ -171,13 +171,17 @@ def backup_statement(tables: list[str], dest: str, *, backup_id: str, base: str 
     return f"BACKUP {_table_list(tables)} TO {dest} SETTINGS id = '{backup_id}'{extra} ASYNC"
 
 
+def truncate_statement(table: str) -> str:
+    """Empties a table of what a restore's own migrate wrote into it: `RESTORE` refuses a
+    table that holds a row."""
+    return f"TRUNCATE TABLE {table}"
+
+
 def restore_statement(tables: list[str], dest: str, *, restore_id: str) -> str:
-    """One group's `RESTORE` into the emptied tables of a fresh database. A table with a
-    quantized codec column restores only with the codec allowed."""
-    return (
-        f"RESTORE {_table_list(tables)} FROM {dest} "
-        f"SETTINGS id = '{restore_id}', enable_quantized_codec = 1 ASYNC"
-    )
+    """One group's `RESTORE` into the emptied tables of a fresh database, sent async and
+    polled by id. A coded vector table restores only with the codec settings the target
+    allows, which the restore sends with it."""
+    return f"RESTORE {_table_list(tables)} FROM {dest} SETTINGS id = '{restore_id}' ASYNC"
 
 
 # A backup's path names what a restore needs and the backup cannot hold: its group, its

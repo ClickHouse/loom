@@ -511,11 +511,34 @@ async def test_a_run_sends_no_lightweight_update_while_a_backup_runs(
     world = _World(monkeypatch)
     world.backup = True
     run = worker._run_lightweight
-    assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {"paused_for_backup": 1}
+    assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {
+        "restamped": 0,
+        "paused_for_backup": 1,
+    }
     assert world.updates == [] and world.ledger == {}
     world.backup = False
     assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {"restamped": 1}
     assert world.updates == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_backup_that_starts_mid_run_stops_it_before_the_next_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch)
+    update = world.lightweight_update
+
+    async def then_a_backup_starts(*args: Any, **kwargs: Any) -> None:
+        await update(*args, **kwargs)
+        world.backup = True
+
+    monkeypatch.setattr(store, "lightweight_update", then_a_backup_starts)
+    statements = [_statement("a"), _statement("b"), _statement("c")]
+    assert await worker._run_lightweight(None, TABLE, statements, COLUMNS, NOW) == {
+        "restamped": 1,
+        "paused_for_backup": 1,
+    }
+    assert world.updates == [None] and set(world.ledger) == {("o", "a")}
 
 
 @pytest.mark.asyncio
