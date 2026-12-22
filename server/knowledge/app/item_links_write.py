@@ -1113,6 +1113,7 @@ async def _caught_up(org: str, namespace: str, uris: list[str]) -> int:
     async with claim_sources(org, namespace, uris, wait_s=0) as held:
         if not held:
             return 0
+        # not served: catch-up rebuilds links and aliases and returns only a count
         heads = await documents_store.get_many_by_uris(
             org, namespace, uris, include_superseded=True, own_write=True
         )
