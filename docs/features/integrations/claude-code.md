@@ -3418,23 +3418,28 @@ Claude Code one starts the hook only beside a listed program
 (`git grep -n Foo a.py | head -5`), and is then counted as a part of a command of several
 parts, which is never refused.
 
-| Tool call                                                                     | Denied when                                                                                                                          |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `Read` of a whole file                                                        | the file is indexed, unchanged since the indexed commit, longer than `LOOM_SHUNT_MAX_LINES` (800), and outlined in full by the index |
-| `Read` with `offset` / `limit`, or a `sed -n` / `head` / `tail` / `awk` slice | the span exceeds `LOOM_SHUNT_READ_CAP` (0 = off); at most twice per file per session                                                 |
-| `cat`, `bat`, `less`, `more`, `nl` or `tac` of a whole file in Bash           | the whole-file rule, when the read is the whole command                                                                              |
-| a grep for one symbol name in one file                                        | once per symbol per session, when the index holds exactly one definition, in a file unchanged since the indexed commit               |
-| `gh issue list --search`, `gh search issues`                                  | once per query, answered by `tracker.duplicate_check` with the closest reported items                                                |
+| Tool call                                                                     | Denied when                                                                                                                                        |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Read` of a whole file                                                        | the file is indexed, unchanged since the indexed commit, longer than `LOOM_SHUNT_MAX_LINES` (800), and outlined in full by the index               |
+| `Read` with `offset` / `limit`, or a `sed -n` / `head` / `tail` / `awk` slice | the span exceeds `LOOM_SHUNT_READ_CAP` (0 = off); at most twice per file per session                                                               |
+| `cat`, `bat`, `less`, `more`, `nl` or `tac` of a whole file in Bash           | the whole-file rule, when the read is the whole command                                                                                            |
+| a grep for one symbol name in one file                                        | once per symbol per session, when the index holds exactly one definition, in a file unchanged since the indexed commit                             |
+| `gh issue list --search`, `gh search issues`                                  | once per query, answered by `tracker.duplicate_check` with the closest reported items; when the check is `degraded`, only for a duplicate it found |
 
 Everything else passes: targeted reads, greps over a directory, single-file greps, files
 the checkout changed, unindexed repositories, and any call the index does not answer in
-full within 2.5 s. A Bash command of several parts (`;`, `&&`, `||`, a newline or a pipe) is
-never denied, because a denial withholds every part; its reads and greps are still
-counted. A shell command the shunt is started for with no read, no search of files and
-no issue search in it is not judged: under Claude Code it exits before any git call or
-request, and under Codex it costs no git call while the checkout's repository lookup is
-current and renews one ten minutes old. The same command passes on the next try after a
-symbol or tracker-shunt denial.
+full within 2.5 s. A `degraded` duplicate check (a leg or a tracker did not answer, or the
+namespace has no vectors while its fit weighs a vector feature) holds the answer in full
+only when it found a duplicate: its `none` or `related` lets the issue search run and
+spends the query's denial, so a repeat of the query sends no check. A tracker denial names
+an `epistemic` short of `calibrated`: `degraded` on a duplicate, `uncalibrated` on any
+verdict. A Bash command of several parts (`;`, `&&`, `||`, a newline or a pipe) is never
+denied, because a denial withholds every part; its reads and greps are still counted. A
+shell command the shunt is started for with no read, no search of files and no issue
+search in it is not judged: under Claude Code it exits before any git call or request, and
+under Codex it costs no git call while the checkout's repository lookup is current and
+renews one ten minutes old. The same command passes on the next try after a symbol or
+tracker-shunt denial.
 
 ### Only files unchanged since the indexed commit
 

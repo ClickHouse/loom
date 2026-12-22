@@ -1175,33 +1175,11 @@ def _memory_section_lines(
     lists every claim when no line named it yet.
     """
     block = str(memory.get("reader_block") or "").strip()
-    out: list[str] = []
     if block:
-        instr = str(memory.get("reader_instructions") or "").strip()
-        if instr:
-            # The full rule once per session, then a pointer. The sentence on the data
-            # markers is the text's own line (`_fence_note`), never repeated here.
-            rule = instr.replace(f" {prompt_fence.UNTRUSTED_NOTE}", "", 1)
-            out.append(
-                "\nHow to read the memories below: " + rule if instructions else READER_RULE_POINTER
-            )
-        total = int(memory.get("candidates_total") or 0)
-        head = "\nMemory hits"
-        if memory.get("cut"):
-            head += f" ({len(mem_hits)} of {total}; memory.cut.next reads the rest)"
-        out.append(head + ":")
-        out.append(block)
-        if explain:
-            # Under explain=true the block is followed by one
-            # `why` line per hit, in block order, so the reader keeps the
-            # paragraphs it scores on and gets the ranking terms beside them.
-            whys = [(str(h.get("memory_key") or ""), why_note(h)) for h in mem_hits]
-            whys = [(k, w) for k, w in whys if w]
-            if whys:
-                out.append("Why each was served:")
-                out.extend(f"  [{k}] why: {w}" for k, w in whys)
-        return out
-    out.append("\nMemory hits:")
+        return _reader_block_lines(
+            memory, mem_hits, block, explain=explain, instructions=instructions
+        )
+    out = ["\nMemory hits:"]
     if compared := code_change.compared(h.get("code_state") or "" for h in mem_hits[:top_k]):
         out.append(compared)
     shown = mem_hits[:top_k]
@@ -1265,6 +1243,43 @@ def _memory_section_lines(
             read_named = True
         if noted and claims:
             out[-1] += DISPUTE_UNSHOWN
+    return out
+
+
+def _reader_block_lines(
+    memory: dict[str, Any],
+    mem_hits: list[dict[str, Any]],
+    block: str,
+    *,
+    explain: bool,
+    instructions: bool,
+) -> list[str]:
+    """The memory section when the search returned a reader block: the reading rule or
+    its pointer, the head (with the cut count when the search was cut), the block, and
+    under explain=true a `why` line for each hit `why_note` explains."""
+    out: list[str] = []
+    instr = str(memory.get("reader_instructions") or "").strip()
+    if instr:
+        # The full rule once per session, then a pointer. The sentence on the data
+        # markers is the text's own line (`_fence_note`), never repeated here.
+        rule = instr.replace(f" {prompt_fence.UNTRUSTED_NOTE}", "", 1)
+        out.append(
+            "\nHow to read the memories below: " + rule if instructions else READER_RULE_POINTER
+        )
+    total = int(memory.get("candidates_total") or 0)
+    head = "\nMemory hits"
+    if memory.get("cut"):
+        head += f" ({len(mem_hits)} of {total}; memory.cut.next reads the rest)"
+    out.append(head + ":")
+    out.append(block)
+    if explain:
+        # The why lines stay out of the block, so the paragraphs the reader scores on are
+        # unchanged; they follow `memory.results` order, not the block's.
+        whys = [(str(h.get("memory_key") or ""), why_note(h)) for h in mem_hits]
+        whys = [(k, w) for k, w in whys if w]
+        if whys:
+            out.append("Why each was served:")
+            out.extend(f"  [{k}] why: {w}" for k, w in whys)
     return out
 
 

@@ -44,6 +44,7 @@ def world(monkeypatch):
         stale_sources={},
         reader=None,
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
     )

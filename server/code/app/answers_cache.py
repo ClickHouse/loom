@@ -451,12 +451,16 @@ async def _check_stored(ctx: _AskCtx, row: dict[str, Any]) -> None:
 
     tombstoned = await _tombstone_entry(ctx.repo, row)
     try:
-        if memory_keys:
-            await delete_code_answers_quoting(ctx.org, memory_keys)
-        else:
-            await ctx.repo.delete_answer_entry(
-                str(row["org"]), str(row["namespace"]), str(row["question_id"])
-            )
+        # No record of its own: the erasure or the redact that may have passed the answer
+        # recorded its removal. The check fires too on a ledger it could not read, where
+        # none is known: what goes then is a cached answer, which the next ask stores again.
+        with governance_journal.not_journalled("code.answer_cache"):
+            if memory_keys:
+                await delete_code_answers_quoting(ctx.org, memory_keys)
+            else:
+                await ctx.repo.delete_answer_entry(
+                    str(row["org"]), str(row["namespace"]), str(row["question_id"])
+                )
     except Exception as e:  # noqa: BLE001 — the answer is served either way
         # a tombstone hides the row; its text stays in the part until a merge
         logger.error(
