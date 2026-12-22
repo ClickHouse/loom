@@ -2,6 +2,10 @@
  * The Add-repository dialog keeps two questions apart: whether GitHub lets Loom FETCH the
  * source (a token only when GitHub refuses, or when the person says the repository is
  * private), and who may READ the index in Loom (open / restricted) — two different axes.
+ * An answer goes with the value it was asked for: one that arrives after the Repository
+ * field changed is dropped, a refusal's token step shows only while the field holds the
+ * refused value, and a typed token stays. The token field takes the focus from the press
+ * of the offer and from an add refused for a token, never from its mount.
  * Under Advanced, its compiler tier select sends the producer `code.repo.add` takes.
  * The one user of a single-user server may name a checkout on the server's disk instead of
  * a remote: the form sends the path as typed, asks for no token and shows the server's
@@ -315,6 +319,10 @@ describe("Add repository — fetching versus reading are two questions", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(/remote will not show/i);
     expect(screen.getByLabelText("Access token")).toBeTruthy();
+    // A listing asked a question: the focus stays where the person is, so the Repository
+    // field is not left and asks nothing a second time.
+    expect(screen.getByLabelText("Repository")).toHaveFocus();
+    expect(remoteBranches).toHaveBeenCalledTimes(1);
     // without a listing the single Branch field remains the way in
     expect(screen.getByLabelText("Branch")).toBeTruthy();
   });
@@ -358,6 +366,174 @@ const expectRemoteTexts = () => {
     "You approve each reader. Access is per person; the source's own visibility does not change this.",
   );
 };
+
+describe("Add repository — an answer goes with the value it was asked for", () => {
+  const repoField = () => screen.getByLabelText("Repository");
+  const refusalWords = () => screen.getByRole("alert").textContent;
+  const REFUSALS: [string, ApiError][] = [
+    ["for a token", refused("REMOTE_REFUSED", "no")],
+    ["for another reason", refused("BAD_REPO", "no such repository")],
+  ];
+
+  beforeEach(() => {
+    vi.mocked(addCodeRepo).mockReset();
+    vi.mocked(remoteBranches).mockReset();
+  });
+  afterEach(cleanup);
+
+  it("shows a refused remote's words only while the field holds it, and keeps a typed token on screen for another remote", async () => {
+    // A remote that shows nothing without a token, and its branches with one.
+    vi.mocked(remoteBranches).mockImplementation(async (_org, _repo, token) => {
+      if (!token) throw refused("REMOTE_REFUSED", "no");
+      return REMOTE;
+    });
+    mount();
+    await fillRepo("acme/private");
+    fireEvent.click(findBranches());
+    await screen.findByLabelText("Access token");
+    expect(refusalWords()).toMatch(/will not show acme\/private without a token/);
+    fireEvent.change(screen.getByLabelText("Access token"), { target: { value: "github_pat_x" } });
+    // Another remote was never asked: no words about it, and the plain Add. The token is the
+    // person's input: it stays, in its field.
+    await fillRepo("acme/other");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/without a token/)).toBeNull();
+    expect(tokenField()).toHaveValue("github_pat_x");
+    expect(addButton()).toBeEnabled();
+    // What the field shows is what goes with the call.
+    fireEvent.click(findBranches());
+    await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/other", "github_pat_x", ""));
+    await screen.findByRole("list", { name: "Branches" });
+    // Emptied, the field stays under the person's hands and holds no add of this remote.
+    fireEvent.change(screen.getByLabelText("Access token"), { target: { value: "" } });
+    expect(tokenField()).toHaveValue("");
+    expect(addButton()).toBeEnabled();
+    // The refused remote again: its words are back, and Add waits for a token.
+    await fillRepo("acme/private");
+    expect(refusalWords()).toMatch(/will not show acme\/private without a token/);
+    expect(screen.getByRole("button", { name: /Add with token/ })).toBeDisabled();
+  });
+
+  it("offers the token again for another remote while none was typed, and the step again for the refused one", async () => {
+    vi.mocked(remoteBranches).mockRejectedValue(refused("REMOTE_REFUSED", "no"));
+    mount();
+    // The value is the one the call sends: what the field holds, less the white space around it.
+    await fillRepo(" acme/private");
+    fireEvent.click(findBranches());
+    await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/private", "", ""));
+    await screen.findByLabelText("Access token");
+    // One more character is another remote: the dialog as it was before the refusal.
+    await fillRepo("acme/private2");
+    expect(tokenField()).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(TOKEN_OFFER)).toBeTruthy();
+    expect(addButton()).toBeEnabled();
+    // The refused value again, with other white space around it. The field that returns takes
+    // no focus.
+    await fillRepo("acme/private  ");
+    expect(refusalWords()).toMatch(/will not show acme\/private without a token/);
+    expect(tokenField()).toHaveValue("");
+    expect(repoField()).toHaveFocus();
+  });
+
+  it("drops a branch list that arrives after the value changed", async () => {
+    let answer: (list: typeof REMOTE) => void = () => {};
+    vi.mocked(remoteBranches).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    mount();
+    await fillRepo("acme/app");
+    fireEvent.click(findBranches());
+    await waitFor(() => expect(remoteBranches).toHaveBeenCalledTimes(1));
+    await fillRepo("acme/other");
+    await act(async () => answer(REMOTE));
+    // The list is acme/app's: acme/other keeps the Branch field, and is asked on its own.
+    expect(screen.queryByRole("list", { name: "Branches" })).toBeNull();
+    expect(screen.getByLabelText("Branch")).toBeTruthy();
+    vi.mocked(remoteBranches).mockResolvedValueOnce(REMOTE);
+    fireEvent.click(findBranches());
+    await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/other", "", ""));
+    expect(await screen.findByRole("list", { name: "Branches" })).toBeTruthy();
+  });
+
+  it.each(REFUSALS)("drops a branch lookup's refusal %s that arrives after the value changed", async (_why, error) => {
+    let refuse: (reason: unknown) => void = () => {};
+    vi.mocked(remoteBranches).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuse = reject;
+        }),
+    );
+    mount();
+    await fillRepo("acme/private");
+    fireEvent.click(findBranches());
+    await waitFor(() => expect(remoteBranches).toHaveBeenCalledTimes(1));
+    await fillRepo("acme/other");
+    await act(async () => refuse(error));
+    // acme/other was not asked: no token step and no error is about it.
+    expect(tokenField()).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(TOKEN_OFFER)).toBeTruthy();
+    // Nor is the refusal kept for the value it was of.
+    await fillRepo("acme/private");
+    expect(tokenField()).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each(REFUSALS)("drops an add's refusal %s that arrives after the value changed", async (_why, error) => {
+    let refuse: (reason: unknown) => void = () => {};
+    vi.mocked(addCodeRepo).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuse = reject;
+        }),
+    );
+    mount();
+    await fillRepo("acme/private");
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    await fillRepo("acme/other");
+    await act(async () => refuse(error));
+    expect(tokenField()).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Nor is the refusal kept for the value it was of, and the button sends the next add.
+    await fillRepo("acme/private");
+    expect(tokenField()).toBeNull();
+    expect(addButton()).toBeEnabled();
+  });
+
+  // Pressed, the offer leaves the screen, and the focus with it unless the field takes it.
+  it("puts the focus in the token field at the press of the offer, and the add does not wait for a token", async () => {
+    vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
+    const user = userEvent.setup();
+    mount();
+    await user.click(screen.getByText(TOKEN_OFFER));
+    expect(tokenField()).toHaveFocus();
+    // The field the person opened is a plain one: no words, and Add as for any remote.
+    await fillRepo();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(addButton()).toBeEnabled();
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(addCodeRepo).mock.calls[0][1]).toMatchObject({ repo: "acme/app", access_token: "" });
+  });
+
+  // Refused, Add waits for a token: the field that takes it has the focus.
+  it("puts the focus in the token field when an add is refused for a token", async () => {
+    vi.mocked(addCodeRepo).mockRejectedValueOnce(refused("REMOTE_REFUSED", "no"));
+    // The Repository field asks for the branches as the focus leaves it, and is refused too.
+    vi.mocked(remoteBranches).mockRejectedValue(refused("REMOTE_REFUSED", "no"));
+    mount();
+    await fillRepo("acme/private");
+    expect(repoField()).toHaveFocus();
+    fireEvent.click(addButton());
+    await waitFor(() => expect(tokenField()).toHaveFocus());
+    expect(screen.getByRole("button", { name: /Add with token/ })).toBeDisabled();
+  });
+});
 
 describe("Add repository — a checkout on a single-user server", () => {
   beforeEach(() => {
@@ -583,14 +759,13 @@ describe("Add repository — a checkout on a single-user server", () => {
     expect(addButton()).toBeEnabled();
   });
 
-  it("a path ends the token step a remote's refusal opened: the next remote is asked with no token first", async () => {
-    // By value: the token field takes the focus when it opens, and the Repository field
-    // asks for the branches again as it loses it.
+  it("keeps the token step a remote's refusal opened through a path: off screen and unsent for the path, back with its token for the remote", async () => {
     vi.mocked(remoteBranches).mockImplementation(async (_org, repo) => {
       if (repo !== PATH) throw refused("REMOTE_REFUSED", "no");
       return LOCAL;
     });
     mount();
+    const field = screen.getByLabelText("Repository");
     // A remote refuses: the token step opens, and Add waits for a token.
     await fillRepo("acme/private");
     expect(screen.getByText("Fetching from Git")).toBeTruthy();
@@ -607,35 +782,24 @@ describe("Add repository — a checkout on a single-user server", () => {
     expect(screen.queryByText(/without a token/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Add with token/ })).toBeNull();
     expect(addButton()).toBeEnabled();
-    // A remote again is asked as in a fresh dialog: the offer, no field, and no token sent.
-    await fillRepo("acme/other");
-    expect(tokenField()).toBeNull();
-    expect(screen.queryByText(/without a token/)).toBeNull();
-    expect(screen.getByText(TOKEN_OFFER)).toBeTruthy();
-    expect(addButton()).toBeEnabled();
+    // The token typed for the remote does not go with the path.
     fireEvent.click(findBranches());
-    await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/other", "", ""));
-    // Refused again, the step opens with an empty field.
-    expect(await screen.findByLabelText("Access token")).toHaveValue("");
+    await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", PATH, "", ""));
+    await screen.findByRole("list", { name: "Branches" });
+    // The refused remote again: the step is back with its words and the token typed for it,
+    // and the field that returns takes no focus.
+    await fillRepo("acme/private");
+    expect(screen.getByRole("alert").textContent).toMatch(/will not show acme\/private without a token/);
+    expect(tokenField()).toHaveValue("github_pat_x");
+    expect(field).toHaveFocus();
     // The remote's token goes with its add: only a path is sent without one.
     vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
-    fireEvent.change(screen.getByLabelText("Access token"), { target: { value: "github_pat_y" } });
     fireEvent.click(screen.getByRole("button", { name: /Add with token/ }));
     await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(addCodeRepo).mock.calls[0][1]).toMatchObject({ repo: "acme/other", access_token: "github_pat_y" });
-  });
-
-  // Pins what the dialog does between two remotes on any server, not what it should do: the
-  // kept step names a remote that was not asked, and the first remote's token goes to it.
-  it("keeps a refused remote's token step and its token when the value becomes another remote", async () => {
-    vi.mocked(remoteBranches).mockRejectedValue(refused("REMOTE_REFUSED", "no"));
-    mount();
-    await fillRepo("acme/private");
-    fireEvent.click(findBranches());
-    fireEvent.change(await screen.findByLabelText("Access token"), { target: { value: "github_pat_x" } });
-    await fillRepo("acme/other");
-    expect(tokenField()).toHaveValue("github_pat_x");
-    expect(screen.getByRole("button", { name: /Add with token/ })).toBeEnabled();
+    expect(vi.mocked(addCodeRepo).mock.calls[0][1]).toMatchObject({
+      repo: "acme/private",
+      access_token: "github_pat_x",
+    });
   });
 
   // Typed, as a person does it: the keys after the one that makes the value a remote again
@@ -650,19 +814,21 @@ describe("Add repository — a checkout on a single-user server", () => {
     const field = screen.getByLabelText("Repository");
     await user.type(field, "acme/x");
     await user.click(findBranches());
-    await screen.findByLabelText("Access token");
-    // Back in the Repository field, a path is typed over the remote: the step ends.
+    await user.type(await screen.findByLabelText("Access token"), "tok");
+    // Back in the Repository field, a path is typed over the remote: the token field is off
+    // screen.
     await user.clear(field);
     await user.keyboard("/src/w");
     expect(field).toHaveValue("/src/w");
     expect(tokenField()).toBeNull();
-    // A remote is typed over the path, select-all first.
+    // A remote is typed over the path, select-all first: the token field is back at its
+    // first letter, and the letters after it are the Repository field's.
     await user.keyboard("{Control>}a{/Control}{Backspace}acme/y");
-    expect(tokenField()).toBeNull();
+    expect(tokenField()).toHaveValue("tok");
     expect(field).toHaveFocus();
     expect(field).toHaveValue("acme/y");
     await user.click(findBranches());
-    await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/y", "", ""));
+    await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/y", "tok", ""));
   }, 20_000);
 
   it("a remote's refusal that arrives after a path is typed opens no token step, then or when the path is left", async () => {
@@ -689,22 +855,29 @@ describe("Add repository — a checkout on a single-user server", () => {
     expect(tokenField()).toBeNull();
     expect(screen.getByText(TOKEN_OFFER)).toBeTruthy();
     expect(field).toHaveFocus();
+    // Nor is it kept for the remote it was of.
+    await fillRepo("acme/private");
+    expect(tokenField()).toBeNull();
   });
 
   it("hides a token field the person asked for while the value is a path, and sends its token with neither call", async () => {
     vi.mocked(remoteBranches).mockResolvedValue(LOCAL);
     vi.mocked(addCodeRepo).mockResolvedValueOnce({ ...added(), repo: "local/0123456789/widgets" });
     mount();
+    const field = screen.getByLabelText("Repository");
     await fillRepo("acme/private");
     fireEvent.click(screen.getByText(TOKEN_OFFER));
     fireEvent.change(screen.getByLabelText("Access token"), { target: { value: "github_pat_x" } });
+    // The press put the focus in the token field: the person goes back to the Repository
+    // field to type the path.
+    act(() => field.focus());
     await fillRepo(PATH);
     expect(tokenField()).toBeNull();
     expect(screen.queryByText(TOKEN_OFFER)).toBeNull();
     // The remote again: the field is back with what was typed, and takes no focus.
     await fillRepo("acme/private");
     expect(tokenField()).toHaveValue("github_pat_x");
-    expect(screen.getByLabelText("Repository")).toHaveFocus();
+    expect(field).toHaveFocus();
     // The path: the token goes with neither call.
     await fillRepo(PATH);
     fireEvent.click(findBranches());
