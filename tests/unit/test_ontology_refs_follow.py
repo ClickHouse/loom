@@ -9,9 +9,10 @@ quiet; a Markdown section reads Changed with its text; a ref whose code comes ba
 the stale states with nothing left over; a file ref is never Changed; and rows printed
 under other rules are printed again without a flag (a checked text gone with a rewrite
 reads as the baseline, and a change the older rules read settles as these read it), or
-baselined at head when their baseline cannot be printed again (a flagged row keeps its flag
-until its code comes back), while a change behind them is still found, also when the
-backlog outlasts a slice."""
+baselined at head when their baseline cannot be printed again (a flagged row keeps its flag,
+its next change judged against the text it was last checked at when that was its
+baseline's), while a change behind them is still found, also when the backlog outlasts a
+slice."""
 
 from __future__ import annotations
 
@@ -846,7 +847,8 @@ async def test_a_flagged_change_whose_baseline_cannot_be_printed_again_keeps_its
     assert _baseline_prints(now) == ("", "", "", "")
     checked_prints = tuple(now[f"checked_{k}"] for k in _PRINT_KEYS)
     assert checked_prints == await _printed_at(checked, "a.py", now["qualified_name"], "container")
-    # the code comes back to the text it was flagged against: the flag clears
+    # the code comes back to the text it was flagged against: the flag clears, and that
+    # text at head is its baseline now
     c4 = repo.commit({"a.py": ACCOUNT})
     back, _ = await _followed(table, checked, c4)
     assert (back["shown_state"], back["change_kind"], back["last_change_commit"]) == (
@@ -854,20 +856,35 @@ async def test_a_flagged_change_whose_baseline_cannot_be_printed_again_keeps_its
         "",
         "",
     )
+    assert (back["baseline_commit"], back["prints_version"]) == (c4, PRINTS_VERSION)
+    assert _baseline_prints(back) == await _printed_at(
+        c4, "a.py", back["qualified_name"], "container"
+    )
+    # so a change of its head after it reads Changed
+    c5 = repo.commit({"a.py": ACCOUNT.replace("class Account:", "class Account(Base):")})
+    signed, _ = await _followed(table, c4, c5)
+    assert (signed["shown_state"], signed["change_kind"], signed["last_change_commit"]) == (
+        "changed",
+        "signature",
+        c5,
+    )
 
 
+@pytest.mark.parametrize("later", ["body", "head"])
 @pytest.mark.parametrize("shown", ["changed", "renamed", "missing"])
 async def test_a_flagged_rehash_whose_baseline_left_the_mirror_keeps_its_flag(
-    table: RefsTable, repo: _Repo, shown: str
+    table: RefsTable, repo: _Repo, shown: str, later: str
 ) -> None:
-    edits = {
-        "changed": ACCOUNT.replace("class Account:", "class Account(Base):"),
-        "renamed": ACCOUNT.replace("class Account:", "class Ledger:"),
-        "missing": None,  # its file removed
+    # the head that flags it ('' removes its file), and a later change of that head
+    heads = {
+        "changed": ("class Account(Base):", "class Account(Base, Mixin):"),
+        "renamed": ("class Ledger:", "class Ledger(Base):"),
+        "missing": ("", "class Account(Base):"),
     }
+    flag, changed_head = heads[shown]
     c0 = repo.commit({"a.py": ACCOUNT, "b.py": "TAX = 1\n"})
     await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
-    c1 = repo.commit({"a.py": edits[shown]})
+    c1 = repo.commit({"a.py": ACCOUNT.replace("class Account:", flag) if flag else None})
     flagged, _ = await _followed(table, c0, c1)
     assert flagged["shown_state"] == shown
     table.put(_unprintable(flagged, "commit"))
@@ -881,15 +898,50 @@ async def test_a_flagged_rehash_whose_baseline_left_the_mirror_keeps_its_flag(
     assert (now["prints_version"], _baseline_prints(now)) == (PRINTS_VERSION, ("", "", "", ""))
     assert (result.rehashed, result.baselined_at_head, result.flagged) == (0, 0, 0)
     assert result.errors and "its flag is kept" in result.errors[0]
-    text = edits[shown]
-    if text is None:
-        return
-    # a method body edit after it keeps the flag: a change is quiet only against a
-    # baseline, and a renamed ref takes its baseline at head under its new name
+    # then a method body edit, or a change of its head; a Missing ref's code comes back
+    # with either
+    text = ACCOUNT.replace("class Account:", flag or "class Account:")
+    if later == "head":
+        text = ACCOUNT.replace("class Account:", changed_head)
     c2 = repo.commit({"a.py": text.replace("return True", "return 1")})
-    edited, result = await _followed(table, c1, c2)
-    for k in (*kept, "anchored_path", "anchored_name"):
-        assert edited[k] == flagged[k], k
+    edited, _ = await _followed(table, c1, c2)
+    expected = {
+        # nothing to read a body edit as quiet against: the flag, its kind and commit stay
+        ("changed", "body"): ("changed", "signature", c1),
+        # read against the renamed text it was last checked at: quiet, and Renamed by
+        # its place
+        ("renamed", "body"): ("renamed", "", c1),
+        # its code back with a quiet change of the text it was removed at
+        ("missing", "body"): ("current", "", ""),
+    }.get((shown, later), ("changed", "signature", c2))
+    assert (edited["shown_state"], edited["change_kind"], edited["last_change_commit"]) == expected
+    if edited["shown_state"] == shown:
+        assert edited["state_since"] == flagged["state_since"]
+
+
+async def test_a_ref_removed_while_changed_reads_changed_when_that_code_comes_back(
+    table: RefsTable, repo: _Repo
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT, "b.py": "TAX = 1\n"})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    changed = ACCOUNT.replace("class Account:", "class Account(Base):")
+    c1 = repo.commit({"a.py": changed})
+    await _followed(table, c0, c1)
+    c2 = repo.commit({"a.py": None})
+    missing, _ = await _followed(table, c1, c2)
+    assert missing["shown_state"] == "missing"
+    table.put(_unprintable(missing, "commit"))
+    assert await settle_owed(OntologyRefs(ORG, CNS, c2, _files(), RefsResult()), until=math.inf)
+    # the text it was removed at is not its baseline's, so nothing stands in for the
+    # baseline: the changed code back is not quiet against itself
+    c3 = repo.commit({"a.py": changed})
+    back, result = await _followed(table, c2, c3)
+    assert (back["shown_state"], back["change_kind"], back["last_change_commit"]) == (
+        "changed",
+        "signature",
+        c3,
+    )
+    assert (result.quiet, result.flagged) == (0, 1)
 
 
 async def test_a_lost_rehash_whose_checked_commit_left_the_mirror_reads_the_baseline(
