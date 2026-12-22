@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.bot_flags import NO_FLAGS
 from server.transport import namespace_resolve as nr
 
 KNOWN = {
@@ -122,6 +123,7 @@ def test_a_closed_namespace_is_suggested_only_where_the_claim_names_it(
 class _Auth:
     org = "clickhouse"
     subject = "sa:agent-x"
+    bot_flags = NO_FLAGS
     # What a refusal reads to say whether a role is held without being wielded: none is.
     roles = wielded_roles = ()
     ns_roles = ()

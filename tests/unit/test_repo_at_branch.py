@@ -23,6 +23,7 @@ from pydantic import BaseModel
 import server.auth.bearer as bearer_mod
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
+from server.auth.bot_flags import NO_FLAGS
 from server.auth.jwt import AuthInfo, TokenError
 from server.code.domain.index import repos
 from server.operations.base import Operation, Role
@@ -562,6 +563,7 @@ def test_only_a_code_op_reads_the_form() -> None:
 class _Auth:
     org = ORG
     subject = "sa:agent-x"
+    bot_flags = NO_FLAGS
     # What a refusal reads to say whether a role is held without being wielded: none is.
     roles = wielded_roles = ()
 
