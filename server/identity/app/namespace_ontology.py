@@ -102,6 +102,10 @@ _TEXT = {
     ),
     "code_refs_max": "Not registered: at most {max} code refs; this term would hold {n}{hidden}.",
     "alias_taken": "Not registered: alias {alias} is already {held} of {kind_word} {other}.",
+    "alias_kept": (
+        "Not registered: {name} would serve {source} alias {alias}, which is already {held} "
+        "of {kind_word} {other}; remove the alias from {name}: in Structure, or with `{set}`."
+    ),
     "alias_taken_name": (
         "Not registered: {name} is already an alias of {kind_word} {other}; edit {other} "
         "instead, or remove that alias from it first: in Structure, or with `{set}` (add "
@@ -177,7 +181,7 @@ async def handle_namespace_register_ontology(
         candidate = _candidate(input, stored, sent)
         _check_definition(candidate, rows, attributes_sent="attributes" in sent)
         _check_count(input, stored, rows)
-    _check_names(input, stored, rows)
+    _check_names(input, stored, candidate if relation else None, rows)
     refs = await _final_refs(input, stored, live)
     seed = relations.seed_entry(input.name) if relation else None
     row = {
@@ -280,8 +284,9 @@ async def preview_entry(
     """The vocabulary fields of the row a register of `input` would store, how the caller
     sees its refs, and the stored entry's live ref rows: `status` and `description` None
     keep the stored ones, and the register's own checks of fields, names and refs run,
-    with the same refusals. Nothing is written. The relation fields are not checked: a
-    preview sends none."""
+    with the same refusals. Nothing is written. Of the relation fields a preview sends
+    only the aliases, which only the name check reads; a relation verb whose stored fields
+    this build cannot read is refused, as a register that does not send all seven is."""
     _refuse_misplaced(input, {})
     org, ns = input.org, input.namespace
     with sequential_reads():
@@ -300,7 +305,10 @@ async def preview_entry(
             rows = await store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS)
         live = await _live_rows(org, ns, stored)
     _check_description(input, stored)
-    _check_names(input, stored, rows)
+    relation = None
+    if input.kind == "relation_verb":
+        relation = _candidate(input, stored, input.relation_fields())
+    _check_names(input, stored, relation, rows)
     refs = await _final_refs(input, stored, live)
     row = {
         "kind": input.kind,
@@ -343,9 +351,9 @@ async def _read_for_register(
     input: NamespaceRegisterOntologyInput,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[RefRow]]:
     """The stored entry, the namespace's snapshot rows where a check reads them (a
-    relation's definition and count checks, and the name check of sent aliases and of the
-    entry's name, `_name_checked`), and the entry's live ref rows. Uncached: the checks
-    must see what another replica just stored."""
+    relation's definition and count checks, and the name check of a write that sends
+    aliases or names the entry, `_name_checked`), and the entry's live ref rows.
+    Uncached: the checks must see what another replica just stored."""
     org, ns = input.org, input.namespace
     with sequential_reads():
         rows: list[dict[str, Any]] = []
@@ -383,15 +391,19 @@ def _name_checked(input: NamespaceRegisterOntologyInput, stored: Mapping[str, An
 def _check_names(
     input: NamespaceRegisterOntologyInput,
     stored: Mapping[str, Any] | None,
+    relation: RelationDef | None,
     rows: list[dict[str, Any]],
 ) -> None:
-    """Sent aliases, and the entry's name where `_name_checked`, against the names and
-    aliases of every other accepted entry of any kind, the aliases as the list serves them
-    (`_served_aliases`), compared in the vocabulary's one space (`key_text`): two terms that
-    fold alike would match the same words in every prompt and file. A write that stores the
-    entry retired checks nothing."""
+    """The aliases the entry serves once written, and its name where `_name_checked`,
+    against the names and aliases of every other accepted entry of any kind, the aliases
+    on both sides as the list serves them (`_served_aliases`), compared in the
+    vocabulary's one space (`key_text`): two terms that fold alike would match the same
+    words in every prompt and file, whichever was written first. The aliases are checked
+    with the name and on a write that sends aliases or relation fields, which decide them.
+    `relation` is the relation verb the write stores, None for another kind. A write that
+    stores the entry retired checks nothing."""
     named = _name_checked(input, stored)
-    if input.status == "tombstoned" or (not named and input.aliases is None):
+    if input.status == "tombstoned" or not (named or input.relation_fields()):
         return
     names: dict[str, Mapping[str, Any]] = {}
     aliases: dict[str, tuple[str, Mapping[str, Any]]] = {}
@@ -399,16 +411,27 @@ def _check_names(
         if r["status"] != "accepted" or (r["kind"], r["name"]) == (input.kind, input.name):
             continue
         names.setdefault(key_text(r["name"]), r)
-        for alias in _served_aliases(r):
+        for alias in _row_aliases(r):
             aliases.setdefault(key_text(alias), (alias, r))
-    for i, alias in enumerate(input.aliases or ()):
+    # The aliases the row will serve, which need not be the ones sent: a relation verb that
+    # follows the seed serves the seed's, so a refusal names the alias as well as its index
+    # among these, and says where an alias the write did not send comes from.
+    served = relations.inherited(relation) if relation is not None else None
+    own = _served_aliases(kept(input.aliases, (stored or {}).get("aliases"), []), served)
+    for i, alias in enumerate(own):
         key = key_text(alias)
         held, other = ("the name", names[key]) if key in names else ("", None)
         if other is None and key in aliases:
             held, other = "an alias", aliases[key][1]
         if other is not None:
-            text = _TEXT["alias_taken"].format(alias=alias, held=held, **_other(other))
-            raise ValidationError(text, reason="alias_taken", field=f"aliases[{i}]", **_who(other))
+            words = {"alias": alias, "held": held, **_other(other)}
+            if alias in (input.aliases or ()):
+                text = _TEXT["alias_taken"].format(**words)
+            else:
+                text = _TEXT["alias_kept"].format(**words, **_kept_alias(input, stored, alias))
+            raise ValidationError(
+                text, reason="alias_taken", field=f"aliases[{i}]", alias=alias, **_who(other)
+            )
     if not named:
         return
     key = key_text(input.name)
@@ -426,6 +449,19 @@ def _check_names(
             name=input.name, **_commands(other, input.namespace), **_other(other)
         )
         raise ValidationError(text, reason="name_taken", field="name", **_who(other))
+
+
+def _kept_alias(
+    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None, alias: str
+) -> dict[str, str]:
+    """The words of the refusal of an alias the write did not send: where the entry gets
+    it, its stored aliases or else the seed relation's (an unsent alias has no other
+    source), and the command that removes it."""
+    stored_aliases = (stored or {}).get("aliases") or ()
+    source = "its stored" if alias in stored_aliases else "the seed relation's"
+    command = _commands({"kind": input.kind, "name": input.name}, input.namespace)["set"]
+    remove = f"{command} --remove-alias {shlex.quote(alias)}"
+    return {"name": input.name, "source": source, "set": remove}
 
 
 def _other(row: Mapping[str, Any]) -> dict[str, str]:
@@ -818,26 +854,38 @@ def ref_states(
 
 def _kind_fields(row: Mapping[str, Any]) -> dict[str, Any]:
     """The fields an entry serves by its kind: a relation verb's relation fields, the
-    seed's where the entry follows it, and an entity type's aliases."""
-    if row["kind"] == "relation_verb" and (rel := relations.from_row(row)) is not None:
-        return _relation_wire(relations.inherited(rel))
+    seed's where the entry follows it, an entity type's spec, and the aliases of any kind
+    (`_served_aliases`)."""
+    rel = _served_relation(row)
+    fields = _relation_wire(rel) if rel is not None else {}
     if row["kind"] == "entity_type":
-        return {
-            "aliases": list(row.get("aliases") or []),
-            "entity": stored_spec(str(row.get("entity_spec") or "")),
-        }
-    return {}
+        fields["entity"] = stored_spec(str(row.get("entity_spec") or ""))
+    return {**fields, "aliases": list(_served_aliases(row.get("aliases"), rel))}
 
 
-def _served_aliases(row: Mapping[str, Any]) -> tuple[str, ...]:
-    """A stored entry's aliases as the list serves them: a relation verb that follows the
-    seed serves the seed's. The `names` filter and a register's name checks both compare
-    these: a client checks a new name with the filter before it saves, and a register
-    refuses a name only for a term the filter finds."""
-    if row["kind"] != "relation_verb":
-        return tuple(row.get("aliases") or ())
-    rel = relations.from_row(row)
-    return relations.inherited(rel).aliases if rel is not None else ()
+def _served_relation(row: Mapping[str, Any]) -> RelationDef | None:
+    """A relation verb row as the registry serves it, the seed's fields where it follows
+    the seed (`relations.inherited`); None for another kind and for a row this build
+    cannot parse (`relations.from_row`)."""
+    if row["kind"] != "relation_verb" or (rel := relations.from_row(row)) is None:
+        return None
+    return relations.inherited(rel)
+
+
+def _served_aliases(aliases: Iterable[str] | None, rel: RelationDef | None) -> tuple[str, ...]:
+    """The aliases an entry serves, from its stored `aliases` and `rel`, its relation as
+    the registry serves it (`_served_relation`): a relation verb serves its relation's, the
+    seed's where it follows the seed; any other entry, a relation row this build cannot
+    parse included, its stored ones. The list serves these (`_kind_fields`), the `names`
+    filter finds a term by them, and a register compares them (`_check_names`): a client
+    checks a new name with the filter before it saves, and a register refuses a name only
+    for a term the filter finds."""
+    return rel.aliases if rel is not None else tuple(aliases or ())
+
+
+def _row_aliases(row: Mapping[str, Any]) -> tuple[str, ...]:
+    """The aliases a stored row serves (`_served_aliases`)."""
+    return _served_aliases(row.get("aliases"), _served_relation(row))
 
 
 def _folds_to(wanted: set[str], name: str, aliases: Iterable[str]) -> bool:
@@ -896,7 +944,7 @@ async def handle_namespace_list_ontology(
     if input.origin != "seed":
         # Filtered by name before the view, so a lookup of one term checks only the
         # repositories of its own refs.
-        shown = [r for r in rows if not wanted or _folds_to(wanted, r["name"], _served_aliases(r))]
+        shown = [r for r in rows if not wanted or _folds_to(wanted, r["name"], _row_aliases(r))]
         view = await ref_view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()])
         live = await _listed_rows(input.org, input.namespace, shown)
         if any(r["shown_state"] == "unresolved" for rows in live.values() for r in rows):

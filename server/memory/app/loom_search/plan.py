@@ -14,23 +14,28 @@ any section runs.
 The request's order (`search_order.order_for`) and its source filter are settled
 first: a query with no word lists newest first under a filter, and a source name the
 caller cannot read is refused before any section runs. Its limits are checked by the
-handler, before a first call is planned or served at another time.
+handler, before a first call is planned or served at another time. The refs of
+`exclude` go to the section that serves them, told apart by their form (`seen_refs`).
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, get_args
 
 from server.code.app.repo_scope import repo_namespace_in_scope
 from server.core.errors import ValidationError
+from server.core.evidence import is_hit_ref
 from server.core.read_envelope import Applied
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app import repo_docs
 from server.knowledge.app.source_access import ReadPlan, prepare
+from server.knowledge.domain.catalog_card import CARD_URI_SCHEME
 from server.knowledge.domain.search_order import Order, listing_filters, order_for, recent_words
+from server.knowledge.domain.session_refs import parse_ref
 from server.memory.api.models_loom_search import SearchInput, SectionName
-from server.memory.app.loom_search.sections import SearchPlan, plan_filters
+from server.memory.app.loom_search.sections import SearchPlan, Seen, plan_filters
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, prepare_tracker_search
 from server.memory.app.search import date_window
 from server.observability import degradations
@@ -78,6 +83,35 @@ def continued_order(input: SearchInput, order: Order) -> ServedOrder:
     hold no word and no filter, and is read by relevance. Only a page by date of a query
     with no word continues a listing."""
     return ServedOrder(order, None, order == "recent" and not recent_words(input.query))
+
+
+def seen_refs(refs: Sequence[str]) -> Seen:
+    """The refs of `exclude` by the section that serves them, each once: a document hit's
+    ref (`is_hit_ref`), a conversation turn's ref (`session_refs.parse_ref` reads it), a
+    catalogue card's address (`catalog://`), else a memory key. A memory key may be
+    written as a card's address, so such a ref goes to the memory section too."""
+    documents: list[str] = []
+    turns: set[str] = set()
+    keys: list[str] = []
+    cards: set[str] = set()
+    for ref in dict.fromkeys(refs):
+        if is_hit_ref(ref):
+            documents.append(ref)
+        elif _is_turn(ref):
+            turns.add(ref)
+        else:
+            keys.append(ref)
+            if ref.startswith(CARD_URI_SCHEME):
+                cards.add(ref)
+    return Seen(tuple(sorted(documents)), frozenset(turns), tuple(sorted(keys)), frozenset(cards))
+
+
+def _is_turn(ref: str) -> bool:
+    try:
+        parse_ref(ref)
+    except ValueError:
+        return False
+    return True
 
 
 async def build_plan(
@@ -144,10 +178,20 @@ async def build_plan(
     # page, its documents only).
     repo_namespace = await repo_namespace_in_scope(input.org)
     narrowed = request_scope().narrowed
+    if input.page.strip() or (
+        input.sections is None and not settings.mcp_loom_search_catalog_enabled
+    ):
+        # The catalogue cards come with a first page alone: a later page continues the
+        # hits of the others. Turned off, a search that names no sections leaves them out,
+        # and one that names them hears it (`CatalogSection.applies`).
+        sections.discard("catalog")
     filters = plan_filters(input)
+    seen = seen_refs(input.exclude)
     # Refused here, before any section reads, alike for a name that does not exist and
     # one the caller cannot read; the knowledge section searches the scope resolved here.
-    know_input = knowledge_input(input, namespace_scope, order=order, cursor=cursor)
+    know_input = knowledge_input(
+        input, namespace_scope, order=order, cursor=cursor, exclude=seen.documents
+    )
     scope = await resolve_scope(know_input, refuse=not continued) if sourced else None
     selection = scope.sources if scope is not None else None
     # Under a literal or source filter, or an order by date, the tracker section is
@@ -202,6 +246,7 @@ async def build_plan(
         listing=listing,
         order_applied=order_applied,
         selection=selection,
+        exclude=seen,
     )
 
 
@@ -237,10 +282,12 @@ def knowledge_input(
     *,
     order: Order,
     cursor: str | None = None,
+    exclude: Sequence[str] = (),
 ) -> KnowledgeSearchInput:
     """The `knowledge.search` input the knowledge section of `input` searches with, over
-    `namespace_scope`, in `order`, from `cursor` when given; a parked page reads its
-    document refs under the same filters."""
+    `namespace_scope`, in `order`, from `cursor` when given, leaving out the document hit
+    refs `exclude` (`seen_refs`); a parked page reads its document refs under the same
+    filters."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 
     return KnowledgeSearchInput(
@@ -266,6 +313,9 @@ def knowledge_input(
         date=input.date,
         order=order,
         cursor=cursor,
+        exclude=list(exclude),
+        dedupe=input.dedupe,
+        collapse_documents=input.collapse_documents,
     )
 
 

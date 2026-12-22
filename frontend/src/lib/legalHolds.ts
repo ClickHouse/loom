@@ -157,6 +157,7 @@ export const CAUSE_WORDS: Record<string, string> = {
   held_purge: "held value purged",
   credential_revoked: "credential revoked",
   source_removed: "source removed",
+  rolling_expired: "rolling window expired",
   source_retired: "source retired",
   store_retired: "gone from {store}",
   copy_expired: "copy expired",
@@ -179,6 +180,7 @@ export const CAUSE_BY: Record<string, string> = {
   held_purge: "by the purge of a held value",
   credential_revoked: "after its credential was revoked",
   source_removed: "with its source",
+  rolling_expired: "at the end of its source's rolling window",
 };
 /** The causes whose released documents stay restorable for 89 days. */
 export const RESTORE_WINDOW_CAUSES: readonly string[] = ["source_retired", "store_retired"];

@@ -52,6 +52,7 @@ from server.knowledge.app import (
     coverage_tally,
     discussion_hits,
     document_rules,
+    hit_copies,
     hit_documents,
     hit_evidence,
     hit_marks,
@@ -77,6 +78,7 @@ from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.documents import check_search_limits
+from server.knowledge.domain.hit_folding import CopyKey, Document
 from server.knowledge.domain.search_cursor import PageEdge, Position
 from server.knowledge.domain.search_match import check_every_token
 from server.knowledge.domain.search_order import (
@@ -103,7 +105,7 @@ log = logging.getLogger(__name__)
 _READ_TO_THE_END = PageEdge()
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from server.embedding import Embedder
     from server.knowledge.app.search import ChunkHit, HybridSearchQuery
@@ -182,20 +184,17 @@ class _SearchRenderer:
         if self.input.collapse_sections:
             all_hits = _collapse_by_section(all_hits)
         ordered = literal_first(noise_last(all_hits))
-        found: dict[Key, PageDocument] | None = None
-        uncreated: list[tuple[int, _SearchHit]] = []
-        if by_creation(self.input):
-            ordered, uncreated, found = await _created_only(self.input.org, ordered)
-        top, position = _page(self.input, ordered, edge)
-        no_created_at = _uncreated_skipped(self.input, uncreated, top, len(ordered), position)
+        found, head_lmap, replaced = await self._head(ordered, lmap)
+        seen = hit_copies.seen_copies(self.input, ordered)
+        top, position, no_created_at = self._served_page(ordered, edge, replaced, head_lmap, seen)
         if self.input.narrow_spans and top:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
         top = await dressed_hits(
             self.input,
             top,
             documents=self.document_fields,
-            lmap=lmap,
-            read_lifecycles=option == "include",
+            lmap=head_lmap,
+            read_lifecycles=option == "include" and head_lmap is lmap,
             proofs=proofs,
             keep_order=self.input.order != "relevance",
             filled=found,
@@ -229,6 +228,7 @@ class _SearchRenderer:
                 *applied,
                 *_literal_applied(self.input),
             ],
+            dedupe_collapsed=hit_copies.folds(top),
         )
         output._lexical = self.lexical.lexical_path()
         output._literal = self._literal_outcome()
@@ -244,7 +244,86 @@ class _SearchRenderer:
                 else search_cursor.encode(position, _cursor_digest(self.input))
             )
         output._query_vec, output._missed = self.query_vec, missed
+        output._seen_copies = seen
         return output
+
+    def _served_page(
+        self,
+        ordered: list[_SearchHit],
+        edge: PageEdge,
+        replaced: Mapping[Document, Document],
+        lifecycles: lifecycle_domain.LifecycleMap | None,
+        seen: frozenset[CopyKey],
+    ) -> tuple[list[_SearchHit], Position | None, int]:
+        """The page of `ordered` served, the position a search ordered by date continues
+        from (`_page`) and the documents with no creation time it left out for good
+        (`_uncreated_skipped`). In relevance order the copies fold, the seen hits drop and
+        the documents collapse over the whole head before the cut, so the page still
+        fills (`hit_copies.serve`). In an order by date the seen hits, and with `dedupe`
+        the copies of those among `ordered` (`seen`), drop before the cut and the copies
+        fold within the page: a copy past its cursor is served on the next page, never
+        folded into this one and served again there."""
+        input = self.input
+        creation_filter, recent = by_creation(input), input.order == "recent"
+        if not recent:
+            ordered = hit_copies.serve(
+                input,
+                ordered,
+                seen=seen,
+                replaced=replaced,
+                lifecycles=lifecycles,
+                # A document with no creation time is left out below: it is no one's copy.
+                takes_part=(lambda hit: hit.created_at is not None) if creation_filter else None,
+            )
+        elif input.exclude:
+            ordered = hit_copies.drop_seen(ordered, input.exclude, seen)
+        uncreated: list[tuple[int, _SearchHit]] = []
+        if creation_filter:
+            ordered, uncreated = _created_only(ordered)
+        top, position = _page(input, ordered, edge)
+        no_created_at = _uncreated_skipped(input, uncreated, top, len(ordered), position)
+        if recent:
+            top = hit_copies.serve_page(input, top)
+        return top, position, no_created_at
+
+    async def _head(
+        self, hits: list[_SearchHit], lmap: lifecycle_domain.LifecycleMap | None
+    ) -> tuple[
+        dict[Key, PageDocument] | None,
+        lifecycle_domain.LifecycleMap | None,
+        dict[Document, Document],
+    ]:
+        """The reads of the ranking's head that the page takes before it is cut, at once:
+        its documents, filled into `hits` (`hit_documents.fill`, which takes off a copy
+        past the withhold bound), for a creation-date filter and for the links, dates and
+        grades `dedupe` compares; in relevance order, for `dedupe` also the archives and
+        grades of its namespaces when the ranking read none (`lmap` None under
+        `include`), and the replaces links among its documents. An order by date compares
+        neither: its fold keeps the first copy. Answers the rows read by stored address
+        (None when none was read), the archives the page serves and the replaced
+        documents' replacers among `hits`."""
+        input = self.input
+        dedupe = input.dedupe and self.document_fields
+        if not dedupe and not by_creation(input):
+            return None, lmap, {}
+        ranked = dedupe and input.order != "recent"
+        # The reads below take the head as it is before `fill` takes a copy off it.
+        head = list(hits)
+
+        async def archives() -> lifecycle_domain.LifecycleMap | None:
+            if not ranked or lmap is not None or input.lifecycle != "include":
+                return lmap
+            return await lifecycle.read(input.org, head, reach_of(input.org))
+
+        async def replaced() -> dict[Document, Document]:
+            return await hit_copies.replaced_among_hits(input.org, head) if ranked else {}
+
+        found, lifecycles, replacers = await asyncio.gather(
+            hit_documents.fill(input.org, hits), archives(), replaced()
+        )
+        # A replacer `fill` took off is no hit: it replaces nothing among them.
+        held = {(h.namespace, h.source_uri) for h in hits}
+        return found, lifecycles, {old: new for old, new in replacers.items() if new in held}
 
     def _literal_outcome(self) -> LiteralOutcome | None:
         """What the search's literal passes did (`KnowledgeSearchOutput._literal`)."""
@@ -590,13 +669,18 @@ class SearchRequest:
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
-    check_search_limits(top_k=input.top_k, sources=input.sources, kinds=input.kinds)
+    check_search_limits(
+        top_k=input.top_k, sources=input.sources, kinds=input.kinds, exclude=input.exclude
+    )
     # Under the Postgres authority every ClickHouse read below counts on one of the org's
     # scan slots, as a memory search's do.
     with scan_slots.counting(input.org):
         if input.page.strip():
             return await _parked_page(input)
-        return await _knowledge_search(input)
+        output = await _knowledge_search(input)
+    # Once per answer, from the hits it serves: a search can render more than once.
+    hit_copies.record_folds(output.results)
+    return output
 
 
 async def _parked_page(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -628,6 +712,7 @@ async def _parked_page(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
         embedding_model=get_embedder().model_name,
         coverage=coverage,
         applied=answer.applied,
+        dedupe_collapsed=hit_copies.folds(hits),
     )
     output._parked_page = answer.parked_page()
     return output
@@ -1134,10 +1219,11 @@ def _missed(
     whatever their cosine). A fan-out that stopped short, or hits the authority dropped or
     `lifecycle: exclude_archived` left out (`dropped`), is no gap, and neither is a request
     that names live sources: what they answer is not stored. A later page of a search
-    ordered by date is no gap either: its first page held the hits."""
+    ordered by date is no gap either: its first page held the hits; nor is a search that
+    left out refs already seen (`exclude`), which may have answered it."""
     if not settings.knowledge_gaps_enabled or skipped or dropped or input.live_sources:
         return False
-    if input.cursor is not None:
+    if input.cursor is not None or input.exclude:
         return False
     if any(_narrows(input, name) for name in _HARD_FILTERS):
         return False
@@ -1337,15 +1423,13 @@ def by_creation(input: KnowledgeSearchInput) -> bool:
     return input.date == "created" and (input.since is not None or input.until is not None)
 
 
-async def _created_only(
-    org: str, hits: list[_SearchHit]
-) -> tuple[list[_SearchHit], list[tuple[int, _SearchHit]], dict[Key, PageDocument]]:
-    """`hits` filled from their documents (`hit_documents.fill`, which also takes off a
-    copy past the withhold bound) less those whose document records no creation time,
-    which the statement let through for this check; the hits left out, each with how many
-    kept hits rank above it; and the rows read, by stored address. Every hit is one the
-    caller may read, so only those are counted."""
-    found = await hit_documents.fill(org, hits)
+def _created_only(
+    hits: list[_SearchHit],
+) -> tuple[list[_SearchHit], list[tuple[int, _SearchHit]]]:
+    """`hits`, filled from their documents, less those whose document records no creation
+    time, which the statement let through for this check; and the hits left out, each
+    with how many kept hits rank above it. Every hit is one the caller may read, so only
+    those are counted."""
     kept: list[_SearchHit] = []
     uncreated: list[tuple[int, _SearchHit]] = []
     for hit in hits:
@@ -1353,7 +1437,7 @@ async def _created_only(
             uncreated.append((len(kept), hit))
         else:
             kept.append(hit)
-    return kept, uncreated, found
+    return kept, uncreated
 
 
 def _uncreated_skipped(
@@ -1399,20 +1483,22 @@ async def _unanswered(org: str, legs: LegPools, hits: list[ChunkHit]) -> list[Ch
 
 
 def page_rows(input: KnowledgeSearchInput, pool: int) -> int:
-    """The rows a search asks its legs for. Collapsing sections folds sibling chunks
-    after the statement: ask for more, so the page still fills. `pool` is a reranker's
-    head when one applies (0 when none does): the legs fetch at least that many, not
-    that many times three."""
+    """The rows a search asks its legs for. Collapsing sections, folding copies and
+    collapsing documents leave out hits after the statement: ask for three times the
+    page, so it still fills when at most twice the page folds, and one more row for each
+    ref `exclude` names. `pool` is a reranker's head when one applies (0 when none does):
+    the legs fetch at least that many, not that many times three."""
     if input.order == "recent":
         # One row per document version comes back and one hit per document is served:
         # three times the page leaves room for the versions the head check drops and
         # for a document's other live versions.
         rows = input.top_k * 3
     else:
-        rows = max(input.top_k * 3 if input.collapse_sections else input.top_k, pool)
+        folds = input.collapse_sections or input.dedupe or input.collapse_documents
+        rows = max(input.top_k * 3 if folds or input.exclude else input.top_k, pool)
     # Twice that under a creation-date filter, whose statement lets through the documents
     # that record no creation time for the render to leave out, so the page still fills.
-    return rows * 2 if by_creation(input) else rows
+    return (rows * 2 if by_creation(input) else rows) + len(input.exclude)
 
 
 def default_vector_leg_rows(org: str, namespace: str) -> int:

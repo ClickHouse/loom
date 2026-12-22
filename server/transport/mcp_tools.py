@@ -1502,6 +1502,29 @@ def _knowledge_hit_lines(
     return lines
 
 
+CATALOG_HEADER = (
+    "Catalogue cards (where to look, not answers; a card is read by knowledge.get of its "
+    "`source_uri`, the address that ends its line, and its `namespace`):"
+)
+
+
+def _catalog_hit_line(h: dict[str, Any]) -> str:
+    """One catalogue hit of `loom_search`'s text: its type, namespace and name, how its
+    source is read, its description, then the card's address."""
+    facts = ", ".join(str(f) for f in (h.get("kind"), h.get("mode"), h.get("state")) if f)
+    said = f" {h['description']}" if h.get("description") else ""
+    uri = ((h.get("next") or {}).get("arguments") or {}).get("source_uri") or ""
+    head = f"[{h.get('type')}: {h.get('namespace')}/{h.get('name')}]"
+    return f"  - {head} ({facts}){said} {uri}".rstrip()
+
+
+def _catalog_lines(payload: dict[str, Any], top_k: int) -> list[str]:
+    """The catalogue section of `loom_search`'s text: its header and a line per hit, or
+    nothing without a hit."""
+    hits = (payload.get("catalog") or {}).get("results") or []
+    return ["\n" + CATALOG_HEADER, *map(_catalog_hit_line, hits[:top_k])] if hits else []
+
+
 def _knowledge_lines(
     section: dict[str, Any],
     hits: list[dict[str, Any]],
@@ -1626,6 +1649,7 @@ def search_answer(
                 else ""
             )
             lines.append(f"  - [{hit['provider']}: {title}] {hit['url']} {excerpt}".rstrip())
+    lines.extend(_catalog_lines(payload, top_k))
     structured = lean_search_result(
         payload, arguments, namespace, why_note, reads_by_address=reads_by_address
     )

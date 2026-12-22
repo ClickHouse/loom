@@ -11473,6 +11473,73 @@ async def test_the_literal_leg_serves_and_counts_no_copy_its_access_list_leaves_
         assert (coverage["trimmed"], coverage["withheld"]) == ({}, {}), (op, coverage)
 
 
+async def test_a_copy_its_access_list_leaves_out_is_no_alternate_and_counts_nowhere(
+    control_plane_url, mint_test_token
+) -> None:
+    """A namespace's own document and a mirrored copy whose access list names its owner
+    alone hold one text. Fails when a viewer the list leaves out finds the copy among the
+    hit's `alternates`, in `dedupe_collapsed`, in any coverage count or anywhere in the
+    reply, on `search.query` or on `knowledge.search` with `dedupe`. The control: the
+    owner, whom the list admits, is served one hit naming the other copy as a `same_text`
+    alternate, on a server that requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, ns = unique_org("leak-alternate"), f"team-{uuid.uuid4().hex[:6]}"
+    text = f"{_canary()} harbour board minutes"
+    own = "doc/harbour-board"
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.document(org, ns, own, text, title="Harbour board")
+        copy = await _mirrored_copy.install(org, ns, text, AccessList(owner="source-owner"))
+    asked = {
+        "org": org,
+        "namespace": ns,
+        "namespace_scope": "this",
+        "coverage": "full",
+        "query": text,
+    }
+    bodies = {
+        "search.query": {**asked, "sections": ["knowledge"], "min_similarity": 0},
+        "knowledge.search": {**asked, "dedupe": True},
+    }
+
+    def person(subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    def search(token: str, op: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        r = _post(control_plane_url, token, op, bodies[op])
+        assert r.status_code == 200, r.text[:300]
+        answer = r.json()
+        return r.text, answer["knowledge"] if op == "search.query" else answer, answer["coverage"]
+
+    owner, outsider = person("source-owner"), person("outsider")
+    for op in bodies:
+        _text, section, _coverage = search(owner, op)
+        (hit,) = section["results"]
+        (alt,) = hit["alternates"]
+        assert {hit["source_uri"], alt["source_uri"]} == {own, copy.public_uri}, (op, hit)
+        assert (alt["why"], section["dedupe_collapsed"]) == ("same_text", {"same_text": 1}), op
+        reply, section, coverage = search(outsider, op)
+        (hit,) = section["results"]
+        assert hit["source_uri"] == own and "alternates" not in hit, (op, hit)
+        assert "dedupe_collapsed" not in section, (op, section)
+        for trace in (copy.public_uri, copy.mirror, copy.source):
+            assert trace not in reply, (op, trace)
+        (leg,) = [leg for leg in coverage["legs"] if leg["leg"] == "knowledge"]
+        assert leg.get("hits") == 1, (op, leg)
+        assert (coverage["trimmed"], coverage["withheld"]) == ({}, {}), (op, coverage)
+
+
 async def test_a_source_filter_selects_and_counts_no_copy_its_access_list_leaves_out(
     control_plane_url, mint_test_token
 ) -> None:
@@ -15854,6 +15921,52 @@ def test_a_link_shared_mirrored_copy_is_discovered_by_no_reader_its_list_does_no
     assert_invisible(probe, readers, by_address=False)
     got = probe.read(readers[0], "knowledge.get", {"source_uri": probe.address}).json()
     assert got["found"] and probe.word in got["content"], got
+
+
+def test_a_qualification_turns_access_probe_is_read_by_no_principal(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A mirrored source's qualification turn puts an access probe whose list names a
+    member no reader can be. No principal, the reader of the source's other copy and the
+    namespace's admin included, finds the probe, its title or either of its addresses
+    through any read while the turn runs or once its last commit retired it, and only a
+    namespace admin is shown the source's qualification; fails when any is."""
+    from server.knowledge.domain.assigned_source import assigned_uri
+    from tests.integration.fixtures.access import (
+        READER,
+        Principal,
+        assert_unnamed,
+        leak_probe,
+    )
+    from tests.integration.test_source_qualify import put_probe, qualified, qualifying
+    from tests.integration.test_source_worker_turn_ch import HOME, HOST
+
+    probe = leak_probe(control_plane_url, mint_test_token, ch_client, worker_source_org)
+    admin = mint_test_token(org=probe.org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    canary = qualifying(probe, admin)
+    put = put_probe(probe, canary)
+    document_id, uri = canary["document_id"], put["source_uri"]
+    probed = dataclasses.replace(
+        probe,
+        word=document_id,
+        title=f"Page {document_id}",
+        address=assigned_uri(uri.rsplit("#", 1)[1], document_id),
+        copy_uri=uri,
+    )
+    viewer, writer, owner = (
+        Principal("cy"),
+        Principal("ben", ("writer",)),
+        Principal("dee", ("admin",)),
+    )
+    principals = [READER, viewer, writer, owner, Principal("eve", ("admin",), foreign=True)]
+    assert_unnamed(probed, principals)
+    assert qualified(probe)["qualification"] == "stored"
+    assert_unnamed(probed, principals)
+    for principal, admits in ((viewer, False), (writer, False), (owner, True)):
+        inspected = probe.read(principal, "knowledge.source.inspect", {"name": probe.source})
+        assert inspected.status_code == 200, (principal.name, inspected.text[:300])
+        contract = inspected.json()["contract"]
+        assert (contract["qualification"] is not None) is admits, (principal.name, contract)
 
 
 async def _alias_accounts(ch: Any, org: str, emails: dict[str, str]) -> None:

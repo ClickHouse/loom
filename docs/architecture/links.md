@@ -338,8 +338,9 @@ log: a link under it is refused until an admin changes one of the entries. A row
 build cannot parse, such as one a later build stored, is left out of the index with a
 warning, and so is every spelling it may hold: its name and, for a seed name, each of the
 seed entry's spellings, so a link under them is refused rather than read with the seed's
-fields. The list serves the row with its relation fields empty, and a registration of
-its name must send all seven fields (`relation_unreadable`).
+fields. The list serves the row with its stored aliases and its other relation fields
+empty; the `names` filter and a register's name check compare those aliases, and a
+registration of its name must send all seven fields (`relation_unreadable`).
 
 ### Links under the registry
 

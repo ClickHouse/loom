@@ -8,6 +8,7 @@ tagged `Annotated[..., CONTENT]` in its model instead.
 """
 
 NOT_CONTENT: dict[str, str] = {
+    "server.assistant.api.models:AssistantAskOutput.searched": "server_text",
     "server.assistant.api.models:AssistantAskOutput.support": "enum",
     "server.assistant.api.models:AssistantCitation.anchor": "address",
     "server.assistant.api.models:AssistantCitation.authority": "enum",
@@ -351,6 +352,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.erasure.api.erasure:ErasureStatusOutput.unattributed": "server_text",
     "server.erasure.api.erasure:ErasureStatusOutput.upstream_holders": "enum",
     "server.erasure.api.erasure:SpeakerReceiptId.step": "enum",
+    "server.erasure.api.erasure:SpeakerReceiptMirror.code": "id",
     "server.erasure.api.erasure:_ErasureStepResult.notes": "server_text",
     "server.erasure.api.erasure:_ErasureStepResult.step": "enum",
     "server.erasure.api.models_speaker:ErasureSpeakerPreviewOutput.search_forms": "id",
@@ -912,6 +914,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_source_push:PushStatusOutput.challenge_fingerprint": "hash",
     "server.knowledge.api.models_source_push:PushStatusOutput.generation": "version",
     "server.knowledge.api.models_source_push:PushStatusOutput.verification_token": "not_content:a verification token for the push endpoint",
+    "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerCanary.group": "not_content:a random probe group name the server makes, no upstream text",
+    "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerCanary.member": "not_content:a random probe address at a reserved domain the server makes",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerClaimOutput.claim": "not_content:the turn's proof, a secret of the worker",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerClaimOutput.server_features": "enum",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerStoredItem.revision": "version",
@@ -1002,6 +1006,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceSync.paused_until": "time",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.reader_stats": "count",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.revoked_since": "time",
+    "server.knowledge.api.models_sources:KnowledgeSourceSync.rolling_since": "time",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.unconverted_reasons": "error",
     "server.knowledge.api.models_sources:KnowledgeSourceSyncFields.redactions": "count",
     "server.knowledge.api.models_sources:KnowledgeSourceSyncNowOutput.copies": "enum",
@@ -1383,6 +1388,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_lifecycle:MemoryStackOutput.section_counts": "count",
     "server.memory.api.models_lock:MemoryLockOutput.locked_by": "id",
     "server.memory.api.models_lock:MemoryUnlockOutput.unlocked_by": "id",
+    "server.memory.api.models_loom_search:CatalogSearchSection.cut_off": "enum",
+    "server.memory.api.models_loom_search:CatalogSearchSection.skipped": "enum",
     "server.memory.api.models_loom_search:DecisionQuoteHit.offset_text": "server_text",
     "server.memory.api.models_move:MemoryMoveOutput.advisories": "server_text",
     "server.memory.api.models_move:MemoryMoveOutput.sensitivity": "enum",

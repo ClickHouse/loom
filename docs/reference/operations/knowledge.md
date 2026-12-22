@@ -550,7 +550,7 @@ The questions people keep asking in a namespace that nothing answers.
 
 ## `knowledge.get`
 
-Fetch a single document by source_uri.
+Fetch a single document by source_uri, or a `catalog://` catalogue card.
 
 `POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read · stable
 
@@ -562,7 +562,7 @@ Fetch a single document by source_uri.
 | `reply_set` | `str \| None` | `None` | The digest of what the first page read, 32 hex characters: a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `source_uri` | `str` | required | The document to fetch. |
+| `source_uri` | `str` | required | The document to fetch; `catalog://<namespace>/<card>` reads that catalogue card as Markdown. |
 | `include_superseded` | `bool` | `False` | Also return a soft-deleted or superseded version; False returns only the live one. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: the document as it was recorded at that instant, with a `history_coverage` block; a document changed since answers its passages of then. |
 | `revision` | `int \| None` | `None` | The document at this published revision (1, 2, ...), by the passages of the newest ingestion that records it, with a `history_coverage` block. |
@@ -1302,7 +1302,7 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | `restored` | `bool` | True when the document and its chunks were made live again. |
 | `reason` | `Literal['', 'not_found', 'live', 'revision_mismatch', 'not_restorable', 'expired', 'purged', 'moved']` | Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md). |
 | `moved_to` | `str` | With reason `moved`: the namespace the document went to, where it is restored (from that namespace's Recently deleted, when it was deleted there) or moved back from, when the caller may read it; "" otherwise. |
-| `purge_cause` | `Literal['', 'retention', 'store_deleted', 'rule', 'channel_change', 'optout', 'erasure', 'credential_revoked', 'source_removed']` | With reason `purged`: what removed it: retention, store_deleted, rule, channel_change, optout, erasure, credential_revoked or source_removed; "" otherwise. |
+| `purge_cause` | `Literal['', 'retention', 'store_deleted', 'rule', 'channel_change', 'optout', 'erasure', 'credential_revoked', 'source_removed', 'rolling_expired']` | With reason `purged`: what removed it: retention, store_deleted, rule, channel_change, optout, erasure, credential_revoked, source_removed or rolling_expired (the copy reached the end of its source's rolling window); "" otherwise. |
 | `purged_at` | `datetime \| None` | With reason `purged`: when it was purged, or when it was removed while its purge is still to run (UTC); null otherwise. |
 | `doc_id` | `str` | The id of the document the answer is about: the restored one, the live one, or the deleted one left retired. |
 | `revision` | `int \| None` | That document's revision; None when no document was found. |
@@ -1430,6 +1430,9 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of the whole chunk. |
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last; default false. |
 | `collapse_sections` | `bool` | `True` | Keep one hit per (document, section): the best-ranked chunk represents its section and reports how many siblings it folded. |
+| `collapse_documents` | `bool` | `False` | Keep at most one hit per document, its best-ranked passage, whose `siblings_folded` counts the chunks of the others too; default false. |
+| `dedupe` | `bool` | `False` | Fold copies of one passage (the same text, the same link at its source at the same chunk, or a document another hit's document replaces) into one hit that lists the others in `alternates`; default false. |
+| `exclude` | `list[str]` | *(computed)* | Refs not to serve again, such as the hits' `ref` of an earlier answer; a hit one of whose `alternates` is excluded is left out too. |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: only chunks whose source_uri starts with one of these prefixes. |
 | `session_ids` | `list[str]` | *(computed)* | Only chunks of documents written in one of these sessions (a chat's own attachments, an agent run's output). |
 | `source_classes` | `list[str]` | *(computed)* | Only chunks of these classes, e.g. ["asserted"] for what people and their agents wrote as their own, without what an agent derived or fetched. |
@@ -1463,6 +1466,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `code_note` | `str` | What the served hits' code states compare and, when a repository document's section is marked, that a branch fix clears at the merge; '' when no hit names code. |
 | `glossary` | `GlossaryResult \| None` | What the request's `glossary` did; absent when the request did not send it. |
 | `applied` | `list[Applied]` | Each request option served otherwise than sent, such as the factor a `lifecycle: down_rank` used; absent when there is none. |
+| `dedupe_collapsed` | `dict[Literal['same_text', 'same_link', 'replaced'], int]` | With `dedupe`: how many hits folded into another hit's `alternates`, by why; absent when none did. |
 | `abstain_code` | `str \| None` | `page_expired` when the request's `page` is unknown or expired, with no hits; absent otherwise. |
 
 ## `knowledge.source.add`
@@ -1665,7 +1669,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
 | `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
 | `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
-| `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source and one assigned to a worker subject, which are never mined. |
+| `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source, a rolling Drive source and one assigned to a worker subject, which are never mined. |
 | `discover_org_wide` | `bool` | Whether search and listing show the source's org-wide and link-shared copies to every reader their access list admits (`discover_org_wide`); false while they show them only to a reader the list names. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
@@ -2009,6 +2013,7 @@ Record a request to sync one document source in its sync state.
 | `name` | `str` | required | The source name. |
 | `full` | `bool` | `False` | Ask for a sync pass that lists every document, not only those changed since the last sync pass. |
 | `accept_absent` | `bool` | `False` | Ask for a full sync pass that may retire every copy the source's listing no longer names, whatever share of the source they are: the one sync pass that starts with this request. |
+| `qualify` | `bool` | `False` | Ask the worker's next turn of a source assigned to a worker subject to qualify its spec, its access probe included; namespace admins only, and sent without `full` or `accept_absent`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2057,6 +2062,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
 | `terms` | `TermsInput \| None` | `None` | Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. |
+| `deletion_lag_action` | `Literal['flag', 'withhold'] \| None` | `None` | Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's documents out of every read, and searches of its namespace scan instead of… |
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | `None` | Namespace admins only, and for a connected source its owner, sent with no other change (beside `paused` for a source assigned to a worker): the source's declared upstream rate; {} clears it, null leaves it as stored. |
 | `secret_policy` | `Literal['', 'redact', 'hold', 'refuse'] \| None` | `None` | Namespace admins only, sent with no other change but `secret_allow_patterns`: what the source's document writes do with a credential-shaped value. redact masks it, hold keeps it out of search and fetch behind a placeholder, refuse stores… |
 | `secret_allow_patterns` | `list[str] \| None` | `None` | Namespace admins only, sent with no other change but `secret_policy`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pattern matches whole is kept as written. [] clears them; null leaves them as… |
@@ -2101,6 +2107,7 @@ Ask for one turn of one document source assigned to the calling worker subject.
 | `readers` | `list[str]` | required | The readers this worker runs, 1-16 names; a source of another reader is not offered. |
 | `profile_digests` | `list[str]` | required | The SHA-256 digests of the reader profiles this worker holds, 1-64; a source approved on another profile is not offered. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
+| `features` | `list[str]` | *(computed)* | What this worker runs of the turn protocol, at most 8 short lower-case words: `qualify_canary` puts the access probe a qualification turn names. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2139,6 +2146,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `reader_stats` | `dict[str, int] \| None` | `None` | With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. |
 | `qualification` | `KnowledgeSourceWorkerQualification \| None` | `None` | With `done`, on a turn whose claim named `qualify`: the conformance report of the spec the turn ran, stored when its `spec_digest` is the assigned profile's digest. |
 | `contract` | `DeclaredContract \| None` | `None` | With `done`, from a worker whose claim answer lists `contract_declared`: the contract the bound spec declares, stored for the assigned profile's digest. |
+| `canary_put` | `bool` | `False` | With `done`, on a turn whose claim named `qualify.canary`: the access probe was put and stored. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `rate_limit_answers` | `list[KnowledgeSourceWorkerRateLimitAnswer]` | *(computed)* | The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as they say. |
 
@@ -2299,6 +2307,8 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
 | `terms` | `TermsInput \| None` | `None` | Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. |
+| `deletion_lag_action` | `Literal['flag', 'withhold'] \| None` | `None` | Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's documents out of every read, and searches of its namespace scan instead of… |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2337,6 +2347,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
 | `terms` | `TermsInput \| None` | `None` | Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. |
+| `deletion_lag_action` | `Literal['flag', 'withhold'] \| None` | `None` | Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's documents out of every read, and searches of its namespace scan instead of… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

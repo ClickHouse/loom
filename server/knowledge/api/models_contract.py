@@ -1,5 +1,5 @@
 """Wire models of a source's contract (docs/architecture/source-contract.md): the rung, lag
-bounds and terms a namespace admin sets with `knowledge.source.update` and
+bounds, terms and deletion action a namespace admin sets with `knowledge.source.update` and
 `knowledge.source.worker_assign`, and the contract a worker's done commit declares
 (`knowledge.source.worker.commit`). The view list, inspect and the catalogue answer is
 `models_catalog.ContractView`, beside the card's other parts."""
@@ -13,7 +13,7 @@ from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.contract_choice import ContractChange
-from server.knowledge.domain.modes import Rung, RungName
+from server.knowledge.domain.modes import DeletionAction, Rung, RungName
 from server.knowledge.domain.source_contract import ClockName, CredentialMode, Storage, Terms
 
 LAG_BOUND_MIN_S: Final = 60  # not a setting: below a minute no clock is measured
@@ -159,11 +159,24 @@ TermsField = Annotated[
     ),
 ]
 
+DeletionLagActionField = Annotated[
+    DeletionAction | None,
+    Field(
+        description="Namespace admins only: what reads do once the source's deletion clock "
+        "is past its bound. flag (the default) shows the clock behind. withhold leaves the "
+        "source's documents out of every read, and searches of its namespace scan instead "
+        "of reading the vector index, which costs more CPU for each search. A mirrored "
+        "source or a worker copy always withholds, so flag is refused for it. Null keeps "
+        "the stored action.",
+    ),
+]
+
 
 def change_of(
     modes: dict[str, RungChoice | None] | None,
     lag_bounds: LagBoundsInput | None,
     terms: TermsInput | None,
+    deletion_lag_action: DeletionAction | None = None,
 ) -> ContractChange:
     """The change the contract fields of one call send."""
     return ContractChange(
@@ -172,6 +185,7 @@ def change_of(
         else {name: choice.rung() if choice else None for name, choice in modes.items()},
         lag_bounds=None if lag_bounds is None else lag_bounds.sent(),
         terms=None if terms is None else terms.terms(),
+        deletion_lag_action=deletion_lag_action,
     )
 
 

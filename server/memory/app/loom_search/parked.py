@@ -6,7 +6,8 @@ version 3 blob in `loom.context_blobs` under the request's org, namespace and id
 (`search_pages.store_page`), bound to the digest of who asked (`principal_of`). A
 knowledge, conversation or tracker ref holds the hit's address alone; a memory ref holds
 the row a `memory.search` page parks (`search_pages.parked_row`), since a chunk hit and a
-hit with no row identity have no key to read again.
+hit with no row identity have no key to read again. A catalogue hit a cut leaves out is
+counted with the others and parked as none: the next search names it again.
 
 A page runs no retrieval. Each ref is read again by its key through its own plane's app,
 under the caller's current access and the scope the fresh search would read with: a
@@ -76,6 +77,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.knowledge.api.models_conversations import _ConversationHit
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+from server.knowledge.app import hit_copies
 from server.knowledge.app.conversations import read_turns_around
 from server.knowledge.app.session_search import excerpt_needles
 from server.knowledge.domain.search_order import Order
@@ -109,6 +111,9 @@ PAGE_TAG: Final = "search.page"
 # The sections whose hits a cut parks, in the order a `search.query` reply serves them.
 # Live hits are never parked.
 PARKABLE: Final = ("memory", "knowledge", "conversations", "tracker")
+# The sections served after PARKABLE whose hits a cut counts and drops with the others but
+# never parks: a catalogue hit says where to look, and the next search names it again.
+UNPARKED: Final = ("catalog",)
 # The call arguments a parked list leaves out: the page itself, and the budget, which each
 # page call sends again.
 _NOT_CONTINUED: Final = frozenset({"page", "reply_chars"})
@@ -150,6 +155,8 @@ class ParkedRef(TypedDict, total=False):
     ranked_by: str  # knowledge: what ordered the hit in a ranked answer
     siblings_folded: int  # knowledge: the chunks of its section folded into the hit
     glossary_name: str  # knowledge: the definition's name that brought the hit in
+    alternates: list[ParkedRef]  # knowledge: the refs of the copies folded into the hit
+    why: str  # knowledge: why an alternate folded into its hit
     item: str  # conversations: the turn's ref; tracker: the record's number
     msg: str  # conversations: the turn's msg_id ('' for evidence)
     kind: str  # tracker: issue or pr
@@ -287,8 +294,9 @@ def chunk_ref(
 
 def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
     """The items of `result` as the reply serves them, each with its section: a memory hit
-    as its search model, any other as the handler answered it. No items of an answer that
-    is no output model, such as a stored answer replayed, which parks nothing."""
+    as its search model, any other as the handler answered it, a catalogue hit last, as
+    the reply shape's paths count it. No items of an answer that is no output model, such
+    as a stored answer replayed, which parks nothing."""
     if op == "knowledge.search":
         if not isinstance(result, KnowledgeSearchOutput):
             return []
@@ -300,15 +308,16 @@ def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
     out: list[tuple[str, Any]] = [
         ("memory", models[i] if i < len(models) else None) for i in range(len(rows))
     ]
-    for section in PARKABLE[1:]:
+    for section in (*PARKABLE[1:], *UNPARKED):
         value = getattr(result, section, None) or {}
         out += [(section, hit) for hit in value.get("results") or []]
     return out
 
 
 def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> ParkedRef | None:
-    """The ref a dropped hit parks as; None for one that cannot be read again by key."""
-    if hit is None:
+    """The ref a dropped hit parks as; None for one that cannot be read again by key, and
+    for a hit of a section no cut parks (UNPARKED)."""
+    if hit is None or section in UNPARKED:
         return None
     if section == "memory":
         return ParkedRef(section="memory", row=search_pages.parked_row(hit))
@@ -329,7 +338,21 @@ def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> P
     ref = ParkedRef(**noted)
     if section == "knowledge":
         ref.update(_shown(hit))
+        if alternates := _parked_alternates(hit, book):
+            ref["alternates"] = alternates
     return ref
+
+
+def _parked_alternates(hit: Any, book: RefBook | None) -> list[ParkedRef]:
+    """The refs of a document hit's `alternates`, each with why it folded, which a page
+    reads again with the hit under the caller's access then; one the book holds no ref of
+    is left out."""
+    out: list[ParkedRef] = []
+    for alt in _field(hit, "alternates") or ():
+        noted = book.notes.get(("knowledge", _field(alt, "ref"))) if book is not None else None
+        if noted is not None:
+            out.append(ParkedRef(**noted, why=str(_field(alt, "why"))))
+    return out
 
 
 def _shown(hit: Any) -> ParkedRef:
@@ -670,12 +693,12 @@ def _unread_leg(op: str, section: str, error: Exception) -> LegCoverage:
 
 def _namespaces(asked: Asked, refs: Sequence[ParkedRef]) -> dict[str, list[str]]:
     """The namespaces a page of `refs` reads, by org: the one the search addressed and
-    each a ref was served in, in the request's org; a tracker record's in the org it was
-    read in."""
+    each a ref or a document hit's alternate was served in, in the request's org; a
+    tracker record's in the org it was read in."""
     named: dict[str, set[str]] = {asked.org: {asked.namespace}}
-    for ref in refs:
-        namespace = ref.get("ns") or (ref.get("row") or {}).get("namespace") or ""
-        named.setdefault(str(ref.get("org") or asked.org), set()).add(str(namespace))
+    for one in (each for ref in refs for each in (ref, *(ref.get("alternates") or ()))):
+        namespace = one.get("ns") or (one.get("row") or {}).get("namespace") or ""
+        named.setdefault(str(one.get("org") or asked.org), set()).add(str(namespace))
     return {at: sorted(namespaces - {""}) for at, namespaces in named.items()}
 
 
@@ -838,14 +861,18 @@ def _page_sections(input: SearchInput, answer: PageAnswer) -> dict[str, Any]:
     from server.knowledge.app import parked_reads
 
     memory, documents = answer.hits("memory"), answer.hits("knowledge")
+    results = [hit.model_dump() for hit in documents]
+    knowledge: dict[str, Any] = {
+        "results": results,
+        "code_note": parked_reads.served_note(documents),
+    }
+    if folded := hit_copies.dumped_folds(results):
+        knowledge["dedupe_collapsed"] = folded
     sections: dict[str, Any] = {
         "memory": memory_section(
             parked_rows_output(memory).model_dump(), input.query, input.namespace
         ),
-        "knowledge": {
-            "results": [hit.model_dump() for hit in documents],
-            "code_note": parked_reads.served_note(documents),
-        },
+        "knowledge": knowledge,
         "profile": {},
         "conversations": {"results": answer.hits("conversations")},
     }
@@ -978,10 +1005,15 @@ async def _listed_on(asked: SearchInput, answer: PageAnswer, note: RecentNote) -
 
 def _joined(served: dict[str, Any], listed: dict[str, Any]) -> dict[str, Any]:
     """The knowledge section of a listing's page: the hits its refs served (`served`),
-    then those the section `listed` past the cursor, with the section's other fields."""
+    then those the section `listed` past the cursor, with the section's other fields and
+    the copies folded into them all."""
     joined = {**listed, "results": [*served["results"], *(listed.get("results") or [])]}
     if served["results"] and not listed.get("code_note"):
         joined["code_note"] = served.get("code_note", "")
+    if folded := hit_copies.dumped_folds(joined["results"]):
+        joined["dedupe_collapsed"] = folded
+    else:
+        joined.pop("dedupe_collapsed", None)
     return joined
 
 
