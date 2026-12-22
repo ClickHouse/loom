@@ -14002,22 +14002,29 @@ in ClickHouse as before.
      commit it will not resume (the branch moved back to the watermark or past the
      commit, or a watermark reset), it adds that cursor to `abandoned_slice` before it
      clears or replaces it. N's prose discovery and `code.branch.diff` then read the index
-     as unsettled until N's next pass at the head has read each path those commits left
-     a wrong row for again, or one full `loom code backfill` run read every file at the
-     head and retired every file the head lacks without a failure, and the row is
-     cleared. A run keeps the row and says why when it resumed, failed on a file, found no
-     blob in the mirror for a file the head lists, or had a process that could not read the
-     head's ignore file or `.gitattributes`. A commit that leaves the branch while a run
-     indexes stays in the row too. A pass that cannot read one of those two files, or the
-     blob of a path it has to read again, keeps the row, and the next pass reads them again.
-     Both read the rows they replace or retire with sequential consistency.
-     Neither runs for an entry that another Loom instance has come to index: there N takes
-     out the commits the row held as a pass opened once that pass ends a complete snapshot,
-     which replaces every row. A commit added while the pass applies stays.
-     N-1 neither writes nor reads the row: it keeps such a cursor at the head, replaces it
-     with the next commit's, and reads the index as settled once that commit lands, as
-     before. After a rollback the row stays, unread, until N's next pass clears it.
-     `tests/unit/test_code_repo_indexing_knobs.py` checks each writer and
+     as unsettled until N's next pass at the head has read again every path those commits
+     changed, whatever its file row says, or one full `loom code backfill` run read every
+     file at the head and retired every file the head lacks without a failure, and the row
+     is cleared. A pass that the budget cuts, or that fails on a path, records the paths
+     left in the row's detail for the next one. Every writer of the row rewrites it under
+     the claim `code.abandoned_slice/<org>/<namespace>`, and a settler takes out only the
+     cursors it read. A run keeps the row and says why when it resumed, failed on a file,
+     found no blob in the mirror for a file the head lists, or had a process that could not
+     read the head's ignore file or `.gitattributes`. A commit that leaves the branch while
+     a run indexes stays in the row too. A pass that cannot read one of those two files, or
+     the blob of a path it has to read again, keeps the row, and the next pass reads them
+     again. Both read the rows they replace or retire with sequential consistency.
+     Neither runs for an entry that another Loom instance has come to index: there N keeps
+     in `index_shipment_settles`, before it takes a complete snapshot's batch, the cursors
+     `commit_slice` and `abandoned_slice` hold, and takes those out once the batch, which
+     replaces or retires every row, reaches its end. A cursor added or moved while the
+     batch applies stays, and a batch that a build without that row took takes out none.
+     N-1 neither writes nor reads `abandoned_slice` or `index_shipment_settles`: it keeps
+     such a cursor at the head, replaces it with the next commit's, and reads the index as
+     settled once that commit lands, as before. After a rollback the rows stay, unread,
+     until N's next pass or snapshot clears `abandoned_slice`.
+     `tests/unit/test_code_repo_indexing_knobs.py` checks each writer,
+     `tests/unit/test_code_settle_live_rows.py` the rows a settle leaves and
      `tests/unit/test_code_paths_apply.py` the snapshot; the mixed-version gate does not
      check this rule.
 
