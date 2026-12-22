@@ -3420,6 +3420,7 @@ type CodeRepoAddInput struct {
 	Org                 string           `json:"org"`
 	Repo                string           `json:"repo"`
 	Branch              *string          `json:"branch,omitempty"`
+	Name                *string          `json:"name,omitempty"`
 	JoinPolicy          *string          `json:"join_policy,omitempty"`
 	Classification      *string          `json:"classification,omitempty"`
 	AccessToken         *string          `json:"access_token,omitempty"`

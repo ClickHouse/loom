@@ -14,6 +14,7 @@ taken, an org past its quota.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
@@ -245,6 +246,25 @@ def _indexed(org: str, repo: str, git_remote: str, branch: str) -> bool:
     )
 
 
+async def _require_branch_claim_fleet(stem: str) -> None:
+    """A name for the namespace, or a stem a branch inherits (`stem`, empty for none), is
+    stored only once every live process takes the branch claim: an older build takes the
+    namespace claim alone, so a plain add there and a named one here could register one
+    branch twice. 503 `rollout_incomplete` until then, and nothing is written. No stem,
+    no gate."""
+    if not stem:
+        return
+    from server.core.ch import get_client
+
+    await machines.require_fleet(get_client(), code_repos.CODE_REPO_NAME_STEM_MIGRATION)
+
+
+def _branch_claim_key(repo: str, git_remote: str, branch: str) -> str:
+    """The account-claim name of one repository branch: the repository as `_indexed` reads
+    it. A colon is no part of a namespace, so no namespace's claim is the same."""
+    return "branch:" + json.dumps([repo_key(repo, git_remote), branch])
+
+
 @pg_registry.landing()
 async def _register(
     *,
@@ -265,6 +285,7 @@ async def _register(
     git_proxy_identity: str = "",
     base_namespace: str = "",
     indexer: str = "local",
+    name_stem: str = "",
     columns: Mapping[str, Any] | None = None,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
@@ -275,80 +296,99 @@ async def _register(
     from server.core.ch import get_client
 
     subject = current_caller()[0] or auth_off_subject()
-    # Checked again under the account claim sign-up and register hold: the probe took time.
-    async with account_change(org, namespace):
-        if await _namespace_taken(org, namespace):
+    # One add of a repository's branch at a time, whatever namespace each would get: the
+    # claim on the namespace alone lets two names for one branch both pass the duplicate
+    # check. Taken before the namespace's own claim in every add path, so none waits on
+    # another.
+    async with account_change(org, _branch_claim_key(repo, git_remote, branch)):
+        # A failed refresh keeps the old snapshot, which can miss a competing add.
+        if not await reg.read_registry():
+            raise GrantBusyError("the self-service registry cannot be read; retry shortly")
+        if _indexed(org, repo, git_remote, branch):
+            # The namespace that holds it may be restricted: it is not named.
             raise ValidationError(
-                f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)",
+                f"{quoted_name(repo)} @ {quoted_name(branch)} is already indexed here; "
+                "join it instead",
                 code="REPO_EXISTS",
             )
-        await erasing.refuse_erased(org, namespace, "the add")
-        from server.identity.app.registration import namespace_row, put_back
-        from server.identity.domain.take_back import kept_join_rule, soft_deleted
-
-        row = await namespace_row(org, namespace)
-        if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
-            classification = "restricted"
-            join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
-        # Rows a removed namespace of this name left (N-1 clears none; the purge is
-        # detached), emptied only once the name is this caller's.
-        await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
-        # The grant first: a replica that has not loaded the entry yet sees the name in use.
-        if subject:
-            from server.identity.app.registration import grant_self_admin
-
-            await grant_self_admin(org, namespace, subject)
-        stored = False
-
-        async def _store() -> None:
-            nonlocal stored
-            if soft_deleted(row):  # before the entry: no pass writes a soft-deleted row again
-                from server.code.app.index.registry import describe, register_taken_back
-
-                await register_taken_back(
-                    org,
-                    namespace,
-                    describe(repo, branch),
-                    row,
-                    restricted=classification == "restricted",
-                    join_policy=join_policy,
+        # Checked again under the account claim sign-up and register hold: the probe took time.
+        async with account_change(org, namespace):
+            if await _namespace_taken(org, namespace):
+                raise ValidationError(
+                    f"{repo} @ {branch} is {namespace}, already in use here "
+                    "(join it if it is indexed)",
+                    code="REPO_EXISTS",
                 )
-            await reg.insert_entry(
-                org=org,
-                namespace=namespace,
-                repo=repo,
-                git_remote=git_remote,
-                branch=branch,
-                classification=classification,
-                join_policy=join_policy,
-                github_token=github_token,
-                path_prefixes=path_prefixes,
-                exclude=exclude,
-                created_by=subject,
-                exclude_generated=exclude_generated,
-                scip_producer=scip_producer,
-                git_proxy_identity=git_proxy_identity,
-                base_namespace=base_namespace,
-                indexer=indexer,
-                columns=columns,
-            )
-            stored = True
+            await _require_branch_claim_fleet(name_stem)
+            await erasing.refuse_erased(org, namespace, "the add")
+            from server.identity.app.registration import namespace_row, put_back
+            from server.identity.domain.take_back import kept_join_rule, soft_deleted
 
-        # To its end within the claims: a put-back is sent only once the take-back ended,
-        # and an add cut short once its entry landed keeps the name.
-        try:
-            await to_its_end_within_claims(_store(), name=f"code.repo.add {namespace}")
-        except BaseException:
-            if not stored:  # deleted again, so the add can be retried
-                await put_back([row])
-            raise
-        await reg.refresh_db_repos(force=True)
-        cfg = next(
-            (c for c in registry_repos() if c.org == org and c.namespace == namespace),
-            None,
-        )
-        if cfg is not None:
-            await ensure_registered(cfg, sync=False, account_held=True)  # synced after the claim
+            row = await namespace_row(org, namespace)
+            if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
+                classification = "restricted"
+                join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
+            # Rows a removed namespace of this name left (N-1 clears none; the purge is
+            # detached), emptied only once the name is this caller's.
+            await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
+            # The grant first: a replica that has not loaded the entry yet sees the name in use.
+            if subject:
+                from server.identity.app.registration import grant_self_admin
+
+                await grant_self_admin(org, namespace, subject)
+            stored = False
+
+            async def _store() -> None:
+                nonlocal stored
+                if soft_deleted(row):  # before the entry: no pass writes a soft-deleted row again
+                    from server.code.app.index.registry import describe, register_taken_back
+
+                    await register_taken_back(
+                        org,
+                        namespace,
+                        describe(repo, branch),
+                        row,
+                        restricted=classification == "restricted",
+                        join_policy=join_policy,
+                    )
+                await reg.insert_entry(
+                    org=org,
+                    namespace=namespace,
+                    repo=repo,
+                    git_remote=git_remote,
+                    branch=branch,
+                    classification=classification,
+                    join_policy=join_policy,
+                    github_token=github_token,
+                    path_prefixes=path_prefixes,
+                    exclude=exclude,
+                    created_by=subject,
+                    exclude_generated=exclude_generated,
+                    scip_producer=scip_producer,
+                    git_proxy_identity=git_proxy_identity,
+                    base_namespace=base_namespace,
+                    indexer=indexer,
+                    name_stem=name_stem,
+                    columns=columns,
+                )
+                stored = True
+
+            # To its end within the claims: a put-back is sent only once the take-back ended,
+            # and an add cut short once its entry landed keeps the name.
+            try:
+                await to_its_end_within_claims(_store(), name=f"code.repo.add {namespace}")
+            except BaseException:
+                if not stored:  # deleted again, so the add can be retried
+                    await put_back([row])
+                raise
+            await reg.refresh_db_repos(force=True)
+            cfg = next(
+                (c for c in registry_repos() if c.org == org and c.namespace == namespace),
+                None,
+            )
+            if cfg is not None:
+                # Synced after the claim.
+                await ensure_registered(cfg, sync=False, account_held=True)
     if cfg is not None:  # outside the account claim, as the fan-out's own claims wait
         await sync_maintainers(cfg, get_client())
     # Nothing here builds an external entry's index, so it has no stage to start at.
@@ -508,7 +548,7 @@ async def _add_extra_branches(
         except ValueError as e:
             skipped.append({"branch": branch, "reason": str(e)})
             continue
-        namespace = reg.namespace_for(repo, branch)
+        namespace = reg.namespace_for(repo, branch, input.name)
         if _indexed(input.org, repo, git_remote, branch):
             # The namespace that holds it may be restricted: it is not named.
             skipped.append({"branch": branch, "reason": "already indexed here"})
@@ -534,6 +574,7 @@ async def _add_extra_branches(
                 scip_producer=str(input.scip_producer or ""),
                 git_proxy_identity=input.git_proxy_identity,
                 columns=_indexing_columns(input),
+                name_stem=input.name,
             )
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
@@ -542,6 +583,12 @@ async def _add_extra_branches(
             skipped.append({"branch": branch, "reason": caller_text(e)})
             continue
         except LoomServerError as e:  # failed or cut short under its claim
+            if (
+                isinstance(e, OverloadedError)
+                and e.to_detail().get("reason") == "rollout_incomplete"
+            ):
+                skipped.append({"branch": branch, "reason": e.message})
+                continue
             logger.warning("extra branch %s of %s not registered: %s", branch, repo, e)
             why = caller_text(e)
             reason = f"{namespace}: {why}; it may be partly set up, check it before adding again"
@@ -667,7 +714,11 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             code="BAD_BRANCH",
         )
     _require_branch_name(branch)
-    namespace = present(input.index_namespace) or reg.namespace_for(repo, branch)
+    explicit = present(input.index_namespace)
+    if explicit and input.name:
+        raise ValidationError("give either name or index_namespace", code="BAD_NAMESPACE")
+    await _require_branch_claim_fleet(input.name)
+    namespace = explicit or reg.namespace_for(repo, branch, input.name)
     if reason := _refused_name(namespace):
         raise ValidationError(f"index_namespace: {reason}", code="BAD_NAMESPACE")
     await _require_repo_room(input.org)
@@ -693,6 +744,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         exclude_generated=bool(input.exclude_generated),
         scip_producer=str(input.scip_producer or ""),
         indexer="external",
+        name_stem=input.name,
         columns=_indexing_columns(input),
     )
 
@@ -713,6 +765,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_sandbox()
     _require_same_org(input.org)
     _require_git_proxy_admin(input.git_proxy_identity, _NAMES_GIT_PROXY_IDENTITY)
+    await _require_branch_claim_fleet(input.name)
     repo, git_remote, provider = _remote_of(input.repo)
     _require_reachable(git_remote)
     # Before any remote job: a full org spends none.
@@ -742,7 +795,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         )
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
-    namespace = reg.namespace_for(repo, branch)
+    namespace = reg.namespace_for(repo, branch, input.name)
     await _require_unindexed(input.org, repo, git_remote, branch)
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
@@ -769,6 +822,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         scip_producer=str(input.scip_producer or ""),
         git_proxy_identity=proxy_identity,
         columns=_indexing_columns(input),
+        name_stem=input.name,
     )
     if input.branches:
         out.also, out.skipped = await _add_extra_branches(
@@ -1274,14 +1328,12 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
-@pg_registry.landing()
-async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
-    require_code_intel()
-    _require_self_service()
-    _require_platform_admin()
-    _require_same_org(input.org)
+async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
+    """The entry a branch is added from, with the stem the branch inherits from it, once
+    the entry can be added from at all: a repository index, one this deployment fetches,
+    every build taking the branch claim when a stem is inherited, a sandbox, and the
+    platform admin a git proxy identity asks for."""
     from server.code.domain.index.repos import repo_for_namespace
-    from server.code.store.index import CodeRepo
 
     await reg.refresh_db_repos(force=True)
     src: Any = repo_for_namespace(input.org, input.namespace)
@@ -1295,12 +1347,26 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             "fetch a branch of it; add the branch with code.repo.add and indexer external",
             code="INDEXED_ELSEWHERE",
         )
+    stem = reg.inherited_stem(src)
+    await _require_branch_claim_fleet(stem)
     await _require_sandbox()
     # The branch inherits the entry's git proxy identity: as for naming one in an add.
     _require_git_proxy_admin(
         src.git_proxy_identity,
         f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
     )
+    return src, stem
+
+
+@pg_registry.landing()
+async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
+    require_code_intel()
+    _require_self_service()
+    _require_platform_admin()
+    _require_same_org(input.org)
+    from server.code.store.index import CodeRepo
+
+    src, stem = await _branch_source(input)
     _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
@@ -1336,7 +1402,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         join_policy = "open"
     else:
         join_policy = "approval"
-    namespace = reg.namespace_for(src.repo, branch)
+    namespace = reg.namespace_for(src.repo, branch, stem)
     if _indexed(input.org, src.repo, src.git_remote, branch):
         raise ValidationError(f"{src.repo} @ {branch} is already indexed here", code="REPO_EXISTS")
     if await _namespace_taken(input.org, namespace):
@@ -1372,6 +1438,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,
+        name_stem=stem,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out
