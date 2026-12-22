@@ -128,13 +128,11 @@ async def resolve(
 
 
 def _report(name: str, out: doc_set_resolve.Collected, form: DocSetForm) -> DocSetReport:
-    cut = (
-        DocSetCut(reason="deadline")
-        if out.cut_off
-        else DocSetCut(reason="cap")
-        if out.more
-        else None
-    )
+    cut: DocSetCut | None = None
+    if out.cut_off:
+        cut = DocSetCut(reason="deadline")
+    elif out.more:
+        cut = DocSetCut(reason="cap")
     return DocSetReport(
         name=name,
         documents=len(out.rows),
