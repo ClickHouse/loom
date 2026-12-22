@@ -14085,8 +14085,8 @@ in ClickHouse as before.
      `tests/unit/test_oauth_dpop.py` checks the gate; the mixed-version gate does not check
      this rule.
 
-629. **The route format and failure class of an ingest job**
-     (`337_ingestion_failure_class_route_format.sql`; additive columns). N queues each
+630. **The route format and failure class of an ingest job**
+     (`338_ingestion_failure_class_route_format.sql`; additive columns). N queues each
      ingest job with `route_format`, the format its run routes it by
      (`job_routes.route_format`; '' for a job no extractor service takes), as a
      ClickHouse column and a key of the Postgres row, and its ingest queue read leaves
