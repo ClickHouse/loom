@@ -103,6 +103,7 @@ from server.code.app.index.entry_lock import (
     check_unmoved,
     claim_tier_rows,
     give_pass_apply_up,
+    name_pass_apply,
 )
 from server.code.app.index.gitrepo import (
     UNQUOTED_PATHS,
@@ -1388,7 +1389,11 @@ async def _end_unbuilt(
     One whose fast-tier row holds other bytes (`uncovered_of`) is marked as a build marks
     a row it did not compile (`REVISION_MARK`), a mark the unbuilt one may have replaced.
     The pass claims the tier's rows first, also when the run applied nothing
-    (`claim_tier_rows`)."""
+    (`claim_tier_rows`), and names its apply before it ends a mark, as a delta's apply
+    does (`name_pass_apply`): a run that found nothing to build applies none, and a move
+    that does not follow would leave the marks ended under a watermark that vouches for
+    none of the run's builds. The key it leaves has the next claim mark them again
+    (`mark_unmoved_rows`)."""
     from server.code.app.index import scip_delta
 
     if not built:
@@ -1410,6 +1415,7 @@ async def _end_unbuilt(
             f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}": REVISION_MARK + target if p in untied else ""
             for p in ended
         }
+        await name_pass_apply(repo, cfg.org, cfg.namespace, target)
         await repo.set_states(cfg.org, cfg.namespace, marks)
 
 

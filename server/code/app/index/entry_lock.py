@@ -487,7 +487,8 @@ async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
 
 async def name_pass_apply(repo: CodeRepo, org: str, namespace: str, commit: str) -> None:
     """Name the apply of the native pass the current task runs under its tier's
-    `applying_key`, after its claim (`claim_tier_rows`) and before its first row, as a
+    `applying_key`, after its claim (`claim_tier_rows`) and before its first row, or the
+    first mark it ends with no row (`scip_go_delta._end_unbuilt`), as a
     batch names itself (`scip_apply._apply_held`): `PASS_APPLY` and `commit`, the commit's
     detail beside it (`named_detail`). A pass whose move does not follow, as one
     that finds the file-rows fence held (`FileRowsHeld`), fails, or stops, leaves the

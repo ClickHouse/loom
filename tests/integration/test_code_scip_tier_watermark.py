@@ -272,6 +272,47 @@ async def test_a_reverted_change_to_a_go_module_that_did_not_build_reads_fresh_a
 
 
 @pytest.mark.asyncio
+async def test_a_retry_that_ends_a_mark_with_no_delta_and_whose_move_fails_leaves_the_file_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`3` reverts the change `a` failed on, and `a`'s run from `1` finds no Go change, so it
+    ends `a/x.go`'s mark and the retry key with no delta. Its move then fails: the
+    watermark stays at `2`. `4` puts `2`'s change back, and the window from `2` holds no
+    Go change, so the next pass builds nothing and moves to `4`, where the file's rows are
+    still `1`'s. The pass named its end of the mark under the tier's `applying_key`, so the
+    file reads stale until a pass recovers it, and that pass's claim marks it stale again
+    before its move."""
+    from server.code.app.index.entry_lock import tier_rows
+
+    org, ns = unique_org("scip-go-unmoved-end"), "code-go-unmoved-end"
+    repo, cfg, _ = await _go_partial_run(ch_client, monkeypatch, tmp_path, org, ns)
+    c4 = "4" * 40
+    monkeypatch.setitem(_WINDOWS, (C2, c4), [])
+    key = go_worker.WATERMARK
+
+    async def native_pass(head: str) -> bool:
+        await repo.set_state(org, ns, "git_head", head)
+        async with tier_rows(key, org, ns):  # as `run_tier` runs each entry
+            return await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+
+    _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(30))  # the revert rewrites the file
+    with monkeypatch.context() as patch:
+        patch.setattr(go_worker, "_move_watermark", AsyncMock(side_effect=TimeoutError("move")))
+        with pytest.raises(TimeoutError):
+            await native_pass(C3)
+    assert await repo.get_state(org, ns, key) == C2
+    assert await repo.get_state(org, ns, f"{key}_retry") == ""
+    assert await repo.get_state(org, ns, f"{key}_applying") == f"pass:{C3}"
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+    _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(20))  # `4` writes `2`'s bytes again
+    assert await native_pass(c4)
+    assert await repo.get_state(org, ns, key) == c4
+    assert await repo.get_state(org, ns, f"{key}_applying") == ""
+    assert await repo.scip_stale_marks(org, ns, "go", value=C3) == {GO_A}
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+
+
+@pytest.mark.asyncio
 async def test_a_retry_that_skips_the_document_of_a_marked_file_keeps_it_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
