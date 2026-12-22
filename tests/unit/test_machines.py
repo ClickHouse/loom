@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import jwt as pyjwt
@@ -229,18 +230,29 @@ def test_an_assertion_is_spent_once(bots) -> None:
     assert _with_key(c, assertion).status_code == 401
 
 
+# Each case builds its claims when it runs: an `exp` read at collection is not an hour
+# past the `iat` of a case that runs late in a long run, so the assertion is taken, or
+# refused as expired, instead of for living too long.
 @pytest.mark.parametrize(
-    "over",
+    ("over", "why"),
     [
-        {"aud": "https://elsewhere/oauth/token"},  # made for another server
-        {"exp": int(time.time()) + 3600},  # kept, not made for one request
-        {"sub": "admin"},
-        {"iss": "deploy", "sub": "deploy"},  # a bot with no key
+        # made for another server
+        (lambda: {"aud": "https://elsewhere/oauth/token"}, "Audience doesn't match"),
+        # kept, not made for one request
+        (lambda: {"exp": int(time.time()) + 3600}, "may live at most 5 minutes"),
+        (lambda: {"sub": "admin"}, "sub must be the client"),
+        # a bot with no key
+        (lambda: {"iss": "deploy", "sub": "deploy"}, ""),
     ],
+    ids=["aud", "exp", "sub", "no-key"],
 )
-def test_an_assertion_off_its_shape_is_refused(bots, over: dict[str, Any]) -> None:
-    r = _with_key(TestClient(oauth_app()), _assertion(bots["key"], **over), client_id="")
+def test_an_assertion_off_its_shape_is_refused(
+    bots, over: Callable[[], dict[str, Any]], why: str
+) -> None:
+    r = _with_key(TestClient(oauth_app()), _assertion(bots["key"], **over()), client_id="")
     assert r.status_code == 401 and r.json()["error"] == "invalid_client"
+    said = r.json().get("error_description", "")
+    assert (why in said) if why else not said, said
 
 
 def test_only_the_bots_own_key_signs_for_it(bots) -> None:
