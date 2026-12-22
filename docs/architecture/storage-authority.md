@@ -3270,8 +3270,8 @@ a lease, a claim, the state of a job or a delivery, a counter, a cursor, a sweep
 deletion. A write in a transaction (`pg.transaction()`, or `pg.execute_in_transaction` for
 one statement) answers a lost commit with `outcome_unknown: true`, and so does one whose
 claim's bound cut the commit's wait (`leases.holding`, `leases.holding_all`): that 503 is
-`BACKEND_UNAVAILABLE`. An op that answers a claim's expiry with an error of its own does
-not carry the field. Some writes a failover must not lose are sent alone too, among them a
+`BACKEND_UNAVAILABLE`. An op that answers a claim's expiry with an error of its own
+carries that error's fields instead. Some writes a failover must not lose are sent alone too, among them a
 signing key, a service account, a governance record and the OAuth store's rows: for those,
 `outcome_unknown: false` does not say that nothing was written.
 

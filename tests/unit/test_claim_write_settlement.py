@@ -83,6 +83,7 @@ async def test_handled_lost_reply_cannot_turn_an_unsettled_claim_into_success(mo
             keeper.send("lost-reply")
     assert "claim" in keeper.keys
     assert unsettled.value.extra["outcome_unknown"] is True, "the send may have landed"
+    assert unsettled.value.extra["retry_after_s"] == 60, "the key is left to expire"
 
 
 async def test_nested_claim_cannot_move_outer_send_deadline_or_release_its_unknown_send(

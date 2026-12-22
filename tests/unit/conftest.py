@@ -1277,12 +1277,14 @@ async def pg_clock(
 
 @pytest.fixture
 def lease_table(monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock) -> FakeLockTable:
-    """The lock table and `leases` on the clock the test's loop runs on (`pg_clock`), which
-    moves only while every task waits: a claim's bound is no race with a loaded host."""
-    from server.core import leases
+    """The lock table, `leases` and the send deadlines of `rmt_carry` on the clock the
+    test's loop runs on (`pg_clock`), which moves only while every task waits: a claim's
+    bound is no race with a loaded host."""
+    from server.core import leases, rmt_carry
     from tests.unit.claims_fake import FakeLockTable
 
-    monkeypatch.setattr(leases, "time", types.SimpleNamespace(monotonic=pg_clock.monotonic))
+    for module in (leases, rmt_carry):
+        monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=pg_clock.monotonic))
     return FakeLockTable(pg_clock.monotonic)
 
 

@@ -1040,6 +1040,7 @@ async def test_a_block_cut_off_from_a_commit_on_says_its_write_may_be_in_force(
             await pg.execute_in_transaction("UPDATE t SET a = 1")
     assert conn.landed == ["UPDATE t SET a = 1"]
     assert cut.value.extra["outcome_unknown"] is True
+    assert cut.value.extra["retry_after_s"] == 1, "its keys are released"
 
     with pytest.raises(leases.ClaimExpired, match="did not finish in time") as slow:
         async with leases.holding(
@@ -1062,6 +1063,7 @@ async def test_a_block_cut_off_with_a_send_unanswered_says_its_write_may_be_in_f
             rmt_carry.note_send("insert-1")
             await asyncio.sleep(3600)
     assert cut.value.extra["outcome_unknown"] is True
+    assert cut.value.extra["retry_after_s"] == 60, "its keys are left to expire"
 
     with pytest.raises(leases.ClaimExpired, match="did not finish in time") as answered:
         async with leases.holding("job:y", ttl_s=60, ch=lease_table, settle_writes=True) as held:
