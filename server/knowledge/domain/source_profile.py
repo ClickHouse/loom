@@ -20,7 +20,7 @@ from typing import Annotated, Any, Final, Literal, Self
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
-from server.core.hashing import sha256_text
+from server.core.hashing import sha256_text, sha256_value
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.addresses import canonical
 from server.knowledge.domain.item_links import RelationName
@@ -180,7 +180,8 @@ class RuleChanges(BaseModel):
 
 
 def canonical_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    """`sha256_value`'s text of `value`, for where a length or a comparison needs it."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 def list_keys(p: SourceProfile) -> list[str]:
@@ -199,7 +200,7 @@ def entry_id(entry: Any) -> str:
 
 def digest(p: SourceProfile) -> str:
     """The whole profile's SHA-256 hex over its canonical JSON."""
-    return sha256_text(canonical_json(p.model_dump(mode="json")))
+    return sha256_value(p.model_dump(mode="json"))
 
 
 def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
@@ -213,7 +214,7 @@ def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
             out[c] = ""
             continue
         covered = {f: dump[f] for f in (*fields, "trust")}
-        out[c] = sha256_text(canonical_json(covered))[:_CLASS_DIGEST_CHARS]
+        out[c] = sha256_value(covered)[:_CLASS_DIGEST_CHARS]
     return out
 
 

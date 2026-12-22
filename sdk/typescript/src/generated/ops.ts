@@ -12303,7 +12303,7 @@ export interface KnowledgeSourceAddOutput {
   recording_links?: boolean;
   /** The card the add stores, with this call's lint advice; a dry run answers the card it would store. Null when the call set no card field. */
   card?: SourceCardSummary | null;
-  /** The link profile stored with the source; left out when none was sent or the call only probed. */
+  /** The link profile stored with the source; left out when none was sent, when the call only probed, and when the source was stored but its profile could not be (`d */
   profile?: ProfileAnswer | null;
 }
 

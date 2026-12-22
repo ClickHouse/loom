@@ -11,6 +11,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
+from urllib.parse import unquote
 
 from server.core.keyed_hash import contains_contact
 from server.knowledge.domain.addresses import canonical, entity_address, person_address
@@ -37,6 +38,13 @@ STATED_RULE: Final = "text"
 STATED_RELATION: Final = "references"
 
 
+def _holds_contact(text: str) -> bool:
+    """Whether `text` holds a contact as it stands or percent-decoded once: an address
+    keeps its query byte for byte, and an email in a query value is most often encoded
+    (`?attendee=ada%40example.com`)."""
+    return contains_contact(text) or ("%" in text and contains_contact(unquote(text)))
+
+
 def _values(metadata: Mapping[str, Any], path: str) -> list[Any]:
     """The values at a dotted metadata path: a list's items, flattened once; [] when a
     part is missing."""
@@ -52,12 +60,12 @@ def _values(metadata: Mapping[str, Any], path: str) -> list[Any]:
 
 def _target(rule: LinkFieldRule, value: str) -> str:
     """The address a field value names under `rule`. ValueError("contact_in_clear") for a
-    value that, in the rule's template, holds a contact, whatever the rule's `to`: the
-    value's own, or one the template forms (`{value}@example.com`). An address keeps its
-    value in clear, so no link may carry one. ValueError("address_invalid") for a key no
-    entity address takes."""
+    value that, in the rule's template, holds a contact, plain or percent-encoded, whatever
+    the rule's `to`: the value's own, or one the template forms (`{value}@example.com`).
+    An address keeps its value in clear, so no link may carry one.
+    ValueError("address_invalid") for a key no entity address takes."""
     filled = rule.template.replace("{value}", value)
-    if contains_contact(filled):  # the value's own contact is still one in the template
+    if _holds_contact(filled):  # the value's own contact is still one in the template
         raise ValueError("contact_in_clear")
     if rule.to == "person":
         return person_address(value)
@@ -68,9 +76,10 @@ def _target(rule: LinkFieldRule, value: str) -> str:
 
 def declared(inp: DeriveInput) -> Contribution:
     """The links the profile's field rules declare of `inp`: one per value of each rule's
-    field, from the item to the value's address (`reverse`: the other way). A rule naming
-    people is skipped while `person_edges` is off. A value that is no text or number,
-    names no address or holds a contact is counted, never asserted."""
+    field, at most FIELD_VALUES_MAX, from the item to the value's address (`reverse`: the
+    other way). A rule naming people is skipped while `person_edges` is off. A value that
+    is no text or integer, names no address or holds a contact is counted, never
+    asserted, and so are the values past the bound (`values_cut`)."""
     p = inp.profile.profile
     if not p.link_edges:
         return Contribution()
@@ -80,7 +89,10 @@ def declared(inp: DeriveInput) -> Contribution:
         if rule.to == "person" and not p.person_edges:
             continue
         auth, entry = decide(p.trust, origin_of(inp, rule=rule.id, field=rule.field))
-        for v in _values(inp.metadata, rule.field)[:FIELD_VALUES_MAX]:
+        values = _values(inp.metadata, rule.field)
+        if (cut := len(values) - FIELD_VALUES_MAX) > 0:
+            counts["values_cut"] += cut
+        for v in values[:FIELD_VALUES_MAX]:
             text = str(v).strip() if isinstance(v, str | int) and not isinstance(v, bool) else ""
             if not text:
                 counts["field_value"] += 1
@@ -138,9 +150,9 @@ def _urls(text: str) -> Iterable[str]:
 def stated(inp: DeriveInput) -> Contribution:
     """One `references` link from `inp` to each address its text states a URL of, at most
     STATED_URLS_MAX: each form of an address (an edit and a view link, with and without a
-    closing `/`) once, and none to the item itself. A URL that holds a contact, in its
-    user, path or query, is counted (`contact_dropped`), never asserted, as a field
-    value's is."""
+    closing `/`) once, and none to the item itself. A URL that holds a contact, plain or
+    percent-encoded, in its user, path or query, is counted (`contact_dropped`), never
+    asserted, as a field value's is."""
     p = inp.profile.profile
     if not p.link_edges:
         return Contribution()
@@ -157,7 +169,7 @@ def stated(inp: DeriveInput) -> Contribution:
         forms = _forms(target)
         if forms & seen:
             continue  # a form already linked, or the item itself
-        if contains_contact(target):
+        if _holds_contact(target):
             # its forms stay unseen, so a later URL of the document without one still links
             counts["contact_dropped"] += 1
             continue

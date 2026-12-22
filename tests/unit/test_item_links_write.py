@@ -43,6 +43,7 @@ from server.knowledge.app.item_links_write import links_open as gate_of_the_buil
 from server.knowledge.app.item_links_write import may_hold_rows as rows_of_the_build
 from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.addresses import key
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.item_links import (
     _SOURCE_KINDS,
     FAILED_ALONE,
@@ -987,6 +988,21 @@ async def test_pushed_documents_are_not_derived(
     await on_wave([stored(doc("kb://docs/p.md", actor="agent:bot"))])
     await on_wave([stored(doc("kb://docs/q.md", tags=()))])
     assert called == []
+
+
+async def test_a_worker_copy_derives_no_link_of_its_text(links: Store) -> None:
+    """A worker source takes no profile and its items are its worker's: its copy's text
+    states no link, where a synced item's does under the defaults, and the copy still
+    takes its current record."""
+    text = "The guide is at https://docs.example.com/guide."
+    synced = doc("kb://docs/n.md", content=text)
+    copy = doc(assigned_uri(SID, "doc-1"), content=text, tags=("source:helper",))
+    await on_wave([stored(synced), stored(copy)])
+    assert list(links.live(synced.source_uri)) == [
+        ("stated:text", "references", "https://docs.example.com/guide")
+    ]
+    assert links.live(copy.source_uri) == {}
+    assert links.record(copy.source_uri)["state"] == "current"
 
 
 MIRRORED = f"kb://docs/m.md#{SID}"

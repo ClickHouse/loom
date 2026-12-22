@@ -56,8 +56,9 @@ const counted = (counts: Readonly<Record<string, number>> | undefined) =>
     .map(([reason, n]) => `${reason.replaceAll("_", " ")} ${fmtInt(n)}`)
     .join(", ");
 
+/** One previewed link, with its asserter: a field rule and the text may state the same link. */
 const linkLine = (sign: string, l: PreviewLink) =>
-  `${sign} ${l.relation} ${l.from} -> ${l.to} (${l.authority}${l.authority_rule ? `, ${l.authority_rule}` : ""})`;
+  `${sign} ${l.relation} ${l.from} -> ${l.to} (${l.authority}${l.authority_rule ? `, ${l.authority_rule}` : ""}, ${l.asserter})`;
 
 /** A dry run's answer: how many items it read, the rule changes, the totals and each
  *  listed item's links, added (+), rewritten (~) and removed (-). */
@@ -85,15 +86,19 @@ function Preview({ preview }: { preview: ProfilePreview }) {
             <li key={item.source_uri} className="space-y-0.5 py-1">
               <div className="break-all font-mono">{item.source_uri}</div>
               {item.title && <div>{item.title}</div>}
-              {[
-                ...item.added.map((l) => linkLine("+", l)),
-                ...item.changed.map((l) => linkLine("~", l)),
-                ...item.removed.map((l) => linkLine("-", l)),
-              ].map((line) => (
-                <div key={line} className="break-all font-mono">
-                  {line}
-                </div>
-              ))}
+              {(
+                [
+                  ["+", item.added],
+                  ["~", item.changed],
+                  ["-", item.removed],
+                ] as const
+              ).flatMap(([sign, links]) =>
+                links.map((l, i) => (
+                  <div key={`${sign}${i}:${l.asserter}`} className="break-all font-mono">
+                    {linkLine(sign, l)}
+                  </div>
+                )),
+              )}
               <div className="text-text-muted">{fmtInt(item.unchanged)} unchanged</div>
               {(["refused", "invalid", "dropped"] as const).map(
                 (word) =>

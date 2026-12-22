@@ -631,7 +631,7 @@ def _profiling(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--json",
         action="store_true",
-        help="Print the answer as JSON (an update without --profile-file always does)",
+        help="With --profile-file: print the answer as JSON",
     )
 
 
@@ -2036,6 +2036,10 @@ _ACCESS_NOT_STORED = (
 # A widening refused for a `preview_sha256` its preview no longer matches.
 _PREVIEW_CHANGED = "what the change does has changed since its preview; run it again with --dry-run"
 _PROFILE_NOT_ADDED = "Set the profile after the upgrade with:"
+# An add the server stored whose profile then failed: `degraded` in the answer says why.
+_PROFILE_NOT_STORED = (
+    "The source was added without its profile; the answer's degraded says why. Set it with:"
+)
 _FOLLOW_NOT_ADDED = (
     "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… "
     "after the upgrade."
@@ -2226,13 +2230,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
     elif kind == "recording" and _reads_people(body):
         if args.dry_run or body["config"].get("participants_notified") is not True:
             return _notice_dry_run(args, body, confirm=_PARTICIPANTS)
-    after = {"retention": f"  {_retention_command(args)}"} if "retention" in body else {}
-    if args.profile_file is not None:
-        after["profile"] = f"  {_profile_command(args)}"
-    # A dry run stores nothing, so its line asks for the add again after the upgrade.
-    check = _AppliedCheck(body, after, stored=not args.dry_run)
-    code = _call(args, "knowledge.source.add", body, show=check, refused=_add_refusal, whole=True)
-    code = check.exit_code(code)
+    code = _added(args, body)
     if code == 0 and notice_free:
         inspect = _again(args, "inspect", ["--name", args.name], notified=False)
         print(
@@ -2242,6 +2240,25 @@ def _cmd_add(args: argparse.Namespace) -> int:
     if code or args.dry_run or not args.follow_store:
         return code
     return _follow_store_read(args)
+
+
+def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
+    """The add call: its answer, then on stderr the not-applied line for the fields it
+    ignored, each with the command that sets it, and the update that sets a profile the
+    server stored the source without. 1 for either, else the call's code."""
+    after = {"retention": f"  {_retention_command(args)}"} if "retention" in body else {}
+    if args.profile_file is not None:
+        after["profile"] = f"  {_profile_command(args)}"
+    # A dry run stores nothing, so its line asks for the add again after the upgrade.
+    check = _AppliedCheck(body, after, stored=not args.dry_run)
+    code = check.exit_code(
+        _call(args, "knowledge.source.add", body, show=check, refused=_add_refusal, whole=True)
+    )
+    if code == 0 and check.stored and "profile" in after and check.answer.get("profile") is None:
+        # A server that runs profiles answers one with every add it stored with one.
+        print(_PROFILE_NOT_STORED, after["profile"], sep="\n", file=sys.stderr)
+        return 1
+    return code
 
 
 def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
@@ -2429,8 +2446,8 @@ def _replayed_flags(
 ) -> tuple[list[str], list[str]]:
     """The flags of the add command a dry run prints, every one the body carries, so the
     source it adds is the one the dry run checked; and the window its answer names, as the
-    answer's words. A config read from standard input is printed as `--config <file>`: a
-    replayed `-` would wait for input that is gone."""
+    answer's words. A config or profile read from standard input is printed as `<file>`:
+    a replayed `-` would wait for input that is gone."""
     flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
     for meeting in args.meeting_id:
         flags += ["--meeting-id", meeting]
@@ -2448,6 +2465,10 @@ def _replayed_flags(
     for rule in args.rule_json:
         flags += option("--rule-json", rule)
     flags += _rate_flags(args)
+    if args.profile_file is not None:
+        flags += option(
+            "--profile-file", "<file>" if args.profile_file == "-" else args.profile_file
+        )
     days = out.get("backfill_days")
     return flags, [] if days is None else option("--backfill-days", str(days))
 
@@ -2479,7 +2500,7 @@ class _AppliedCheck:
     fields the run asked (`_asked`) that the answer's `ignored_args` names (an older server
     answers without applying them). `stored`: the request was an add that made the source,
     which now stands without them, so the line says so, never asks for the add again, and
-    each field's `_REMEDY` and line of `after` follow it."""
+    each field's `_REMEDY` and line of `after` follow it. `answer` keeps the answer."""
 
     def __init__(
         self, body: dict[str, Any], after: Mapping[str, str] | None = None, *, stored: bool = False
@@ -2488,8 +2509,10 @@ class _AppliedCheck:
         self.after = after or {}
         self.stored = stored
         self.missed: list[str] = []
+        self.answer: dict[str, Any] = {}
 
     def __call__(self, out: dict[str, Any]) -> None:
+        self.answer = out
         # Flushed: a script reads standard output whole before the line on standard error.
         print(json.dumps(out, indent=2, sort_keys=True), flush=True)
         self.missed = unapplied(out, _asked(self.body))

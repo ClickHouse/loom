@@ -7,9 +7,11 @@ address in two forms stores one link, which a search hit's `expand.links` serves
 link to an item's old address reads, through `knowledge.get` with `links`, as the item
 at its new address with `moved_from`; a move writes `moved` aliases with the old copy's
 identity and a pending record, so the source's removal retracts them before the item is
-written; a user's erasure leaves no link, end or alias row of the person; and a speaker
+written; a user's erasure leaves no link, end or alias row of the person; a speaker
 erasure, run by the server under test, leaves no row of any version of a link only the
-removed speaker's turn stated, while the other speaker's link stays live.
+removed speaker's turn stated, while the other speaker's link stays live; and a mirrored
+source's preview, run by the server under test for a namespace admin, previews the copy
+the admin's access list names and tells nothing of the one it does not, writing nothing.
 
 A defect these fail on: a statement of `source_rules.profile_rows` that ClickHouse
 refuses or that misses a live row; an audit row that holds a template or a principal;
@@ -17,16 +19,18 @@ a refused add that stores the source first; a stated link keyed by the form its 
 holds; a moved alias the read path does not resolve to the new address; a moved alias
 without the item's user, or one no record names; a person end the
 user's erasure misses; a speaker rewrite that keeps a removed turn's link, or a purge
-that leaves its tombstone or an older version below the rewritten head. The ops' wire
-and a mirrored source's preview are the unit tests' (`test_source_profile.py`), with
-the stores stubbed. Skips without LOOM_CH_HOST; the speaker erasure also without
-LOOM_BASE_URL."""
+that leaves its tombstone or an older version below the rewritten head; a preview that
+lists, counts or names a copy the caller may not read, or that writes a row. The ops'
+other wire cases are the unit tests' (`test_source_profile.py`), with the stores
+stubbed. Skips without LOOM_CH_HOST; the speaker erasure and the mirrored preview also
+without LOOM_BASE_URL."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -49,15 +53,17 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.document_reads import handle_knowledge_get
+from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import canonical, person_address
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.source_profile import SourceProfile, merge
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, mirror_uri
 from server.knowledge.store import item_links as store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.operations.base import Role
-from tests.integration import _speakers
+from tests.integration import _mirrored_copy, _speakers
+from tests.integration._consolidation import process_stores
 from tests.integration._eventually import wait_until
 from tests.integration._in_process import run, stores
 from tests.integration._mirrored_copy import document
@@ -461,3 +467,60 @@ def test_speaker_erasure_leaves_no_link_from_removed_turns(
     assert (status["residue_count"], status["turns_removed"]) == (0, 1), status
     assert run(lambda: stated(uri)) == [canonical(NOTES)]
     assert _naming(ch_client, org, canonical(PLAN)) == dict.fromkeys(LINK_TABLES, 0)
+
+
+def _org_rows(ch_client: Any, table: str, org: str) -> int:
+    sql = f"SELECT count() FROM {table} WHERE org = {{org:String}}"
+    [(n,)] = ch_client.query(sql, parameters={"org": org}).result_rows
+    return int(n)
+
+
+async def test_preview_writes_nothing_and_hides_unreadable_mirrored_items(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """A mirrored source holds two copies: the access list of one names the namespace
+    admin who previews, the other's names someone else. The server under test previews
+    the first; the second is neither listed nor counted, nothing of it is in the answer,
+    and no row is written."""
+    org = unique_org("profile-mirror")
+    secret = f"minutes-{uuid4().hex[:8]}"
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, NS, f"The plan is at {PLAN}.", AccessList(owner="ada"), actor=SYNC_WORKER_ACTOR
+        )
+        await document(
+            org,
+            copy.mirror,
+            mirror_uri(f"gdrive:{secret}", copy.source),
+            f"The {secret} are at https://docs.example.com/acme/{secret}.",
+            title=secret,
+            access_json=to_json(AccessList(owner="bo")),
+            tags=("source-id:" + copy.source,),
+            actor=SYNC_WORKER_ACTOR,
+        )
+    admin = mint_test_token(
+        org=org,
+        namespaces=[NS],
+        roles=["admin"],
+        subject="ada",
+        is_service_account=False,
+        session_id=str(uuid4()),
+    )
+    body = {
+        "org": org,
+        "namespace": NS,
+        "name": "mirrored",
+        "profile": {"trust": [{"id": "own", "rule": "text"}]},
+        "dry_run": True,
+    }
+    answer = _post(control_plane_url, admin, "knowledge.source.update", body)
+    preview = answer["preview"]
+    assert preview["sampled"] == 1, preview
+    (item,) = preview["items"]
+    assert item["source_uri"] == copy.public_uri
+    assert [(a["relation"], a["to"]) for a in item["added"]] == [("references", canonical(PLAN))]
+    assert preview["totals"]["added"] == 1 and preview["totals"]["items_changed"] == 1
+    assert secret not in json.dumps(answer)
+    assert _rule_rows(ch_client, org, "mirrored") == [] and _audits(ch_client, org) == []
+    written = (*LINK_TABLES, "loom.item_derivations")
+    assert {t: _org_rows(ch_client, t, org) for t in written} == dict.fromkeys(written, 0)

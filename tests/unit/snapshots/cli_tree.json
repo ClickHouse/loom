@@ -52373,7 +52373,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Print the answer as JSON (an update without --profile-file always does)",
+               "help": "With --profile-file: print the answer as JSON",
                "metavar": null
               }
              ]

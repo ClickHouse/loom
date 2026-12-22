@@ -44,6 +44,7 @@ from server.knowledge.domain.source_profile import (
 from server.knowledge.domain.source_rules import RULE_KINDS
 from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store.documents import DocumentRow
+from server.observability import degradations
 from tests.fixtures.links.relation_seed_world import world as relation_world
 from tests.unit.source_profile_world import SOURCE, ProfileWorld
 from tests.unit.source_profile_world import profile_world as profile_world  # the fixture
@@ -705,6 +706,35 @@ async def test_refused_add_profile_stores_no_source(
     profile_world.admin = False
     await sources.handle_knowledge_source_add(adding(name="notes"))
     assert added == ["tickets", "tickets", "notes"]
+
+
+async def test_an_add_whose_profile_fails_after_the_store_answers_the_source(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The source is stored before its profile is applied: a failed apply answers the
+    stored source without `profile` and names why in `degraded`, never an error whose
+    retry reads as a duplicate name."""
+
+    async def add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
+        return KnowledgeSourceAddOutput(name=input.name, kind=input.kind, namespace=input.namespace)
+
+    async def get_source(org: str, namespace: str, name: str, **_: Any) -> Any:
+        return SOURCE
+
+    async def busy(src: Any, sent: SourceProfile) -> Any:
+        raise OverloadedError("the sources lease is held", reason="lease_busy")
+
+    monkeypatch.setattr(sources, "_add", add)
+    monkeypatch.setattr(sources.store, "get_source", get_source)
+    monkeypatch.setattr(source_profile, "apply", busy)
+    sent = {"org": "acme", "namespace": "eng", "name": "tickets", "kind": "linear"}
+    with degradations.scoped():
+        out = await sources.handle_knowledge_source_add(
+            KnowledgeSourceAddInput.model_validate(sent | {"profile": {"links": [FIXED_BY]}})
+        )
+        noted = degradations.current()
+    assert (out.name, out.profile) == ("tickets", None) and "profile" not in out.model_dump()
+    assert [n.split(" (")[0] for n in noted] == ["knowledge.source.add: profile_not_stored"]
 
 
 async def test_an_update_previews_or_applies_the_profile_alone(

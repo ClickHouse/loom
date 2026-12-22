@@ -2796,7 +2796,9 @@ key left out keeps what is stored, and `[]` clears a list. It is sent alone, wit
 `dry_run` to preview the change on a sample of up to 200 readable stored items with
 nothing written, and without it to apply. A writer of the namespace previews; a
 namespace admin applies, and the change is audited (`knowledge.source.profile_changed`).
-`knowledge.source.add` takes `profile` too, and a refused profile stores no source.
+`knowledge.source.add` takes `profile` too, and a refused profile stores no source; a
+profile that fails once the source is stored leaves `profile` out of the answer, and
+`degraded` names `profile_not_stored`.
 `knowledge.source.inspect` answers the stored `profile` with every default and its
 `profile_version`, the form `--profile-file` takes; a stored row it cannot decode, or a
 read that fails, leaves both out, and `degraded` names `profile_unread`. A dry run or an

@@ -1207,6 +1207,17 @@ def test_the_slack_add_command_printed_again_keeps_the_retention_flags(
     assert (again.retention_days, again.retention_scope) == (30, "discussions")
 
 
+def test_the_slack_add_command_printed_again_keeps_the_profile_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    path = _profile_file(tmp_path)
+    assert cli._cmd_add(_slack_args(tmp_path, extra=["--profile-file", path])) == 2
+    assert sent[0]["profile"] == PROFILE
+    again = _command(shlex.split(capsys.readouterr().err.strip().split("\n")[-1])[1:])
+    assert again.profile_file == path
+
+
 def test_an_attested_slack_dry_run_still_prints_the_notice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -3397,3 +3408,26 @@ def test_add_sends_the_profile_and_names_the_update_when_it_was_not_stored(
         "  loom knowledge source update --server-url http://x --org acme --namespace docs "
         f"--name decks --profile-file {path} --apply",
     ]
+
+
+def test_add_names_the_update_when_the_stored_source_lacks_its_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server that stored the source but not its profile answers without `profile`:
+    the run fails and names the update that sets it, and a dry run, which stores
+    nothing, does not."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    noted = ["knowledge.source.add: profile_not_stored (OVERLOADED: the lease is held)"]
+    _answers(monkeypatch, 200, {"name": "decks", "degraded": noted})
+    path = _profile_file(tmp_path)
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--org", "acme", "--credential-file", str(key), "--profile-file", path]
+    assert _run(add) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "The source was added without its profile; the answer's degraded says why. Set it with:",
+        "  loom knowledge source update --server-url http://x --org acme --namespace docs "
+        f"--name decks --profile-file {path} --apply",
+    ]
+    assert _run([*add, "--dry-run"]) == 0
+    assert capsys.readouterr().err == ""

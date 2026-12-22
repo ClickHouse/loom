@@ -2228,10 +2228,17 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         input.org, input.namespace, profiles.merge(profiles.SourceProfile(), input.profile)
     )
     out = await _add(input)
-    if not input.dry_run:
+    if input.dry_run:
+        return out
+    try:
         with sequential_reads():
             src = await _source_or_404(input.org, input.namespace, out.name)
         out.profile = await source_profile.apply(src, input.profile)
+    except Exception as e:  # noqa: BLE001 — the stored source must be answered
+        # Refused, its retry would read as a duplicate name: the answer leaves `profile`
+        # out and `degraded` names why, and an update applies the profile.
+        log.warning("source %s stored without its profile: %s", out.name, e)
+        degradations.partial("knowledge.source.add", "profile_not_stored", e)
     return out
 
 

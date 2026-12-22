@@ -1,8 +1,9 @@
 """The links a source's profile declares of a stored item, and the URLs its text states.
 A defect these fail on: two forms of one URL stated as two links, an item linked to
 itself, a URL in fenced code or the frontmatter stated, a contact in a person field or
-in a URL written as a link, a person rule run while person edges are off, a scan that is
-not linear in the text, and a metadata field named `text` sharing an asserter with the
+in a URL written as a link, plain or percent-encoded, a person rule run while person
+edges are off, a field's values cut past their bound with no count, a scan that is not
+linear in the text, and a metadata field named `text` sharing an asserter with the
 links the text states."""
 
 from __future__ import annotations
@@ -22,7 +23,11 @@ from server.knowledge.domain.item_links import (
     LinkAssertion,
     owned_key,
 )
-from server.knowledge.domain.source_profile import SourceProfile, StoredProfile
+from server.knowledge.domain.source_profile import (
+    FIELD_VALUES_MAX,
+    SourceProfile,
+    StoredProfile,
+)
 from tests.fixtures.links.adversarial_re2 import SIZE, inputs
 
 OWNER = "https://tracker.example.com/acme/41"
@@ -146,10 +151,9 @@ def test_person_rule_drops_a_contact() -> None:
 
 def test_address_rule_drops_a_contact() -> None:
     rule = {"id": "reporter", "field": "reporter", "relation": "references"}
-    got = declared(
-        _input(metadata={"reporter": ["ada@example.com", "<Bo@Example.com>"]}, links=[rule])
-    )
-    assert got.links == () and got.counts == {"contact_dropped": 2}
+    held = ["ada@example.com", "<Bo@Example.com>", "ada%40example.com"]
+    got = declared(_input(metadata={"reporter": held}, links=[rule]))
+    assert got.links == () and got.counts == {"contact_dropped": 3}
     # A value that holds none, filled into a template that makes one.
     mailbox = {**rule, "template": "{value}@example.com"}
     formed = declared(_input(metadata={"reporter": "ada"}, links=[mailbox]))
@@ -160,11 +164,30 @@ def test_a_url_that_holds_a_contact_is_dropped() -> None:
     text = (
         "Booked via https://cal.example.com/?to=ada@example.com and "
         "https://example.com/u/Bo@Example.com/, profile https://ada@example.com/p, "
+        "invite https://cal.example.com/event?attendee=ada%40example.com, "
         "then https://wiki.example.com/page"
     )
     got = stated(_input(text))
     assert _ends(got.links) == [("references", OWNER, "https://wiki.example.com/page")]
-    assert got.counts == {"contact_dropped": 3}
+    assert got.counts == {"contact_dropped": 4}
+
+
+def test_a_version_pinned_after_an_at_sign_reads_as_a_contact() -> None:
+    """The contact rule is deliberately broad: `pkg@1.2.3` in a path is dropped too."""
+    got = stated(_input("Load https://cdn.example.com/npm/pkg@1.2.3/dist/app.js"))
+    assert got.links == () and got.counts == {"contact_dropped": 1}
+
+
+def test_field_values_past_their_bound_are_counted() -> None:
+    rule = {
+        "id": "parent",
+        "field": "parent",
+        "relation": "references",
+        "template": "https://tracker.example.com/acme/{value}",
+    }
+    values = list(range(FIELD_VALUES_MAX + 50))
+    got = declared(_input(metadata={"parent": values}, links=[rule]))
+    assert len(got.links) == FIELD_VALUES_MAX and got.counts == {"values_cut": 50}
 
 
 def test_a_trusted_rule_is_strong_with_its_entry() -> None:

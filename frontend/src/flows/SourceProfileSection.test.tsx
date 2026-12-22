@@ -170,9 +170,42 @@ describe("SourceProfileSection", () => {
     ).toEqual(["links added: parent", "links removed: old", "links changed: fixed_by"]);
     expect(screen.getByText("added 1, changed 1, items changed 1")).toBeInTheDocument();
     const items = screen.getByRole("list", { name: "Items previewed" });
-    expect(items).toHaveTextContent("+ fixed_by tracker://acme/ENG-1 -> tracker://acme/ENG-2 (lead)");
-    expect(items).toHaveTextContent("~ fixes tracker://acme/ENG-3 -> tracker://acme/ENG-1 (strong, own)");
+    expect(items).toHaveTextContent("+ fixed_by tracker://acme/ENG-1 -> tracker://acme/ENG-2 (lead, field:fixed_by)");
+    expect(items).toHaveTextContent("~ fixes tracker://acme/ENG-3 -> tracker://acme/ENG-1 (strong, own, field:fixes)");
     expect(items).toHaveTextContent("3 unchanged");
+  });
+
+  it("tells apart a field rule's link and the text's link to the same address", async () => {
+    const link = {
+      relation: "references",
+      from: "tracker://acme/ENG-1",
+      to: "https://code.example.com/acme/9",
+      basis: "declared",
+      authority: "lead" as const,
+    };
+    const both: ProfilePreview = {
+      ...PREVIEW,
+      items: [
+        {
+          ...PREVIEW.items[0],
+          added: [
+            { ...link, asserter: "field:cites" },
+            { ...link, basis: "stated", asserter: "stated:text" },
+          ],
+          changed: [],
+        },
+      ],
+    };
+    const errors = vi.spyOn(console, "error");
+    server(STORED, { name: "tickets", preview: both });
+    await open();
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    const items = await screen.findByRole("list", { name: "Items previewed" });
+    expect(items).toHaveTextContent("(lead, field:cites)");
+    expect(items).toHaveTextContent("(lead, stated:text)");
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("same key");
+    errors.mockRestore();
   });
 
   it("shows the rollout line for the link store gate and sends no second call", async () => {

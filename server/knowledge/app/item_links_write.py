@@ -42,6 +42,7 @@ from server.knowledge.app import anchoring, source_profile
 from server.knowledge.app.source_claims import ClaimNested, claim_sources
 from server.knowledge.domain import declared_links
 from server.knowledge.domain.addresses import canonical, key, parse_entity
+from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.document_access import source_id
 from server.knowledge.domain.item_links import (
     ALL_ALIAS_REASONS,
@@ -146,6 +147,9 @@ State = Literal["current", "retracted", "pending"]
 
 # The profile of an item no stored profile governs: the defaults.
 _DEFAULT_PROFILE: Final = StoredProfile(SourceProfile())
+# The profile of a worker's copy: its source takes none (`sources._set_profile`) and its
+# items are its worker's, so no link of theirs is derived from their fields or text.
+_WORKER_COPY_PROFILE: Final = StoredProfile(SourceProfile(link_edges=False))
 # The columns of a stored row whose values a moved item's aliases carry.
 _IDENTITY: Final = ("source_class", "agent", "user_id", "session_id")
 
@@ -770,18 +774,22 @@ def _derive_input(d: _Derived, profile: StoredProfile) -> DeriveInput:
 async def _derive(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> frozenset[tuple[str, str]]:
     """Derive the source items of `pairs` (row, actor) from their stored text under
     their source's profile, a namespace at a time, with `current` records that hold the
-    profile's version and class digests. The sources derived, (registration namespace,
+    profile's version and class digests; a worker's copy, at an assigned source's
+    address, under `_WORKER_COPY_PROFILE`. The sources derived, (registration namespace,
     name), for the caller's `_after_removal` once its other steps ran. A profile row
     that does not decode raises ProfileUnreadable, and a failed read as the store raised
     it, before anything is written."""
     items = await _derived_items(org, pairs)
     classes = derive_classes()
     named = frozenset(d.source for d in items)
+    workers = frozenset(d.source for d in items if is_copy_address(d.row.source_uri))
     # a mirrored copy's registration id is known, so only a name-keyed one's is read
     ids = {d.source: d.source_id for d in items if d.source_id}
     # a profile is read only for a registered contributor to apply
-    stored = await source_profile.for_sources(org, named, ids=ids) if classes else {}
-    profiles = {s: stored.get(s, _DEFAULT_PROFILE) for s in named}
+    stored = await source_profile.for_sources(org, named - workers, ids=ids) if classes else {}
+    profiles = {
+        s: _WORKER_COPY_PROFILE if s in workers else stored.get(s, _DEFAULT_PROFILE) for s in named
+    }
     # each source's class digests once, however many of its items the wave derives
     digests = {s: class_digests(p.profile, classes) for s, p in profiles.items()}
     for ns, derived in _by_namespace(items).items():

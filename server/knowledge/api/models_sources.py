@@ -2408,8 +2408,9 @@ class KnowledgeSourceAddOutput(AudienceEcho):
     profile: ProfileAnswer | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description="The link profile stored with the source; left out when none was sent "
-        "or the call only probed.",
+        description="The link profile stored with the source; left out when none was sent, "
+        "when the call only probed, and when the source was stored but its profile could "
+        "not be (`degraded` names profile_not_stored; knowledge.source.update applies it).",
     )
 
 
