@@ -3945,33 +3945,36 @@ pages are paced half a second apart.
 `knowledge.search` runs a vector leg and a BM25 leg per namespace, and in hybrid mode
 an exact-key leg, and fuses them by reciprocal rank:
 
-| Field               | Default     | Effect                                                                                                                                                                                                                                           |
-| ------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `search_mode`       | `hybrid`    | `semantic` (vector only) or `lexical` (BM25 only) pins one leg.                                                                                                                                                                                  |
-| `order`             | `relevance` | `recent` returns the documents that hold a word of the query, or that the filters keep when it holds none, newest first, one hit per document ([ordering by date](#ordering-by-date)).                                                           |
-| `match`             | `any`       | `all` keeps only the chunks whose text or context holds every word of the query ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                      |
-| `contains`          | unset       | Keep only the chunks whose text holds this exact string, in any case ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                                 |
-| `contains_whole`    | `false`     | With `true`, match `contains` only as a whole identifier ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                                             |
-| `lexical_weight`    | `1.0`       | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
-| `namespace_scope`   | `all_mine`  | `this` searches only `namespace`, and for a collection the collections inside it the caller reads; `all_mine` fans out over the caller's namespaces.                                                                                             |
-| `uri_prefix`        | `[]`        | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
-| `tags`              | `[]`        | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
-| `tags_every`        | `false`     | Require every one of `tags` on the chunk's document instead of any one.                                                                                                                                                                          |
-| `exclude_tags`      | `[]`        | Up to 64 tags: leave out the chunks of a document carrying any of them, exact case ([leaving tagged documents out](#leaving-tagged-documents-out-of-a-search)).                                                                                  |
-| `since_seconds`     | unset       | Only chunks Loom wrote in the window: the write time, whatever the source's date.                                                                                                                                                                |
-| `since`, `until`    | unset       | Only chunks of documents dated inside the range, both bounds inclusive ([filtering by date](#filtering-by-date)).                                                                                                                                |
-| `date`              | `modified`  | The date `since` and `until` compare: `created` reads when the item was created at its source ([filtering by date](#filtering-by-date)).                                                                                                         |
-| `sources`, `kinds`  | `[]`        | Only chunks of documents of these sources, by name, or of sources of these kinds ([filtering by source](#filtering-by-source)).                                                                                                                  |
-| `formats`           | `[]`        | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or `""` for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
-| `block_types`       | `[]`        | Only chunks of these block types (`sql_statement`, `toml_key`, `paragraph`, `mixed`, ...).                                                                                                                                                       |
-| `collapse_sections` | `true`      | One hit per (document, section); the survivor reports `siblings_folded`.                                                                                                                                                                         |
-| `narrow_spans`      | `false`     | Also return the two-sentence `span` nearest the query, with its offsets and similarity.                                                                                                                                                          |
-| `include_turns`     | `false`     | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last ([who said a passage](#who-said-a-passage-of-a-meeting-or-chat)).                                                                                        |
-| `top_k`             | `5`         | 1 to `search_top_k_max` (100 by default); a larger value is refused naming the setting.                                                                                                                                                          |
-| `rerank`            | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
-| `brute_force`       | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
-| `lifecycle`         | `include`   | How hits of archived sources and namespaces rank: `include` keeps their rank, `down_rank` lowers it by a factor, `exclude_archived` leaves them out ([archived sources](#archived-sources)).                                                     |
-| `literal`           | `off`       | `auto` looks the query's identifiers up as whole identifiers and ranks a chunk holding one first ([identifiers in the query](#identifiers-in-the-query)).                                                                                        |
+| Field                | Default     | Effect                                                                                                                                                                                                                                           |
+| -------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `search_mode`        | `hybrid`    | `semantic` (vector only) or `lexical` (BM25 only) pins one leg.                                                                                                                                                                                  |
+| `order`              | `relevance` | `recent` returns the documents that hold a word of the query, or that the filters keep when it holds none, newest first, one hit per document ([ordering by date](#ordering-by-date)).                                                           |
+| `match`              | `any`       | `all` keeps only the chunks whose text or context holds every word of the query ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                      |
+| `contains`           | unset       | Keep only the chunks whose text holds this exact string, in any case ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                                 |
+| `contains_whole`     | `false`     | With `true`, match `contains` only as a whole identifier ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                                             |
+| `lexical_weight`     | `1.0`       | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
+| `namespace_scope`    | `all_mine`  | `this` searches only `namespace`, and for a collection the collections inside it the caller reads; `all_mine` fans out over the caller's namespaces.                                                                                             |
+| `uri_prefix`         | `[]`        | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
+| `tags`               | `[]`        | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
+| `tags_every`         | `false`     | Require every one of `tags` on the chunk's document instead of any one.                                                                                                                                                                          |
+| `exclude_tags`       | `[]`        | Up to 64 tags: leave out the chunks of a document carrying any of them, exact case ([leaving tagged documents out](#leaving-tagged-documents-out-of-a-search)).                                                                                  |
+| `since_seconds`      | unset       | Only chunks Loom wrote in the window: the write time, whatever the source's date.                                                                                                                                                                |
+| `since`, `until`     | unset       | Only chunks of documents dated inside the range, both bounds inclusive ([filtering by date](#filtering-by-date)).                                                                                                                                |
+| `date`               | `modified`  | The date `since` and `until` compare: `created` reads when the item was created at its source ([filtering by date](#filtering-by-date)).                                                                                                         |
+| `sources`, `kinds`   | `[]`        | Only chunks of documents of these sources, by name, or of sources of these kinds ([filtering by source](#filtering-by-source)).                                                                                                                  |
+| `formats`            | `[]`        | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or `""` for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
+| `block_types`        | `[]`        | Only chunks of these block types (`sql_statement`, `toml_key`, `paragraph`, `mixed`, ...).                                                                                                                                                       |
+| `collapse_sections`  | `true`      | One hit per (document, section); the survivor reports `siblings_folded`.                                                                                                                                                                         |
+| `collapse_documents` | `false`     | One hit per document: its best-ranked passage, which adds the others to `siblings_folded` ([copies](#copies-seen-hits-and-one-hit-per-document)).                                                                                                |
+| `dedupe`             | `false`     | Serve each passage once, its copies at other addresses listed in the hit's `alternates` ([copies](#copies-seen-hits-and-one-hit-per-document)).                                                                                                  |
+| `exclude`            | `[]`        | Refs not to serve again, such as the `ref`s of an earlier answer ([copies](#copies-seen-hits-and-one-hit-per-document)).                                                                                                                         |
+| `narrow_spans`       | `false`     | Also return the two-sentence `span` nearest the query, with its offsets and similarity.                                                                                                                                                          |
+| `include_turns`      | `false`     | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last ([who said a passage](#who-said-a-passage-of-a-meeting-or-chat)).                                                                                        |
+| `top_k`              | `5`         | 1 to `search_top_k_max` (100 by default); a larger value is refused naming the setting.                                                                                                                                                          |
+| `rerank`             | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
+| `brute_force`        | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
+| `lifecycle`          | `include`   | How hits of archived sources and namespaces rank: `include` keeps their rank, `down_rank` lowers it by a factor, `exclude_archived` leaves them out ([archived sources](#archived-sources)).                                                     |
+| `literal`            | `off`       | `auto` looks the query's identifiers up as whole identifiers and ranks a chunk holding one first ([identifiers in the query](#identifiers-in-the-query)).                                                                                        |
 
 Each hit carries `source_uri`, `chunk_idx`, `content`, `section` (the breadcrumb as
 text) and `section_path`, `similarity`, `lexical_score`, `score` (the fused rank in
@@ -4069,8 +4072,9 @@ exact. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`
 `uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"`
 and `contains`: an index would apply
 them to the rows its graph returned and give short pages. The vector leg reads more
-rows than `top_k`: three times as many with `collapse_sections`, three times that
-again in hybrid mode, and at least a reranker's head. A hybrid search with the default
+rows than `top_k`: three times as many with `collapse_sections`, `dedupe`,
+`collapse_documents` or `exclude`, three times that again in hybrid mode, and at least a
+reranker's head, plus one row per ref `exclude` names. A hybrid search with the default
 `collapse_sections` therefore passes 125 rows from a `top_k` of 14.
 
 `unverified` and `failed` also add `knowledge: vector_index_fallback (<reason>)` to
@@ -4366,6 +4370,82 @@ A filtered search records no [knowledge gap](#knowledge-gaps), and `live_sources
 refused beside it. A server a release behind names `sources`, `kinds` and `date` in
 `ignored_args` and searches every source
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+### Copies, seen hits and one hit per document
+
+One passage can sit at several addresses: a page two sources synced, a mirrored copy
+beside a namespace's own, a document and the one that replaces it. With `dedupe: true` a
+search serves it once. Two hits are copies when:
+
+- their chunk texts are equal (`same_text`), compared as Loom deduplicates documents:
+  Unicode-normalized, each run of whitespace as one space and none at the ends. A chunk
+  with no text is no copy;
+- their `source_link`s are equal at the same chunk of two documents (`same_link`). Links
+  compare with the host in lower case and without a fragment or a trailing slash;
+- one hit's document replaces the other's by a live link
+  ([replaces and renames](./living-documents.md#replaces-and-renames)): the replaced hit,
+  with each copy of its text or link, folds into the replacing document's best-ranked hit
+  (`replaced`). A passage folds into one replacing document, its first replaced copy's.
+
+The hit kept is one whose passage no other hit replaces, then one not replaced itself,
+then the one whose source has the higher [authority](#source-cards), then the one its
+source changed last, then the better ranked. It is served at the best place among its
+copies and lists the others in `alternates`, in rank order, each with its `ref`,
+`namespace`, `source_uri`, `chunk_idx`, `revision`, `title`, `synced_from` and `why`. An
+answer's [read receipts](../architecture/read-receipts.md) name each alternate's passage
+beside the hit's. When its text is the text of
+the copy in that place, it takes that copy's ranking (`similarity`, `distance`, `score`,
+`lexical_score`, `matched_by`, `rerank_score`, `ranked_by`); a hit of other text, such as
+a replacement, keeps its own, so `matched_by` describes the text served. `search.query`'s
+similarity floor keeps a hit when one of its copies clears it. The answer's
+`dedupe_collapsed` counts the alternates of the hits it serves by `why`, and is absent
+when none has one. A reply a reply budget cuts in its hits leaves the count out, and the
+page that reads on counts the alternates of the hits that page serves.
+
+- **Only what the caller reads.** A copy in a namespace or a mirror the caller does not
+  read was never a hit, so it is neither an alternate nor counted.
+- **Order by date.** Under `order: "recent"` copies fold within a page: the newest copy
+  stays in its place, a replaced document folds into nothing, and a copy on a later
+  page is served there, so the order and its cursor hold.
+- **Another time.** A search about another time (`known_as_of`) reads no document row
+  and no replaces link before its cut, so only the same text folds there.
+- **Rules for one agent.** A rule promoted for some agents alone is no copy of another
+  hit: `search.query`'s agent filter would leave its copies out with it.
+- **Creation dates.** Under `date: "created"`, a hit whose document records no creation
+  time is no copy of another; it is left out as [filtering by date](#filtering-by-date)
+  says.
+- **Defaults.** `knowledge.search` folds copies only with `dedupe: true` (default
+  `false`); `search.query` folds them by default.
+
+`exclude` names refs not to serve again, such as the `ref`s of an earlier answer. A hit
+is left out when its `ref`, or the `ref` of one of its `alternates`, is in the list. With
+`dedupe` a hit is also left out when it holds the text, or the link at the same chunk, of
+an excluded hit the search found, so a caller who read one copy is not served another:
+in an order by date, where copies fold within a page, and under a
+[code scope](#how-do-agents-search-documents-beside-their-code), where the repository's
+search and the namespace's each find their own excluded hits. Those two searches each cut
+their page before they merge, so a hit the merge leaves out as a copy of an excluded hit
+only the other search found is not replaced, and the page can hold fewer than `top_k`
+hits. A list holds at most `search_exclude_max` refs (200 by default); a longer one is
+refused with 422 `VALIDATION_FAILED`, `reason` `limit_exceeded`, naming the setting.
+
+`collapse_documents: true` keeps each document's best-ranked hit, adds its other
+passages to `siblings_folded` with the chunks of their sections each of those stood for,
+and lists the copies folded into them in its `alternates`.
+
+The legs ask for three times `top_k` rows when any of these applies, and one more row
+for each ref `exclude` names, so the page still fills when copies fold. A
+[parked page](../reference/read-envelope.md#parked-continuation) of the answer reads each
+hit's alternates again under the caller's access then: a copy the caller no longer reads,
+or whose passage is gone, is left out of `alternates`. The copies and passages folded
+into the hits an answer serves count in `loom.search.collapsed_total` by reason. A
+server a release behind names `exclude` and `collapse_documents` in `ignored_args` and
+serves copies unfolded, as `dedupe: false` does
+([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+```bash
+loom call knowledge.search query="deploy window" dedupe:=true exclude:='["doc:3f9a0c2e7b1d4a55c0e1f2a3"]'
+```
 
 ### Leaving tagged documents out of a list
 
@@ -4784,8 +4864,8 @@ leave a section as content when unsure.
 A hit reports `noise`. With `LOOM_KNOWLEDGE_NOISE_FILTER` on (the default), a noise hit
 moves below the last hit close to the query (cosine similarity 0.30 or more, or the
 embedder's calibrated noise floor where that is higher), among the hits the search
-reads: three times `top_k` with `collapse_sections`, `top_k` without, or a reranker's
-pool when larger. Every hit ranked above that one, close or not, comes before it, so a
+reads: three times `top_k` with `collapse_sections`, `dedupe`, `collapse_documents` or
+`exclude`, `top_k` without, or a reranker's pool when larger. Every hit ranked above that one, close or not, comes before it, so a
 query about the noise itself still finds it when no close hit ranks below it.
 `context.pack` and `memory.stack` leave noise out, a noise hit does not end a
 private-first search before its public pass, and `knowledge.get` returns the whole
