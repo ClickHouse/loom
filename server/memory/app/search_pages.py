@@ -73,6 +73,11 @@ ParkedPage = tuple[str, int, dict[str, Any]]
 PAGE_EXPIRED_REASON = (
     "page handle is unknown, not yet flushed, or has expired; run the search again"
 )
+# What an op's page notes in `degraded` for the parked hits it does not serve
+# (`read_op_page`), and what an op's page that is unknown, not yet stored or expired notes
+# or abstains with.
+CHANGED_SINCE_PAGE = "changed_since_page"
+PAGE_EXPIRED = "page_expired"
 
 
 def split_tail(pool: list[Any], final: list[Any]) -> tuple[int, list[Any]]:
@@ -340,8 +345,9 @@ def hit_list_parker(
     in its private `_hits`, one per item and in the same order. Its parker parks the hits
     of the items a cut drops as a page of this version (`park_op_hits`), under the query
     `query_field` of the call's input names, with what `extra_of` reads from the answer
-    beside them. It names no page with nothing dropped, or for items that are not the
-    answer cut."""
+    beside them, and for an answer that is itself a page, the notes its page carried
+    (the answer's `_page_notes`). It names no page with nothing dropped, or for items that
+    are not the answer cut."""
 
     def factory(result: Any, auth: AuthInfo | None, input: BaseModel) -> HitParker:
         async def park(dropped: list[Any], kept: int) -> NextCall | None:
@@ -358,6 +364,7 @@ def hit_list_parker(
                 dropped=hits[kept:],
                 first_page=hits[:kept],
                 extra=extra_of(result, kept) if extra_of is not None else None,
+                degraded=getattr(result, "_page_notes", None),
             )
 
         return park
@@ -373,16 +380,17 @@ async def park_op_hits(
     dropped: Sequence[Any],
     first_page: Sequence[Any],
     extra: Mapping[str, Any] | None = None,
+    degraded: Sequence[str] | None = None,
 ) -> NextCall:
     """Park the hits a reply budget's cut dropped from `op`'s answer to `input`, after the
     `first_page` it kept, as a page of this version under the input's identity, marked as
     `op`'s (`read_op_page`) and as a cut's (`reply_cut`), whose call recorded them as
     served; the call that reads it: `input` as sent, with the page's handle in its `page`.
-    A page that cannot be stored raises: the fit cuts the reply with no `next`, saying so
-    in `degraded` (`reply_budget.CUT_NEXT_DROPPED`)."""
+    The page carries `degraded`, the notes of the answer the hits were ranked in: the
+    request's own for a first answer (None), the ones its page carried for a page. A page
+    that cannot be stored raises: the fit cuts the reply with no `next`, saying so in
+    `degraded` (`reply_budget.CUT_NEXT_DROPPED`)."""
     named = sorted({str(getattr(hit, "namespace", "") or "") for hit in dropped} - {""})
-    # A page's own notes on what it served are of that page, not of the hits it parks.
-    own = tuple(f"{op}: {effect}" for effect in (CHANGED_SINCE_PAGE, PAGE_EXPIRED))
     content = encode_page(
         query=query,
         top_k=len(dropped),
@@ -391,7 +399,7 @@ async def park_op_hits(
         first_page=first_page,
         namespaces_searched=named,
         namespaces_skipped=[],
-        degraded=[note for note in degradations.current() if not note.startswith(own)],
+        degraded=list(degraded) if degraded is not None else degradations.current(),
         reply_cut=True,
         op=op,
         extra=extra,
@@ -411,12 +419,6 @@ class OpPage(NamedTuple):
 
     hits: list[_MemorySearchHit]
     page: dict[str, Any]
-
-
-# What an op's page notes in `degraded` for the parked hits it does not serve, and for a
-# page that is unknown, not yet stored or expired.
-CHANGED_SINCE_PAGE = "changed_since_page"
-PAGE_EXPIRED = "page_expired"
 
 
 async def read_op_page(

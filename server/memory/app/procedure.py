@@ -317,7 +317,9 @@ async def _procedures_page(input: ProcedureMatchInput) -> ProcedureMatchOutput:
     goal_sims = {
         (str(ns), str(key)): float(sim) for ns, key, sim in page.page.get(GOAL_SIMILARITY) or []
     }
-    return await _matched(input, page.hits, goal_sims)
+    out = await _matched(input, page.hits, goal_sims)
+    out._page_notes = list(page.page.get("degraded") or [])
+    return out
 
 
 # The page key under which a cut of a match with a goal parks each left-out procedure's

@@ -212,25 +212,30 @@ def _noted(op: str, effect: str) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_a_page_cut_again_parks_none_of_its_own_notes(
+async def test_a_page_cut_again_parks_the_notes_it_carried_and_none_of_its_own(
     store: PageStore, decisions: list[Any]
 ) -> None:
-    """A page that left a parked hit out says so, and the page after it, which its cut
-    parked, does not: it withheld nothing. The first answer's notes ride every page."""
+    """A page carries the notes of the answer its hits were ranked in, and a cut of it
+    parks those again: not the notes of its own request, such as the hits it left out or
+    another provider's fallback while it was read."""
     degradations.begin()
     degradations.partial("rerank", "input_order_kept")
     first = await _precedents()
     call = await _cut("decision.precedents", first, DecisionPrecedentsInput(**_sent()), 1)
     _REWRITTEN.add("decision:b")
     degradations.begin()
+    degradations.partial("memory.search", "page_narrowed", "fan-out unresolved")
     page = await _precedents(**call.arguments)
     assert [p.memory_key for p in page.precedents] == ["decision:c", "decision:d"]
     assert len(_noted("decision.precedents", sp.CHANGED_SINCE_PAGE)) == 1
+    assert "rerank: input_order_kept" in degradations.current()
     again = await _cut("decision.precedents", page, DecisionPrecedentsInput(**call.arguments), 1)
+    assert _page_of(store)["degraded"] == ["rerank: input_order_kept"]
     degradations.begin()
     rest = await _precedents(**again.arguments)
     assert [p.memory_key for p in rest.precedents] == ["decision:d"]
     assert _noted("decision.precedents", sp.CHANGED_SINCE_PAGE) == []
+    assert _noted("memory.search", "page_narrowed") == []
     assert "rerank: input_order_kept" in degradations.current()
 
 

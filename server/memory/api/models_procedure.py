@@ -173,6 +173,9 @@ class ProcedureMatchOutput(BaseModel):
     # The memory search hit each match was read from, in the same order: a reply budget's
     # cut parks those of the matches it leaves out (`search_pages.hit_list_parker`).
     _hits: list[Any] = PrivateAttr(default_factory=list)
+    # On a page, the notes the page carried from the answer its hits were ranked in, which
+    # a cut of the page parks again in place of the request's own; None for a first answer.
+    _page_notes: list[str] | None = PrivateAttr(default=None)
 
 
 class ProcedureListInput(ReplyResume, PerItemInput):

@@ -11,9 +11,6 @@ from server.memory.api.models_demonstrate import (
 )
 from server.memory.api.models_search import MemorySearchInput
 
-# Why a page answers no examples: the page is unknown, not yet stored or expired.
-PAGE_EXPIRED = "page_expired"
-
 
 async def handle_memory_demonstrate(input: MemoryDemonstrateInput) -> MemoryDemonstrateOutput:
     """Nearest memories tagged as examples → labels from their tags → a
@@ -133,7 +130,10 @@ async def _demonstrations_page(input: MemoryDemonstrateInput) -> MemoryDemonstra
     )
     if page is None:
         return MemoryDemonstrateOutput(
-            query=input.query, demonstrations=[], abstain=True, abstain_reason=PAGE_EXPIRED
+            query=input.query,
+            demonstrations=[],
+            abstain=True,
+            abstain_reason=search_pages.PAGE_EXPIRED,
         )
     demos, used = _labelled(input, page.hits, len(page.hits))
     out = MemoryDemonstrateOutput(
@@ -144,4 +144,5 @@ async def _demonstrations_page(input: MemoryDemonstrateInput) -> MemoryDemonstra
         labelled=len(demos),
     )
     out._hits = used
+    out._page_notes = list(page.page.get("degraded") or [])
     return out

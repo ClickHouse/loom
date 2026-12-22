@@ -875,6 +875,7 @@ async def _precedents_page(input: DecisionPrecedentsInput) -> DecisionPrecedents
     ]
     out = DecisionPrecedentsOutput(precedents=[row for row, _ in served])
     out._hits = [hit for _, hit in served]
+    out._page_notes = list(page.page.get("degraded") or [])
     return out
 
 

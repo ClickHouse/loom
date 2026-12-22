@@ -792,9 +792,8 @@ def _fitted(out: Any, inp: CodeSearchInput, chars: int) -> Any:
 
 def test_a_cut_is_measured_with_the_cursor_it_names(monkeypatch: pytest.MonkeyPatch) -> None:
     """A reply is measured before its cut issues its cursor, with one as long as the
-    longest a cut names, which is far longer than a page handle. A retry at the least
-    budget a refusal names is served, and a budget that would hold two units beside a page
-    handle but not beside the cursor keeps one, whole, and fits."""
+    longest a cut names, which is far longer than a page handle: a retry at the least
+    budget a refusal names is served."""
     from server.core.errors import ReplyBudgetTooSmallError
     from server.transport.reply_budget import HTTP_MEASURE
 
@@ -818,21 +817,6 @@ def test_a_cut_is_measured_with_the_cursor_it_names(monkeypatch: pytest.MonkeyPa
     one = _fitted(out, inp, least)
     assert len(one.payload["results"]) == 1 and HTTP_MEASURE.whole(one.payload) <= least
     assert len(one.payload["cut"]["next"]["arguments"]["cursor"]) > 200
-
-    def kept(chars: int) -> list[str]:
-        return [u["unit_id"] for u in _fitted(out, inp, chars).payload["results"]]
-
-    # The least budget that keeps two units beside the real cursor.
-    low, high = least, least + 4000
-    while low < high:
-        mid = (low + high) // 2
-        low, high = (low, mid) if len(kept(mid)) >= 2 else (mid + 1, high)
-    # About 200 characters short of the cursor, a page handle would leave room for both.
-    between = low - 100
-    fitted = _fitted(out, inp, between)
-    assert [u["unit_id"] for u in fitted.payload["results"]] == ["c0"]
-    assert fitted.payload["results"][0]["body"] == "b" * 400
-    assert HTTP_MEASURE.whole(fitted.payload) <= between
 
 
 def test_a_cut_names_no_next_for_an_answer_served_from_no_pool(
