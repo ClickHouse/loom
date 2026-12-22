@@ -1969,21 +1969,41 @@ async def _add_shared(
     )
     if input.dry_run:
         return out
+    await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
+    catalog_admin.start_index(src)
+    return out
+
+
+async def _land_add(
+    src: KnowledgeSource,
+    controls: tuple[controls_domain.Controls, str] | None,
+    rules: list[Rule],
+    card_sent: dict[str, Any],
+    initial: dict[str, Any],
+    *,
+    private: bool,
+) -> None:
+    """Writes the checked new source `src` under its namespace's sources lease: its
+    state, controls, rules and card before its row goes active, once the checks the
+    probe ran outside the lease hold again. `initial` is its first state detail."""
+    from server.knowledge.app import slack_sources  # it imports this module
+
+    org, namespace, name = src.org, src.namespace, src.name
     # Made before the lease, which making it takes: a mirrored source's channels start
     # under the mirror, so no channel's name is written in the namespace row.
     mirror = await _mirror_for_add(src)
-    async with sources_lease(input.org, input.namespace):
+    async with sources_lease(org, namespace):
         # Under the lease nothing else writes this namespace's sources, so the checks
         # hold until the insert: the probe took seconds and ran outside it.
         # A namespace deleted during the probe (code.repo.remove deletes its own) has
         # retired its sources under this lease; the add must not land after it.
         with sequential_reads():
-            await _require_source_namespace(input.org, input.namespace)
-            await _require_no_erasure(input.org, input.namespace)
-        await _require_free(input.org, input.namespace, name)
-        if kind == "slack":
+            await _require_source_namespace(org, namespace)
+            await _require_no_erasure(org, namespace)
+        await _require_free(org, namespace, name)
+        if src.kind == "slack":
             await slack_sources.require_one_audience(
-                input.org, input.namespace, config["team_id"], private=bool(private), name=name
+                org, namespace, src.config["team_id"], private=private, name=name
             )
         card_changes = await catalog_admin.add_card_changes(src, card_sent) if card_sent else {}
         # A new source starts with a full listing, never on the stamp an earlier
@@ -1991,16 +2011,11 @@ async def _add_shared(
         # starts with its channels' entries and the copy of its config.
         if mirror:
             await store.write_state(
-                input.org,
-                mirror,
-                src.source_id,
-                source_id=src.source_id,
-                state_value="",
-                detail=initial,
+                org, mirror, src.source_id, source_id=src.source_id, state_value="", detail=initial
             )
         await store.write_state(
-            input.org,
-            input.namespace,
+            org,
+            namespace,
             name,
             source_id=src.source_id,
             state_value="",
@@ -2011,8 +2026,6 @@ async def _add_shared(
         if card_changes:
             await catalog_admin.insert_add_card(src, card_changes)
         await store.insert_source(src)
-    catalog_admin.start_index(src)
-    return out
 
 
 async def _mirror_for_add(src: KnowledgeSource) -> str:
