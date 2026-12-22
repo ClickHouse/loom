@@ -11837,6 +11837,12 @@ export interface KnowledgeSourceSync {
   probe?: ProbeOut | null;
   /** The source's failed items by class; null before a turn that read its waits, and for a source whose copies are in a mirror. */
   failed_counts?: FailedCountsOut | null;
+  /** How current the source's copies are, by the rule a read's coverage and the catalogue card use: current, behind, not_syncing, paused (its admin paused it, or, fo */
+  health?: "current" | "behind" | "not_syncing" | "paused" | "unknown" | null;
+  /** Seconds since the source's last successful sync pass, or since it was registered when none has succeeded; a failing source's age runs from its last successful p */
+  last_success_age_s?: number | null;
+  /** Seconds the source's copies may age before it reads behind. Null when its admin paused it or it reads unknown, where health is null, and on every read but knowl */
+  lag_bound_s?: number | null;
   /** Which bound cut the last sync pass short: documents (the worker pass's document limit), time (the worker pass's time limit), rate_limited (the source limited th */
   cut_reason?: string;
   pending_extract?: number;
@@ -12300,6 +12306,10 @@ export interface KnowledgeSourceListOrgInput {
   rows?: "synced" | "live";
   page_size?: number;
   cursor?: string | null;
+  /** Synced rows only: list the sources in these states; a page may then hold fewer rows than page_size, or none, and still carry `next`. */
+  states?: Array<"current" | "behind" | "not_syncing" | "paused" | "unknown"> | null;
+  /** Synced rows only: list the sources of these kinds, as rows name them (gdrive, slack, mcp for a worker's registration, ...). */
+  kinds?: string[] | null;
 }
 
 export interface OrgSourceRow {
@@ -12320,6 +12330,10 @@ export interface OrgSourceRow {
   disabled?: KnowledgeSourceDisabled | null;
   /** With status dependency_hold: the dependency the sync waits for, as knowledge.source.list shows it. */
   dependency_hold?: DependencyHoldOut | null;
+  /** The source's last probe, as knowledge.source.list shows it; null before one, and for a source not shown to every reader of its namespace (mirrored, connected, c */
+  probe?: ProbeOut | null;
+  /** Seconds since the source's last successful sync pass, or since it was registered when none has succeeded: a failing source's age runs from its last successful p */
+  last_success_age_s?: number | null;
 }
 
 export interface OrgLiveRow {
@@ -12330,6 +12344,13 @@ export interface OrgLiveRow {
   opened_at?: string | null;
   outcomes_24h?: Record<string, number>;
   org_cap?: number;
+}
+
+export interface OrgSourceTotals {
+  /** The active sources in the caller's scope. */
+  sources?: number;
+  /** Of those shown to every reader of their namespace, the ones whose last sync pass failed. */
+  failing?: number;
 }
 
 export interface KnowledgeSourceListOrgOutput {
@@ -12343,6 +12364,8 @@ export interface KnowledgeSourceListOrgOutput {
   sources?: OrgSourceRow[];
   live?: OrgLiveRow[];
   next?: NextCall | null;
+  /** On the first page of synced rows (no cursor): the sources of every page together; null on any other page, and when they could not be read (noted totals_unread). */
+  totals?: OrgSourceTotals | null;
   sync_concurrency?: number | null;
 }
 
@@ -26409,7 +26432,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.import_archive", group: "knowledge", method: "sourceImportArchive", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "knowledge.source.list_org", group: "knowledge", method: "sourceListOrg", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
+  { name: "knowledge.source.list_org", group: "knowledge", method: "sourceListOrg", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false, appliedFields: {"kinds": "", "states": ""} },
   { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false },
