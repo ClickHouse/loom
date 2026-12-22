@@ -54,6 +54,7 @@ from server.code.app.index.ingest_reconcile import (
 )
 from server.code.app.index.ingest_stats import EmbedResult, FileIngestStats
 from server.code.app.index.pass_fetch import _publish_clone_head
+from server.code.app.index.pass_stream import ABANDONED_KEY
 from server.code.app.index.round_reads import RoundReads, round_size, rounds
 from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, STAGES
 from server.code.domain.extract.lang_reference import (
@@ -806,6 +807,9 @@ async def _finish(run: _Run) -> None:
     if _recorded(state, "git_head") != header.commit_sha:
         how = "snapshot" if header.complete else f"delta from {header.base_sha[:12]}"
         await repo.set_state(org, ns, "git_head", header.commit_sha, detail=how)
+    if header.complete and _recorded(state, ABANDONED_KEY):
+        # left by a pass here before the entry moved: the snapshot replaced those commits' rows
+        await repo.set_state(org, ns, ABANDONED_KEY, "")
     unfinished = _recorded(state, SHIPMENT_UNFINISHED_KEY)
     if unfinished and (header.complete or unfinished == str(run.batch["batch_id"])):
         await repo.set_state(org, ns, SHIPMENT_UNFINISHED_KEY, "")

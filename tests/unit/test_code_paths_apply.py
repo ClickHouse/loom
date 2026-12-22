@@ -37,6 +37,7 @@ from server.code.domain.extract.lang_reference import (
     UNEMBEDDED_BY_DESIGN,
     UNEMBEDDED_EMBED_EXCLUDE,
 )
+from server.code.app.index.pass_stream import ABANDONED_KEY
 from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index import repos, tier_health
 from server.code.domain.index import state as index_state
@@ -1497,6 +1498,28 @@ async def test_after_a_batch_fails_part_way_only_a_complete_snapshot_applies(
     after = _ship(env, 5, [_file("src/d.py", "m", commit=B)], commit_sha="d" * 40, base_sha=C)
     assert await _apply(env, after) == "applied"
     assert env.store.state_of(ORG, NS)["git_head"][0] == "d" * 40
+
+
+async def test_a_complete_snapshot_settles_the_commits_abandoned_before_the_entry_moved(
+    env: Any,
+) -> None:
+    """An entry this deployment indexed can turn external with `abandoned_slice` set. No
+    ingest pass or backfill runs for it here, so only a shipment can settle it. A delta
+    leaves the rows of the paths it does not name and keeps the row; a complete snapshot
+    replaces or retires every row and clears it."""
+    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
+    assert await _apply(env, first) == "applied"
+    left = f"{A}..{C}:1"
+    await env.store.set_state(ORG, NS, ABANDONED_KEY, left)
+
+    delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    assert await _apply(env, delta) == "applied"
+    assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == left
+
+    whole = _ship(env, 3, [_file("src/a.py", "h", commit=C)], commit_sha=C)
+    assert await _apply(env, whole) == "applied"
+    state = env.store.state_of(ORG, NS)
+    assert (state[ABANDONED_KEY][0], state["git_head"][0]) == ("", C)
 
 
 async def test_a_batch_refused_before_it_begins_leaves_no_name_and_no_cursor(

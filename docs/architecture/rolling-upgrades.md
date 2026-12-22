@@ -13647,11 +13647,14 @@ in ClickHouse as before.
      indexes stays in the row too. A pass that cannot read one of those two files, or the
      blob of a path it has to read again, keeps the row, and the next pass reads them again.
      Both read the rows they replace or retire with sequential consistency.
+     Neither runs for an entry that another Loom instance has come to index: there the row
+     stays until N applies a complete snapshot, which replaces every row.
      N-1 neither writes nor reads the row: it keeps such a cursor at the head, replaces it
      with the next commit's, and reads the index as settled once that commit lands, as
      before. After a rollback the row stays, unread, until N's next pass clears it.
-     `tests/unit/test_code_repo_indexing_knobs.py` checks each writer; the mixed-version
-     gate does not check this rule.
+     `tests/unit/test_code_repo_indexing_knobs.py` checks each writer and
+     `tests/unit/test_code_paths_apply.py` the snapshot; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 
