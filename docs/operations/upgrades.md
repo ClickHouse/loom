@@ -1500,7 +1500,14 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    `loom.knowledge_deliveries` and `loom.idempotency` anew, with its indexes, before it
    drops its old files. Plan free space of a little over twice the largest of the six tables
    with its indexes, plus the size of the other five; a volume that runs out fails the boot
-   mid-`VACUUM FULL`.
+   mid-`VACUUM FULL`. Before `VACUUM FULL` the boot waits, with no time limit, for every
+   session of the database and every standby whose snapshot is older than its seal, every
+   replication slot whose xmin is older, and every transaction of any database, prepared
+   ones included, that holds an older xid, and logs each holder every 30 s: end the
+   transaction; for a slot, drop it if its standby is gone, or end the query on the standby
+   that holds the older snapshot; or commit or roll back the prepared transaction the log
+   names (`COMMIT PREPARED` or `ROLLBACK PREPARED` with its id)
+   ([vacuum and wraparound](./postgres.md#vacuum-and-wraparound)).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
@@ -1872,6 +1879,16 @@ audit.
 
 From the first release after 1.4 back to 1.4, roll back as
 [the full stop](#the-full-stop-from-14) says: restore the backup taken during the stop.
+
+Before rolling back across `333_code_repo_name_stem.sql`, pause `code.repo.add` and
+`code.repo.add_branch` on every deployment sharing the registry. Block new calls on
+both HTTP and MCP and pause any jobs that submit them. Let every admitted call finish,
+including its extra branches, before any older process accepts writes. If you cannot
+isolate these calls, stop the writers with their full shutdown grace period and wait
+for them to exit before starting the previous build. Keep adds paused until only the
+previous build serves. A fleet check can miss an older writer that starts after the
+check. That writer claims only its own namespace and could register the same branch
+twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
 
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until

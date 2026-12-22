@@ -19,6 +19,7 @@ from server.knowledge.app import pg_serving
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.domain.serving import Serving, behind_newest, serves, serves_document
 from server.knowledge.store import pg_documents
+from tests.unit.fusion_fake import DEFAULT_FUSION, DEFAULT_WEIGHTS
 
 _HEAD = Serving(deleted=False, revision=3, chunks_revision=3, chunks_version=30)
 
@@ -157,7 +158,7 @@ async def test_under_clickhouse_a_newer_version_in_a_wider_pool_takes_no_address
         HybridSearchQuery("o", ("n",), "fake", [1.0], 2),
         {"semantic": [old, other, new], "lexical": [old]},
         2,
-        1.0,
+        DEFAULT_FUSION,
     )
     pools, page = await legs.serving([old, other])
     assert page == [old, other]
@@ -190,7 +191,10 @@ async def test_under_clickhouse_a_search_ordered_by_date_keeps_every_live_versio
     assert await pg_serving.served_search("o", fetch, 3, by_date=True) == (ranked, 0)
     assert asked == [3]
     legs = search_legs.LegPools(
-        HybridSearchQuery("o", ("n",), "fake", [1.0], 3, recent=True), {"recent": ranked}, 3, 1.0
+        HybridSearchQuery("o", ("n",), "fake", [1.0], 3, recent=True),
+        {"recent": ranked},
+        3,
+        DEFAULT_FUSION,
     )
     pools, page = await legs.serving(ranked)
     assert page == ranked
@@ -219,7 +223,7 @@ async def test_one_read_of_the_heads_judges_a_page_and_its_wider_pools(
         HybridSearchQuery("o", ("n",), "fake", [1.0], 2),
         {"semantic": [old, other, new], "lexical": [old]},
         2,
-        1.0,
+        DEFAULT_FUSION,
     )
     pools, page = await legs.serving([old, other])
     assert len(asked) == 1
@@ -372,7 +376,9 @@ def test_fusion_keeps_two_versions_of_a_chunk_apart_for_the_check() -> None:
 
     old = ChunkHit("n", "a.md", 0, "old", [], distance=0.1, revision=2, doc_version=20)
     new = ChunkHit("n", "a.md", 0, "new", [], distance=0.2, revision=3, doc_version=30)
-    fused = fuse_rrf([old, new], [new, old], top_k=5)
+    fused = fuse_rrf(
+        {"semantic": [old, new], "lexical": [new, old]}, top_k=5, weights=DEFAULT_WEIGHTS, k=60.0
+    )
     assert sorted((h.content, h.doc_version) for h in fused) == [("new", 30), ("old", 20)]
 
 

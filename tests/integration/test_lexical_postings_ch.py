@@ -329,7 +329,9 @@ async def _fused(
     names: `rows` (the stored text), `distances` (the vector and no stored text) and
     `held` (neither)."""
     set_query_tag(tag)
-    legs = await search_legs.collect(q, "hybrid", lexical_weight=1.0, pooled_rows=pooled_rows)
+    legs = await search_legs.collect(
+        q, "hybrid", fusion=search_legs.read_fusion(1.0), pooled_rows=pooled_rows
+    )
     ranked = await legs.ranked()
     page, _ = await legs.read(ranked)
     set_query_tag("")

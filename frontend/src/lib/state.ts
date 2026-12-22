@@ -208,7 +208,10 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_order",
     "passage_match",
     "passage_text",
+    "passage_whole",
     "passage_folder",
+    "passage_source",
+    "passage_date",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],

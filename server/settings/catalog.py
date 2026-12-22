@@ -95,6 +95,15 @@ class AssistantSettings(BaseModel):
     # USD reservation ceiling per answer. Unknown usage retains the reserved cost
     # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
+    # Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes;
+    # false sends no marker, and no answer waits on another.
+    assistant_prompt_cache: Annotated[bool, LIVE] = True
+    # How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or `1h`;
+    # a model that refused the ttl is sent none.
+    assistant_prompt_cache_ttl: Annotated[Literal["1h", "5m"], LIVE] = "5m"
+    # Seconds an answer's first model call waits, at most, for the answer writing the same
+    # prompt prefix to the provider's cache to begin its response; 0 sends at once.
+    assistant_prompt_cache_wait_s: Annotated[float, LIVE] = Field(default=10.0, ge=0, le=60)
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
@@ -3626,6 +3635,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds after which a source's next pass lists every file, not only those
     # changed since the last one: what finds a file trashed or moved out of a folder.
     knowledge_source_sync_full_interval_seconds: Annotated[int, LIVE] = Field(default=86400, ge=900)
+    # Hours before a rolling Drive source's window ends that a copy is derived again; at
+    # least 25, before its expire age (docs/architecture/source-governance.md#rolling-sources).
+    knowledge_source_rolling_margin_hours: Annotated[int, LIVE] = Field(default=48, ge=25, le=168)
     # Bytes of one file a sync downloads or exports; a larger file is not ingested.
     knowledge_source_sync_max_file_bytes: Annotated[int, LIVE] = Field(
         default=64 * 1024 * 1024, ge=1024 * 1024
@@ -3886,6 +3898,14 @@ class McpSettings(BaseModel):
     # out when the request sets no `min_similarity`. A literal match (under `literal:
     # "auto"`, a words or key match too) is kept at any similarity.
     mcp_loom_search_knowledge_min_similarity: float = 0.30
+    # Whether search.query's first page carries the `catalog` section, the catalogue cards
+    # the query names or means.
+    mcp_loom_search_catalog_enabled: Annotated[bool, LIVE] = True
+    # Cosine similarity a catalogue card's line needs to be a loom_search hit; a card whose
+    # name the query names exactly is served whatever its similarity.
+    mcp_loom_search_catalog_min_similarity: Annotated[float, LIVE] = Field(
+        default=0.30, ge=0.0, le=1.0
+    )
     # loom_search's profile leg: sections the words missed pass by cosine
     # against `label\nvalue` at this hard floor. 0 = lexical only.
     mcp_loom_search_profile_min_similarity: float = 0.38
@@ -5088,6 +5108,38 @@ class MemoryAskSettings(BaseModel):
 # ===== MemorySearch ===========================================================
 
 
+# The legs `search_fusion_weights` weighs: those a document search fuses by reciprocal
+# rank, and `live`, the live sources' leg, which document search does not fuse; the
+# setting accepts its weight all the same (docs/architecture/rolling-upgrades.md).
+FUSION_LEGS: Final = ("semantic", "lexical", "keys", "literal", "recency", "rewrite", "live")
+_FUSION_WEIGHT_MAX: Final = 4.0
+
+
+def parse_fusion_weights(raw: str) -> dict[str, float]:
+    """`search_fusion_weights`, a JSON object (`JsonObject`), as {leg: weight}; ValueError
+    names a leg that is no fusion leg, or whose weight is not a number from 0 to 4."""
+    named = json.loads(raw) if raw.strip() else {}
+    out: dict[str, float] = {}
+    for leg, weight in named.items():
+        if leg not in FUSION_LEGS:
+            raise ValueError(f"{leg!r} is no fusion leg; the legs are {', '.join(FUSION_LEGS)}")
+        number = isinstance(weight, int | float) and not isinstance(weight, bool)
+        if not number or not 0 <= weight <= _FUSION_WEIGHT_MAX:
+            raise ValueError(f"the weight of {leg} is a number from 0 to {_FUSION_WEIGHT_MAX:g}")
+        out[leg] = float(weight)
+    return out
+
+
+def _fusion_weights_map(raw: str) -> str:
+    parse_fusion_weights(raw)
+    return raw
+
+
+# Startup, the settings file and `loom settings set` refuse an unknown leg and a weight
+# out of bounds.
+FusionWeightsMap = AfterValidator(_fusion_weights_map)
+
+
 class MemorySearchSettings(BaseModel):
     """memory.search: legs, fusion, ranking and gates."""
 
@@ -5121,6 +5173,25 @@ class MemorySearchSettings(BaseModel):
     # Most refs one search may name in `exclude`; a request past it is refused naming
     # this setting.
     search_exclude_max: Annotated[int, LIVE] = Field(default=200, ge=1, le=2000)
+    # JSON {leg: weight} for the reciprocal-rank fusion of a document search's legs
+    # (semantic, lexical, keys, literal, recency, rewrite), each 0 to 4; a leg not named
+    # weighs 1. A weight for live is accepted, and document search does not use it. "" =
+    # every leg 1. Change it only with a paired benchmark result.
+    search_fusion_weights: Annotated[str, JsonObject, FusionWeightsMap, LIVE] = ""
+    # The k of reciprocal-rank fusion: a leg's rank r adds weight / (k + r).
+    search_fusion_rrf_k: Annotated[int, LIVE] = Field(default=60, ge=1, le=200)
+    # The age, in days, at which the recency leg of `prefer: ["recent"]` gives a passage
+    # half its weight.
+    search_prior_recent_half_life_days: Annotated[float, LIVE] = Field(
+        default=30.0, ge=1.0, le=3650.0
+    )
+    # The most the `current` and `authoritative` preferences together add to a hit, as a
+    # share of the top score of the hits ranked.
+    search_prior_max_boost: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=0.5)
+    # Whether `rewrite: "on"` may ask the model for a hypothetical answer and search with
+    # it as one more leg; off serves the request with no rewrite, named in `applied`.
+    search_rewrite_enabled: Annotated[bool, LIVE] = False
+
     # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
     # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
     # included; past it the search keeps its input order and says so in `degraded`. It

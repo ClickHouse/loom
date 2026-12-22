@@ -87,11 +87,14 @@ def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
 @dataclass(frozen=True)
 class Seen:
     """The refs a request's `exclude` names, by the section that serves them: document
-    hit refs, conversation turn refs and memory keys."""
+    hit refs, conversation turn refs, memory keys and catalogue card addresses."""
 
     documents: tuple[str, ...] = ()
     turns: frozenset[str] = frozenset()
     keys: tuple[str, ...] = ()
+    # The `catalog://` addresses a catalogue hit's `next` reads: a hit whose card the
+    # caller has read is left out.
+    cards: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import copy
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from typing import Any
 
 from pydantic import BaseModel
 
+from server.memory.domain.prompt_fence import UNTRUSTED_TEXT_FIELDS
 from server.transport.arg_check import asks_namespace
 
 
@@ -310,19 +311,24 @@ def _refs(node: Any) -> set[str]:
     return set()
 
 
+def _reached(defs: dict[str, Any], names: set[str]) -> set[str]:
+    """`names` and every `$defs` name their definitions point at, at any depth."""
+    reached = set(names)
+    pending = list(names)
+    while pending:
+        for inner in _refs(defs.get(pending.pop())) - reached:
+            reached.add(inner)
+            pending.append(inner)
+    return reached
+
+
 def _without_unused_defs(schema: dict[str, Any]) -> dict[str, Any]:
     """Drop the `$defs` entries no kept property reaches: a hidden property's
     models would otherwise still be listed."""
     defs = schema.get("$defs")
     if not isinstance(defs, dict):
         return schema
-    used = _refs({k: v for k, v in schema.items() if k != "$defs"})
-    pending = list(used)
-    while pending:
-        name = pending.pop()
-        for inner in _refs(defs.get(name)) - used:
-            used.add(inner)
-            pending.append(inner)
+    used = _reached(defs, _refs({k: v for k, v in schema.items() if k != "$defs"}))
     kept = {name: body for name, body in defs.items() if name in used}
     out = {k: v for k, v in schema.items() if k != "$defs"}
     if kept:
@@ -565,9 +571,65 @@ def standard_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in descriptor.items() if k != "outputSchema"}
 
 
+def _fenced_fields(node: Any) -> Iterator[Any]:
+    """The schema of each field the MCP answer fences (`prompt_fence.UNTRUSTED_TEXT_FIELDS`)
+    in `node`, at any depth."""
+    if isinstance(node, list):
+        for value in node:
+            yield from _fenced_fields(value)
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key == "properties" and isinstance(value, dict):
+                for name, sub in value.items():
+                    if name in UNTRUSTED_TEXT_FIELDS:
+                        yield sub
+                    else:
+                        yield from _fenced_fields(sub)
+            else:
+                yield from _fenced_fields(value)
+
+
+def _fence_lengths(schema: Any, fenced_defs: set[str], *, fenced: bool = False) -> Any:
+    """`schema` with no `maxLength` on a field the MCP answer fences, at any depth
+    (`prompt_fence.UNTRUSTED_TEXT_FIELDS`), nor on anything under one, the `$defs` it
+    points at (`fenced_defs`) included, whose every string is fenced too: a fenced string
+    runs longer than the text it holds. `fenced` is true inside such a field."""
+    if isinstance(schema, list):
+        return [_fence_lengths(v, fenced_defs, fenced=fenced) for v in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in ("properties", "$defs") and isinstance(value, dict):
+            names = UNTRUSTED_TEXT_FIELDS if key == "properties" else fenced_defs
+            out[key] = {
+                name: _fence_lengths(sub, fenced_defs, fenced=fenced or name in names)
+                for name, sub in value.items()
+            }
+        elif not (fenced and key == "maxLength"):
+            out[key] = _fence_lengths(value, fenced_defs, fenced=fenced)
+    return out
+
+
+def full_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
+    """The `full` projection: everything, its outputSchema bounding the length of no field
+    the answer may fence (`_fence_lengths`), so a client that checks `structuredContent`
+    against it accepts the fenced half (`lean_results.fence_structured`)."""
+    schema = descriptor.get("outputSchema")
+    if not isinstance(schema, dict):
+        return descriptor
+    defs = schema.get("$defs")
+    fenced_defs = (
+        _reached(defs, set().union(*map(_refs, _fenced_fields(schema))))
+        if isinstance(defs, dict)
+        else set()
+    )
+    return {**descriptor, "outputSchema": _fence_lengths(schema, fenced_defs)}
+
+
 def apply_schema_profile(descriptors: list[dict[str, Any]], profile: str) -> list[dict[str, Any]]:
     if compact_shapes(profile):
         return [compact_descriptor(d) for d in descriptors]
     if profile == "full":
-        return descriptors
+        return [full_descriptor(d) for d in descriptors]
     return [standard_descriptor(d) for d in descriptors]

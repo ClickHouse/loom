@@ -35,3 +35,8 @@ model Region {
   id   Int    @id
   name String
 }
+
+model Locker {
+  id   Int    @id
+  site String
+}

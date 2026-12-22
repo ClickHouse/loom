@@ -703,7 +703,16 @@ by key, sends no prompt text and needs no code index: `prompt_pack` off and
 - **At the default, `auto`, a prompt goes only to the index of the checkout's
   own repository.** That is the repository at the checkout's `origin` remote,
   host included, in an index the session's token reads, on the Loom the
-  session talks to. An index Loom matches to the checkout any other way is
+  session talks to. A host written in brackets is that host, in a URL as in
+  `git@[2001:db8::1]:owner/name.git`, and its address is compared as written,
+  lower-cased: an origin that spells the address another way than the entry's
+  remote (`[2001:0db8::1]` for `[2001:db8::1]`) names another host. A
+  remote that holds a square bracket anywhere but around its host, written or
+  percent-encoded, names no host and is no candidate for the lookup; the user
+  info of a URL under `http://` or `https://`, written in lower case, is cut
+  first, so a bracket there changes nothing. A remote with a square bracket,
+  in its user info too, and a character that renders as nothing is no
+  candidate either. An index Loom matches to the checkout any other way is
   another repository's, and under `auto` the prompt is not sent to it: the
   `upstream` remote's or another remote's, a fork's parent's, the one
   `code_repo` names, and one whose owner and name match on another host. So a

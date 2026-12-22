@@ -79,6 +79,10 @@ _FIELD_COUNTS = {
     "redactions_drop": "drop",
 }
 EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list counts expiries in
+# When a namespace admin asked for a qualification (`knowledge.source.sync_now` with
+# `qualify`): it waits until a turn claimed after it reports on the assigned digest
+# (`server.knowledge.app.conformance.requested`).
+QUALIFY_REQUESTED_KEY = "qualify_requested_at"
 
 
 def _text(value: Any) -> str:
@@ -503,11 +507,20 @@ def ended(
         after.pop("accept_absent", None)
         # A full request made while the turn ran waits from here on, stamped after the
         # claim as any request made during a turn is: the next turn starts with it, and
-        # after an error it starts that turn as a request made then would.
+        # after an error it starts that turn as a request made then would. So does a
+        # qualification asked while the turn ran, which only a turn claimed after it runs.
         after.pop("full_again", None)
         if state.full_again:
             after.update(requested_at=now.isoformat(timespec="microseconds"), full=True)
+        elif _asked_since(detail, claimed_at):
+            after.update(requested_at=now.isoformat(timespec="microseconds"), full=False)
     return after
+
+
+def _asked_since(detail: dict[str, Any], claimed_at: datetime) -> bool:
+    """Whether a qualification was asked after the turn claimed at `claimed_at` started."""
+    asked = parsed_time(detail.get(QUALIFY_REQUESTED_KEY))
+    return asked is not None and asked > claimed_at
 
 
 def cut_reason_of(state: TurnState) -> str:
@@ -610,6 +623,7 @@ __all__ = [
     "NEEDS_PERSON",
     "NEEDS_RECONNECT",
     "OK",
+    "QUALIFY_REQUESTED_KEY",
     "REVOKED",
     "SILENT_SECONDS",
     "TurnState",

@@ -108,6 +108,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
     },
+    # A server a release behind records a plain sync request in place of a qualification,
+    # and names `qualify` in `ignored_args`; one that qualifies no revision names
+    # `profile_digest` and qualifies the assigned spec.
+    "knowledge.source.sync_now": {"qualify": "", "profile_digest": ""},
     # As the add; a server whose card holds no examples answers `card` too, so
     # `ignored_args` alone tells whether `examples` was applied. A server that sets the
     # contract answers it in `contract`.
@@ -132,6 +136,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "contract",
         "lag_bounds": "contract",
         "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
@@ -156,7 +161,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # passages answers alike with or without `include_hidden`, and a document that is no
     # meeting or chat answers no turns with or without `include_turns`. A server a
     # release behind serves the whole text for `chars`, and the first page again for a
-    # continuation's `reply_offset`.
+    # continuation's `reply_offset`; one before `machine_authored` serves the text bots and
+    # agents wrote, as `include` does.
     "knowledge.get": {
         "chars": "",
         "draft": "",
@@ -164,6 +170,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_hidden": "",
         "include_turns": "",
         "lines": "",
+        "machine_authored": "",
         "reply_offset": "",
         "turns_cursor": "",
     },
@@ -209,7 +216,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind answers every `page` with `page_expired`. One that does not fold
     # serves hits already seen and every passage of a document, and names `exclude` and
     # `collapse_documents`; `dedupe` is not checked, since serving the copies unfolded is
-    # the answer `dedupe: false` gives.
+    # the answer `dedupe: false` gives. One before `machine_authored` ranks the passages
+    # bots and agents wrote as `include` does. Neither ranking hint is checked: a server a
+    # release behind ranks as `prefer: []` does, an order that drops no hit, and serves
+    # no rewrite, the answer a deployment with the rewrite leg off gives.
     "knowledge.search": {
         "collapse_documents": "",
         "contains_whole": "",
@@ -220,6 +230,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
+        "machine_authored": "",
         "page": "",
         "reply_chars": "",
         "sources": "",
@@ -236,6 +247,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "contract",
         "lag_bounds": "contract",
         "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     "knowledge.source.worker_assign_preview": {
         "access": "",
@@ -244,6 +256,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "",
         "lag_bounds": "",
         "terms": "",
+        "deletion_lag_action": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.
@@ -296,8 +309,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
-    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude` and
-    # `collapse_documents` as for knowledge.search.
+    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude`,
+    # `collapse_documents` and the unchecked `prefer` and `rewrite` as for knowledge.search.
     "search.query": {
         "collapse_documents": "",
         "contains": "",

@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Final, Protocol
 
 from server.core import request_tail, shielded
 from server.core.errors import AssistantUpstreamError
+from server.llm import traits
+from server.settings import settings
 
 
 @dataclass
@@ -79,6 +81,16 @@ class Turn:
     usage_complete: bool = False
     vertex_parts: list[dict[str, Any]] | None = None
     citations: list[CitationSpan] = field(default_factory=list)
+    # Called once, when the provider begins this turn's response (`streaming`).
+    on_stream: Callable[[], None] | None = field(default=None, repr=False)
+
+    def streaming(self) -> None:
+        """The provider began this turn's response, so a prefix the request marked is now
+        cached: wake the answers waiting to read it. Every route calls it right after its
+        response's status check; a second call does nothing."""
+        callback, self.on_stream = self.on_stream, None
+        if callback is not None:
+            callback()
 
     def reported_usage(self) -> Usage | None:
         if self.usage_complete and self.usage is not None and self.usage.total_input > 0:
@@ -105,6 +117,26 @@ class Turn:
             raise AssistantUpstreamError(
                 "the model repeated or omitted a tool call id", reason="model_failed"
             )
+
+
+def cache_marker(model: str) -> dict[str, str] | None:
+    """The marker a route that takes explicit markers puts on the answer loop's stable
+    prefix, or None when caching is off. It asks for `1h` only when the setting does and the
+    model has not refused the field; `5m` is the provider's default, sent as no ttl."""
+    if not settings.assistant_prompt_cache:
+        return None
+    marker = {"type": "ephemeral"}
+    if (
+        settings.assistant_prompt_cache_ttl == "1h"
+        and traits.CACHE_TTL_FIELD not in traits.traits(model).refused
+    ):
+        marker["ttl"] = "1h"
+    return marker
+
+
+# The providers whose route puts `cache_marker` on its requests. Every other route sends
+# none: its provider caches a stable prefix by itself, for as long as it chooses.
+CACHE_MARKER_PROVIDERS: Final = frozenset({"anthropic", "bedrock"})
 
 
 # The providers whose route sends a tool message's `search_results` as search-result

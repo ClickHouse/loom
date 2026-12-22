@@ -20,6 +20,7 @@ from bench.knowledge_retrieval import (
     main,
     mean_by_kind,
     parse_params,
+    read_settings,
     require_real_embedder,
     run_namespace,
     score_query,
@@ -371,3 +372,25 @@ def test_an_arm_naming_no_reranker_pins_none() -> None:
     answer = {"results": [hit], "reranked_by": "builtin:openai"}
     with pytest.raises(SystemExit, match="names none"):
         search(lambda path, body: answer, "o", "n", queries, {})
+
+
+def test_a_recorded_setting_is_the_value_in_force_of_that_name_alone() -> None:
+    """Fails when a report records the value of another setting the name prefixes, or
+    records nothing for a setting the server lacks instead of refusing the run."""
+    asked: list[tuple[str, dict]] = []
+
+    def post(path: str, body: dict) -> dict:
+        asked.append((path, body))
+        rows = [
+            {"name": "search_fusion_weights", "value": '{"lexical": 1.2}'},
+            {"name": "search_fusion_weights_extra", "value": "x"},
+        ]
+        return {"settings": [r for r in rows if r["name"].startswith(body["prefix"])]}
+
+    assert read_settings(post, []) == {}
+    assert read_settings(post, ["search_fusion_weights"]) == {
+        "search_fusion_weights": '{"lexical": 1.2}'
+    }
+    assert asked == [("/v1/admin/settings.list", {"prefix": "search_fusion_weights"})]
+    with pytest.raises(SystemExit, match="search_fusion_rrf_k"):
+        read_settings(post, ["search_fusion_rrf_k"])

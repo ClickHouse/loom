@@ -271,6 +271,46 @@ async def test_a_metered_knowledge_search_beside_a_mirrored_source_names_its_cus
     assert (headers["X-Customer"], headers["X-Feature"]) == (ORG, "knowledge.search")
 
 
+@pytest.mark.parametrize("marked", [False, True])
+async def test_the_rewrite_of_a_search_joined_to_a_repository_runs_under_its_plan(
+    monkeypatch: pytest.MonkeyPatch, marked: bool
+) -> None:
+    """A knowledge search joined to a repository's documents asks the model once for the
+    rewrite both searches fuse, under private work when its plan is marked, as a search
+    that joins none does (`run_checked_search`). Fails when that model call runs outside
+    the plan's scope, so its span and its failure's log name the org."""
+    import asyncio
+
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    from server.knowledge.app import knowledge_search as app
+    from server.knowledge.app import repo_docs, rewrite_leg, source_access
+
+    private: list[bool] = []
+
+    async def answer(_query: str, **_kwargs: Any) -> None:
+        private.append(codes_only())
+
+    async def run(request: Any, plan: Any) -> app.CheckedSearch:
+        out = KnowledgeSearchOutput(results=[], embedding_model="fake")
+        return app.CheckedSearch(out, None, SimpleNamespace(marked=plan.marked), [], 0)
+
+    monkeypatch.setattr(settings, "search_rewrite_enabled", True)
+    monkeypatch.setattr(rewrite_leg, "hypothetical_answer", answer)
+    monkeypatch.setattr(app, "run_checked_search", run)
+    asked = KnowledgeSearchInput(org=ORG, namespace="team", query="q", rewrite="on")
+    request = repo_docs.RepoSearchRequest(
+        app.SearchRequest(asked, ("team",), ()),
+        app.SearchRequest(repo_docs.repo_input(asked, "repo"), ("repo",), ()),
+        "repo",
+        asyncio.get_running_loop().time() + 60,
+    )
+    searched = await repo_docs.run_repo_search(request, source_access.ReadPlan(ORG, marked=marked))
+    assert private == [marked]
+    base, extra = searched.request.base.rewrite, searched.request.extra
+    assert base is not None and base.applied is not None and base.applied.reason == "no_answer"
+    assert extra is not None and extra.rewrite is base
+
+
 @pytest.mark.parametrize("private", [False, True])
 async def test_identity_headers_reach_the_gateway_under_private_work(
     directory: Any,

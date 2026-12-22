@@ -33,7 +33,12 @@ from server.knowledge.api.models_catalog import (
     PreferredSourcesField,
     SourceCardSummary,
 )
-from server.knowledge.api.models_contract import LagBoundsField, ModesField, TermsField
+from server.knowledge.api.models_contract import (
+    DeletionLagActionField,
+    LagBoundsField,
+    ModesField,
+    TermsField,
+)
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
@@ -48,6 +53,7 @@ from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RP
 from server.knowledge.domain.removal_request import MAX_REQUESTER
 from server.knowledge.domain.removals import Reason
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX
+from server.knowledge.domain.slack import EXCLUDE_AUTHOR_RE, EXCLUDE_AUTHORS_MAX
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
@@ -335,6 +341,10 @@ _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
     "blocked until its retention is saved again."
+)
+_EXCLUDE_AUTHORS_VIEW = (
+    "Namespace admins only, for a chat source: the authors its copies leave out, member "
+    "and bot ids and `answer_app` for posts marked `loom_answer`; null for others."
 )
 
 
@@ -920,6 +930,35 @@ class KnowledgeSourceSync(BaseModel):
         "unless the token is rotated first, `revoked_since` plus "
         "LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS, ISO UTC. Empty otherwise.",
     )
+    rolling_since: str = Field(
+        default="",
+        description="Drive only: when the source began rolling, ISO UTC, kept whatever its "
+        "window becomes; a copy derived before it is derived again within the window's "
+        "first days. Empty for a source that is not rolling, and before every replica runs "
+        "a build that keeps the window.",
+    )
+    rederived_total: int = Field(
+        default=0,
+        description="Drive only: the copies fetched and derived again before their rolling "
+        "window ended, since the source began rolling; each is embedded again and "
+        "charged as any sync write.",
+    )
+    max_derived_age_s: int = Field(
+        default=0,
+        description="Only for a shared Drive source whose copies are in its namespace: the "
+        "age in seconds of the oldest copy within its window, as the governance pass last "
+        "read it; a copy derived before the source began rolling is not counted. 0 with "
+        "none, for a source that is not rolling, and for every other source, whose overdue "
+        "age only the governance pass's WARNING log line names.",
+    )
+    purged_unrederived: int = Field(
+        default=0,
+        description="Only for a shared Drive source whose copies are in its namespace, 0 "
+        "for every other: the live copies removed at their window's end, a day before it, "
+        "because none was derived again in time, since the source began rolling; the next "
+        "sync that reaches the file writes it again, except in strict mode, which waits "
+        "for the file to change.",
+    )
     # Files the sync pass's listing returned (every file on a full listing, else those
     # changed since the last complete one).
     documents_seen: int = 0
@@ -1281,6 +1320,21 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "a file takes a change at its next write. Default false; null keeps the stored "
         "value on update.",
     )
+    rolling_days: int | None = Field(
+        default=None,
+        ge=2,
+        le=365,
+        description="gdrive only: the rolling window in days, 2 to 30: each copy derived from "
+        "a file is fetched and derived again before it is this old. The maximum of 365 applies "
+        "only to a source holding a terms attestation; without one, a window past 30 is refused "
+        "(BAD_CONFIG). Default 28; null keeps the stored value on update.",
+    )
+    rolling_rederive: bool | None = Field(
+        default=None,
+        description="gdrive only: whether a copy is fetched and derived again before its "
+        "rolling_days window ends; false (strict) derives none again, so a copy changes "
+        "only when its file does. Default true; null keeps the stored value on update.",
+    )
     private_channels: KnowledgeSourcePrivateAccess | None = Field(
         default=None,
         description="slack, add only, restricted namespace, deployment switch on: read the "
@@ -1377,8 +1431,8 @@ class KnowledgeSourceEntry(BaseModel):
     # the SHA-256 hex of a document id a copy's address; '' for every other source.
     uri_prefix: str = ""
     # Whether the sync worker mines the source's documents for decisions; false for a
-    # shared source with mining turned off, and for a mirrored source and one assigned
-    # to a worker subject, which are never mined.
+    # shared source with mining turned off, and for a mirrored source, a rolling Drive
+    # source and one assigned to a worker subject, which are never mined.
     mine_decisions: bool = False
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
@@ -1457,6 +1511,7 @@ class KnowledgeSourceEntry(BaseModel):
     optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
     secret_policy: str = Field(default="", description=_SECRET_POLICY)
     secret_allow_pattern_count: int = Field(default=0, description=_SECRET_ALLOW_PATTERNS)
+    exclude_authors: list[str] | None = Field(default=None, description=_EXCLUDE_AUTHORS_VIEW)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     rule_counts: dict[str, int] = Field(
@@ -1689,8 +1744,10 @@ class KnowledgeSourceAddInput(PerItemInput):
     mine_decisions: bool = Field(
         True,
         description="Shared credential only: whether the sync worker mines the source's "
-        "documents for decisions; false writes the documents and mines none. Default true. "
-        "A connected or crawl source is mirrored and never mined.",
+        "documents for decisions; false writes the documents and mines none. Default true, "
+        "and false for a gdrive source, whose copies are derived again within its "
+        "rolling_days window: true is refused (BAD_CONFIG) for one. A connected or crawl source is "
+        "mirrored and never mined.",
     )
     repo: RepoReference = Field(
         "",
@@ -1887,7 +1944,8 @@ class KnowledgeSourceUpdateInput(PerItemInput):
         description="Shared source only: whether the sync worker mines the source's "
         "documents for decisions; default unchanged. false stops mining from the next "
         "document and leaves the decisions already mined; true is refused (BAD_CONFIG) for "
-        "a mirrored source and for one assigned to a worker subject, which are never mined.",
+        "a mirrored source, a rolling gdrive source and one assigned to a worker subject, "
+        "which are never mined.",
     )
     paused: bool | None = Field(
         None,
@@ -1979,6 +2037,7 @@ class KnowledgeSourceUpdateInput(PerItemInput):
     modes: ModesField = None
     lag_bounds: LagBoundsField = None
     terms: TermsField = None
+    deletion_lag_action: DeletionLagActionField = None
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         None,
         description="Namespace admins only, and for a connected source its owner, sent with "
@@ -2003,6 +2062,14 @@ class KnowledgeSourceUpdateInput(PerItemInput):
         "RE2 patterns of identifiers that look like credentials and are not; a detected "
         "value a pattern matches whole is kept as written. [] clears them; null leaves them "
         "as stored.",
+    )
+    exclude_authors: list[Annotated[str, Field(pattern=EXCLUDE_AUTHOR_RE.pattern)]] | None = Field(
+        None,
+        max_length=EXCLUDE_AUTHORS_MAX,
+        description="Namespace admins only, for a chat source, sent with no other change but "
+        "the secret policy fields: the member and bot ids whose messages the source leaves "
+        "out of its copies, and `answer_app` for posts marked `loom_answer` (the default). "
+        "[] keeps every message from the next pass; null leaves it as stored.",
     )
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."
@@ -2280,8 +2347,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # the SHA-256 hex of a document id a copy's address; '' for every other source.
     uri_prefix: str = ""
     # Whether the sync worker mines the source's documents for decisions; false for a
-    # shared source with mining turned off, and for a mirrored source and one assigned
-    # to a worker subject, which are never mined.
+    # shared source with mining turned off, and for a mirrored source, a rolling Drive
+    # source and one assigned to a worker subject, which are never mined.
     mine_decisions: bool = False
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
@@ -2368,6 +2435,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
     optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
     secret_policy: str = Field(default="", description=_SECRET_POLICY)
     secret_allow_pattern_count: int = Field(default=0, description=_SECRET_ALLOW_PATTERNS)
+    exclude_authors: list[str] | None = Field(default=None, description=_EXCLUDE_AUTHORS_VIEW)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     time_precision_counts: dict[str, int] = Field(
@@ -2628,7 +2696,17 @@ class KnowledgeSourceSyncNowInput(BaseModel):
     (`sync.absent_held`): it always records a
     request of its own, in place of one that waits, and only the subject that assigned
     the source or a platform admin may send it (SOURCE_MANAGED_BY_REGISTRANT for anyone
-    else)."""
+    else). `qualify`, from a namespace admin alone (AUTH_INSUFFICIENT for anyone else),
+    asks the worker's next turn of a source assigned to a worker subject to qualify its
+    spec, its access probe included for a mirrored source; it is pending
+    (`contract.qualify_requested_at`) until that turn's report lands. It goes alone:
+    BAD_CONFIG with `reason` `qualify_alone` beside `full` or `accept_absent`, and
+    `qualify_not_applicable` for any other source, whose words its release proves or
+    which no qualification turn reaches. With `profile_digest` it asks to qualify a
+    revision of the spec mounted beside the assigned one instead (`contract.revision`),
+    which `knowledge.source.worker_assign` approves once it qualifies; a later request
+    names the one revision that waits. `profile_digest` without `qualify` is BAD_CONFIG
+    `profile_digest_needs_qualify`."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -2644,6 +2722,20 @@ class KnowledgeSourceSyncNowInput(BaseModel):
         "listing no longer names, whatever share of the source they are: the one sync pass "
         "that starts with this request. Default false. A source that is not assigned to a "
         "worker subject holds no retirement and takes it as `full`.",
+    )
+    qualify: bool = Field(
+        False,
+        description="Ask the worker's next turn of a source assigned to a worker subject to "
+        "qualify its spec, its access probe included; namespace admins only, and sent "
+        "without `full` or `accept_absent`. Default false.",
+    )
+    profile_digest: str = Field(
+        "",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="With `qualify`: the SHA-256 of a revision of the source's spec, mounted "
+        "beside the assigned one on a worker that holds both, to qualify before "
+        "`knowledge.source.worker_assign` approves it; '' or the assigned digest qualifies "
+        "the assigned spec.",
     )
 
 
@@ -2754,6 +2846,7 @@ class WorkerAssignFields(BaseModel):
     modes: ModesField = None
     lag_bounds: LagBoundsField = None
     terms: TermsField = None
+    deletion_lag_action: DeletionLagActionField = None
 
 
 # How an assignment switches a held source's access: `narrow`, namespace to mirrored;
@@ -2815,7 +2908,7 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     contract: ContractView | None = Field(
         default=None,
         description="The source's contract after the call; null when the call set no "
-        "contract field.",
+        "contract field and approved no revision of the source's spec.",
     )
 
 

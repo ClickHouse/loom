@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import date, datetime
 from typing import Any, cast
@@ -670,15 +670,14 @@ class _Inspect:
         if self._review_rules is not None:
             self._review_rules.cancel()  # a no-op once read
 
-    async def hides(self, source_uri: str) -> bool:
-        """Whether the inspection names no document at the address: a copy of an
-        assigned source nobody verified within the bound. Its totals count what is
-        stored, so they count such a copy."""
-        return (await self.withheld()).hides(self.inp.namespace, source_uri)
-
-    async def named(self, uris: list[str]) -> list[str]:
-        """`uris` in order, without the addresses `hides` leaves out."""
-        return [uri for uri in uris if not await self.hides(uri)]
+    async def named(self, uris: Sequence[str]) -> list[str]:
+        """`uris` in order, without the addresses the inspection names no document at: a
+        copy of an assigned source nobody verified within the bound, or a document of a
+        native source withheld past its deletion bound, judged once for the list
+        (`copy_freshness.kept`). Its totals count what is stored, so they count such a
+        document."""
+        i = self.inp
+        return await copy_freshness.kept(await self.withheld(), i.org, i.namespace, uris)
 
     async def guarded[T](self, section: str, read: Callable[[], Awaitable[T]], default: T) -> T:
         """One section's read; a failure lands in `skipped` and the default stands. A
@@ -979,7 +978,7 @@ class _Inspect:
                 i.namespace,
                 codes=codes,
                 sample_limit=i.sample_limit,
-                hides=self.hides,
+                named=self.named,
                 mark_namespaces=self.mark_namespaces,
                 source_uri=i.source_uri,
                 after=after,
@@ -1042,16 +1041,14 @@ class _Inspect:
             if int(health["open_jobs"]):
                 out.oldest_open_queued_at = health["oldest_open_queued_at"]
             for code in store.INGEST_CHECKS:
+                samples = [(str(u), str(j)) for u, j in health[f"{code}_samples"]]
+                shown = set(await self.named([u for u, _ in samples]))
                 findings.append(
                     self._finding(
                         code,
                         int(health[code]),
                         out.sources,
-                        [
-                            (str(u), str(j))
-                            for u, j in health[f"{code}_samples"]
-                            if not await self.hides(str(u))
-                        ],
+                        [(u, j) for u, j in samples if u in shown],
                         int(health[f"{code}_without_document"]),
                     )
                 )
@@ -1067,8 +1064,9 @@ class _Inspect:
                 ),
                 None,
             )
+            shown = set(await self.named([str(r["source_uri"]) for r in rows or []]))
             out.without_document_listed = [
-                _source_jobs(r) for r in rows or [] if not await self.hides(str(r["source_uri"]))
+                _source_jobs(r) for r in rows or [] if str(r["source_uri"]) in shown
             ]
         return out, findings
 
@@ -1133,7 +1131,8 @@ class _Inspect:
         i = self.inp
         if not i.sample_limit:
             return []
-        # The statement leaves the withheld copies out, so they take no place of the page.
+        # The statement leaves the withheld documents out, so they take no place of the
+        # page.
         held = await self.withheld()
         rows = await self.guarded(
             "listed",
@@ -1307,10 +1306,10 @@ class _Inspect:
 
     async def one(self) -> list[InspectDocument]:
         """The one document the request names, live or deleted, with its revisions, its
-        mark history and its anchors and marks; none for a withheld copy, which is not
-        read."""
+        mark history and its anchors and marks; none for a withheld document, which is
+        not read."""
         i = self.inp
-        if await self.hides(i.source_uri):
+        if not await self.named([i.source_uri]):
             return []
         rows = await self.guarded(
             "listed", lambda: store.one_document(i.org, i.namespace, i.source_uri), None

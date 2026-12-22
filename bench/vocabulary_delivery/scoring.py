@@ -54,6 +54,9 @@ DRIFT_RECALL = 0.9
 
 ARMS = ("off", "on", "dump", "matched")
 FLAGGED = frozenset({"changed", "renamed", "missing"})
+# The state of a small definition renamed to an unrelated name, which flags nothing: the
+# follow cannot tell that rename from a removal beside an addition
+UNRESOLVED = "unresolved"
 # A gate prints at most this many receipts, then how many more there were.
 RECEIPTS_SHOWN = 10
 
@@ -149,7 +152,7 @@ class DriftStep:
 
     case: str
     lane: str
-    expect: str  # quiet, changed, renamed or missing
+    expect: str  # quiet, changed, renamed, missing or unresolved
     state: str
     members_missing: tuple[str, ...] = ()  # names of its `members_before` the ref did not list
     listed: tuple[str, ...] = ()  # the members the ref listed at its confirmed commit
@@ -163,6 +166,9 @@ class DriftStep:
 
     @property
     def hit(self) -> bool:
+        """The state expected: a flag where one was, unresolved where that was."""
+        if self.expect == UNRESOLVED:
+            return self.state == UNRESOLVED
         return self.flagged and self.expect in FLAGGED
 
 
@@ -566,9 +572,9 @@ def gate_cost(cost: HookCost | None) -> Gate:
 
 def drift_scores(steps: Sequence[DriftStep]) -> dict[str, dict[str, Any]]:
     """Per lane: precision (flagged steps that expected a flag, over flagged steps), recall
-    per expected state, false positives (flagged quiet steps), flagged steps whose ref
-    did not list their `members_before`, flagged steps the worklist did not list, and
-    each step not read with its error."""
+    per expected state but quiet, false positives (flagged steps that expected no flag),
+    flagged steps whose ref did not list their `members_before`, flagged steps the
+    worklist did not list, and each step not read with its error."""
     lanes: dict[str, list[DriftStep]] = defaultdict(list)
     for s in steps:
         lanes[s.lane].append(s)
@@ -577,7 +583,7 @@ def drift_scores(steps: Sequence[DriftStep]) -> dict[str, dict[str, Any]]:
         scored = [s for s in rows if not s.error]
         flagged = [s for s in scored if s.flagged]
         recall = {}
-        for state in sorted(FLAGGED):
+        for state in (*sorted(FLAGGED), UNRESOLVED):
             expected = [s for s in scored if s.expect == state]
             if expected:
                 recall[state] = round(sum(s.hit for s in expected) / len(expected), 3)
@@ -592,16 +598,17 @@ def drift_scores(steps: Sequence[DriftStep]) -> dict[str, dict[str, Any]]:
             },
             "not_worklisted": [s.case for s in flagged if not s.worklisted],
             "missed": [
-                f"{s.case} ({s.state})" for s in scored if s.expect in FLAGGED and not s.hit
+                f"{s.case} ({s.state})" for s in scored if s.expect != "quiet" and not s.hit
             ],
         }
     return out
 
 
 def gate_drift(steps: Sequence[DriftStep]) -> Gate:
-    """Precision in every lane, recall over every lane's removals and renames, no re-flag
-    of a body edit after a confirm, and each flagged step's `members_before` listed and
-    its entry on the worklist."""
+    """Precision in every lane, recall over every lane's removals, renames and renames to
+    an unrelated name (unresolved, apart from the renames), no re-flag of a body edit
+    after a confirm, and each flagged step's `members_before` listed and its entry on the
+    worklist."""
     lanes = drift_scores(steps)
     receipts = []
     for lane, s in lanes.items():
@@ -611,7 +618,7 @@ def gate_drift(steps: Sequence[DriftStep]) -> Gate:
             case, error = next(iter(s["errors"].items()))
             receipts.append(f"{lane}: {len(s['errors'])} step(s) not read, first {case}: {error}")
     scored = [s for s in steps if not s.error]
-    for state in ("missing", "renamed"):
+    for state in ("missing", "renamed", UNRESOLVED):
         expected = [s for s in scored if s.expect == state]
         got = sum(s.hit for s in expected)
         if expected and got / len(expected) < DRIFT_RECALL:

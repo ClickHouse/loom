@@ -8,6 +8,7 @@ into the source map under the operator's JSON."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -378,6 +379,45 @@ def test_password_roundtrips_encrypted() -> None:
     enc = rs.encrypt_password("s3cret")
     assert enc and enc != "s3cret" and "s3cret" not in enc
     assert rs.decrypt_password(enc) == "s3cret" and rs.decrypt_password("") == ""
+
+
+def test_a_source_prints_neither_form_of_its_password() -> None:
+    """A log line or a traceback that formats a source shows neither the opened password
+    nor the sealed one."""
+    enc = rs.encrypt_password("s3cret")
+    source = rs.row_to_source({"org": ORG, "name": "clickstack", "host": "h", "password_enc": enc})
+    assert (source.password, source.password_enc) == ("s3cret", enc)
+    shown = repr(source) + str(source)
+    assert "s3cret" not in shown and enc not in shown and "clickstack" in shown
+
+
+@pytest.mark.asyncio
+async def test_a_source_with_a_password_and_no_sealed_one_is_not_written(_cfg) -> None:
+    """A source built by hand holds no sealed password, and written without `password=`
+    its row would store none: the write refuses and inserts nothing. With `password=` the
+    row holds it sealed."""
+    ch = _cfg
+    source = qs.DbSource(
+        org=ORG,
+        name="clickstack",
+        host="h",
+        port=8443,
+        secure=True,
+        database="d",
+        user="u",
+        password="s3cret",
+    )
+    with pytest.raises(ValueError, match="password="):
+        await rs.insert_source(source)
+    assert "loom.qa_sources" not in ch.inserted
+    await rs.insert_source(source, password="s3cret")
+    (row,) = ch.inserted["loom.qa_sources"]
+    assert rs.decrypt_password(row["password_enc"]) == "s3cret"
+    # A source read from its row and given another password is refused the same way.
+    changed = dataclasses.replace(rs.row_to_source(row), password="n3w")
+    with pytest.raises(ValueError, match="password="):
+        await rs.insert_source(changed)
+    assert ch.inserted["loom.qa_sources"] == [row]
 
 
 # ---------------------------------------------------------------- add

@@ -566,14 +566,16 @@ def test_a_document_read_names_the_reader_the_request_named(
 
 
 @pytest.mark.parametrize("private", [False, True])
-def test_a_receipt_made_under_private_work_takes_nothing_from_the_transports_identity(
+def test_a_receipt_made_under_private_work_names_the_reader_the_request_named(
     written: list[list[dict[str, Any]]],
     private_written: list[list[dict[str, Any]]],
     private: bool,
 ) -> None:
-    """A receipt held under a reply budget is written at the flush, once the private work
-    has ended, as the row a direct answer writes: it names no one from the transport's
-    identity either, and goes to the same store."""
+    """An op run whole under private work whose input names no reader files its receipt
+    under the agent, user and session the transport recorded for its request, as outside
+    it: private work keeps a read out of logs, spans and metrics, not out of its receipt.
+    A receipt held under a reply budget is written at the flush, once the private work has
+    ended, as the row a direct answer writes, in the same store."""
     from server.core.logging_config import request_id_var
     from server.observability import genai
 
@@ -610,12 +612,105 @@ def test_a_receipt_made_under_private_work_takes_nothing_from_the_transports_ide
     assert (written if private else private_written) == []
     [direct], [held] = stored
     reader = ("operation", "request_id", "agent", "user_id", "session_id")
-    named = ("-", "-", "-") if private else ("planner", "carol", "s1")
-    assert tuple(direct[c] for c in reader) == ("knowledge.get", "req-1", *named)
+    assert tuple(direct[c] for c in reader) == ("knowledge.get", "req-1", "planner", "carol", "s1")
     own = {"receipt_id", "ts"}  # each row's id, and the second it was built in
     assert {c: v for c, v in held.items() if c not in own} == {
         c: v for c, v in direct.items() if c not in own
     }
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_a_receipt_made_in_a_worker_pass_takes_no_reader_from_the_pass_identity(
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    private: bool,
+) -> None:
+    """A worker pass's identity names the row it last worked on, not a reader: a receipt
+    made under it names no agent, user or session from it, under private work or not."""
+    from server.observability import genai
+
+    async def _go() -> None:
+        genai.set_identity(
+            org="o",
+            namespace="n",
+            agent="planner",
+            user_id="carol",
+            session_id="s1",
+            operation="worker.source_sync",
+        )
+        with private_work() if private else contextlib.nullcontext():
+            await _op(lambda: rr.note_document("n", "doc://a", revision=1))(
+                SimpleNamespace(org="o", namespace="n")
+            )
+        await after_write.drain()
+
+    asyncio.run(_go())
+    [[row]] = private_written if private else written
+    assert (row["agent"], row["user_id"], row["session_id"]) == ("-", "-", "-")
+
+
+@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize(
+    ("named", "reader"),
+    [
+        pytest.param({}, ("loom-assistant", "-", "-"), id="the-asker"),
+        pytest.param(
+            {"agent": "planner", "user_id": "dana", "session_id": "conv-1"},
+            ("loom-assistant", "dana", "conv-1"),
+            id="named-in-arguments",
+        ),
+    ],
+)
+def test_an_assistant_tool_call_under_private_work_names_the_reader_it_names_outside_it(
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    private: bool,
+    named: dict[str, str],
+    reader: tuple[str, str, str],
+) -> None:
+    """A `knowledge.get` through the MCP transport on the assistant toolset, as an
+    answer's tool call reaches it: in process, with no connection session, under private
+    work when the namespace holds a mirrored source. Its agent is the consumer the
+    connection stamps, whatever the call names. A call that names no user is the token's
+    subject, which the receipt keeps in `actor` alone. A user and session the call names,
+    which `knowledge.get`'s input does not declare, are the transport's identity alone,
+    and the receipt names them under private work as outside it."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from tests.unit.mcp_probe import serve_probe
+
+    async def _read(_input: Any) -> Any:
+        rr.note_document("n", "doc://a", revision=1)
+        return KnowledgeGetOutput(source_uri="doc://a", found=True)
+
+    probe = serve_probe(monkeypatch)
+    op = OPERATIONS_BY_NAME["knowledge.get"]
+    monkeypatch.setattr(_receipts_wrapper(op.handler), "__wrapped__", _read)
+    arguments = {"org": "acme", "namespace": "n", "source_uri": "doc://a", **named}
+
+    async def _go() -> dict[str, Any]:
+        with private_work() if private else contextlib.nullcontext():
+            out = await mcp_call._call_tool(
+                1,
+                {"name": op.mcp_tool_name, "arguments": arguments},
+                auth=probe["tokens"]["alice"],
+                toolset="assistant",
+            )
+        await after_write.drain()
+        return out
+
+    out = asyncio.run(_go())
+    assert out["result"]["isError"] is False, out
+    [[row]] = private_written if private else written
+    assert (written if private else private_written) == []
+    assert (row["agent"], row["user_id"], row["session_id"]) == reader
+    assert (row["actor"], row["consumer"], row["operation"]) == (
+        "alice",
+        "loom-assistant",
+        "knowledge.get",
+    )
 
 
 def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
