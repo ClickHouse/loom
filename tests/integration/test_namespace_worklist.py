@@ -1049,10 +1049,6 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     # no skill has a draft and no report is open: nothing is an entry or withheld.
     assert (out["entries"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
     assert all(k["capped"] is False for k in out["kinds"])
-    # Every reader lists every kind but the skill and document drafts and the corrections,
-    # which are their writers', and stale terms, reports, duplicates, the curator's drafted
-    # answers, the suites whose draft cases wait and the channels waiting for their notice,
-    # which are their admins'.
     assert {
         k["kind"]: k["listing_role"] for k in out["kinds"] if k["listing_role"] != "viewer"
     } == {
@@ -1557,7 +1553,6 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "viewer",
     )
     assert out["items"] == []
-    # A viewer reads every kind but the six an admin lists and the three a writer lists.
     assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
         (STALE_TERM, "role"),
         (REPORT, "role"),
@@ -1893,9 +1888,6 @@ def test_an_open_skill_draft_is_listed_to_a_writer_and_leaves_when_decided(
         "admin",
         "writer",
     )
-    # A writer reads every kind but stale terms, reports, duplicates, the curator's drafted
-    # answers, the suites whose draft cases wait and the channels waiting for their
-    # notice, which an admin lists.
     assert out["items"] == []
     assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
         (STALE_TERM, "role"),
@@ -2063,7 +2055,7 @@ def test_a_draft_saved_during_the_read_never_fails_it(
     drafted = {(name, revision) for _, name, revision in saved}
     for r in answers:
         out = r.json()
-        # No read failed: the kinds not listed are the six above a writer's role.
+        # A failed read would leave a kind out for a reason other than role.
         assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
             (STALE_TERM, "role"),
             (REPORT, "role"),
