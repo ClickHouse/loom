@@ -127,8 +127,8 @@ def decoded(data: bytes) -> str:
 def manifest(data: bytes) -> Any:
     """A `package.json`'s bytes as the rewrite reads them: decoded as the compiler decodes
     the file (`decoded`), and read as it reads a config, past comments and trailing commas
-    (`_jsonc`); None where they hold no JSON."""
-    return _jsonc(decoded(data))
+    (`jsonc`); None where they hold no JSON."""
+    return jsonc(decoded(data))
 
 
 def indexed_manifest(data: bytes) -> Any:
@@ -397,14 +397,16 @@ def _config_text(path: Path) -> str:
 
 
 def _parse_tsconfig(text: str) -> dict[str, Any] | None:
-    cfg = _jsonc(text)
+    cfg = jsonc(text)
     return cfg if isinstance(cfg, dict) else None
 
 
-def _jsonc(text: str) -> Any:
+def jsonc(text: str) -> Any:
     """The JSON value of `text` as the compiler reads a config or a `package.json`, past a
-    byte order mark, comments and trailing commas outside strings; None where it holds no
-    JSON. Text that is JSON as it stands is read as it is."""
+    byte order mark, and, outside strings, comments, trailing commas and the whitespace
+    its scanner reads that JSON does not (`_JSONC_SKIPPED`), each line comment ended by
+    any line terminator it reads; None where it holds no JSON. Text that is JSON as it
+    stands is read as it is."""
     # TypeScript reads a file without its byte order mark, which json rejects
     text = text.removeprefix("\ufeff")
     try:
@@ -413,23 +415,26 @@ def _jsonc(text: str) -> Any:
         pass
     except RecursionError:
         return None
-    # strip comments and trailing commas for json, outside string literals: `"@/*"` is a
-    # path pattern, not a comment
-    stripped = re.sub(
-        r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/',
-        lambda m: m.group(1) or "",
-        text,
-        flags=re.S,
-    )
-    stripped = re.sub(
-        r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])',
-        lambda m: m.group(1) or "",
-        stripped,
-    )
+    # each skipped stretch a space, a string as written: `"@/*"` is a path pattern, not a
+    # comment, and `",}"` is no trailing comma
+    stripped = _JSONC_SKIPPED.sub(lambda m: m.group(1) or " ", text)
+    stripped = _TRAILING_COMMA.sub(lambda m: m.group(1) or "", stripped)
     try:
         return json.loads(stripped)
     except (ValueError, RecursionError):
         return None
+
+
+# a string, or what JSON does not take outside one that the compiler's scanner skips: a
+# line comment, which ends at a line feed, a carriage return or a line or paragraph
+# separator, a block comment, and whitespace besides JSON's (`isWhiteSpaceLike`)
+_JSONC_SKIPPED = re.compile(
+    r'("(?:\\.|[^"\\])*")|//[^\n\r\u2028\u2029]*|/\*.*?\*/'
+    r"|[\v\f\u00a0\u0085\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]",
+    re.S,
+)
+# a string, or a comma before the `}` or `]` that closes its object or list
+_TRAILING_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=[ \t\n\r]*[}\]])')
 
 
 def _extends_target(spec: str, from_dir: Path) -> Path | None:

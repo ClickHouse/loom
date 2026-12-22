@@ -95,8 +95,6 @@ NO_REFERENCES_PREFIX = ".scip-norefs."
 ROOT_MEMBER_PREFIX = ".scip-root."
 
 
-_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
-
 # not a setting: the most configs the tree reads past the tracked tsconfig files, those a
 # reference or an extends chain names. A directory link back into a hub's own directory
 # names the hub again at each depth, and a few of them multiply the paths to it; a tree
@@ -138,47 +136,6 @@ def _log(message: str) -> None:
     print(f">> ts oracle: {message}", file=sys.stderr)
 
 
-def strip_jsonc(text: str) -> str:
-    """Remove // and /* */ comments without treating text inside strings as comments."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    in_str = False
-    escape = False
-    while i < n:
-        ch = text[i]
-        if in_str:
-            out.append(ch)
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_str = False
-            i += 1
-            continue
-        if ch == '"':
-            in_str = True
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            i += 2
-            while i < n and text[i] not in "\n\r":
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
-                i += 1
-            i = min(i + 2, n)
-            out.append(" ")
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
 def _rewrite() -> Any:
     """The workspace `paths` rewrite (`scip_ts_paths.py`, beside this file), whose reads of
     a config's and a `package.json`'s bytes the checks share."""
@@ -190,13 +147,11 @@ def _rewrite() -> Any:
 def load_tsconfig(path: Path, raw: bytes | None = None) -> dict:
     """The JSON object in the file at `path`, or in `raw`, the file's bytes at a commit,
     read as TypeScript reads it (`scip_ts_paths.decoded`), with comments and trailing
-    commas."""
-    text = _rewrite().decoded(path.read_bytes() if raw is None else raw)
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        stripped = _TRAILING_COMMA.sub(r"\1", strip_jsonc(text))
-        data = json.loads(stripped)
+    commas (`scip_ts_paths.jsonc`, which the rewrite reads a `package.json` by)."""
+    rewrite = _rewrite()
+    data = rewrite.jsonc(rewrite.decoded(path.read_bytes() if raw is None else raw))
+    if data is None:
+        raise ValueError(f"{path} holds no JSON")
     if not isinstance(data, dict):
         raise ValueError(f"{path} is not a JSON object")
     return data

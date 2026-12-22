@@ -3165,6 +3165,52 @@ def test_the_manifest_checks_read_a_package_json_with_comments_and_a_trailing_co
     assert _MOD.workspace_moved(tmp_path, base, changed)
 
 
+# texts TypeScript reads a value from past what JSON does not take: comments, each line
+# comment ended by one of the line terminators the compiler's scanner reads, trailing
+# commas, and whitespace it reads as such; a string's `,}` and `//` stay as written
+_JSONC_TEXTS = [
+    '{"name": "@x/lib", "exports": "./a.js"}',
+    '{ // c\n "name": "@x/lib",\n}',
+    '{ // c\r "name": "@x/lib"\r}',
+    '{ // c  "name": "@x/lib", // d }',
+    '{ /* c */ "name": "@x/lib", "files": ["a",], }',
+    '{ "name":\v"@x/lib"\f,﻿}',
+    '{"name": "@x/a,}", // c\n "main": "./a//b.js",}',
+]
+
+
+def test_a_package_json_and_a_config_read_as_typescript_reads_them(
+    tmp_path: Path, ts_compiler: str
+) -> None:
+    """The rewrite reads a `package.json` (`scip_ts_paths.manifest`), and the harness a
+    config (`load_tsconfig`), through one reader, which reads each of these texts to the
+    value TypeScript's `readJson` reads from it."""
+    script = (
+        "const ts = require(process.argv[1]);"
+        "const texts = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+        "process.stdout.write(JSON.stringify("
+        "texts.map(text => ts.readJson('/p/package.json', {readFile: () => text}))));"
+    )
+    typescript = str(Path(ts_compiler) / "typescript")
+    out = subprocess.run(
+        ["node", "-e", script, typescript],
+        input=json.dumps(_JSONC_TEXTS),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    rewrite = _MOD._rewrite()
+    for text, read in zip(_JSONC_TEXTS, json.loads(out.stdout), strict=True):
+        (tmp_path / "tsconfig.json").write_bytes(text.encode())
+        assert (
+            rewrite.manifest(text.encode()),
+            _MOD.load_tsconfig(tmp_path / "tsconfig.json"),
+        ) == (
+            read,
+            read,
+        ), text
+
+
 @pytest.mark.parametrize(
     "field",
     [{"typings": "./src/two.ts"}, {"typesVersions": {"*": {"*": ["./src/two.ts"]}}}],
@@ -4624,15 +4670,25 @@ _JSONC_LIB = '{ // a comment\n  "name": "@x/lib", "imports": {"#feature": "./src
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+@pytest.mark.parametrize(
+    ("ending", "space"),
+    [("\n", " "), ("\r", " "), ("\r\n", " "), ("\u2028", " "), ("\u2029", "\u00a0"), ("\n", "\v")],
+    ids=["lf", "cr", "crlf", "line-separator", "paragraph-separator-nbsp", "lf-vertical-tab"],
+)
 def test_a_hash_import_reads_a_package_json_with_comments_and_a_trailing_comma(
-    tmp_path: Path, rewrite: bool
+    tmp_path: Path, rewrite: bool, ending: str, space: str
 ) -> None:
-    """`packages/lib`'s `package.json` holds a comment and a trailing comma, which the
-    compiler reads past as it reads a config (tsc 5.9.3), and maps `#feature` to
+    """`packages/lib`'s `package.json` holds a comment and a trailing comma, its lines end
+    with a line feed, a carriage return or both, or a line or paragraph separator, which
+    each end a line comment, and it is indented with a space, a no-break space or a
+    vertical tab, which the compiler's scanner reads as whitespace. The compiler reads
+    such a file past them as it reads a config (tsc 5.9.3), and so maps `#feature` to
     `./src/index.js`; its NodeNext config sets `[".native", ""]`. Adding
     `src/index.native.ts` moves `src/use.ts`'s import of `#feature`, with the rewrite or
     without it, which the config check counts."""
-    _write(tmp_path, "packages/lib/package.json", _JSONC_LIB)
+    text = _JSONC_LIB.replace("\n", ending).replace("  ", space * 2)
+    (tmp_path / "packages/lib").mkdir(parents=True)
+    (tmp_path / "packages/lib/package.json").write_bytes(text.encode())
     options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
     config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
     _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
