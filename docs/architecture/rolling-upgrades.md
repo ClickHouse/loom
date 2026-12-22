@@ -14022,7 +14022,7 @@ in ClickHouse as before.
      checks the gate; the mixed-version gate checks the 503 while N-1 serves and the answer
      once it stops.
 
-625. **Catalogue card reads and card hit addresses** (no migration; wire change on
+628. **Catalogue card reads and card hit addresses** (no migration; wire change on
      `search.query`). N's `knowledge.get` of a card's `catalog://` address from its
      start leaves a `catalog_card` read receipt, which N-1 does not write, and N's
      `catalog` section counts the caller's own such receipts when
