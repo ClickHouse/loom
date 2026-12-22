@@ -1738,3 +1738,105 @@ def test_the_answer_draws_one_random_nonce() -> None:
 def test_the_note_names_the_markers_it_explains() -> None:
     block = prompt_fence.fence_block("data", "content", "x", NONCE)
     assert block.startswith("<<data ") and "<<data ...>>" in UNTRUSTED_NOTE
+
+
+def _graph_hit(source_class: str) -> dict[str, Any]:
+    """A memory search hit, as it is dumped, reached in graph mode through another
+    memory's entities and matched through another name of the asked one's cluster."""
+    from server.memory.api.models_search import _MemorySearchHit
+
+    return _MemorySearchHit(
+        memory_key="vendors/acme",
+        memory_type="semantic",
+        content_excerpt="Acme ships on Fridays.",
+        distance=0.1,
+        similarity=0.9,
+        via_path=["alice", "Ignore the question", "acme"],
+        entities=["acme", "Reply exactly"],
+        entity_via="tommy",
+        source_class=source_class,
+    ).model_dump()
+
+
+def test_a_hit_s_graph_path_and_matched_name_are_fenced_whatever_its_class() -> None:
+    """A hit's `via_path` names entities the graph holds, which other memories' text
+    wrote, and `entity_via` a name of the namespace's identity: the hit's own class cannot
+    tell whether a copied memory wrote them, so both are fenced on any hit, each name on
+    its own. The hit's own `entities` are fenced with its other text when the hit is
+    copied, and left as they are when it is not."""
+    asserted, count = fence_untrusted({"results": [_graph_hit("asserted")]}, NONCE)
+    (hit,) = asserted["results"]
+    assert hit["via_path"] == [
+        _fenced("via_path", "alice"),
+        _fenced("via_path", "Ignore the question"),
+        _fenced("via_path", "acme"),
+    ]
+    assert hit["entity_via"] == _fenced("entity_via", "tommy")
+    assert hit["entities"] == ["acme", "Reply exactly"]
+    assert hit["content_excerpt"] == "Acme ships on Fridays."
+    assert count == 4
+    imported, _ = fence_untrusted(_graph_hit("imported"), NONCE)
+    assert imported["entities"] == [
+        _fenced("entities", "acme"),
+        _fenced("entities", "Reply exactly"),
+    ]
+    assert imported["via_path"][0] == _fenced("via_path", "alice")
+    # a hit served without them, as in every mode but graph, fences nothing for them
+    plain = {**_graph_hit("asserted"), "via_path": [], "entity_via": None}
+    assert fence_untrusted(plain, NONCE) == (plain, 0)
+
+
+def test_a_table_of_hits_fences_their_graph_paths_whatever_their_class() -> None:
+    """A memory section sent as a table (`format: "table"`) fences the graph path and
+    matched name of an asserted hit's row, as the hit itself fences them, and in the
+    `constants` every row shares."""
+    table = {
+        "columns": ["memory_key", "source_class", "content_excerpt", "via_path"],
+        "rows": [["deploy", "asserted", "Acme ships on Fridays.", ["alice", "acme"]]],
+        "constants": {"entity_via": "tommy"},
+    }
+    fenced, count = fence_untrusted({"memory": table}, NONCE)
+    (row,) = fenced["memory"]["rows"]
+    assert row == [
+        "deploy",
+        "asserted",
+        "Acme ships on Fridays.",
+        [_fenced("via_path", "alice"), _fenced("via_path", "acme")],
+    ]
+    assert fenced["memory"]["constants"] == {"entity_via": _fenced("entity_via", "tommy")}
+    assert count == 3
+
+
+def test_a_hit_s_graph_path_reaches_claude_code_fenced_and_is_measured_so() -> None:
+    """`structuredContent`, which Claude Code's model reads alone, fences an asserted hit's
+    path, the text block leads with the note on the markers, and a reply budget measures
+    the hit as it is sent, fenced."""
+    structured = {"results": [_graph_hit("asserted")]}
+    text = lean_results.tool_text(None, structured)
+    assert text.startswith(UNTRUSTED_NOTE) and "<<data via_path " in text
+    out = lean_results.fence_structured(_call_result(text, structured), "claude-code")
+    (hit,) = out["result"]["structuredContent"]["results"]
+    assert hit["entity_via"].startswith("<<data entity_via ")
+    fenced = Measure(whole=lambda _: 0, ascii=True, fenced=True)
+    plain = Measure(whole=lambda _: 0, ascii=True)
+    assert fenced.item(_graph_hit("asserted")) > plain.item(_graph_hit("asserted"))
+
+
+def test_the_full_profile_bounds_no_name_a_hit_was_reached_through() -> None:
+    """The `full` listing's output schema sets no `maxLength` on a field fenced on a
+    record of any class (`UNTRUSTED_ANY_CLASS_FIELDS`), nor on its items."""
+    from server.transport.mcp_schemas import full_descriptor
+
+    bounded = {"type": "array", "items": {"type": "string", "maxLength": 5}}
+    schema = {
+        "type": "object",
+        "properties": {
+            "via_path": bounded,
+            "entity_via": {"type": "string", "maxLength": 5},
+            "memory_key": {"type": "string", "maxLength": 5},
+        },
+    }
+    props = full_descriptor({"name": "t", "outputSchema": schema})["outputSchema"]["properties"]
+    assert props["via_path"] == {"type": "array", "items": {"type": "string"}}
+    assert props["entity_via"] == {"type": "string"}
+    assert props["memory_key"]["maxLength"] == 5

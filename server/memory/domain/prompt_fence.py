@@ -125,6 +125,9 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "span",
     "locator",
     "tags",
+    # a memory's entity names, and the files a file read matched it by
+    "entities",
+    "matched_files",
     "metadata",
     "properties",
     "change_note",
@@ -137,6 +140,12 @@ UNTRUSTED_TEXT_FIELDS: Final = (
 # fields, a field that holds an object of plain values split into one `<field>.<key>`
 # column per key, and the cells every item shares under `constants`.
 _TABLE_CELLS: Final = ("rows", "constants")
+# The fields fenced on a record of any class: the entity names a memory search hit was
+# reached through (`via_path`) or matched by (`entity_via`). They come from the entity
+# graph and the namespace's identity, which other memories' text wrote, any of which may
+# be copied, and the graph keeps no memory behind an edge, so the hit's own class cannot
+# tell.
+UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via"})
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
 # frontmatter properties, and a memory's value. Not a locator's keys (`line_start`,
@@ -145,7 +154,7 @@ UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
 # The fields of `UNTRUSTED_TEXT_FIELDS` fenced exactly as written, their links kept: a
 # repository path names the file a writer changes, and with a link written as text it
 # would name another.
-UNTRUSTED_EXACT_FIELDS: Final = frozenset({"repo_path"})
+UNTRUSTED_EXACT_FIELDS: Final = frozenset({"repo_path", "matched_files"})
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
 # any text up to 320 characters. Not every `name`: a source's, a coverage note's or a code
@@ -179,7 +188,8 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     live result or a memory, a memory `memory.copy_to` copied included, since a read
     cannot tell it from an import; or when it names no class inside an untrusted one (a
     chat document's `discussion`). A table of items is fenced as the items its rows stand
-    for (`_fenced_table`). Pure: a part that fences nothing is the same object, and only
+    for (`_fenced_table`). The fields of `UNTRUSTED_ANY_CLASS_FIELDS` are fenced on a
+    mapping of any class. Pure: a part that fences nothing is the same object, and only
     the containers above a fenced field are copied."""
     return _fence(value, nonce, False, "")
 
@@ -200,6 +210,8 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
             if columns is not None and key in _TABLE_CELLS:
                 continue
             if untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
+                new, n = _fenced_text(item, str(key), nonce)
+            elif key in UNTRUSTED_ANY_CLASS_FIELDS:
                 new, n = _fenced_text(item, str(key), nonce)
             elif isinstance(item, Mapping | list | tuple):
                 new, n = _fence(item, nonce, untrusted, str(key))
@@ -269,13 +281,16 @@ def _fenced_cells(
 ) -> tuple[Sequence[Any], int]:
     """`cells`, one item's values under the column `names`, fenced as the item's fields
     are: the cell of a text column (`_text_label`) when the item is untrusted, under the
-    label its field takes in the item, a record or a list in any other as held under its
-    column (`_fence`); and how many strings were fenced."""
+    label its field takes in the item, the cell of a column of `UNTRUSTED_ANY_CLASS_FIELDS`
+    whatever the item's class, a record or a list in any other as held under its column
+    (`_fence`); and how many strings were fenced."""
     out: list[Any] | None = None
     count = 0
     for i, (name, cell) in enumerate(zip(names, cells, strict=False)):
         if untrusted and (label := _text_label(name)) is not None:
             new, n = _fenced_text(cell, label, nonce)
+        elif name in UNTRUSTED_ANY_CLASS_FIELDS:
+            new, n = _fenced_text(cell, name, nonce)
         elif isinstance(cell, Mapping | list | tuple):
             new, n = _fence(cell, nonce, untrusted, name)
         else:

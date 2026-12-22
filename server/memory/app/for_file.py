@@ -18,6 +18,8 @@ from server.core import pg
 from server.core.ch import get_client, statement_timeout, stops_when_cut
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
+from server.core.ifc import UNTRUSTED_CLASSES
+from server.core.read_envelope import current_budget
 from server.core.repo_base import query_all_sliced
 from server.core.request_work import note_document_section
 from server.knowledge.app import covering
@@ -49,6 +51,7 @@ from server.memory.domain import (
     fact_scope,
     fix_record,
     memory_stage,
+    prompt_fence,
     record_kinds,
     served_label,
     session_change,
@@ -415,13 +418,17 @@ def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool = True
     one line, the text capped unless the row prints whole (`whole` lets a decision or
     constraint do so), a fix record's capped line behind its lead (`_fix_lead`); a
     decision's source follows it whole, so the citation still resolves through
-    knowledge.get. The label is added after the cut, so no cut takes it."""
+    knowledge.get. The label is added after the cut, so no cut takes it. The text of a
+    row marked `fenced` (`handle_memory_for_file`) is fenced as data on its line, under a
+    nonce drawn for it, its links written as text (`prompt_fence.fence_data`)."""
     mtype = str(hit.get("memory_type") or "")
     value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
     if whole and _is_whole(hit):
         text = " ".join(value.split())
     else:
         text = _one_line(_fix_lead(hit, value) + value, _LINE_CHARS)
+    if hit.get("fenced") and text:
+        text = prompt_fence.fence_data("value", text, prompt_fence.new_nonce()).replace("\n", " ")
     # Only a line break would break the one-line-per-row layout; spaces stay as cited.
     source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
     if decision and source:
@@ -1465,6 +1472,7 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
         supersedes_kind=r.get("supersedes_kind") or "",
         matched_files=[str(f) for f in (r.get("matched_files") or [])],
         source_resource_id=str(r.get("source_resource_id") or ""),
+        source_class=str(r.get("source_class") or ""),
         verification=row_verification(r),
         code_state=r.get("code_state", ""),
         use_guidance=r["use_guidance"],
@@ -1617,12 +1625,10 @@ def _with_ids(hit: _MemoryForFileHit, row: dict[str, Any]) -> dict[str, Any]:
     `code_changed_since` (the commit that put its worst link in a changed, unresolved or
     missing state), `code_rev` (the commit that link was anchored at), `created_at`
     (when the row was first written), `links` (its links to code in the file, which
-    the line of a fix record names), `contradicted_by_user` (the day a user said the
-    row is wrong, `user_contradicted.mark_rows`) and `source_class` (which marks an
-    unverified PR author's row, `_unverified_pr`)."""
+    the line of a fix record names) and `contradicted_by_user` (the day a user said the
+    row is wrong, `user_contradicted.mark_rows`)."""
     return hit.model_dump() | {
         "memory_id": str(row.get("memory_id") or ""),
-        "source_class": str(row.get("source_class") or ""),
         "supersedes_ids": row.get("supersedes_ids") or [],
         "code_changed_since": row.get("code_changed_since", ""),
         "code_rev": row.get("code_rev", ""),
@@ -1686,12 +1692,16 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
 
     hits: list[_MemoryForFileHit] = []
     to_render: list[dict[str, Any]] = []
+    # A reply that fences copied text (MCP) fences a copied row's text in `rendered` too,
+    # as it fences the row's `value` (`_body`).
+    fences = current_budget().fences_copied_text
     for r in rows:
         hit = _hit(r, input)
         hits.append(hit)
         # Before the row is laid out: an unconfirmed meeting decision's label reads them.
         apply_trust(hit, trust.get(str(r["memory_id"])))
-        row = _with_ids(hit, r) | {"own": bool(r.get("own"))}
+        fenced = fences and hit.source_class in UNTRUSTED_CLASSES
+        row = _with_ids(hit, r) | {"own": bool(r.get("own")), "fenced": fenced}
         # A taken-up row is read by its `files` alone, so it is never marked `unlinked`.
         to_render.append(row | {"taken_up": True} if r.get("taken_up") else _as_printed(row))
 
