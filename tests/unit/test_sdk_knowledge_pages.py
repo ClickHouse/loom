@@ -225,11 +225,40 @@ def test_get_many_reads_a_paged_item_to_its_end() -> None:
         None,
         False,
     )
+    # The item's own fields, which a page of one document does not carry, are kept.
+    assert (whole["namespace"], whole["deferred"]) == ("n", False)
     assert whole["range"] == {"char_start": 0, "char_end": 5, "line_start": 1, "line_end": 2}
     assert whole["hidden_passages"] == [{"start": 0, "end": 1}, {"start": 3, "end": 4}]
     assert other["content"] == "B"
     assert sent[2][1] == {"org": "o", **paged["cut"]["next"]["arguments"]}
     assert sent[3][1] == {"org": "o", **second["cut"]["next"]["arguments"]}
+
+
+def test_get_many_says_when_an_item_read_two_versions() -> None:
+    """A page that read another version of the text than the item's first: the joined
+    item says `set_changed` and is not complete, whatever the pages after it say."""
+    paged = {**_page("ab", 2), "namespace": "n", "deferred": False}
+    changed = {**_page("cd", 4), "set_changed": True, "complete": False}
+    last = {**_page("e", None), "complete": False}
+    out, _ = _run([_items_answer([paged]), changed, last], _many_of_one)
+    (whole,) = out["items"]
+    assert (whole["content"], whole["set_changed"], whole["complete"]) == ("abcde", True, False)
+
+
+def test_get_many_keeps_the_notes_of_every_answer() -> None:
+    """Fails when a note of a continuation or of an item's page is dropped, or one is
+    repeated."""
+    paged = {**_page("ab", 2), "namespace": "n", "deferred": False}
+    first = {**_items_answer([paged]), "degraded": ["one"], "ignored_args": ["zz_field"]}
+    first["did_you_mean"] = {"zz_field": "fields"}
+    last = {**_page("c", None), "degraded": ["two", "one"]}
+    out, _ = _run([first, last], _many_of_one)
+    assert (out["degraded"], out["ignored_args"]) == (["one", "two"], ["zz_field"])
+    assert out["did_you_mean"] == {"zz_field": "fields"}
+
+
+async def _many_of_one(agent: Agent) -> dict[str, Any]:
+    return await agent.knowledge.get_many([{"source_uri": "a.md"}], reply_chars=900)
 
 
 def test_get_keeps_one_document_or_none() -> None:

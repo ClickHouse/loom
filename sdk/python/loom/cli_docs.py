@@ -315,6 +315,10 @@ CLI_TEXT: Mapping[str, str] = {
     ),
     "cli.files.turns_alone": "loom docs cat: --turns takes no --lines or -n",
     "cli.files.turns_one_address": "loom docs cat: --turns reads one address",
+    "cli.files.cat_orgs": (
+        "loom docs cat: the addresses are in more than one org ({orgs}); read each org's "
+        "documents in a cat of its own"
+    ),
     "cli.files.pages_alone": (
         "loom docs cat: --chars and --reply-chars take no --lines, -n or --turns"
     ),

@@ -358,6 +358,10 @@ A `search.query` or `knowledge.search` row whose knowledge leg names a reranker 
 `out_rerank_state` (`applied` or `skipped`) and, for a skip, `out_rerank_reason`
 (`timeout`, `error`, `unavailable`, `too_few`, `not_configured`, `order_recent`).
 
+A successful `knowledge.get` row of a call of several documents stores the request's
+`items` as their count, never the addresses, and carries `out_deferred`, how many of them
+the reply budget deferred to the answer's `cut.next`.
+
 Code spans record exclusive stage milliseconds in `out_stage_ms` when the request
 has no response stage partition. The ledger includes spans after the retrieval
 handler's trace snapshot, including inline lesson reads. Concurrent spans can

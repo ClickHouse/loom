@@ -38,8 +38,10 @@ in its own namespace, and prints each document's text under a `==> <address> <==
 as `head` does with several files; --lines, --chars and -n apply to each. It reads every
 document to its end, whatever --reply-chars the answers come in, and --json prints one
 array of the documents' answers in the order named. A document that does not exist or
-that you cannot read is named on standard error, and `cat` exits 1. --turns reads one
-address.
+that you cannot read is named on standard error, and `cat` exits 1; a document whose
+read stopped short is named with where it stopped, and `cat` exits 2. The addresses are
+read in one org: a file of a checkout whose repository is in another org than the other
+addresses is refused. --turns reads one address.
 
 `cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the
 turn starts in the recording, its UTC time and link) and then its text indented by two
@@ -141,12 +143,13 @@ def add_ls_parser(actions: Any, common: argparse.ArgumentParser) -> None:
 
 def add_cat_parser(actions: Any, common: argparse.ArgumentParser) -> None:
     p = _command(actions, common, "cat", "print a document, or a range of its lines or characters")
-    p.add_argument("address", help="a source_uri, or knowledge:<namespace>/<source_uri>")
     p.add_argument(
-        "more_addresses",
-        nargs="*",
-        metavar="address",
-        help="more documents, read in the same call, each printed under a ==> address <== line",
+        "address",
+        nargs="+",
+        help=(
+            "a source_uri, or knowledge:<namespace>/<source_uri>; several are read in one "
+            "call, each printed under a ==> address <== line"
+        ),
     )
     p.add_argument(
         "--lines",
@@ -323,8 +326,9 @@ async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
     if args.turns and (args.lines is not None or args.numbered):
         warn("cli.files.turns_alone")
         return EXIT_FAILED
-    if args.more_addresses:
-        return await _cat_items(args, agent, [args.address, *args.more_addresses])
+    if len(args.address) > 1:
+        return await _cat_items(args, agent, args.address)
+    (args.address,) = args.address  # one document: what each form below reads and names
     agent.namespace, source_uri = await resolve_document(
         agent, args.address, cmd="cat", namespace=args.namespace or ""
     )
@@ -434,39 +438,73 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
 async def _cat_items(args: argparse.Namespace, agent: Agent, targets: list[str]) -> int:
     """Several documents in one answer (`knowledge.get_many`), each read to its end: each
     found one's text under its `==> address <==` line, each other one named on standard
-    error, in the order named, then what the answer says it is missing. --json prints the
-    array of the documents' answers. Exits 1 when a document was not found."""
+    error, in the order named, then what the answers say they are missing. --json prints
+    the array of the documents' answers. A read that stopped short (as `_cat_pages` says)
+    is named with where it stopped. Exits 2 when a read stopped short or the addresses
+    resolve to more than one org, else 1 when a document was not found."""
     if args.turns:
         warn("cli.files.turns_one_address")
         return EXIT_FAILED
-    named = [
-        await resolve_document(agent, target, cmd="cat", namespace=args.namespace or "")
-        for target in targets
-    ]
-    agent.namespace = agent.namespace or named[0][0]
+    home = agent.org
+    named: list[tuple[str, str, str]] = []  # (org, namespace, source_uri) of each target
+    for target in targets:
+        agent.org = home  # a file of a checkout moves it to its repository's org
+        namespace, uri = await resolve_document(
+            agent, target, cmd="cat", namespace=args.namespace or ""
+        )
+        named.append((agent.org, namespace, uri))
+    orgs = list(dict.fromkeys(org for org, _, _ in named))
+    if len(orgs) > 1:
+        warn("cli.files.cat_orgs", orgs=", ".join(orgs))
+        return EXIT_FAILED
+    # The transport checks the call's own namespace: the agent's in its own org, else the
+    # first document's, a namespace of the repository's org.
+    if agent.org != home or not agent.namespace:
+        agent.namespace = named[0][1]
     span = _item_span(args)
     answer = await agent.knowledge.get_many(
-        [{"source_uri": uri, "namespace": namespace, **span} for namespace, uri in named],
+        [{"source_uri": uri, "namespace": namespace, **span} for _, namespace, uri in named],
         reply_chars=args.reply_chars,
         include_hidden=args.include_hidden,
     )
     items = answer.get("items") or []
     if args.json:
         print(json.dumps(items, indent=2, default=str))
-    else:
-        printed = False
-        for target, item in zip(targets, items, strict=True):
-            if not item.get("found"):
+    start = args.chars[0] if args.chars else 0  # where the text each read asks for starts
+    printed = stopped = False
+    for target, item in zip(targets, items, strict=True):
+        if not item.get("found"):
+            if not args.json:
                 sys.stdout.flush()
                 _missing(target, item, namespace=str(item.get("namespace") or agent.namespace))
-                continue
+            continue
+        content = str(item.get("content") or "")
+        if not args.json:
             if printed:
                 print()
             print(f"==> {line(target)} <==")
             _print_item(target, item, numbered=args.numbered)
             printed = True
+        if why := _stop_reason(item):
+            sys.stdout.flush()
+            _stopped(target, start + len(content), item.get("body_total"), why)
+            stopped = True
+    if not args.json:
         print_notes(answer)
+    if stopped:
+        return EXIT_FAILED
     return EXIT_OK if all(item.get("found") for item in items) else EXIT_NEGATIVE
+
+
+def _stop_reason(item: dict[str, Any]) -> str:
+    """Why the read of `item`, a document read to its end (`_join_pages`), stopped short:
+    its pages read two versions of the text, or its last page's text was cut with no
+    `cut.next` (`_cut_short`); "" when it did not."""
+    if item.get("set_changed"):
+        return CLI_TEXT["cli.files.changed"]
+    if _cut_short(item):
+        return CLI_TEXT["cli.files.cut_short"]
+    return ""
 
 
 def _item_span(args: argparse.Namespace) -> dict[str, Any]:

@@ -267,13 +267,22 @@ def _span(
     return body
 
 
+# What the last page of a read says of the pages as a whole, how the read ended, and the
+# span it ends at.
+_LAST_PAGE_FIELDS = ("complete", "evidence", "truncated", "cut", "set_changed", "range")
+# What an answer says of how it was served, which a caller reads on standard error.
+_NOTE_FIELDS = ("degraded", "ignored_args")
+
+
 def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
-    """One answer of a document read a page at a time (`pages`, in order): the last
-    page's, its `content` every page's joined with nothing between, its `range` from the
-    first page's start to the last page's end, and the passages and controls of every
-    page, each passage at its offset in the joined `content`. The last page says whether
-    the pages cover the whole text (`complete`) and whether they read one version of it
-    (`set_changed`)."""
+    """One answer of a document read a page at a time (`pages`, in order): the first
+    page's, as an item of a read of several is served, its `content` every page's joined
+    with nothing between, its `range` from the first page's start to the last page's end
+    (none when the last page names none: its text was cut), and the passages and controls
+    of every page, each passage at its offset in the joined `content`. The last page says
+    whether the pages cover the whole text (`complete`) and how the read ended
+    (`truncated`, `cut`); `set_changed` is true when any page read another version of the
+    text than the first."""
     if len(pages) == 1:
         return pages[0]
     contents = [str(page.get("content") or "") for page in pages]
@@ -283,17 +292,38 @@ def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
         for p in page.get("hidden_passages") or []:
             passages.append({**p, "start": p["start"] + at, "end": p["end"] + at})
         at += len(content)
+    first, last = pages[0], pages[-1]
     joined = {
-        **pages[-1],
+        **first,
+        **{key: last.get(key) for key in _LAST_PAGE_FIELDS if key in first or key in last},
         "content": "".join(contents),
         "hidden_passages": passages,
         "bidi_controls": sum(int(page.get("bidi_controls") or 0) for page in pages),
     }
-    first, last = pages[0].get("range"), pages[-1].get("range")
-    if first and last:
-        starts = {key: first[key] for key in ("char_start", "line_start") if key in first}
-        joined["range"] = {**last, **starts}
+    if any(page.get("set_changed") for page in pages):
+        joined["set_changed"] = True
+    start, end = first.get("range"), last.get("range")
+    if start and end:
+        joined["range"] = {
+            **end,
+            **{k: start[k] for k in ("char_start", "line_start") if k in start},
+        }
     return joined
+
+
+def _notes_of(answers: list[dict[str, Any]]) -> dict[str, Any]:
+    """The notes of every one of `answers`, as one answer holds them: each `degraded`
+    entry and `ignored_args` name once, in the order met, with each name's guess
+    (`did_you_mean`)."""
+    notes: dict[str, Any] = {}
+    for key in _NOTE_FIELDS:
+        entries = dict.fromkeys(entry for answer in answers for entry in answer.get(key) or ())
+        if entries:
+            notes[key] = list(entries)
+    guesses = {k: v for answer in answers for k, v in (answer.get("did_you_mean") or {}).items()}
+    if guesses:
+        notes["did_you_mean"] = guesses
+    return notes
 
 
 def _decisions(decisions: list[str] | None) -> dict[str, list[str]]:
@@ -726,7 +756,9 @@ class KnowledgeClient:
         items past the reply budget, the answer's `cut.next` is posted as given, and an
         item served a page at a time is read on by its own `cut.next` and returned as one
         answer, its pages' `content` joined and its `range` spanning them; one whose last
-        page is not `complete` says so. `reply_chars` bounds each answer the server
+        page is not `complete` says so, and one whose pages read two versions of the text
+        says `set_changed`. The answer's `degraded` and `ignored_args` gather those of
+        every answer the server sent. `reply_chars` bounds each answer the server
         sends; without it an answer over HTTP holds every item whole. `fields` keeps only
         those fields of each item, as `get` does, and `include_hidden` and
         `include_superseded` apply to every item.
@@ -748,13 +780,17 @@ class KnowledgeClient:
         first = await self._agent.transport.post("/v1/knowledge.get", payload)
         # The deferred items first, then the pages of each item served in part.
         answers = [first, *[answer async for answer in self._follow(first)]]
+        posted = list(answers)
         whole: list[dict[str, Any]] = []
         for answer in answers:
             for item in answer.get("items") or []:
                 if not item.get("deferred"):
-                    whole.append(_join_pages([item, *[page async for page in self._follow(item)]]))
+                    pages = [page async for page in self._follow(item)]
+                    posted += pages
+                    whole.append(_join_pages([item, *pages]))
         return {
             **first,
+            **_notes_of(posted),
             "found": any(item.get("found") for item in whole),
             "items": whole,
             "truncated": False,

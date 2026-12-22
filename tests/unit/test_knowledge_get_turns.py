@@ -212,7 +212,7 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
     stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     shapes = (discussion_hits.DISCUSSION_SHAPE, discussion_hits.TURNS_SHAPE)
-    assert set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]) == set(shapes)
+    assert set(shapes) <= set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"])
     plan = SimpleNamespace(marked=False)
     monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=plan))
     plain = _row(metadata="{}")

@@ -100,6 +100,7 @@ KEYS = {
     "cli.files.replaced_unreadable",
     "cli.files.turns_alone",
     "cli.files.turns_one_address",
+    "cli.files.cat_orgs",
     "cli.files.pages_alone",
     "cli.files.stopped",
     "cli.files.stopped_at",

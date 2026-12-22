@@ -9646,8 +9646,12 @@ func (s KnowledgeService) GapsList(ctx context.Context, opts ...Option[Knowledge
 
 // Get calls knowledge.get.
 // Use WithInput to supply additional request fields.
-func (s KnowledgeService) Get(ctx context.Context, opts ...Option[KnowledgeGetInput]) (*KnowledgeGetOutput, error) {
+// If sourceURI is empty, options or the server supply the value.
+func (s KnowledgeService) Get(ctx context.Context, sourceURI string, opts ...Option[KnowledgeGetInput]) (*KnowledgeGetOutput, error) {
 	in := applyOptions(opts)
+	if sourceURI != "" {
+		in.SourceURI = Ptr(sourceURI)
+	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}

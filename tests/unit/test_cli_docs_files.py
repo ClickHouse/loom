@@ -1107,3 +1107,83 @@ def test_cat_reads_a_paged_first_item_whole(
     whole, second = json.loads(out)
     assert (whole["content"], whole["complete"], whole.get("cut")) == ("one two\n", True, None)
     assert whole["range"] == {"char_start": 0, "char_end": 8} and second["content"] == "second"
+
+
+def test_cat_of_several_names_a_read_that_stopped_short_and_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A document whose pages read two versions of its text, and one whose text was cut
+    with no `cut.next`: each is printed as read, then named with where it stopped, as one
+    address's paged read names it, never printed as a whole document."""
+    on = {
+        "source_uri": "a.md",
+        "namespace": "team",
+        "reply_chars": 900,
+        "reply_offset": 3,
+        "reply_set": "a" * 32,
+    }
+    first = {**_page_of("one", 0, 7, {"op": "knowledge.get", "arguments": on}), "namespace": "team"}
+    cut = _item("b.md", "tw", truncated=True)
+    replies = [
+        _several({**first, "deferred": False}, cut),
+        _page_of(" two", 3, 7, set_changed=True),
+    ]
+    wired(ScriptedServer(knowledge_get=replies))
+    code, out, err = _docs(capsys, "cat", "a.md", "b.md", "--reply-chars", "900")
+    assert (code, out) == (2, "==> a.md <==\none two\n\n==> b.md <==\ntw\n")
+    assert err == (
+        "loom docs cat: a.md: stopped at character 7 of 7: the document changed between two "
+        "pages, which do not join; read it again\n"
+        "loom docs cat: b.md: stopped at character 2: the server cut its answer and names no "
+        "call that reads on\n"
+    )
+
+
+def test_cat_of_several_prints_the_notes_of_every_answer(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    follow = {
+        "op": "knowledge.get",
+        "arguments": {"namespace": "team", "items": [{"source_uri": "b.md"}]},
+    }
+    deferred = {"found": None, "source_uri": "b.md", "namespace": "team", "deferred": True}
+    replies = [
+        _several(_item("a.md", "one"), deferred, follow=follow),
+        {**_several(_item("b.md", "two")), **NOTED},
+    ]
+    wired(ScriptedServer(knowledge_get=replies))
+    assert _docs(capsys, "cat", "a.md", "b.md") == (
+        0,
+        "==> a.md <==\none\n\n==> b.md <==\ntwo\n",
+        NOTES,
+    )
+
+
+def test_cat_reads_several_addresses_in_the_one_org_they_resolve_to(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file of a checkout is read in its repository's org: with a knowledge address of
+    the agent's own org the call is refused before any read, and with another file of the
+    same repository it is sent there, in the repository's namespace."""
+
+    async def resolve(agent: Any, target: str, **_: Any) -> tuple[str, str]:
+        if target.endswith(".md") and not target.startswith("knowledge:"):
+            agent.org = "code"
+            return "repo-docs", target
+        return "notes", target.removeprefix("knowledge:notes/")
+
+    monkeypatch.setattr(cli_docs_files, "resolve_document", resolve)
+    server = wired(ScriptedServer())
+    assert _docs(capsys, "cat", "README.md", "knowledge:notes/plan.md") == (
+        2,
+        "",
+        "loom docs cat: the addresses are in more than one org (code, acme); read each org's "
+        "documents in a cat of its own\n",
+    )
+    assert server.sent("knowledge.get") == []
+    server = wired(
+        ScriptedServer(knowledge_get=[_several(_item("README.md", "r"), _item("docs/a.md", "a"))])
+    )
+    assert _docs(capsys, "cat", "README.md", "docs/a.md")[0] == 0
+    (sent,) = server.bodies["knowledge.get"]
+    assert (sent["org"], sent["namespace"]) == ("code", "repo-docs")

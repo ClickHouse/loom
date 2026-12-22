@@ -1078,7 +1078,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     # Before any read: an unknown field name is refused alike for every address.
     keep = _resolve_projection(DocumentAnswer, input.fields, always=FETCH_ALWAYS)
     if input.items is not None:
-        if input.include_hidden:  # once, before any read
+        if input.include_hidden:  # before any item is read
             document_rules.require_person("include_hidden")
         return await fetch_items.handle_items(input, handle_knowledge_get, keep)
     address = catalog_fetch.card_of(input)

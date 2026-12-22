@@ -10341,7 +10341,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # served beside the text. Fifteen such runs measured p99 30-39 ms, the map read's own
     # p99 6-8 ms; a replicated store adds the same round trip. Any other document's read
     # keeps the op's budget, `include_turns` or not.
-    "knowledge.get": {"discussion": 50, "turns": 60},
+    # "items": a call of several documents (`items`): a viewer check of each item's
+    # namespace past the call's, then the documents, each read as a read of one is, both
+    # 8 at a time. At the setting's highest 200 items that is 25 rounds of reads at up to
+    # 60 ms each, after the checks. Not measured.
+    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600},
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
     # "deleted": a page of deleted documents (`deleted_only`): the page, its removal

@@ -7,6 +7,7 @@ and the receipts name only the items the answer served."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import Counter
 from collections.abc import Iterator
@@ -29,7 +30,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
     KnowledgeGetOutput,
 )
-from server.knowledge.app import document_reads, links_read, source_access
+from server.knowledge.app import document_reads, fetch_items, links_read, source_access
 from server.knowledge.store import documents
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
@@ -40,8 +41,10 @@ from server.memory.domain.read_receipts import (
     ReceiptedDocument,
 )
 from server.observability import event_args
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.read_projection import FETCH_ALWAYS
 from server.settings import Settings, settings
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
 ORG = "acme"
 NS = "team"
@@ -253,6 +256,45 @@ async def test_a_chain_of_cut_next_reads_every_item(world: dict[str, Any]) -> No
     assert [item.content for item in served] == [TEXTS[uri] for uri in names]
 
 
+async def test_an_items_call_is_priced_as_its_own_shape(world: dict[str, Any]) -> None:
+    """Noted in the request's own context, not in an item read's gathered task."""
+    assert fetch_items.ITEMS_SHAPE in OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]
+    note_budget_shape("")
+    await _get(_items("docs/1.md", (OTHER, "docs/2.md")))
+    assert current_budget_shape() == fetch_items.ITEMS_SHAPE
+
+
+async def test_an_answer_with_no_budget_is_not_measured(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def measured(_: Any) -> int:
+        raise AssertionError("measured with no reply budget")
+
+    monkeypatch.setattr(fetch_items, "units", SimpleNamespace(reply_chars=measured))
+    out = await _get(_items(*(f"docs/{n}.md" for n in range(10))))
+    assert all(item.found for item in out.items or [])
+
+
+async def test_the_namespace_checks_run_a_few_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    running, most = 0, 0
+
+    async def row_in_scope(org: str, namespace: str, role: Any) -> bool:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return namespace != "ns-3"
+
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    names = [f"ns-{n}" for n in range(20)]
+    readable = await fetch_items.authorize_items(ORG, names)
+    assert readable == {name: name != "ns-3" for name in names}
+    assert most == fetch_items._ITEM_READS_AT_ONCE
+
+
 async def test_the_first_item_is_paged_not_deferred(world: dict[str, Any]) -> None:
     """A first document longer than the budget is served a page of it, with its own
     `cut.next`, beside the rest deferred; the answer still fits."""
@@ -270,10 +312,15 @@ async def test_the_first_item_is_paged_not_deferred(world: dict[str, Any]) -> No
 async def test_a_budget_that_serves_no_page_names_the_least_with_the_items(
     world: dict[str, Any],
 ) -> None:
+    """The refusal offers to narrow by `items` and `fields`, never by the top level's
+    `chars` or `lines`, which a call of several refuses."""
     with pytest.raises(ReplyBudgetTooSmallError) as raised:
         await _get(_items(LONG, "docs/1.md", "docs/2.md", reply_chars=600), 600)
     detail = raised.value.extra
-    assert "items" in detail["narrow"]
+    assert detail["narrow"] == ["items", "fields"]
+    assert detail["next_step"].endswith(
+        "narrow the call with items (fewer, or each with its own chars or lines) or fields."
+    )
     least = detail["min_reply_chars"]
     out = await _get(_items(LONG, "docs/1.md", "docs/2.md", reply_chars=least), least)
     assert (out.items or [])[0].content and units.reply_chars(out.model_dump(mode="json")) <= least

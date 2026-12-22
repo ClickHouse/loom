@@ -6119,7 +6119,8 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
   them. The first document is always served: when it is longer than the budget, a page of
   it, whose own `cut.next` reads on as for a read of one document. A budget too small for
   a page of the first document beside the rest is refused with
-  `reason: "reply_budget_too_small"`, offering to send fewer `items`.
+  `reason: "reply_budget_too_small"`, offering to narrow by `items` (fewer, or each with
+  its own range) or `fields`.
 - **Refused together.** `items` with `source_uri`, `lines`, `chars`, `known_as_of`,
   `revision`, `include_turns`, `turns_cursor`, `draft`, `draft_id`, `reply_offset`,
   `reply_set` or `reply_unit` answers 422 `reason: "items_with_source_uri"`, its
@@ -6132,9 +6133,13 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
 under a `==> <address> <==` line; `--json` prints one array of the documents' answers.
 It reads every document to its end, following `cut.next` while documents are deferred,
 then each page of a document served a page at a time, and exits 1 when a document was
-not found. The Python client's `knowledge.get_many(items)` does the same and returns
-one answer whose items each hold a whole document, or the whole range asked; `get` keeps
-reading one. A server a release behind refuses `items` with a 422, as it needs
+not found. A document whose pages read two versions of its text, or whose text was cut
+with no `cut.next`, is printed as read and named with where it stopped, and `cat` then
+exits 2. The addresses are read in one org, so a file of a checkout whose repository is
+in another org than the other addresses is refused. The Python client's
+`knowledge.get_many(items)` reads the same way and returns one answer whose items each
+hold a whole document, or the whole range asked, with the notes (`degraded`,
+`ignored_args`) of every answer it read; `get` keeps reading one. A server a release behind refuses `items` with a 422, as it needs
 `source_uri` ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Grepping lines

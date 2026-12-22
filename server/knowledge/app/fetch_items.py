@@ -18,10 +18,10 @@ from typing import Any, Final
 
 from server.auth import authz
 from server.code.domain import units
+from server.core.background import bounded_gather
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.read_envelope import Cut, NextCall, ReplyBudget, budget_share, current_budget
 from server.knowledge.api.models_knowledge import (
-    GET_NARROW,
     DocumentAnswer,
     FetchItem,
     FetchItemOut,
@@ -29,13 +29,18 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
 )
 from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 
 # not a setting: the reads, or namespace checks, one call runs side by side; the
 # ClickHouse pool bounds the total
 _ITEM_READS_AT_ONCE: Final = 8
-# The input fields a refusal of a call of several documents offers to narrow by.
-_ITEMS_NARROW: Final = (*GET_NARROW, "items")
+# The budget shape of a call of several documents (`OP_SHAPE_BUDGETS_P99_MS`).
+ITEMS_SHAPE: Final = "items"
+# The input fields a refusal of a call of several documents offers to narrow by: the top
+# level's `chars` and `lines` are refused beside `items`, so the text names each item's.
+_ITEMS_NARROW: Final = ("items", "fields")
+_ITEMS_HINTS: Final = {"items": "items (fewer, or each with its own chars or lines)"}
 
 ReadOne = Callable[[KnowledgeGetInput], Awaitable[KnowledgeGetOutput]]
 
@@ -59,11 +64,8 @@ async def authorize_items(org: str, namespaces: Iterable[str]) -> dict[str, bool
     read is (`authz.row_in_scope`): a mirror's name, one past its bound and one whose check
     could not be verified answer False, the last marking the request unverified."""
     names = sorted(set(namespaces))
-
-    async def check(namespace: str) -> bool:
-        return await authz.row_in_scope(org, namespace, Role.VIEWER)
-
-    return dict(zip(names, await _a_few_at_a_time(check, names), strict=True))
+    checks = (authz.row_in_scope(org, namespace, Role.VIEWER) for namespace in names)
+    return dict(zip(names, await bounded_gather(_ITEM_READS_AT_ONCE, checks), strict=True))
 
 
 async def handle_items(
@@ -73,6 +75,9 @@ async def handle_items(
     item served, read by `read_one` and projected to `keep`, then each deferred, with the
     `cut.next` that reads the deferred ones. Raises `ReplyBudgetTooSmallError` when the
     budget serves no page of the first item beside the rest held as deferred."""
+    # In the request's own context: a shape an item's read notes in its gathered task is
+    # lost to the transport.
+    note_budget_shape(ITEMS_SHAPE)
     items = input.items or []
     readable = await authorize_items(
         input.org, {_namespace(input, item) for item in items} - {input.namespace}
@@ -101,11 +106,12 @@ async def handle_items(
                     break  # a later item no page of which fits waits for its own call
                 if isinstance(answer, BaseException):
                     raise _widened(answer, held, budget)
-                size = units.reply_chars(answer.model_dump(mode="json"))
-                if room is not None and served and used + size > room:
-                    break
+                if room is not None:  # measured under a budget alone
+                    size = units.reply_chars(answer.model_dump(mode="json"))
+                    if served and used + size > room:
+                        break
+                    used += size
                 served.append(answer)
-                used += size
             if len(served) < start + len(chunk):
                 break  # an item did not fit: it and the rest are deferred
     return _answer(input, served, items[len(served) :], budget)
@@ -195,12 +201,5 @@ def _widened(error: BaseException, held: int, budget: ReplyBudget) -> BaseExcept
         bound_by=budget.bound_by,
         chars=budget.chars,
         narrow=_ITEMS_NARROW,
+        hints=_ITEMS_HINTS,
     )
-
-
-async def _a_few_at_a_time[A, T](run: Callable[[A], Awaitable[T]], args: Sequence[A]) -> list[T]:
-    """`run` over `args` in order, `_ITEM_READS_AT_ONCE` side by side."""
-    out: list[T] = []
-    for i in range(0, len(args), _ITEM_READS_AT_ONCE):
-        out.extend(await asyncio.gather(*map(run, args[i : i + _ITEM_READS_AT_ONCE])))
-    return out
