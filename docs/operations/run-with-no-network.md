@@ -139,8 +139,9 @@ What each install starts with:
   An existing `.env` keeps the embedder it names, and its tables keep their width. To
   move it to `local`, choose that model in Settings → Models & keys, which rebuilds the
   vector tables at its width, or set both lines and recreate the local database
-  (`make down-all`): editing `LOOM_EMBEDDING_DIM` alone leaves the tables at the old
-  width ([a model of another width](maintenance.md#re-embed-and-re-extract)).
+  (`make down-all`, or a fresh `dev/ci_start_clickhouse.sh` container): editing
+  `LOOM_EMBEDDING_DIM` alone leaves the tables at the old width
+  ([a model of another width](maintenance.md#re-embed-and-re-extract)).
 - The Helm chart sets `LOOM_EMBEDDING_MODEL` and `LOOM_EMBEDDING_DIM` from
   `embedding.model` and `embedding.dim`, by default a hosted model
   (`text-embedding-3-large`, 3072). Under the four lines that embedder's calls are

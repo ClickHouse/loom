@@ -4,10 +4,9 @@ measure every `knowledge.search` leg through a running server against fixed bars
 Without `--corpus` the run is offline and free: no provider and no model is called. The
 server under test runs the fake 3,072-dimension embedder
 (`LOOM_EMBEDDING_MODEL=fake-ngram-3072`, `LOOM_EMBEDDING_DIM=3072`); the stored vectors
-are random. Rows are
-generated inside ClickHouse (`INSERT … SELECT FROM numbers()`) under the org
-`scale-docs`, and the run refuses a ClickHouse that holds any other organization's rows:
-it loads, merges and, in some legs, alters `loom.chunks`.
+are random. Rows are generated inside ClickHouse (`INSERT … SELECT FROM numbers()`)
+under the org `scale-docs`, and the run refuses a ClickHouse that holds any other
+organization's rows: it loads, merges and, in some legs, alters `loom.chunks`.
 
 The shape (`--size full`; `fifth` divides every count by five, for a host with less than
 60 GB of free disk or 32 GB of memory):
@@ -748,15 +747,15 @@ def free_server(base_url: str, corpus: CorpusSpec | None = None) -> dict[str, An
     With `corpus` it must be the corpus's model at the corpus's width: the server embeds
     the held-out query texts, and a fake embedder would rank nothing the corpus holds."""
     health = httpx.get(f"{base_url}/v1/health", timeout=30).json()
-    model = health.get("embedding_model")
+    model, dims = health.get("embedding_model"), health.get("embedding_dim_configured")
     if corpus is None:
-        if model != EMBED_MODEL:
+        # The fake embedder takes its width from LOOM_EMBEDDING_DIM, not from its name.
+        if (model, dims) != (EMBED_MODEL, EMBED_DIM):
             raise SystemExit(
-                f"the server embeds with {model!r}: start it with "
-                f"LOOM_EMBEDDING_MODEL={EMBED_MODEL}"
+                f"the server embeds with {model!r} at {dims} dimensions: start it with "
+                f"LOOM_EMBEDDING_MODEL={EMBED_MODEL} and LOOM_EMBEDDING_DIM={EMBED_DIM}"
             )
         return {"build": health.get("build_commit"), "embedding_model": EMBED_MODEL}
-    dims = health.get("embedding_dim_configured")
     if health.get("fake_embedding") or (model, dims) != (corpus.model, corpus.dims):
         raise SystemExit(
             f"the server embeds with {model!r} at {dims} dimensions"
