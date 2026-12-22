@@ -264,6 +264,20 @@ async def test_a_checkpoint_under_either_spelling_of_the_org_loses_the_erased_me
 
 
 @pytest.mark.asyncio
+async def test_a_cursor_read_by_name_under_both_spellings_is_rewritten_once() -> None:
+    """Fails when the scrub handles a row once for each read that returns it: `sweep` is
+    read by name, so the read under each spelling of the org returns it, and the scrub
+    writes one new version of it and sends one delete of its older ones."""
+    ch = _StateCH({"sweep": _link("a/b")})
+    await steps._scrub_link_cursors("a/b", set(), "alice", ch)  # type: ignore[arg-type]
+    assert [params["seen"] for sql, params in ch.sql if sql.startswith("SELECT")] == [
+        "seen/a%2Fb/",
+        "seen/a/b/",
+    ]
+    assert ch.rewritten() == ch.kept() == [("sweep", 6)]
+
+
+@pytest.mark.asyncio
 async def test_a_checkpoint_of_another_org_under_the_erased_orgs_name_is_left() -> None:
     """`seen/a/b/c` is the checkpoint of (`a`, `b/c`), and it starts with the name of org
     `a/b`: an erasure in `a/b` reads it and leaves the link of `a` it holds."""
