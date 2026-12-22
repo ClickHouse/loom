@@ -53,7 +53,9 @@ def _answer(question: str) -> None:
     async def run() -> None:
         state = agent.State(nonce=NONCE)
         history = [{"role": "user", "content": question}]
-        async for _ in agent.run("org", "ns", "answer-token", "viewer", history, state):
+        async for _ in agent.run(
+            "org", "ns", "answer-token", "viewer", history, state, reader_digest="reader"
+        ):
             pass
 
     asyncio.run(run())

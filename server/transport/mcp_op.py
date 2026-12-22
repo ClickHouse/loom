@@ -714,6 +714,11 @@ _PERSON_FIELD_INSTEAD = {
         "source add --namespace <ns> --name <source> --private-channels namespace "
         f"--audience-attested`. {_NO_WORKAROUND}"
     ),
+    "private_repositories_attested": (
+        "A person attests that the namespace's readers may read the source's private "
+        "repositories with `loom knowledge source add` (or `update`) `--namespace <ns> "
+        f"--name <source> --private-repositories-attested`. {_NO_WORKAROUND}"
+    ),
     "classification": (
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
         f"classification=restricted --apply`. {_NO_WORKAROUND}"

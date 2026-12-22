@@ -77,11 +77,15 @@ INSTRUCTIONS = _TEXT.format(sql=SQL_INSTRUCTION, untrusted=UNTRUSTED_NOTE)
 INSTRUCTIONS_WITHOUT_SQL = _TEXT.format(sql="", untrusted=UNTRUSTED_NOTE)
 
 # What a corpus answer is told after the instructions, in the system block: how to search
-# the documents and read one whole, with each tool named as the model is offered it.
+# the documents and read one whole, with each tool named as the model is offered it, and
+# how to filter from the catalogue that follows it and the time that ends the question.
 CORPUS_BLOCK = """This namespace holds indexed documents. Search them with {search} before
-answering a question about them. Search an identifier (a ticket number, error code, file
-name or key) with contains set to it and contains_whole true, and never cite a hit whose
-only match is a longer identifier that contains it; a case variant is the same identifier.
+answering a question about them. Choose sources, kinds and tags from the catalogue below.
+Turn a relative date ("last week", "since Monday") into since and until from the current
+time line, and use date "created" when the question is about when something was written.
+Search an identifier (a ticket number, error code, file name or key) with contains set to
+it and contains_whole true, and never cite a hit whose only match is a longer identifier
+that contains it; a case variant is the same identifier.
 For the latest or every mention of a term, search with contains set to it and order
 "recent". When a hit's excerpt is not enough, read the document with {fetch}; while a read
 returns complete false, read again with its next arguments. Cite only search hits and reads

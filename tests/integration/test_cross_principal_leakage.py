@@ -15869,7 +15869,7 @@ async def test_knowledge_catalog_of_a_mirrored_namespace_out_of_reach_answers_as
     # The catalogue read an answer makes before it plans, under an answer token of B,
     # answers A as the namespace nobody has.
     answer_b = _answer_token(org, ns_b, f"viewer-{tag}@example.com")
-    read = {"org": org, "namespace": ns_b, "include_items": False, "fields": ["items"]}
+    read = {"org": org, "namespace": ns_b, "include_items": True, "fields": ["items"]}
     theirs = _post(control_plane_url, answer_b, "knowledge.catalog", {**read, "namespaces": [ns_a]})
     absent = _post(
         control_plane_url, answer_b, "knowledge.catalog", {**read, "namespaces": [nobody]}

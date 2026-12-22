@@ -20,6 +20,7 @@ from server.knowledge.domain.sources import (
     BACKFILL_GATED_ABOVE,
     GDRIVE_FORMATS,
     GDRIVE_FORMATS_MIGRATION,
+    GITHUB_SOURCE_MIGRATION,
     KIND_OPTIONS_MIGRATION,
     SLACK_BACKFILL_MIGRATION,
     SLACK_FOLLOW_MIGRATION,
@@ -50,6 +51,8 @@ def gate_of(
     `config` are the source's after the call (held ones included: a removal opens no
     gate) and `kind_options` the option keys it sends."""
     gates = [0]
+    if kind == "github":
+        gates.append(GITHUB_SOURCE_MIGRATION)
     if kind == "slack":
         gates.append(SLACK_SOURCE_MIGRATION)
         days = config.get("backfill_days")
