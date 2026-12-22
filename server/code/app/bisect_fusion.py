@@ -138,7 +138,7 @@ async def _read_and_embed(
     """A window read and the report's embedding, both run to their end. `_embed` leaves
     the vector out on any failure but a hold the request answers (a `customer.HOLDS` other
     than an endpoint hold), which is raised even when the read failed first. None when
-    the read failed.
+    the read failed, or the embed failed outside `_embed`'s catch.
     `read` is a callable because a source without `window_prs` fails on the call.
     `carried` names the namespaces whose text `text` is, which judge its embedding."""
 
