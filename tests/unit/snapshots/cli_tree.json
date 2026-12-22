@@ -48415,6 +48415,147 @@
            "metavar": null
           }
          ]
+        },
+        "ship": {
+         "prog": "loom code ship",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.code_ship:_cmd_ship"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org",
+            "namespace",
+            "to",
+            "complete",
+            "paths_file",
+            "spool"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "default: LOOM_CODE_ORG",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "default: LOOM_CODE_NAMESPACE",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--to"
+           ],
+           "dest": "to",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the serving deployment's address; its entry of the same namespace name takes the index",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--complete"
+           ],
+           "dest": "complete",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "send a complete snapshot even when a delta would do",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--paths-file"
+           ],
+           "dest": "paths_file",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "repo-relative paths (one per line) to send besides the ones git names changed since the serving head; with the serving entry at this head, a delta of these paths and of those written since the last applied batch",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--spool"
+           ],
+           "dest": "spool",
+           "action": "_StoreAction",
+           "default": "var/code_ship",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "where a batch's parts are kept until it is applied, and the record of the last applied batch that a delta follows on from (default: var/code_ship)",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
@@ -48444,7 +48585,8 @@
         "backfill-items": "loom code backfill-items",
         "stats": "loom code stats",
         "export-matrix": "loom code export-matrix",
-        "lint-instructions": "loom code lint-instructions"
+        "lint-instructions": "loom code lint-instructions",
+        "ship": "loom code ship"
        },
        "choices_help": [
         {
@@ -48581,6 +48723,11 @@
          "dest": "lint-instructions",
          "help": "Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, .claude/**.md, skills) whose path or symbol references no longer resolve at the clone's head, and copies `loom instructions sync` generated that drifted from their source.",
          "metavar": "lint-instructions"
+        },
+        {
+         "dest": "ship",
+         "help": "Send this instance's index of an entry to the Loom deployment that serves it (code.paths_ingest), a complete snapshot or a delta from the serving head, and follow it until it is applied. The token is read from LOOM_SHIP_TOKEN. Exit 0 sent or nothing to send, 75 retry later, 2 refused.",
+         "metavar": "ship"
         }
        ]
       }

@@ -2635,6 +2635,7 @@ export interface CodePathsStatusOutput {
   commit_sha?: string;
   applied_at?: string;
   git_head?: string;
+  index_shipment?: string;
   format_version?: number;
   shape?: Record<string, string>;
   extractor_stamp?: string;

@@ -1242,6 +1242,7 @@ _COUNTING = {
     "import_native_memory.py": {"OpCaller.send"},
     "okf.py": {"_Client.post"},
     "import_recall.py": {"_make_http_writer._http_writer"},
+    "code_ship.py": {"HttpServing.call"},
 }
 # The commands that end with the run's tally: each entry function under `@run_notes()`.
 _RUNS = {
@@ -1251,6 +1252,7 @@ _RUNS = {
     "import_recall.py": {"_cmd_import_recall"},
     "import_brain.py": {"_cmd_import_brain"},
     "maintenance.py": {"_cmd_reextract"},
+    "code_ship.py": {"_cmd_ship"},
 }
 # `/v1/<group>.<op>` with nothing of a path after it: `/v1/health`, `/v1/admin/...`,
 # `/v1/auth/...` and `/cells/v1/...` are routes, not ops.
