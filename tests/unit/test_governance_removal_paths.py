@@ -79,6 +79,7 @@ DELETE_SITES: dict[str, str] = {
     "server.identity.store.instance_transfers:drop_transfers": "store.settled",
     "server.identity.store.ontology_refs:delete_code_namespace": "code.repo.remove",
     "server.identity.store.skills:remove_below": "skill.delete",
+    "server.insights.store.provider_index:reset_derived_index": "provider.index_reset",
     "server.knowledge.app.conversations:_unsave_message": "conversation.unsave",
     "server.knowledge.app.state_restore:_remove_released": "conversation.state_reconcile",
     "server.knowledge.app.state_restore:_undo_lost_compactions": "conversation.state_reconcile",
@@ -146,6 +147,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.app.extraction_queue:clear_queue": "store.settled",
     "server.memory.app.facts:handle_facts_expire_by_adapter": "facts.expire_by_adapter",
     "server.memory.app.projection_failures:clear_failures": "store.settled",
+    "server.memory.app.reembed:reembed_all": "reembed.delete_old",
     "server.memory.domain.pg_followers:delete_deliveries_sql": "decision.purge",
     "server.memory.domain.pg_followers:delete_followers_sql": "decision.purge",
     "server.memory.store.code_links:_drop_unlinkable": "store.derived",
@@ -403,11 +405,13 @@ def _calls(text: str, names: Collection[str]) -> bool:
 class Helper(NamedTuple):
     """A function that deletes from the table one of its parameters names (`position`
     among the positional ones, None for a keyword-only one): each call deletes from the
-    table its argument there names."""
+    table its argument there names, after the `prefix` the statement writes before it
+    (`loom.{table}`)."""
 
     position: int | None
     keyword: str
     store: bool | None
+    prefix: str
 
 
 class Site(NamedTuple):
@@ -433,13 +437,13 @@ def _params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[list[str], set[
 
 
 def _helper(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, param: str, store: bool | None
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, param: str, store: bool | None, prefix: str
 ) -> Helper | None:
     """`fn` as a helper on `param`, when `param` is one of its parameters."""
     positional, keyword_only = _params(fn)
     if param in positional:
-        return Helper(positional.index(param), param, store)
-    return Helper(None, param, store) if param in keyword_only else None
+        return Helper(positional.index(param), param, store, prefix)
+    return Helper(None, param, store, prefix) if param in keyword_only else None
 
 
 def _defaults(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, ast.expr]:
@@ -535,7 +539,7 @@ class _Scan:
         for _module, fn in self.functions(modules):
             for statement in self.code(fn).strings:
                 for prefix, ref in _statement_tables(statement):
-                    if not prefix and (helper := _helper(fn, ref, _store(statement))):
+                    if helper := _helper(fn, ref, _store(statement), prefix):
                         found[fn.name] = helper
         return found
 
@@ -549,7 +553,7 @@ class _Scan:
                 called = helpers.get(_called(call))
                 arg = _argument(call, called) if called else None
                 if called and isinstance(arg, ast.Name):
-                    if forwarder := _helper(fn, arg.id, called.store):
+                    if forwarder := _helper(fn, arg.id, called.store, called.prefix):
                         found[fn.name] = forwarder
         return found
 
@@ -614,7 +618,7 @@ class _Scan:
             value = _text(arg) or self.constant(module, _ref(arg))
             names = {value} if value else bare if _ref(arg) else set()
             stores = self.stores(helper.store, module)
-            targets |= {self.census_name(t, stores) for t in names} - {""}
+            targets |= {self.census_name(helper.prefix + t, stores) for t in names} - {""}
         tables = set(targets)
         if unresolved:
             for statement in pool:
@@ -764,7 +768,9 @@ def test_the_checks_catch_a_seeded_miss():
 def test_the_scan_follows_constants_loops_and_helpers():
     """A delete through a module constant, an imported one, a loop over a module tuple, or
     a delete helper given the table is a site of the function that names it; the helper is
-    not, and a Postgres statement in a module with no `pg` part counts on Postgres."""
+    not, nor is a function that passes its own parameter on to one, and a helper's
+    statement may write `loom.` before the table. A Postgres statement in a module with no
+    `pg` part counts on Postgres."""
     helpers = (
         "_PURGE = 'DELETE FROM loom.memory_chunks'\n"
         "TABLE = 'loom.memory_records'\n"
@@ -774,6 +780,12 @@ def test_the_scan_follows_constants_loops_and_helpers():
         "\n"
         "async def by_key(table, where, ch):\n"
         "    await ch.execute(f'ALTER TABLE {table} DELETE WHERE {where}')\n"
+        "\n"
+        "async def off_model(table, ch):\n"
+        "    await ch.execute(f'DELETE FROM loom.{table} WHERE org = 1')\n"
+        "\n"
+        "async def each_off_model(table, ch):\n"
+        "    await off_model(table, ch)\n"
         "\n"
         "async def purge(ch):\n"
         "    await ch.execute(_PURGE)\n"
@@ -794,6 +806,9 @@ def test_the_scan_follows_constants_loops_and_helpers():
         "\n"
         "async def kinds(ch):\n"
         "    return await seeded.by_key(TABLE, 'org = 1', ch)\n"
+        "\n"
+        "async def vectors(ch):\n"
+        "    return await seeded.each_off_model('memory_embeddings', ch)\n"
     )
     found = delete_sites(
         [
@@ -811,6 +826,7 @@ def test_the_scan_follows_constants_loops_and_helpers():
         ],
         "server.memory.app.seeded:cache": ["loom.llm_response_cache"],
         "server.memory.app.seeded:kinds": ["loom.memory_records"],
+        "server.memory.app.seeded:vectors": ["loom.memory_embeddings"],
     }
 
 
