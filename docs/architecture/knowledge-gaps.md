@@ -84,12 +84,10 @@ filled, and soft tags such as a `role`'s, do not count):
   `home_fact_leads` or `tracker_verdict_leads`), no section degraded, waiting on
   extraction or with hits dropped, no archived hit `lifecycle: exclude_archived` left out
   (`coverage.trimmed.archived`), under a token that reads the whole namespace. The
-  knowledge section counts as empty when none of its hits answers. A knowledge hit
-  answers when it is one of the three kinds `knowledge.search` counts: a close hit, a
-  literal match or an exact-key match. A close hit here is one the search's similarity
-  floor (`min_similarity`) keeps under `literal: "off"` by its own similarity, not by the
-  copies folded into it, and not one as close as `_close`, so a match by words alone that
-  `literal: "auto"` serves under the floor answers nothing.
+  knowledge section counts as empty when none of its hits answers. A hit answers as
+  `knowledge.search` counts it: a literal or exact-key match, or a hit whose own
+  similarity clears `min_similarity`, the floor under `literal: "off"`. A match by words
+  alone that `literal: "auto"` keeps under the floor answers nothing.
   Its own memory and knowledge searches record nothing, so a question knowledge answers
   is not a gap because memory abstained.
 

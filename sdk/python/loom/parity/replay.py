@@ -16,8 +16,9 @@ bytes depend only on the inputs and the answers.
 With `op` `search.query`, phase 2 asks `search.query` for its knowledge section in place
 of `knowledge.search`, ranked by that op's own defaults, and neither phase sends
 `known_as_of`: both read at the present time, since a search at a past time runs none of
-the literal passes `search.query` runs by default. A section that was not searched in
-full, or whose literal passes failed, stops the run.
+the literal passes `search.query` runs by default. It sends `dedupe` false, as
+`knowledge.search` defaults it, so every copy of a passage is a hit at its own rank. A
+section that was not searched in full, or whose literal passes failed, stops the run.
 
 Exit codes of `run`: 0 every gate passed; 1 a gate failed, or the run was refused or not
 answered; 2 bad flags or input, an `--out` the report cannot be written to among them;
@@ -124,6 +125,7 @@ CORE_FIELDS: Final = (
     "rerank",
     "sections",
     "coverage",
+    "dedupe",
 )
 # The keys of a `search.query` section that was not searched in full: it failed, was cut
 # off by the deadline or was skipped.
@@ -543,8 +545,10 @@ class _Run:
         if self.options.op == "search.query":
             # Its knowledge section alone, ranked by the op's defaults: it takes no
             # reranker, so it reranks as the deployment does. The full coverage view keeps
-            # the knowledge leg's `literal`, which the summary view may cut.
-            return {**body, "sections": ["knowledge"], "coverage": "full"}
+            # the knowledge leg's `literal`, which the summary view may cut. `dedupe` off
+            # serves each copy of a passage as its own hit, with its address and text,
+            # where the op's default folds it into another hit's `alternates`.
+            return {**body, "sections": ["knowledge"], "coverage": "full", "dedupe": False}
         return {**body, "known_as_of": as_of, "rerank": "none"}
 
     def _hits(self, answer: dict[str, Any], query_id: str) -> object:

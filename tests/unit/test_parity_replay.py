@@ -267,8 +267,9 @@ async def test_a_search_query_replay_reads_at_the_present_time(
     srv: ParityServer, tmp_path: Path
 ) -> None:
     """Fails when `--op search.query` sends a time, a reranker, a section other than
-    knowledge or the summary coverage view, measures the same answers otherwise than a
-    `knowledge.search` replay, or its summary does not name the op and the time."""
+    knowledge or the summary coverage view, folds copies of a passage into `alternates`,
+    measures the same answers otherwise than a `knowledge.search` replay, or its summary
+    does not name the op and the time."""
     assert await run(tmp_path) == 1
     report, markdown = written(tmp_path)
     by_time = json.loads(report)
@@ -280,12 +281,8 @@ async def test_a_search_query_replay_reads_at_the_present_time(
     assert "; searched through search.query at the present time;" in markdown
     assert set(srv.paths()) == {WHOAMI, GET, QUERY}
     for body in srv.sent(QUERY):
-        assert (body["sections"], body["namespace_scope"], body["top_k"], body["coverage"]) == (
-            ["knowledge"],
-            "this",
-            9,
-            "full",
-        )
+        sent = (body["sections"], body["namespace_scope"], body["top_k"], body["coverage"])
+        assert (*sent, body["dedupe"]) == (["knowledge"], "this", 9, "full", False)
         assert not {"known_as_of", "rerank", "literal"} & set(body)
     assert not [b for b in srv.sent(GET) if "known_as_of" in b]
     assert d["inputs"] == {**by_time["inputs"], "op": "search.query"}

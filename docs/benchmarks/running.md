@@ -1821,7 +1821,10 @@ stops the run.
 **Through `search.query`.** `--op search.query` measures what an agent's default search
 finds: phase 2 asks `search.query` for its knowledge section (`sections: ["knowledge"]`)
 in place of `knowledge.search`, sending no ranking knob, so the op's own defaults rank it,
-its literal passes and its reranker included. A search at a past time runs no literal
+its literal passes and its reranker included. The one knob it fixes is `dedupe: false`, the
+`knowledge.search` default, so each copy of a passage is a hit at its own rank with its own
+text; the op's own default folds a copy into another hit's `alternates`, which carry no
+text. A search at a past time runs no literal
 passes, so this replay reads at the present time: neither phase sends `known_as_of`, a
 document counts as present when Loom holds it now, and `--as-of` is refused. It still
 sends one search per namespace with `namespace_scope: "this"`, each with
