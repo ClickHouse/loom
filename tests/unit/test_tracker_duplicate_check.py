@@ -1863,12 +1863,19 @@ def test_classify_reads_a_configuration_failure_from_the_errors_class() -> None:
         e.__cause__ = cause
         return e
 
+    def stub(code: str, status: int, **extra: Any) -> LoomServerError:
+        # Set on the instance: a subclass made here would stay among LoomServerError's
+        # subclasses, which other tests read, until the cycle collector ran.
+        e = LoomServerError("embed.example", **extra)
+        e.code, e.status_code = code, status
+        return e
+
     named = [
         GatewayRequiredError("embed.example is not in LOOM_INFERENCE_GATEWAY_HOSTS"),
         EgressRefused("embed.example is not on the outbound host allowlist"),
     ]
     listed = [
-        type("Refusal", (LoomServerError,), {"code": code, "status_code": 403})("embed.example")
+        stub(code, 403)
         for code, (category, _) in ce.CLASS_BY_CODE.items()
         if category == "configuration" and code != "MODEL_ENDPOINT_INSECURE"
     ]
@@ -1882,13 +1889,10 @@ def test_classify_reads_a_configuration_failure_from_the_errors_class() -> None:
         assert dl.classify(e) == dl.Failure(
             "configuration", f"{dl.MESSAGES['configuration']} (ASSISTANT_UPSTREAM_FAILED)", False
         )
-    retryable = type(
-        "Retryable", (LoomServerError,), {"code": "GATEWAY_REQUIRED", "status_code": 503}
-    )
     transient = [
         ProviderUnavailableError("upstream down"),
         AssistantUpstreamError("the model failed", reason="model_failed"),
-        retryable("embed.example", retryable=True),
+        stub("GATEWAY_REQUIRED", 503, retryable=True),
     ]
     for err in transient:
         assert dl.classify(wrapped(err)) == dl.Failure(
