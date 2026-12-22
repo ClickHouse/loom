@@ -207,6 +207,11 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
 # summary says what the search read and left out.
 EMPTY_RESULT_RULE = f"{ABSENCE_SENTENCE} Read coverage.summary before saying nothing exists."
 
+# What the fetch tool's description says of an empty answer. A document read's `coverage`
+# is its extraction report, with no summary to point at, so the rule names `found` instead.
+FOUND_FALSE = "found: false means missing or not readable by you."
+FETCH_ABSENCE_RULE = f"{ABSENCE_SENTENCE} {FOUND_FALSE}"
+
 # On every text that serves decisions: a meeting or chat decision no person confirmed is a
 # lead, and the person confirms it from the decision itself (a queue page of the default
 # 30 days need not hold it).
@@ -3070,6 +3075,39 @@ def every_tag_to_document_search(text: str) -> str:
         "format, block type or every tag: knowledge.search",
         1,
     )
+
+
+# The typed tools' texts on a listing with a `context` part, by op, in one form: WHAT,
+# WHEN, WHEN NOT, RETURNS, LIMITS, EXAMPLE. WHAT and WHEN fit in the 280 characters the
+# compact and plugin profiles keep, so the purpose and the empty-result sentence survive
+# there. The LIMITS line is a template the listing fills from the live bounds
+# (`top_k_max`, `items_max`): an agent reads the number, never a setting's name. No text
+# names a namespace, source, org, date or count of the caller's, so the listing stays
+# the same bytes for every caller.
+CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
+    "search.query": (
+        "WHAT: Search the team's memory, documents, past conversations, issues and source "
+        f"catalogue in one call. {EMPTY_RESULT_RULE}\n"
+        "WHEN: Before answering what the team knows, decided or wrote about a topic.\n"
+        "WHEN NOT: A document whose address you hold is read with knowledge.get; a count of "
+        "documents matching text is insights.query; a catalogue hit's live operation runs "
+        "with live.query.\n"
+        "RETURNS: Each section's hits with ref, evidence, text_range and next; coverage "
+        f"names what was and was not searched. {UNCONFIRMED_LEADS}\n"
+        "LIMITS: top_k at most {top_k_max}; past the reply budget, follow cut.next.\n"
+        'EXAMPLE: {{"query": "why did the export fail", "contains": "ERR_QUOTA"}}'
+    ),
+    "knowledge.get": (
+        "WHAT: Read documents by address: whole, a span, or several in one call. "
+        f"{FETCH_ABSENCE_RULE}\n"
+        "WHEN: A search hit or the user names a document, and the task needs its text.\n"
+        "WHEN NOT: To find documents, search.query; a long one's sections, knowledge.outline.\n"
+        "RETURNS: Text with range and complete; items in the order named, those past the "
+        "budget deferred.\n"
+        "LIMITS: items at most {items_max}; past the reply budget, follow cut.next.\n"
+        'EXAMPLE: {{"source_uri": "docs/runbook.md", "lines": {{"start": 1, "end": 40}}}}'
+    ),
+}
 
 
 # Descriptions for the assistant toolset, where the tools these replace point at

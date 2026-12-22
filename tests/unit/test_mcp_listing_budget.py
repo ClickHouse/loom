@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -30,6 +32,7 @@ from server.transport.mcp_descriptions import (
     ASSISTANT_TOOL_DESCRIPTIONS,
     ATOMIC_TOOL_DESCRIPTIONS,
     CODING_TOOL_DESCRIPTIONS,
+    CONTEXT_TOOL_DESCRIPTIONS,
     OP_POINTERS,
     REVISION_POLICY,
     TOOL_DESCRIPTIONS,
@@ -41,6 +44,8 @@ from server.transport.mcp_schemas import (
     SCHEMA_PROFILES,
     apply_schema_profile,
     collapse_nullable,
+    listing_hash,
+    set_tool_loading,
 )
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses, marked
 
@@ -306,6 +311,11 @@ _SOURCE_TEXTS = (
     ATOMIC_TOOL_DESCRIPTIONS,
     CODING_TOOL_DESCRIPTIONS,
     ASSISTANT_TOOL_DESCRIPTIONS,
+    CONTEXT_TOOL_DESCRIPTIONS,
+    {
+        f"loom_op on {kind}": mcp_op.loom_op_description(set(), writes=writes, read_surface=True)
+        for kind, writes in (("context", False), ("core+context", True))
+    },
     mcp_op._INSTEAD,
 )
 
@@ -788,14 +798,16 @@ COMPACT_CEILING = 4_034
 CORE_CEILING = 5_300
 CORE_CODE_CEILING = 8_769
 
-# The `context` listing: `loom_search` and `loom_fetch`, each with its fixed set of options,
-# and `loom_op`. It may reach 3,500 tokens, with `loom_search` at most 1,600, `loom_fetch`
-# 650 and `loom_op` 350, and keeps 900 of them for a third typed read tool, so its working
-# ceiling stays at or under 2,600 until that tool is listed. On a connection that joins it
-# to another roster, `loom_search` carries the union of both schemas, at most 1,800, and
-# the listing may reach its parent's ceiling less the parent's own `loom_search` and
-# `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole context
-# listing and 200 for the union.
+# The `context` listing: `loom_search` and `loom_fetch`, each with its fixed set of options
+# and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and `loom_op` with the
+# read-surface text. It may reach 3,500 tokens, with `loom_search` at most 1,600,
+# `loom_fetch` 650 and `loom_op` 350, and keeps 900 of them for a third typed read tool, so
+# its working ceiling stays at or under 2,600 until that tool is listed. On a connection
+# that joins it to another roster, `loom_search` carries the union of both schemas, at most
+# 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
+# and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
+# context listing and 200 for the union. The texts measure `loom_search` at 1,215 tokens on
+# `context` and 1,527 on `core+context`, `loom_fetch` at 608 and `loom_op` at 230 and 228.
 CONTEXT_CEILING_END = 3_500
 CONTEXT_SEARCH_END = 1_600
 CONTEXT_FETCH_END = 650
@@ -805,10 +817,14 @@ UNION_SEARCH_END = 1_800
 CORE_CONTEXT_END = CORE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CORE_CODE_CONTEXT_END = CORE_CODE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
-CONTEXT_CEILING = 2_210
-CORE_CONTEXT_CEILING = 6_340
-CORE_CODE_CONTEXT_CEILING = 9_810
-CODING_CONTEXT_CEILING = 11_790
+CONTEXT_CEILING = 2_070
+CORE_CONTEXT_CEILING = 6_200
+CORE_CODE_CONTEXT_CEILING = 9_670
+CODING_CONTEXT_CEILING = 11_660
+# The `coding+context` listing of a plugin that loads on demand, with no repository
+# header: the `coding` plugin listing, `loom_fetch` and the `context` texts in the compact
+# shapes, measured at 8,092 tokens.
+CODING_CONTEXT_PLUGIN_CEILING = 8_190
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -1026,6 +1042,61 @@ def test_a_plugin_connection_lists_its_tools_in_the_compact_shapes():
     listed = set(compact["loom_code_grep"]["inputSchema"]["properties"])
     assert set(grep) == listed - {"namespaces", "path_prefix", "langs"}
     assert "namespace" in grep and "path_globs" in grep
+
+
+def _plugin_listing(toolset: str) -> list[dict]:
+    """``toolset`` as a coding-agent plugin that loads on demand lists it, with no
+    repository header."""
+    set_tool_loading("on-demand")
+    try:
+        return _listing(toolset, False, "plugin")
+    finally:
+        set_tool_loading(None)
+
+
+def test_a_coding_context_plugin_listing_is_measured():
+    """A plugin connection on `coding+context` lists every tool of the `coding` plugin
+    listing and every `context` tool once, no `loom_activate`, within its ceiling."""
+    tools = _plugin_listing("coding+context")
+    names = [t["name"] for t in tools]
+    assert len(names) == len(set(names))
+    coding = {t["name"] for t in _plugin_listing("coding")}
+    assert set(names) == coding | {"loom_search", "loom_fetch", "loom_op"}
+    assert "loom_activate" not in names
+    assert _tok({"tools": tools}) <= CODING_CONTEXT_PLUGIN_CEILING
+
+
+def test_the_default_plugin_listing_is_unchanged():
+    """The `coding` plugin listing carries no `context` tool or text, and hashes as the
+    snapshot recorded it."""
+    tools = {t["name"]: t for t in _plugin_listing("coding")}
+    assert "loom_fetch" not in tools
+    assert not tools["loom_search"]["description"].startswith("WHAT:")
+    assert '"op": "memory.related"' in tools["loom_op"]["description"]
+    pinned = json.loads(_LISTING_HASHES.read_text(encoding="utf-8"))
+    assert listing_hash(list(tools.values())) == pinned["coding plugin on-demand"]
+
+
+_LISTING_HASHES = Path(__file__).parent / "snapshots" / "mcp_listing_hashes.json"
+
+
+def test_listing_hashes_match_the_snapshot(monkeypatch: pytest.MonkeyPatch):
+    """`listing_hash` of the `context` listing, and of the `coding+context` and `coding`
+    plugin listings, at the settings' defaults: a change to a tool's name, text or input
+    schema moves its hash."""
+    for name in ("search_top_k_max", "knowledge_fetch_max_items"):
+        monkeypatch.setattr(settings, name, type(settings).model_fields[name].default)
+    hashes = {
+        "context standard": listing_hash(_listing("context", False)),
+        "coding+context plugin on-demand": listing_hash(_plugin_listing("coding+context")),
+        "coding plugin on-demand": listing_hash(_plugin_listing("coding")),
+    }
+    if os.environ.get("LOOM_UPDATE_LISTING_HASHES") == "1":
+        _LISTING_HASHES.write_text(json.dumps(hashes, indent=2) + "\n", encoding="utf-8")
+    assert json.loads(_LISTING_HASHES.read_text(encoding="utf-8")) == hashes, (
+        "a hashed listing changed: if on purpose, run LOOM_UPDATE_LISTING_HASHES=1 "
+        ".venv/bin/python -m pytest tests/unit/test_mcp_listing_budget.py -k hashes"
+    )
 
 
 # Every toolset that lists `loom_memory_get` but the assistant, a union included; `tasks`

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import copy
 import functools
+import hashlib
+import json
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
@@ -124,17 +126,12 @@ _RENDERED_NEXT: dict[str, Any] = {
 }
 
 
-def _leaf_served_shape(node: dict[str, Any]) -> dict[str, Any] | None:
-    """Declare what an MCP result serves where its output model says otherwise, so a
-    client that checks `structuredContent` against `outputSchema` accepts it: a
-    continuation (`NextCall`) as rendered for the connection, and a lifecycle without the
-    `current` status the lean pass leaves out of a document hit
-    (`lean_results.lean_evidence`). The models are output-only."""
-    title = node.get("title")
-    if title == "NextCall":
+def _leaf_served_next(node: dict[str, Any]) -> dict[str, Any] | None:
+    """Declare a continuation (`NextCall`) as an MCP result renders it for the
+    connection, so a client that checks `structuredContent` against `outputSchema`
+    accepts it. The model is output-only."""
+    if node.get("title") == "NextCall":
         return copy.deepcopy(_RENDERED_NEXT)
-    if title == "GuidanceLifecycle" and "status" in node.get("required", ()):
-        return {**node, "required": [k for k in node["required"] if k != "status"]}
     return None
 
 
@@ -143,7 +140,6 @@ _SCHEMA_LEAF_RULES: tuple[Callable[[dict[str, Any]], dict[str, Any] | None], ...
     _leaf_strip_datetime,
     _leaf_widen_integer,
     _leaf_redact_episodic,
-    _leaf_served_shape,
 )
 
 
@@ -208,6 +204,44 @@ def _shape_schema(schema: Any) -> Any:
     for leaf in _SCHEMA_LEAF_RULES:
         schema = _walk_schema(schema, leaf)
     return strip_titles(collapse_nullable(schema))
+
+
+def _without_required(schema: Any, *, _in_properties: bool = False) -> Any:
+    """Drop every `required` list. A key inside a ``properties`` mapping is a field
+    name, so a field called ``required`` stays."""
+    if isinstance(schema, dict):
+        return {
+            k: _without_required(v, _in_properties=(k == "properties"))
+            for k, v in schema.items()
+            if _in_properties or k != "required"
+        }
+    if isinstance(schema, list):
+        return [_without_required(v) for v in schema]
+    return schema
+
+
+def structured_output_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """The `outputSchema` an MCP result's `structuredContent` validates against: the
+    model's schema with the per-node MCP fixes and each continuation as the connection
+    renders it, every `required` list dropped, since a lean result leaves out empty and
+    default values, and every null the model allows kept, since a cut answer keeps its
+    nulls. Nothing refuses an extra key: the transport adds notes to a result
+    (`namespace_resolved`, `namespace_defaulted`, `ignored_args`)."""
+    schema: Any = model_schema(model)
+    for leaf in (*_SCHEMA_LEAF_RULES, _leaf_served_next):
+        schema = _walk_schema(schema, leaf)
+    out: dict[str, Any] = _without_required(strip_titles(schema))
+    return out
+
+
+def listing_hash(descriptors: list[dict[str, Any]]) -> str:
+    """The SHA-256 of a listing as a model reads it: each tool's name, description and
+    input schema, in listing order, as canonical JSON (sorted keys, no whitespace,
+    UTF-8). Annotations and loading hints are left out, so two listings that hash alike
+    show a model the same tools."""
+    rows = [[d["name"], d["description"], d["inputSchema"]] for d in descriptors]
+    canonical = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 # Attribution ride-alongs the server resolves without the LLM's help: org is

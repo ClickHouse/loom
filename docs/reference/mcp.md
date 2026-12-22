@@ -36,8 +36,10 @@ bounds its replies:
   not such a number is refused `INVALID_PARAMS`.
 - `?schema_profile=` picks the listing's shape: `standard` (the curated
   description and the input schema; the default, `LOOM_MCP_SCHEMA_PROFILE`),
-  `full` (adds `outputSchema`) or `compact` (the first paragraph and the
-  argument tree). A URL may also name `plugin`, the profile of a coding-agent
+  `full` (adds `outputSchema`, which an answer's `structuredContent` validates
+  against: it requires no field, keeps every null its model allows and refuses no
+  extra key, since a lean answer leaves out empty values and the transport adds notes)
+  or `compact` (the first paragraph and the argument tree). A URL may also name `plugin`, the profile of a coding-agent
   plugin whose hooks carry the routing: the compact shapes, the same listing
   with the repository header or without it, and, on a toolset with a `coding`
   part, startup instructions of one paragraph, no `resources` capability, no
@@ -912,6 +914,48 @@ What selects the array:
   op stays callable by name and through `loom_op`, except on `assistant`, and
   `loom_op` on `readonly` routes reads only. On `context` an unlisted read op stays
   callable both ways, and a write is refused both ways.
+
+#### Descriptions on `context`
+
+On a listing with a `context` part, its unions included, `loom_search` and `loom_fetch`
+each carry one text in six lines: `WHAT` (the purpose and the empty-result sentence),
+`WHEN`, `WHEN NOT` (the other tool, or the op `loom_op` routes), `RETURNS`, `LIMITS` and
+`EXAMPLE` (`CONTEXT_TOOL_DESCRIPTIONS` in `server/transport/mcp_descriptions.py`). The
+`WHAT` and `WHEN` lines fit in the 280 characters the `compact` and `plugin` profiles keep,
+so the sentence that an empty result is not evidence of absence is there on every profile.
+`loom_search` sends the reader to `coverage.summary`; `loom_fetch` says that
+`found: false` means missing or not readable by the caller, since a document read's
+`coverage` is its extraction report. The `LIMITS` line names the live values of
+`search_top_k_max` and `knowledge_fetch_max_items` as numbers, never the settings'
+names. The other tools of a union keep their own roster's texts.
+
+`loom_op` there names the help call, routes a count of documents matching text to
+`insights.query` with `doc_sets`, says issues and releases are read with `loom_search`
+and `loom_fetch`, and gives a `knowledge.catalog` call as its example, all within its
+first 280 characters, then the empty-result sentence. It names no write op.
+
+`tests/unit/test_docs_tool_examples.py` checks each example call below, and every other
+one marked `<!-- example: tool=<tool> toolset=<toolset> -->` in these pages, against the
+listing: each argument is a listed option of the tool, or a hidden one the marker names
+in `hidden=`.
+
+<!-- example: tool=loom_search toolset=context -->
+
+```json
+{ "query": "why did the export fail", "contains": "ERR_QUOTA", "sections": ["knowledge"] }
+```
+
+<!-- example: tool=loom_fetch toolset=context -->
+
+```json
+{ "source_uri": "docs/runbook.md", "lines": { "start": 1, "end": 40 } }
+```
+
+<!-- example: tool=loom_search toolset=core+context hidden=search_mode -->
+
+```json
+{ "query": "release checklist", "search_mode": "lexical", "order": "recent" }
+```
 
 ## Results
 
