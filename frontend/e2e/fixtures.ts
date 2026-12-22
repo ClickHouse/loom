@@ -2287,6 +2287,17 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       // No meeting or chat decision waits for review.
       case "/v1/decision.review_queue":
         return json(queuePage([]));
+      // No stored credential: a source's, a repository's or a registration's admin sees the
+      // section's empty state, which the default answer's bare rows would make throw.
+      case "/v1/credentials.list":
+        return json({
+          credentials: [],
+          next_cursor: null,
+          max_age_days: 0,
+          uses_note:
+            "Uses are shown only within your view (for a platform admin, a bot key's as /v1/admin/bots.list lists its roles); a credential shown with no use may be used outside it.",
+          as_of: "2026-11-01T10:00:00Z",
+        });
       default:
         break;
     }

@@ -1418,6 +1418,24 @@ Restore the column, view or grant on the target, or set a spec that matches the 
 and approve it; the next probe reads `ok`. Golden parameters should answer well inside 60
 seconds.
 
+## LoomCredentialRotationDue
+
+At least one stored credential is older than `credential_max_age_days`. The
+`credential_upkeep` worker counts them each hour on the workers-lease holder, by kind, and
+the gauge `loom.credentials.overdue` reports the count for two hours after a pass. A
+credential's age counts from the owning scope's last rotation: a source's, repository's or
+registration's from when its value was sealed, a connected account's from when it was
+connected, and a delegation's from its consent. A reseal (`loom secrets reseal`) keeps the
+age, so it does not clear the alert.
+
+First step: open Users → Credentials with Overdue only, or run `loom call credentials.list
+overdue_only:=true` as an org admin (`scope=deployment` as a platform admin for every org).
+Each overdue row names its kind, owner and holder, and how its value goes. Replace each
+value through its holder (for example `knowledge.source.rotate` or `live.source.rotate`),
+have its owner reconnect a connected account, or rotate a signing key or save the model
+configuration again, which retires the old value. The mark clears at the next hourly count.
+Set `credential_max_age_days` to 0 to turn the mark and the alert off.
+
 ## LoomUpstreamThrottled
 
 For 30 minutes, one upstream's method class kept stopping callers: a draw on its

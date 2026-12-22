@@ -21,7 +21,7 @@ from server.live.domain.model import LegResult
 
 ProbeState = Literal["ok", "failing"]
 
-# The stored count's ceiling: the UInt16 column's.
+# not a setting: the stored count's ceiling, the UInt16 column's
 FAILURES_MAX: Final = 65_535
 # not a setting: the failing probes in a row of one operation that mark its registration
 # failed in the catalogue

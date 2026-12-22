@@ -1082,8 +1082,8 @@ the same edits from a terminal, are in [repository groups](repository-groups.md)
 
 ## How Loom reads a repository reference
 
-Every operation that takes a repository reference (`repo`, `repos`, `repo_name`,
-`document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
+Every operation that takes a repository reference (`repo`, `repos`, `code_repos`,
+`repo_name`, `document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
 `--repo` and `--source-repo` options of the `loom` commands the Python SDK serves read
 the value by one rule, and so do the coding-agent plugins for a checkout's remotes and
 the repository their settings name (`LOOM_REPO_REMOTE`, `LOOM_CODE_REPO`, `code_repo`). Characters that render as nothing are removed wherever they stand
