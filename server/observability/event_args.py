@@ -139,7 +139,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "snippet_chars",
         "format",
         # The answer fields a read keeps (`fields`), by name: words of the op's own
-        # schema, so the row shows which projection the read was asked for.
+        # schema, so the row shows which projection the read was asked for. Only a list
+        # is kept (`NAME_LIST_KEYS`).
         "fields",
         "as_of",
         "as_of_basis",
@@ -593,6 +594,10 @@ COUNTED_KEYS: frozenset[str] = frozenset(
     {"sources", "kinds", "exclude", "namespaces", "items", "live_sources"}
 )
 
+# Identifier keys kept only as a list of names: `memory.record.write` takes `fields` as
+# a map of record values, which no row holds.
+NAME_LIST_KEYS: frozenset[str] = frozenset({"fields"})
+
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20
 # A numeric map (`prompt_blocks`: up to 17 named blocks with
@@ -655,6 +660,14 @@ def _identifier(value: Any) -> str | None:
         except Exception:  # noqa: BLE001 — a projection failure never drops the event
             return None
     return None
+
+
+def _identifier_of(key: str, value: Any) -> str | None:
+    """`value` rendered as the identifier `key` names, None for a key of
+    `NAME_LIST_KEYS` whose value is not a list."""
+    if key in NAME_LIST_KEYS and not isinstance(value, (list, tuple)):
+        return None
+    return _identifier(value)
 
 
 def _numeric_map(value: dict[Any, Any]) -> str | None:
@@ -805,7 +818,7 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
             value = stripped[key]
             rendered: str | None
             if key in IDENTIFIER_KEYS:
-                rendered = _identifier(value)
+                rendered = _identifier_of(key, value)
             elif key in TEXT_KEYS:
                 rendered = _text(value)
             elif key in COUNTED_KEYS:
@@ -1396,7 +1409,7 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
                 continue
             if not names and key not in UNPLACED_ROW_KEYS:
                 continue
-            rendered = _identifier(result[key])
+            rendered = _identifier_of(key, result[key])
             if rendered is not None:
                 out[RESULT_PREFIX + str(key)] = rendered
             # The full entry budget, not half of it: memory.ask's result
@@ -1453,6 +1466,7 @@ __all__ = [
     "COVERAGE_OPS",
     "IDENTIFIER_KEYS",
     "IDENTITY_KEYS",
+    "NAME_LIST_KEYS",
     "RESULT_PREFIX",
     "TEXT_KEYS",
     "UNPLACED_ROW_KEYS",

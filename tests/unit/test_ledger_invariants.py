@@ -444,7 +444,7 @@ def _private_row(emitter: _Emitter, op_name: str, result: Any) -> dict[str, str]
 
 
 def test_a_live_query_row_keeps_its_call_count_and_the_formats_served(emitter: _Emitter) -> None:
-    from server.live.api.models import LiveCallResult, LiveQueryOutput
+    from server.live.api.models import LiveCallResult, LiveCallStats, LiveQueryOutput
 
     table = LiveCallResult(
         id="c0",
@@ -453,28 +453,33 @@ def test_a_live_query_row_keeps_its_call_count_and_the_formats_served(emitter: _
         columns=[("title", "String")],
         rows=[["Broken export"]],
         row_count=1,
+        stats=LiveCallStats(elapsed_ms=12, upstream_calls=2),
     )
     args = _private_row(emitter, "live.query", LiveQueryOutput(request_id="r", calls=[table]))
-    assert args == {"out_calls": "1", "out_format": "table"}
+    assert args == {"out_calls": "1", "out_upstream_calls": "2", "out_format": "table"}
 
-    def call(rows: Any, row_count: int, status: str = "ok") -> dict[str, Any]:
+    def call(rows: Any, row_count: int, status: str = "ok", sent: int = 1) -> dict[str, Any]:
         return {
             "status": status,
             "columns": [["title", "String"]],
             "rows": rows,
             "row_count": row_count,
+            "stats": {"elapsed_ms": 3, "upstream_calls": sent},
         }
 
+    refused = call(None, 0, status="refused")  # a refused call returned no rows
+    del refused["stats"]
     mixed = {
         "calls": [
             call("title\nBroken export\n", 1),
-            call([{"title": "Broken export"}], 1),
-            call(None, 0, status="refused"),  # a refused call returned no rows
+            call([{"title": "Broken export"}], 1, sent=0),  # a cached answer
+            refused,
             call([], 0),
         ]
     }
     assert _private_row(emitter, "live.query", mixed) == {
         "out_calls": "4",
+        "out_upstream_calls": "2",
         "out_format": "csv,objects",
     }
     assert _private_row(emitter, "live.query", {"calls": [call([], 0)]})["out_format"] == ""

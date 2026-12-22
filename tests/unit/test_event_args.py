@@ -719,6 +719,10 @@ def test_the_fields_a_read_keeps_are_recorded_by_name():
     # A long list keeps its first names and counts the rest.
     many = project_args({"fields": [f"f{n}" for n in range(25)]})["fields"]
     assert many.endswith(",+5") and many.count(",") == 20
+    # Only a list of names is kept: a record write's `fields` maps names to values.
+    values = {"fields": {"amount": 42}}
+    assert "fields" not in project_args(values)
+    assert "out_fields" not in project_result(values, op_name="memory.record.write")
 
 
 def test_a_row_no_check_placed_keeps_the_reply_form_and_leaves_out_field_names():

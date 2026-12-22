@@ -539,8 +539,9 @@ def a5_entry(c: Cohort) -> dict[str, Any]:
 
 def arm_system(c: Cohort, arm: str) -> str:
     """The system prompt an arm sends: the shared prompt, the tool-surface text (the per-
-    system description for a0 and a5, the listing's instructions for b and aa), and for
-    every arm but a0 the parallel-call instruction where the cohort records it."""
+    system description for a0 and a5, the listing's instructions for b, aa and the
+    ablation arms), and for every arm but a0 the parallel-call instruction where the
+    cohort records it."""
     surface = c.recorded.instructions if arm in LOOM_ARMS else c.surface_text
     instruction = None if arm == "a0" else c.technique("instruction")
     return "\n\n".join(part for part in (SYSTEM_PROMPT, surface, instruction) if part)
@@ -1981,9 +1982,9 @@ def build_row(
 ) -> Row:
     """One trial's figures: tokens and cost as the provider measured them, tool calls and
     turns, time to first evidence and on the critical path, the upstream calls (those a
-    per-system tool answered and the calls of each live query, its ledger row's
-    `out_calls`), the Loom cost from its ledger rows, the label and whether the gold
-    evidence was in reach and addressed."""
+    per-system tool answered and those each live query sent upstream, its ledger row's
+    `out_upstream_calls`), the Loom cost from its ledger rows, the label and whether the
+    gold evidence was in reach and addressed."""
     r, item = trial.record, trial.item
     requests = r.requests
     calls, turns, critical_ms = tool_figures(r.calls)
@@ -1996,7 +1997,7 @@ def build_row(
     live_calls = sum(
         int(n)
         for row in ledger
-        if row.operation == "live.query" and (n := row.args.get("out_calls", "")).isdigit()
+        if row.operation == "live.query" and (n := row.args.get("out_upstream_calls", "")).isdigit()
     )
     return Row(
         arm=r.arm,

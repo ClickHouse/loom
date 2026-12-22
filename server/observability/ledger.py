@@ -234,11 +234,13 @@ _LIVE_CALLS_MAX: Final = 256
 
 
 def _live_query_measures(result: Any) -> dict[str, str]:
-    """`out_calls`, the number of call results of a `live.query` answer, and
-    `out_format`, the sorted distinct formats of the calls that returned rows joined by
-    `,` ('' when none did). A call's format is read from the shape of its rows: one text
-    is csv, a list of arrays is table and a list of objects is objects. Nothing when
-    `calls` is not a list of at most `_LIVE_CALLS_MAX` results."""
+    """`out_calls`, the number of call results of a `live.query` answer;
+    `out_upstream_calls`, the statements or requests its calls sent upstream (each call's
+    `stats.upstream_calls`, 0 for a cached answer, a page of a stored result or a refused
+    call); and `out_format`, the sorted distinct formats of the calls that returned rows
+    joined by `,` ('' when none did). A call's format is read from the shape of its rows:
+    one text is csv, a list of arrays is table and a list of objects is objects. Nothing
+    when `calls` is not a list of at most `_LIVE_CALLS_MAX` results."""
     calls = _read(result, "calls")
     if not isinstance(calls, list) or len(calls) > _LIVE_CALLS_MAX:
         return {}
@@ -248,7 +250,16 @@ def _live_query_measures(result: Any) -> dict[str, str]:
         if isinstance(count := _read(call, "row_count"), int) and count > 0
         if (fmt := _rows_format(_read(call, "rows")))
     }
-    return {"out_calls": str(len(calls)), "out_format": ",".join(sorted(formats))}
+    upstream = sum(
+        sent
+        for call in calls
+        if type(sent := _read(_read(call, "stats"), "upstream_calls")) is int and sent > 0
+    )
+    return {
+        "out_calls": str(len(calls)),
+        "out_upstream_calls": str(upstream),
+        "out_format": ",".join(sorted(formats)),
+    }
 
 
 def _rows_format(rows: Any) -> str:

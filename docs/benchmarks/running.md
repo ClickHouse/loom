@@ -1916,8 +1916,8 @@ PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py prove --run /tmp/read_sur
 
 It reads the folder's `plan.json`, `trials.jsonl` and `ledger.jsonl`, prints each proof
 line, rewrites `proofs.json`, and exits 0 when every proof passed, 1 when one failed and
-2 when the folder cannot be read. It neither labels answers nor writes rows: those stay
-the run's.
+2 when the folder cannot be read or names a cohort its plan lacks. It neither labels
+answers nor writes rows: those stay the run's.
 
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic

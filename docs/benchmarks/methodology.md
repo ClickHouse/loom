@@ -676,7 +676,7 @@ lookup), and the recordings that serve them. The arms:
 | `b_table`    | `b` with every search and live query answered as a table (`format: table`)                                                                                                         |
 | `b_evidence` | `b` with each read keeping only the title and content of its answers (`fields`)                                                                                                    |
 | `b_snippet`  | `b` with each document hit's snippet replaced by the whole record                                                                                                                  |
-| `b_fanout`   | `b` without server-side fan-out: no `live` on `loom_search`, one call per `loom_query`, and a guard that refuses either                                                            |
+| `b_fanout`   | `b` without server-side fan-out: no `live` or `live_deadline_ms` on `loom_search`, one call per `loom_query`, and a guard that refuses `live`, `live_sources` and a second call    |
 
 Every arm reads one system prompt, then its tool-surface text: the cohort's description
 of its per-system tools for `a0` and `a5`, the listing's instructions for `b`, `aa` and
@@ -831,8 +831,10 @@ reads. Each trial's row holds:
 - its measured tokens, split by decomposition component, and its cost;
 - its tool calls and turns, the time to the first result that holds a gold source URI,
   and the slowest call of each turn, summed;
-- its upstream calls: those a per-system tool answered, plus the calls each live query
-  sent (its ledger row's `out_calls`), and the Loom cost from its ledger rows;
+- its upstream calls: those a per-system tool answered, plus the statements or requests
+  each live query sent upstream (its ledger row's `out_upstream_calls`, which counts no
+  cached answer, page of a stored result or refused call), and the Loom cost from its
+  ledger rows;
 - its label, and whether its arm could reach the gold evidence. A selection error is
   evidence in reach that no call addressed.
 
@@ -883,7 +885,7 @@ judge in both arms shows none of the three, so it leaves both broken shares.
 | time to first evidence, time to answer | The mean paired log ratio, each arm's p50 and p95, and p95(B) ÷ p95(A) with a bootstrap of that ratio itself. Time to first evidence reads only the questions with gold evidence.                                         |
 | answer quality                         | The paired gate on majority labels over the trials, under the A/A arm's band scaled from its n to the gate's by √(n_AA ÷ n).                                                                                              |
 | cost-of-pass                           | (model cost + Loom cost) ÷ correct trials, as ln(B) − ln(A) by a bootstrap of the statistic. A resample with no correct trial in an arm is undefined; with more than 1% of resamples undefined, the cell is not measured. |
-| upstream calls                         | B − A paired difference of upstream calls: per-system calls, plus each live query's calls (`out_calls`).                                                                                                                  |
+| upstream calls                         | B − A paired difference of upstream calls: per-system calls, plus what each live query sent upstream (`out_upstream_calls`).                                                                                              |
 | selection errors                       | Each arm's share of questions with evidence in reach that no call addressed, and the paired difference.                                                                                                                   |
 | Loom-side cost                         | B − A paired difference of ledger cost; B's includes Loom's background cost per question unless it is modelled.                                                                                                           |
 | cost per answer                        | Each arm's mean spend per trial, for an answer app.                                                                                                                                                                       |

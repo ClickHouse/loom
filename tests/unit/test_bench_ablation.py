@@ -725,9 +725,9 @@ def test_a_trial_the_judge_failed_on_is_still_proved() -> None:
     assert not proof.proved and proof.broken == {"item-1": "judge_failure"}
 
 
-def test_a_rows_upstream_calls_count_each_live_querys_calls() -> None:
+def test_a_rows_upstream_calls_count_what_each_live_query_sent_upstream() -> None:
     trial, ledger = _run_calls("b_rank", [LIVE, SEARCH])
-    rows = _edit_row(ledger, 0, out_calls="2")[PROMPT]
+    rows = _edit_row(ledger, 0, out_calls="3", out_upstream_calls="2")[PROMPT]
     item = rs.Item("item-1", COHORT.cohort, "single_fact", "Who owns the export job?")
     loop = LoopResult("", [], [], 1, False, 0, [])
     row = rs.build_row(
