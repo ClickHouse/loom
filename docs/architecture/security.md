@@ -1090,6 +1090,18 @@ gate admits at viewer, and never the org-wide view, whatever its flat roles. A n
 cannot read answers as an empty one. `-`, under which a row of no namespace is filed, is no
 namespace a claim names, so such a token reads no row filed under it.
 
+`credentials.list` and `delegation.list` list rows that each name several namespaces, and
+`delegation.revoke` names a consent by its id alone. All three declare
+`skip_namespace_authz=True` and `row_scoped=True`. `delegation.list` reads the consents of
+the person a sign-in session names, or every person's for an org admin, each cut to the
+caller's org-wide view. `credentials.list` shows each credential to an org admin of its org
+through that view, and to anyone else on the namespaces its row names where
+`authz.row_in_scope` admits them at admin. `delegation.revoke` takes the second path above:
+it reads the consent, admits its person, an org admin whose view reaches a namespace the
+consent names, or an admin of one of those namespaces (`authz.row_reach`), and answers
+anyone else as for an unknown id. None of the three notes a row's namespace, so a call of
+one is filed under no namespace and judged by no namespace's history rules.
+
 The first-write registration of a namespace follows the transport's namespace check: the
 transport registers the namespace it authorized, so an op that skips the check registers
 no namespace there.

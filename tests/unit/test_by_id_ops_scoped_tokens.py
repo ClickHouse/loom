@@ -2,13 +2,16 @@
 authorizes it on the row's own namespace, as do the ops whose named
 namespace only their handler can authorize (`extraction_policy.get`, and
 `memory.verify` by key) and the listings that read every namespace the caller
-reads (`audit.list`, `erasure.list`), whose handlers scope the statement, and
+reads (`audit.list`, `erasure.list`, and `credentials.list` and
+`delegation.list`, whose rows each name several namespaces), whose handlers
+scope the statement, and
 `code.why`, `code.catch_up`, `code.draft_doc` and `code.draft_targets`, whose
 `repo` names a repository whose code namespace their handler authorizes.
 
-`memory.get_by_id`, `memory.update_by_id`, `memory.redact`, `erasure.status`
-and `blacklist.remove` carry no `namespace` field: the id names the row, and
-the handler finds the row's namespace and checks it (`row_in_scope`);
+`memory.get_by_id`, `memory.update_by_id`, `memory.redact`, `erasure.status`,
+`blacklist.remove` and `delegation.revoke` carry no `namespace` field: the id
+names the row, and the handler finds the row's namespace and checks it
+(`row_in_scope`, or `row_reach` on each namespace a consent names);
 `memory.apply_everywhere` and `memory.verify` read their `namespace` only with
 a key, and `decision.review` names a decision by id alone. The transport's
 gate must not answer a scoped (ns_roles) token IDENTITY_INCOMPLETE before the
@@ -52,7 +55,10 @@ _ROW_SCOPED = [
     "code.draft_doc",
     "code.draft_targets",
     "code.why",
+    "credentials.list",
     "decision.review",
+    "delegation.list",
+    "delegation.revoke",
     "erasure.list",
     "erasure.status",
     "extraction_policy.get",
@@ -88,6 +94,13 @@ _ID_HANDLER_DECIDES = {"decision.review"}
 # namespace the call names, and both scope the read that names none. Such an op is
 # read-only: a write that names no namespace takes a decision of its own.
 _LISTS_ACROSS_NAMESPACES = {"audit.list", "erasure.list"}
+# Row-scoped ops that list rows each naming several namespaces, which their handler cuts to
+# the caller: `delegation.list` the consents of the person a sign-in session names, or every
+# person's for an org admin, each cut to the caller's org-wide view; `credentials.list` each
+# credential, by an org admin's org-wide view or on each namespace its row names that
+# `row_in_scope` admits at admin. Neither names a namespace or a row's id, and neither
+# changes anything, though `credentials.list` takes the admin role.
+_LISTS_CUT_TO_THE_CALLER = {"credentials.list", "delegation.list"}
 # Row-scoped ops whose `repo` names a repository, or reads the `namespace` a transport may
 # fill: the handler authorizes the repository's code namespace, which the transport cannot
 # know, so the op skips its namespace check.
@@ -188,6 +201,10 @@ def test_exactly_the_id_addressed_ops_are_row_scoped() -> None:
         elif name in _LISTS_ACROSS_NAMESPACES:
             assert op.skip_namespace_authz and op.read_only, name
             assert "memory_id" not in op.input_model.model_fields, name
+        elif name in _LISTS_CUT_TO_THE_CALLER:
+            assert op.skip_namespace_authz and op.idempotent, name
+            assert not (op.audit or op.writes), name
+            assert not {"namespace", "memory_id"} & op.input_model.model_fields.keys(), name
         elif name in _REPO_DECIDES:
             assert {"repo", "namespace"} <= op.input_model.model_fields.keys(), name
             assert op.skip_namespace_authz and op.read_only, name
@@ -217,6 +234,11 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # `readable_repository` does for the `repo` a draft names.
     # A live query's calls name their namespaces in their addresses; `resolve` runs a call
     # only when `reach.admits` (`row_reach`) admits its namespace at viewer.
+    # `delegation.list` cuts every consent it lists to the caller's org-wide view
+    # (`bot_view.view_for`); `credentials.list` shows a row on each namespace it names that
+    # `row_in_scope` admits at admin, unless the caller reads the org by its org-wide view;
+    # `delegation.revoke` admits a namespace's admin where `row_reach` admits a namespace the
+    # consent names.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
@@ -228,13 +250,17 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "requested_repository",
         "readable_repository",
         "reach.admits",
+        "bot_view.view_for",
+        "row_reach",
     )
     # memory.apply_everywhere authorizes where it resolves the head it revises,
     # decision.review where it finds the decision its id names, erasure.list and
     # erasure.status in the function their handler runs inside `repositories_read_once`,
-    # and a worker claim in the function its handler runs before it lists the server's
-    # protocol words.
+    # a worker claim in the function its handler runs before it lists the server's
+    # protocol words, credentials.list in the view each row is shown through, and
+    # delegation.revoke in the function that tells who the caller revokes as.
     from server.erasure.app import handlers as erasure_handlers
+    from server.identity.app import credentials, delegation
     from server.knowledge.app import source_worker_turns
     from server.live.app import query as live_query
     from server.memory.app import apply_everywhere, decision_review
@@ -246,6 +272,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "erasure.status": erasure_handlers._erasure_status,
         "knowledge.source.worker.claim": source_worker_turns._claim,
         "live.query": live_query.resolve,
+        "credentials.list": credentials._Views.of,
+        "delegation.revoke": delegation._revoker,
     }
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
