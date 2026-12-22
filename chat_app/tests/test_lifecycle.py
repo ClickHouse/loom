@@ -160,11 +160,7 @@ async def test_a_replayed_turn_settles_from_the_answer_its_last_attempt_posted(
     await runner.run_turn(admitting)
     # The last attempt posts the answer, and its replica stops before it settles.
     assert await store.pick("replica-gone", TTL) is not None
-    await platform.post(
-        Target("channel-1", "m1"),
-        "the answer the last attempt posted",
-        metadata={"type": "loom_answer", "run_id": "run-0", "turn_id": tid, "part": "answer"},
-    )
+    await posted_earlier(platform, tid, "answer", "answer", run_id="run-0")
     await backend.lapse_leases()
     await runner.maintain()
     assert (await turn(store, tid)).state == "dead"
