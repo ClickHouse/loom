@@ -51,13 +51,17 @@ bounds its replies:
   `coding` that names one of those two lists it and each runs through `loom_op`;
   all three stay callable by name. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
 - `?mode=` narrows a `plugin` connection on a toolset with a `coding` part to one
-  plane, for a plugin installed in that mode. `memory` lists that listing without
-  its `code.*` tools and loads none up front. `code` lists the `code.*` tools
-  alone, with the repository header or without it, and no prompt and no
-  resource. The startup paragraph says that plane's sentence, and in `code` it is
-  the whole of the instructions: the caller's authored profile is not read. The
-  value is trimmed and read in any case. `both`, any other value, and a `mode`
-  beside another profile change nothing.
+  plane, for a plugin installed in that mode. `mode` narrows every part but
+  `context`: on a toolset with a `context` part, such as `coding+context`, the
+  `context` tools (`loom_search`, `loom_fetch`, `loom_query` and `loom_op`) stay in
+  either plane, each as the listing of both planes describes it. `memory` lists that
+  listing without its `code.*` tools, whichever part holds them, and loads none up
+  front. `code` lists the `code.*` tools alone, or beside the `context` tools, with
+  the repository header or without it, and no prompt and no resource. The startup
+  paragraph says that plane's sentence, and in `code` it is the whole of the
+  instructions: the caller's authored profile is not read. The value is trimmed and
+  read in any case. `both`, any other value, and a `mode` beside another profile
+  change nothing.
 - The `X-Loom-Tool-Loading: on-demand` request header asks a `plugin` connection
   to mark no tool schema for up-front loading: every tool stays listed for the
   client's tool search, and the startup paragraph says nothing about the code
@@ -104,11 +108,12 @@ The coding-agent plugins send the `X-Loom-Code-Scope` header for a checkout they
 resolve to a repository, so those connections are bound. The Codex plugin's URL
 names no profile and the Claude Code plugin's names `plugin`, so both list the
 memory tools; the Claude Code plugin's connection declares no `resources`
-capability and answers `resources/list` with no entry, and installed in code
-mode (`?mode=code`) it lists the code tools alone and its `initialize` and
-`server/discover` answers declare the `tools` capability alone. The lists of a `coding` connection whose URL carries
-`schema_profile=compact` follow that header, so their `cacheScope` is `private`
-with the header or without it.
+capability and answers `resources/list` with no entry, and installed in code mode
+(`?mode=code`) it lists the code tools alone, or beside the `context` tools on a
+toolset with a `context` part, and its `initialize` and `server/discover` answers
+declare the `tools` capability alone. The lists of a `coding` connection whose URL
+carries `schema_profile=compact` follow that header, so their `cacheScope` is
+`private` with the header or without it.
 
 With the automatic loading policy, a connection on the `coding` toolset loads
 `code.edit_context` and `code.grep` up front, and `code.symbol` outside the
@@ -430,7 +435,11 @@ What a client gets with and without a plugin is in
   search there. Under an `audience` that narrows the call, a `loom_fetch` of `items`
   that names no `namespace`, each item naming its own, is addressed to the first item's
   namespace both the caller and the audience read, else the first item's; an item that
-  names no namespace reads in the default one.
+  names no namespace reads in the default one. A grants-only bot's content read reads for
+  no audience: its `audience` is not looked up and does not address the call, so the gate
+  refuses it on the namespace it names or the one filled in, in the words of a namespace
+  that does not exist (`AUTH_INSUFFICIENT`), never `audience_unresolved`, whatever the
+  audience.
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on

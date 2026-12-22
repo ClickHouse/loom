@@ -141,6 +141,34 @@ def test_the_bot_acting_for_a_person_or_holding_a_delegation_is_refused_too(
     assert refusals == ["audience_required http op"] * 2
 
 
+def test_a_grants_only_bot_is_refused_as_grants_only_before_its_missing_audience(
+    refusals: list[str], members: list[str]
+) -> None:
+    """Fails when a bot that is grants-only and must name an audience is refused 400
+    `audience_required` for a content read that names none, or has its audience read:
+    the gate refuses its content read whatever it names (`bot_flags.refuses_op`), so the
+    call reads for no audience and the grants-only refusal answers it, as for a namespace
+    that does not exist, counted `grants_only_read`."""
+    flags = BotFlags(grants_only=True, require_audience=True)
+    for named in ({}, {"field": "group:g"}):
+        assert _audience("search.query", flags=flags, **named).audience is reach.SELF
+    assert refusals == [] and members == []
+
+    from server.auth import authz
+
+    caller = principal("viewer", bot_flags=flags)
+    op = OPERATIONS_BY_NAME["search.query"]
+    target = gates.Target(
+        org=ORG, namespace="team", named_namespace="team", register_namespace="team"
+    )
+    with pytest.raises(PermissionError) as refused:
+        gates.bot_flags_gate(op, caller, target, transport="http")
+    assert str(refused.value) == authz.missing_namespace_message(
+        caller, op.required_role, ORG, "team"
+    )
+    assert refusals == ["grants_only_read http op"]
+
+
 def test_an_audience_that_resolves_to_nothing_still_refuses(members: list[str]) -> None:
     """A flagged bot whose audience cannot be resolved is refused, never served the
     caller's own reach."""

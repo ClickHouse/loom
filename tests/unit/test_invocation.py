@@ -70,7 +70,7 @@ def call_roots(exporter):
 
 
 def tool_call(params):
-    return invocation.mcp_call(params, {}, "tools/call")
+    return invocation.mcp_call(params, {}, "tools/call", toolset="core")
 
 
 def metadata(prompt="prompt-a"):

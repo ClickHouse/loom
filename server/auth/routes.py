@@ -170,7 +170,7 @@ async def whoami(request: Request) -> dict[str, object]:
     except PermissionError as e:  # a subject no trusted caller may act for
         raise refused_acting_for(e) from e
     # Who the request reads as, from the token and the header alone: no audience read.
-    read_as = await reach.resolve(acting, info.org, field=None, header=None, content=False)
+    read_as = reach.for_token(acting, info.org)
 
     try:
         header = pyjwt.get_unverified_header(token)
