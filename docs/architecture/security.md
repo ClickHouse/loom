@@ -89,8 +89,12 @@ on the org's host, or `oauth_login_provider: oidc`, it starts a round trip of it
 `delegation`, that names the link's org; otherwise its password form signs in to that org
 alone. Either way the sign-in passes the checks every sign-in does (the org host's org, the
 SCIM refusal, an account whose login handle no token carries), keeps no identity provider
-token and mints no Loom token. The page then refuses a person revoked outright or by a
-cutoff after the sign-in, and refuses while the revocation list is not loaded. Its Approve
+token and mints no Loom token. Each of its routes, before it reads an account or records
+anything, checks that this cell holds the link's org and that the org is active
+(`tenancy.ensure_held` with no principal, so nothing is placed), as the op gate checks it
+for `delegation.grant`: a link of an org suspended since, or held elsewhere, signs no one
+in and records nothing. The page then refuses a person revoked outright or by a cutoff
+after the sign-in, and refuses while the revocation list is not loaded. Its Approve
 records nothing through an org connection that no longer serves at the version the sign-in
 started at, as a connect approval mints nothing then.
 

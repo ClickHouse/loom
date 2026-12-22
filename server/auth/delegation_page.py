@@ -5,7 +5,9 @@ approves or denies.
 1. `GET /oauth/delegate?state=` reads the link and starts a sign-in of its own kind,
    `delegation`, at the identity provider, or shows the password form, which posts to
    `POST /oauth/delegate`. The sign-in names the link's org, so only that org's accounts
-   are read.
+   are read. Every page that reads a link checks first that this cell holds the link's
+   org and that the org is active (`tenancy.ensure_held`, with no principal, so nothing is
+   placed), as the op gate checks it for `delegation.grant`.
 2. `consent_page` runs once the person is signed in (`oauth._signed_in_as`, or after the
    password post): the link again, the person not revoked and the one it was made for, the
    bot consented, and `consent.offered`, the bot's roles on what the person reads themself.
@@ -41,13 +43,14 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 
-from server.auth import claims, consent, machines, oauth, org_connections, org_view, scim
+from server.auth import claims, consent, machines, oauth, org_connections, org_view, scim, tenancy
 from server.auth.attempts import client_address
 from server.auth.authz import Role
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import token_id
-from server.core.errors import LoomServerError
+from server.core import write_deadline
+from server.core.errors import ORG_REFUSED, LoomServerError, OrgSuspendedError, WrongCellError
 from server.core.request_ids import bind_request, request_id_from
 from server.observability import metrics
 from server.settings import settings
@@ -221,8 +224,20 @@ def _bound(request: Request) -> str:
     return rid
 
 
+def _org_refused(e: LoomServerError, shown: str) -> Response:
+    """The page for the link's org that the cell check refused as suspended or missing."""
+    if isinstance(e, OrgSuspendedError):
+        text = "Loom approves nothing for its bots while it is suspended."
+        return _said("This organization is suspended", text, e.status_code, shown=shown)
+    text = "Ask the bot for a new link."
+    return _said("This organization is not on this server", text, e.status_code, shown=shown)
+
+
 async def _open(state: str, request_id: str, shown: str = "") -> consent.LinkState | Response:
-    """The link `state` signs, or the page that answers instead."""
+    """The link `state` signs, in an org this cell holds active, or the page that answers
+    instead. The link is signed by this cell for an org its gate admitted, so the org is
+    held; it is checked anyway, as the gate checks it for `delegation.grant`, so the page
+    reads and records nothing for an org suspended since or held elsewhere."""
     try:
         link = consent.read_link(state, now=datetime.now(UTC))
     except consent.LinkExpired as e:
@@ -235,6 +250,15 @@ async def _open(state: str, request_id: str, shown: str = "") -> consent.LinkSta
         return _turned_off(shown)
     if not await machines.fleet_at_cached(consent.DELEGATION_CONSENTS_MIGRATION):
         return _not_yet(shown)
+    write_deadline.start()  # before the check that admits the org
+    try:
+        await tenancy.ensure_held(link.org, None)  # no principal: nothing is placed
+    except WrongCellError:
+        return _said("This link is not served here", "Ask the bot for a new one.", 409, shown=shown)
+    except ORG_REFUSED as e:
+        return _org_refused(e, shown)
+    except LoomServerError as e:
+        return _failed(e, request_id, shown, _not_now)
     return link
 
 
