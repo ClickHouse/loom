@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_docset import DocSetSpec
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars, ReplyResume
@@ -19,7 +19,7 @@ from server.settings.catalog import DOC_SETS_CEILING
 DOC_SET_NAME = re.compile(r"[a-z][a-z0-9_]{0,30}")
 
 
-class InsightsQueryInput(ReplyChars, PerItemInput):
+class InsightsQueryInput(ReplyChars, PerItemInput, AudienceInput):
     org: str
     namespace: str
     sql: str = Field(
@@ -96,7 +96,7 @@ class DocSetReport(BaseModel):
     resolve_ms: int = 0
 
 
-class InsightsQueryOutput(BaseModel):
+class InsightsQueryOutput(AudienceEcho):
     # The statement's result columns, each with its ClickHouse type.
     columns: list[AnalysisColumn] = Field(default_factory=list)
     # One list per row, in `columns` order, read from ClickHouse's copy, which can trail

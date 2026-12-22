@@ -62,6 +62,7 @@ Load a brief: by `brief_key`, else the newest brief a given session wrote (`from
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -83,6 +84,7 @@ Load a brief: by `brief_key`, else the newest brief a given session wrote (`from
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when no brief matched, the brief is deleted, or the revision is not in its history. |
 | `brief_key` | `str` | Key of the brief that matched. |
 | `revision` | `int` | The revision returned (the current one unless `revision` was asked for). |
@@ -117,6 +119,7 @@ List the session briefs in this namespace, newest first: key, revision, age, age
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -140,6 +143,7 @@ List the session briefs in this namespace, newest first: key, revision, age, age
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `briefs` | `list[SessionBriefSummary]` | Live briefs, most recently saved first; empty when the namespace holds none. |
 | `rendered` | `str` | One line per brief, ready to show. |
 
@@ -151,6 +155,7 @@ Revise (or start) one brief.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -173,6 +178,7 @@ Revise (or start) one brief.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `brief_key` | `str` | The key the brief was saved under (the resolved automatic key when none was given). |
 | `revision` | `int` | The brief's revision after this call (the stored one when unchanged; 0 when none is live). |
 | `changed` | `bool` | True when a new revision was written; False when `reason` says why not. |

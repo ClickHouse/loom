@@ -4283,6 +4283,13 @@
           "type": "integer",
           "description": "Most aliases (extra email addresses an org admin enters for a person) one person holds, pending and verified together; an alias past it is refused."
         },
+        "knowledge_identity_max_groups_per_reader": {
+          "default": 2000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Groups of one person counted for an audience that names them; past it no group grant counts, only what the person's own grants and everyone's admit."
+        },
         "knowledge_ingest_enabled": {
           "default": true,
           "type": "boolean",

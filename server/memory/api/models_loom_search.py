@@ -34,6 +34,8 @@ from server.core.content_tag import CONTENT
 from server.core.evidence import MatchedBy
 from server.core.read_envelope import (
     Applied,
+    AudienceEcho,
+    AudienceInput,
     Coverage,
     CoverageView,
     Cut,
@@ -91,7 +93,7 @@ BodiesMode = Literal["full", "excerpt", "none", "unit"]
 BODIES: tuple[str, ...] = get_args(BodiesMode)
 
 
-class SearchInput(ReplyChars, PerItemInput):
+class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     """Search every plane of the caller's Loom content in one call.
 
     Knowledge hits under the similarity floor are counted in
@@ -621,7 +623,7 @@ class CatalogSearchSection(TypedDict, total=False):
     constants: Annotated[dict[str, Any], CONTENT]
 
 
-class SearchOutput(BaseModel):
+class SearchOutput(AudienceEcho):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, `{"error": ..., "results": []}` when that leg failed, or
     `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.

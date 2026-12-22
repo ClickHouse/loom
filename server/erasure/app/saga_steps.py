@@ -453,9 +453,12 @@ async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
 
 
 async def _step_scrub_events_by_user(org: str, user_id: str) -> int:
-    """The user's ledger rows and spend rollup rows, then this process's cached spend of
-    the org, which may hold the user's figure (`budget.forget_org`)."""
-    scrubbed = await memory_steps.scrub_events_by_user(org, user_id)
+    """The user's ledger rows, those answered to them under any of their spellings
+    included, and spend rollup rows, then this process's cached spend of the org, which
+    may hold the user's figure (`budget.forget_org`)."""
+    scrubbed = await memory_steps.scrub_events_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
     budget.forget_org(org)
     return scrubbed
 

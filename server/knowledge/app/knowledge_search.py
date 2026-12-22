@@ -16,7 +16,7 @@ import time
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.auth import sharing
+from server.auth import reach, sharing
 from server.auth.fanout import namespaces_to_search
 from server.core import cut_deadline, ifc, request_work, scan_slots
 from server.core.background import gather_or_cancel
@@ -31,6 +31,7 @@ from server.core.read_envelope import (
     LegCoverage,
     RerankLeg,
     TrimmedReason,
+    audience_marked,
     current_budget,
     fanout_leg,
     present_coverage,
@@ -630,13 +631,14 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
     )
     trimmed = {reason: n for reason, n in counts if n}
     return present_coverage(
-        [leg],
+        [audience_marked(leg, reach.audience_cut())],
         sources=output._sources,
         withheld=coverage_tally.withheld(),
         trimmed=trimmed or None,
         empty=not output.results and not live,
         view=input.coverage,
         notes=output._coverage_notes,
+        narrowed=reach.narrowed(),
     )
 
 

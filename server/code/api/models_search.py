@@ -8,7 +8,6 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
-    BaseModel,
     Field,
     PrivateAttr,
     SerializerFunctionWrapHandler,
@@ -28,6 +27,7 @@ from server.code.api.models_common import (
 )
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.rerank_names import CodeSearchRerankName, RerankName
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -42,7 +42,7 @@ from server.operations.reply_shape import ReplyChars
 QUERY_MAX_CHARS = 20000
 
 
-class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput):
+class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput, AudienceInput):
     # The question, identifier or phrase to search for; a symbol-shaped query tries the
     # symbol table first (`route` says which path answered). A long one (a pasted issue
     # body) is clipped to QUERY_MAX_CHARS, never refused: the search keeps its rarest
@@ -236,7 +236,7 @@ class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput)
         return self
 
 
-class CodeSearchOutput(_LessonsOut):
+class CodeSearchOutput(_LessonsOut, AudienceEcho):
     # File lessons omitted by symbol focus, a token budget, truncation or supersession.
     lessons_left_out: int = 0
 
@@ -383,7 +383,7 @@ class CodeSearchOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeAskInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeAskInput(_CodeIdentity, ReplyChars, PerItemInput, AudienceInput):
     # The question to answer about the indexed code (grounded on a code.search of it).
     question: str = Field(min_length=1, max_length=2000)
     # True = a grounded server-side answer with citations, reused from the
@@ -403,7 +403,7 @@ class CodeAskInput(_CodeIdentity, ReplyChars, PerItemInput):
     token_budget: int | None = Field(default=None, ge=0)
 
 
-class CodeAskOutput(BaseModel):
+class CodeAskOutput(AudienceEcho):
     # The grounded answer text; empty on abstention or on an uncached retrieval-only or
     # over-cap call.
     answer: str = ""

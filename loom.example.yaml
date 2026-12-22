@@ -4306,6 +4306,10 @@ settings:
   # holds, pending and verified together; an alias past it is refused. [live]
   # knowledge_identity_alias_max_per_person: 10
 
+  # Groups of one person counted for an audience that names them; past it no group grant
+  # counts, only what the person's own grants and everyone's admit. [live]
+  # knowledge_identity_max_groups_per_reader: 2000
+
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]
   # knowledge_source_acl_max_entries: 10000

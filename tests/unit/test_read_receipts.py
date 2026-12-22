@@ -3236,6 +3236,56 @@ def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
     assert found == {("n", "source:chat"): 2, ("n", "source:mail"): 1}
 
 
+def test_a_receipt_names_the_bot_and_the_audience_of_the_request() -> None:
+    """From the request's bound reach: the bot that read as or for a person and the
+    audience its answer was served for, a person by login handle as the ledger records it,
+    never the spelling the answer echoes. A bot reading for itself names no bot; a caller
+    reading for itself, and a read outside a bound request, name no audience."""
+    from server.auth import reach
+
+    def reader_of(bound: reach.Reach | None) -> tuple[str, tuple[str, ...]]:
+        with reach.bound(bound) if bound is not None else contextlib.nullcontext():
+            got = rr._request_reader(SimpleNamespace(org="o"))
+        return got.bot, got.audience
+
+    group = reach.parse_audience("Group:Support")
+    person = reach.Audience("user", name="ana", sent="user:ana@example.com")
+    delegated = reach.Reach(org="o", mode="delegated", bot="helper", audience=group)
+    assert reader_of(delegated) == ("helper", ("group:support",))
+    assert reader_of(reach.Reach(org="o", bot="helper", audience=group)) == (
+        "",
+        ("group:support",),
+    )
+    assert reader_of(reach.Reach(org="o", audience=person)) == ("", ("user:ana",))
+    assert reader_of(reach.Reach(org="o", bot="helper")) == ("", ())
+    assert reader_of(None) == ("", ())
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_service_accounts_own_card_read_counts_toward_its_card_reads(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a service account's card read for itself names a bot or an audience:
+    `card_reads` counts only receipts that name neither, so its usage prior would stop
+    counting the read."""
+    from server.auth import context as auth_context
+    from server.auth import reach
+
+    sa = _auth(subject="sa:helper", is_service_account=True)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: sa)
+    with reach.bound(reach.Reach(org="o", bot="helper")):
+        assert rr.card_reads_readable()
+        _get_card("chat")
+    [[row]] = written
+    assert (row["kind"], row["actor"], row["bot"], row["person"], list(row["audience"])) == (
+        CATALOG_CARD,
+        "sa:helper",
+        "",
+        "",
+        [],
+    )
+
+
 # ------------------------------------------------------------------- under a reply budget
 
 

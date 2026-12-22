@@ -17,6 +17,7 @@ from pydantic import (
     model_validator,
 )
 
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_setup import (
     MAX_LISTING_QUERY_CHARS,
@@ -370,7 +371,7 @@ class WorkerDisconnectOutput(BaseModel):
     )
 
 
-class WorkerResourcesInput(PerItemInput):
+class WorkerResourcesInput(PerItemInput, AudienceInput):
     """List or search the resources of the caller's own worker account; nothing is stored."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -403,7 +404,7 @@ class WorkerResourceChoice(BaseModel):
     title: str = Field(description="The server's title for the resource.")
 
 
-class WorkerResourcesOutput(BaseModel):
+class WorkerResourcesOutput(AudienceEcho):
     status: Literal[
         "ok", "denied", "reconnect", "unsupported", "overloaded", "timeout", "unavailable"
     ] = Field(

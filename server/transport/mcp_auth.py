@@ -495,6 +495,32 @@ def _not_on_mcp(response: Response, payload: Any, error: PermissionError) -> dic
     )
 
 
+def _audience_header_refused(
+    request: Request, response: Response, payload: Any
+) -> dict[str, Any] | None:
+    """The 403 `audience_unsupported` for a request whose `X-Loom-Audience` names an
+    audience; None for one that sends none. One connection serves many turns, so a tool
+    call names its audience in its own `audience` argument: the header is refused, never
+    read as every turn's audience nor left out of an answer for the caller alone."""
+    from server.auth.bearer import audience_unsupported
+    from server.auth.reach import header_names_audience
+
+    if not header_names_audience(request.headers):
+        return None
+    refused = audience_unsupported(
+        "MCP takes an audience in a tool call's `audience` argument, not the "
+        "X-Loom-Audience header: send the request without the header"
+    )
+    _record_refusal(refused, payload)
+    response.status_code = 403
+    return _err(
+        _echo_request_id(payload),
+        INVALID_REQUEST,
+        refused.message,
+        classified(refused.to_detail(), 403),
+    )
+
+
 def _served_without_token(request: Request, error: TokenError) -> bool:
     """Whether open mode serves a request whose bearer failed verification as one with no
     token, so a client with a mis-templated header still works: not a person SCIM
