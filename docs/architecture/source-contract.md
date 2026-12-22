@@ -128,17 +128,18 @@ holds a symlink, is over its bounds or does not match its pin fails every claime
 profile's digest (`first`), or while the stored one failed a word on what a later run
 may not meet (`retry`): a live check, which read the upstream as it was then, a reader's
 error, a deadline, fixtures as the worker found them mounted, or a harness that could
-not run. A criterion's verdict on the recording stands until the spec changes. Once a
-turn reported on the digest, stored or not, no turn is asked again for a day, and once
-two stored reports in a row ran out of time (`deadline` or a reader's `timeout`, offline
-or live), not again until the digest changes: a reader that waits longer between
-requests than the run's bound allows would spend that bound of a turn every day. The
-worker runs the harness on the bound profile, its fixtures and then the upstream, before
-the listing; each call of a live check is a step of the turn's upstream share, and a
-rate limit the upstream answers, a stop or a lost claim ends the turn as at any step,
-with no further live call. The turn's last commit carries the report, and the server
-stores it in the source's sync state when its `spec_digest` is the assigned digest, in
-place of the one before. The card reads the stored report fail closed:
+not run. A criterion's verdict on the recording is not retried: only the nightly run of
+a live report reads it again. Once a turn reported on the digest, stored or not, no turn
+is asked again for a day, and once two stored reports in a row ran out of time
+(`deadline` or a reader's `timeout`, offline or live), `first` and `retry` stop until
+the digest changes: a reader that waits longer between requests than the run's bound
+allows would spend that bound of a turn every day. The worker runs the harness on the
+bound profile, its fixtures and then the upstream, before the listing; each call of a
+live check is a step of the turn's upstream share, and a rate limit the upstream
+answers, a stop or a lost claim ends the turn as at any step, with no further live call.
+The turn's last commit carries the report, and the server stores it in the source's sync
+state when its `spec_digest` is the assigned digest, in place of the one before. The
+card reads the stored report fail closed:
 
 - no report, or one that does not parse, proves nothing;
 - a report for another digest proves none of its words (`other_digest`);
@@ -155,19 +156,22 @@ words stay unproven until the worker is upgraded.
 namespace admin asked with `knowledge.source.sync_now` and `qualify: true`, and no turn
 claimed since has reported on the digest. A turn claimed before the request started
 without it, so its report leaves the request to the next turn. The claim and the last
-commit both date a turn from when it took the source's turn lease, so they agree on which
-request it ran. A request comes before every other rule, the day's wait and the stop
-after two timed-out runs included. `nightly`: the stored report ran live and the last
-turn reported on the digest a day ago or more, so a word the upstream stops meeting is
-found within a day. A qualification turn is an ordinary turn: the worker runs the
-harness, then lists, so no source loses a turn to it. The request waits in the source's
-sync state as `qualify_requested_at`, and the contract view shows it to a namespace admin
-until a turn claimed after it reports, whose last commit removes it. A worker that runs
-no qualification turns leaves it there until it is upgraded. `sync_now` with `qualify`
-also asks for a turn, as a plain `sync_now` does, so the worker's next claim runs it. It
-refuses a source no worker is assigned (`qualify_not_applicable`: a native kind's
-release proves its words), a call that also sends `full` or `accept_absent`
-(`qualify_alone`), and a paused source.
+commit both date a turn from when it took the source's turn lease, so they agree on
+which request it ran. A request comes before every other rule, the day's wait and the
+stop after two timed-out runs included. `nightly`: the stored report ran live and the
+last turn reported on the digest a day ago or more, so a word the upstream stops meeting
+is found within a day. The nightly run outlives the stop after two timed-out runs while
+the digest holds a word proven live (`qualify_proven`): a timed-out run cannot judge the
+word, so it stays among those words, and the next night reads it again. A digest that
+holds none is not asked again. A qualification turn is an ordinary turn: the worker runs
+the harness, then lists, so no source loses a turn to it. The request waits in the
+source's sync state as `qualify_requested_at`, and the contract view shows it to a
+namespace admin until a turn claimed after it reports, whose last commit removes it. A
+worker that runs no qualification turns leaves it there until it is upgraded. `sync_now`
+with `qualify` also asks for a turn, as a plain `sync_now` does, so the worker's next
+claim runs it. It refuses a source no worker is assigned (`qualify_not_applicable`: a
+native kind's release proves its words), a call that also sends `full` or
+`accept_absent` (`qualify_alone`), and a paused source.
 
 **A native kind.** A native kind runs no turn of its own, so its release proves its
 words: CI runs the same harness over each kind's recorded client fixtures
@@ -245,22 +249,25 @@ proved sets `requalify` in the source's sync state: the digest, the words owed, 
 the run's reason. A run that could not judge a word says nothing of the upstream: a
 reader's transient error, the upstream's rate limit, timeout or outage
 (`reader:rate_limited`, `reader:timeout`, `reader:upstream_unavailable`, each also under
-`live:`), the run's deadline (`deadline`, `live:deadline`), a harness that could not run
-(`harness_error`, `live:harness_error`), fixtures it could not read (`fixtures_<rule>`),
-and a `document_permissions` pass no probe judged: a probe that read nothing (`unread`),
-or none that ran (`leak_probe_pending`), as for a source whose access was widened to the
-namespace or a turn whose claim an older build answered. It stores the word unproven and
-owes nothing for it, but the earlier proof stands (`qualify_proven`), so a later run
-whose verdict fails the word owes it: a live check's `live:<rule>`, a criterion's rule,
-a probe's case, or any other reader error, such as `reader:protocol` or
-`live:reader:mapping_changed`, which is the upstream's answer. A later report keeps
-`requalify`, adding any word it lost too, until one proves every owed
-word, which clears it; a report of another digest owes nothing. A source read
-namespace-wide owes no `document_permissions`, even after a probe failed it while the
-source was mirrored: no probe judges a copy read namespace-wide, so no run could clear
-it. `qualified` reads the newest report, so a lost word is unproven at once and
-the mode it held drops with it. A change logs `source requalify failed` with the words
-at warning, and `source requalify passed` at info once it clears.
+`live:`), a credential the upstream no longer takes (`reader:reconnect_required`,
+`reader:access_revoked`, each also under `live:`), which the turn's own status asks a
+person to fix, the run's deadline (`deadline`, `live:deadline`), a harness that could
+not run (`harness_error`, `live:harness_error`), fixtures it could not read
+(`fixtures_<rule>`), and a `document_permissions` pass no probe judged: a probe that
+read nothing (`unread`), or none that ran (`leak_probe_pending`), as for a source whose
+access was widened to the namespace or a turn whose claim an older build answered. It
+stores the word unproven and owes nothing for it, but the earlier proof stands
+(`qualify_proven`), so a later run whose verdict fails the word owes it: a live check's
+`live:<rule>`, a criterion's rule, a probe's case, or any other reader error: the
+upstream's answer, such as `reader:protocol`, `live:reader:mapping_changed` or
+`live:reader:denied`, or a tool a person turned off or did not allow (`server_off`,
+`tool_not_allowed`). A later report keeps `requalify`, adding any word it lost too,
+until one proves every owed word, which clears it; a report of another digest owes
+nothing. A source read namespace-wide owes no `document_permissions`, even after a probe
+failed it while the source was mirrored: no probe judges a copy read namespace-wide, so
+no run could clear it. `qualified` reads the newest report, so a lost word is unproven
+at once and the mode it held drops with it. A change logs `source requalify failed` with
+the words at warning, and `source requalify passed` at info once it clears.
 
 The contract view shows a namespace admin `requalify` on the stored report. The
 catalogue leg copies it into a `contract` row of `loom.knowledge_source_stats` for each

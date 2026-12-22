@@ -391,6 +391,10 @@ Causes and remedies:
 - **The upstream changed.** A live check now fails, such as a removal the upstream no
   longer reports. Fix the upstream or the reader's profile; a changed profile is another
   spec and starts its own proof.
+- **The reader was refused.** A word reads `reader:<code>`, or `live:reader:<code>`:
+  `server_off` or `tool_not_allowed` says the reader's tool is turned off or no longer
+  allowed for the source, and `denied` says the upstream refused a read the credential
+  made. Turn the tool back on, allow it, or grant the read.
 - **The leak probe failed.** `document_permissions` reads `leak_probe:<case>`. Every copy
   stays read through its own access list whatever the case:
   - `non_member` or `unmapped`: the read path served the access probe to a reader its
@@ -417,15 +421,18 @@ Causes and remedies:
 A run that could not judge a word stores it unproven and owes nothing, so it raises no
 incident of its own: the upstream's rate limit, timeout or outage
 (`reader:rate_limited`, `reader:timeout`, `reader:upstream_unavailable`, each also under
-`live:`), the run's deadline (`deadline`, `live:deadline`), a harness or fixtures that
-could not run (`harness_error`, `fixtures_<rule>`), a probe that read nothing
-(`leak_probe:unread`: its registry, lease or copy read failed), and a run with no probe
+`live:`), a credential the upstream no longer takes (`reader:reconnect_required`,
+`reader:access_revoked`, each also under `live:`), which the source's sync status
+already asks a person to fix, the run's deadline (`deadline`, `live:deadline`), a
+harness or fixtures that could not run (`harness_error`, `fixtures_<rule>`), a probe
+that read nothing (`leak_probe:unread`: its copy, registry or plan read failed, or the
+plan bound no source or held no bound for it), and a run with no probe
 (`leak_probe_pending`: the source reads namespace-wide, its worker puts no probe, or a
 replica of the release before answered the claim). Any other reader error, such as
-`live:reader:protocol` or `live:reader:mapping_changed`, is the upstream's answer: like a
-live check's rule, it owes a word an earlier run proved. A
-source whose access is widened to the namespace owes `document_permissions` no longer,
-so the next report it stores clears an incident that word alone held. Each probe
+`live:reader:protocol` or `live:reader:mapping_changed`, is the upstream's answer or a
+refusal a person must lift: like a live check's rule, it owes a word an earlier run
+proved. A source whose access is widened to the namespace owes `document_permissions` no
+longer, so the next report it stores clears an incident that word alone held. Each probe
 failure logs `source leak probe failed` with its case.
 
 Once fixed, run the qualification again with `knowledge.source.sync_now` and

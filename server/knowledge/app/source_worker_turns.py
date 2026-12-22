@@ -1140,11 +1140,10 @@ def _record_qualification(
 def _qualify_reason(
     detail: Mapping[str, Any], digest: str, claimed_at: datetime, qualified: Mapping[str, Any]
 ) -> str:
-    """Why the turn claimed at `claimed_at` qualified: as its claim recorded it with an
-    access probe, or else as the rule its claim judged at that same instant answers on
-    its sync state now: only a last commit writes the keys the rule reads, but for the
-    request. A request made since is the next turn's, yet it replaces the one the turn
-    ran, so a turn that ran on a request may then record another reason, or none."""
+    """Why the turn claimed at `claimed_at` qualified: the reason its claim recorded with
+    the access probe; otherwise `qualify_due` run again at the claim time on the current
+    state, which only a last commit changes, except for a request. A request made during
+    the turn replaces the one it ran, so such a turn may record another reason or none."""
     reason = qualified.get("reason")
     if isinstance(reason, str) and reason:
         return reason

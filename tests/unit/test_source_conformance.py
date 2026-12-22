@@ -279,8 +279,8 @@ def test_a_stored_live_report_asks_again_nightly_and_another_digest_from_the_sta
         ("deadline", "retry"),
         ("fixtures_missing", "retry"),
         ("harness_error", "retry"),
-        # A criterion's verdict on the recording stands until the spec changes: only the
-        # nightly run reads the upstream again.
+        # A criterion's verdict on the recording is not retried: only the nightly run
+        # reads it again.
         ("duplicate_id", "nightly"),
         ("transient_gone:timeout", "nightly"),
         ("no_criterion", "nightly"),
@@ -314,12 +314,13 @@ def _tried(
 @pytest.mark.parametrize(
     "reason", ["deadline", "reader:timeout", "live:deadline", "live:reader:timeout"]
 )
-def test_a_digest_whose_runs_ran_out_of_time_twice_in_a_row_is_not_asked_again(
+def test_a_digest_that_proves_nothing_and_ran_out_of_time_twice_is_not_asked_again(
     reason: str,
 ) -> None:
     """Fails when a spec whose reader waits longer between requests than a run's bound
-    allows is qualified again every day, each run spending that bound of a turn."""
-    timed_out = _report(listing=("proven", ""), removal_evidence=("failed", reason))
+    allows, and that holds no proven word, is qualified again every day, each run
+    spending that bound of a turn."""
+    timed_out = _report(removal_evidence=("failed", reason))
     day = timedelta(seconds=conformance.RETRY_AFTER_S)
     detail = _tried({"status": "ok"}, timed_out, NOW)
     assert conformance.qualify_due(detail, DIGEST, now=NOW + day) == "retry"

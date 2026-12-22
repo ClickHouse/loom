@@ -157,6 +157,31 @@ def test_only_a_stored_live_report_runs_nightly() -> None:
     assert conformance.qualify_due(offline, DIGEST, now=NOW + 3 * DAY) is None
 
 
+def test_a_proven_digest_keeps_its_nightly_run_after_two_timed_out_runs() -> None:
+    """Fails when two nightly runs cut by a slow upstream stop the digest's nightly runs
+    for good while it holds a proven word: the word they could not judge would never be
+    read again, so an upstream that stops meeting it would raise no incident."""
+    proven = _run({}, _report(**_BOTH), NOW)
+    kept = _BOTH["removal_evidence"]
+    timed_out = _report(listing=("failed", "live:deadline"), removal_evidence=kept)
+    cut = _run(_run(proven, timed_out, NOW + DAY), timed_out, NOW + 2 * DAY, reason="retry")
+    assert cut[conformance.TRIED_KEY]["timed_out"] == conformance.TIMED_OUT_RUNS
+    assert conformance.REQUALIFY_KEY not in cut
+    assert cut[conformance.PROVEN_KEY]["words"] == ["listing", "removal_evidence"]
+    assert conformance.qualify_due(cut, DIGEST, now=NOW + 3 * DAY - timedelta(seconds=1)) is None
+    assert conformance.qualify_due(cut, DIGEST, now=NOW + 3 * DAY) == "nightly"
+    # A third cut run keeps the nightly run; a verdict on it owes the word.
+    again = _run(cut, timed_out, NOW + 3 * DAY)
+    assert conformance.qualify_due(again, DIGEST, now=NOW + 4 * DAY) == "nightly"
+    lost = _report(listing=("failed", "live:duplicate_id"), removal_evidence=kept)
+    owed = _run(again, lost, NOW + 4 * DAY)
+    assert conformance.requalify_of(owed, DIGEST)["words"] == ["listing"]  # type: ignore[index]
+    # A digest whose cut runs hold no proven word is not asked again.
+    unproven = _report(listing=("failed", "live:deadline"))
+    stopped = _run(_run({}, unproven, NOW), unproven, NOW + DAY)
+    assert conformance.qualify_due(stopped, DIGEST, now=NOW + 5 * DAY) is None
+
+
 def test_the_leak_probe_decides_a_permissions_pass_and_a_worker_failure_stands() -> None:
     """Fails when a worker's `document_permissions` pass is stored as proven without a
     probe that proved it, when the probe's failure is not stored as the word's reason, or
@@ -217,6 +242,8 @@ def test_a_lost_word_is_owed_until_one_run_proves_every_word_owed() -> None:
         "live:reader:rate_limited",
         "reader:timeout",
         "live:reader:upstream_unavailable",
+        "live:reader:reconnect_required",
+        "reader:access_revoked",
         "live:deadline",
         "deadline",
         "live:harness_error",
@@ -229,10 +256,10 @@ def test_a_run_that_could_not_judge_a_word_owes_nothing_and_keeps_its_proof(
     unjudged: str, verdict: str
 ) -> None:
     """Fails when a run that could not judge a word an earlier run proved, such as one cut
-    by an upstream rate limit or its deadline, owes the word, so one transient failure
-    raises the requalify incident; erases the earlier proof, so a later verdict that
-    fails the word owes nothing; or when a verdict is read as a run that could not
-    judge."""
+    by an upstream rate limit or its deadline, or one whose credential a person must
+    reconnect, owes the word, so one transient failure or an expired credential raises
+    the requalify incident; erases the earlier proof, so a later verdict that fails the
+    word owes nothing; or when a verdict is read as a run that could not judge."""
     proven = _run({}, _report(**_BOTH), NOW)
     kept = _BOTH["removal_evidence"]
     cut = _run(proven, _report(listing=("failed", unjudged), removal_evidence=kept), NOW + DAY)
@@ -261,9 +288,9 @@ def test_a_run_that_could_not_judge_a_word_owes_nothing_and_keeps_its_proof(
 )
 def test_a_reader_error_that_is_the_upstreams_answer_owes_a_proven_word(verdict: str) -> None:
     """Fails when a reader error other than a transient one (a rate limit, a timeout, an
-    outage) is read as a run that could not judge the word: an upstream whose API or
-    access changed after a run proved the word would then owe nothing and raise no
-    requalify incident."""
+    outage) or a credential a person must reconnect is read as a run that could not
+    judge the word: an upstream whose API or access changed after a run proved the word
+    would then owe nothing and raise no requalify incident."""
     proven = _run({}, _report(**_BOTH), NOW)
     kept = _BOTH["removal_evidence"]
     lost = _run(proven, _report(listing=("failed", verdict), removal_evidence=kept), NOW + DAY)

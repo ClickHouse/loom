@@ -13,10 +13,10 @@ digest, and once a day after a live one (`qualify_due`). A `document_permissions
 held until the server's leak probe of the turn's access probe confirms it
 (`leak_probe`). A run that no longer proves a word the last run that read it under the
 same digest proved sets `requalify` until a later run proves it again. A run that could
-not judge a word (a reader's transient error such as an upstream rate limit, the
-deadline, a harness or fixtures that could not run, a pass no probe judged) says nothing
-of the upstream and owes nothing, and a source read namespace-wide, which no probe
-judges, owes no `document_permissions`.
+not judge a word (a reader's transient error such as an upstream rate limit, or a
+credential a person must reconnect, the deadline, a harness or fixtures that could not
+run, a pass no probe judged) says nothing of the upstream and owes nothing, and a source
+read namespace-wide, which no probe judges, owes no `document_permissions`.
 
 A worker's done commit also carries the contract its spec declares (data sets, lag bounds,
 terms, credential mode), stored for the assigned digest beside the report. A contract of
@@ -89,20 +89,24 @@ RETRY_AFTER_S: Final = 86_400
 # The failures a later run of the same spec may not meet: a live check's, which read the
 # upstream as it was then, a reader's error, fixtures as the worker found them mounted,
 # the run's deadline and a harness that could not run. A criterion's verdict on the
-# recording stands until the spec changes, `live_ops`'s `deadline:<op>` included.
+# recording, `live_ops`'s `deadline:<op>` included, is not retried: only the nightly run
+# of a live report reads it again.
 _RETRIED_PREFIXES: Final = ("live:", "reader:", "fixtures_")
 _RETRIED: Final = frozenset({"deadline", "harness_error"})
 # The failures of a run that could not judge its word, a criterion's or its live check's
 # (`live:<failure>`): a reader's transient error (the upstream's rate limit, its timeout
-# or its outage), fixtures as the worker found them mounted (`fixtures_<rule>`), the
-# run's deadline and a harness that could not run. None says anything of the upstream.
-# Every other reader error, such as `protocol`, `mapping_changed` or `denied`, is the
-# upstream's answer: a verdict.
+# or its outage), a credential the upstream no longer takes (`reconnect_required`,
+# `access_revoked`), which the turn's own status asks a person to fix, fixtures as the
+# worker found them mounted (`fixtures_<rule>`), the run's deadline and a harness that
+# could not run. None says anything of the upstream. Every other reader error, such as
+# `protocol`, `mapping_changed` or `denied`, is the upstream's answer: a verdict.
 _UNJUDGED_FAILURES: Final = frozenset(
     {
         "deadline",
         "harness_error",
+        "reader:access_revoked",
         "reader:rate_limited",
+        "reader:reconnect_required",
         "reader:timeout",
         "reader:upstream_unavailable",
     }
@@ -112,8 +116,9 @@ _UNJUDGED_FAILURES: Final = frozenset(
 _TIMED_OUT: Final = frozenset(
     {"deadline", "reader:timeout", "live:deadline", "live:reader:timeout"}
 )
-# not a setting: the stored reports in a row that ran out of time after which the digest
-# is not asked for again until the spec changes: one retry for a run a slow upstream cut.
+# not a setting: the stored reports in a row that ran out of time after which a digest
+# that holds no proven word is not asked for again until the spec changes: one retry for
+# a run a slow upstream cut. One that holds a proven word keeps its nightly run.
 TIMED_OUT_RUNS: Final = 2
 # The start of every reason the server's leak probe gives `document_permissions`; a
 # worker's report that names one is refused, so a stored one is always the probe's.
@@ -202,8 +207,10 @@ def qualify_due(detail: Mapping[str, Any], profile_digest: str, *, now: datetime
     whatever else holds; `first` while no report is stored for the digest; `retry` while
     the stored one failed a word on what a later run may not meet; `nightly` while the
     stored one ran live, once REQUALIFY_INTERVAL_S passed since a turn reported on the
-    digest. None otherwise, within RETRY_AFTER_S of that turn, and for `first` and `retry`
-    once TIMED_OUT_RUNS of its reports in a row ran out of time."""
+    digest. None otherwise, and within RETRY_AFTER_S of that turn. Once TIMED_OUT_RUNS of
+    its reports in a row ran out of time, `first` and `retry` stop, and `nightly` holds
+    on the same interval while the digest still holds a proven word (`_last_proven`), so
+    a word the upstream stops meeting is still found."""
     asked = requested(detail, profile_digest)
     if asked is not None and asked <= now:  # one made since is the next turn's
         return "request"
@@ -212,12 +219,12 @@ def qualify_due(detail: Mapping[str, Any], profile_digest: str, *, now: datetime
         report = None
     tried = _tried(detail, profile_digest)
     at = parsed_time(tried.get("at"))
+    # The last try is the server's own time, never older than the stored report.
+    aged = at is None or now - at >= timedelta(seconds=REQUALIFY_INTERVAL_S)
     if report is not None and not _retried(report):
-        # The last try is the server's own time, never older than the stored report.
-        aged = at is None or now - at >= timedelta(seconds=REQUALIFY_INTERVAL_S)
         return "nightly" if report.stage == "live" and aged else None
     if _timed_out_runs(tried) >= TIMED_OUT_RUNS:
-        return None
+        return "nightly" if aged and _last_proven(detail, profile_digest) else None
     if at is not None and now - at < timedelta(seconds=RETRY_AFTER_S):
         return None
     return "first" if report is None else "retry"
@@ -299,12 +306,12 @@ def requalify_of(detail: Mapping[str, Any], profile_digest: str) -> Mapping[str,
 
 def _unjudged(stored: Mapping[str, Any]) -> frozenset[str]:
     """The words the stored report holds failed by a run that could not judge them: a
-    reader's transient error, such as an upstream rate limit, the deadline, a harness
-    that could not run or fixtures it could not read (`_unjudged_failure`), and a
-    `document_permissions` pass no leak probe judged, none having run, as for a source
-    read namespace-wide or a turn whose claim a build without the probe answered, or its
-    own reads having failed. None says anything of the upstream, so the word is stored
-    unproven and owes nothing."""
+    reader's transient error, such as an upstream rate limit, or a credential a person
+    must reconnect, the deadline, a harness that could not run or fixtures it could not
+    read (`_unjudged_failure`), and a `document_permissions` pass no leak probe judged,
+    none having run, as for a source read namespace-wide or a turn whose claim a build
+    without the probe answered, or its own reads having failed. None says anything of the
+    upstream, so the word is stored unproven and owes nothing."""
     return frozenset(
         r["word"]
         for r in stored["results"]
