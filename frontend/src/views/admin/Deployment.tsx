@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
+import { Button } from "@clickhouse/click-ui/Button";
 import { Table } from "@clickhouse/click-ui/Table";
 import {
   getDeploymentStatus,
+  type DeploymentAbsorb,
   type DeploymentMove,
   type DeploymentShape,
   type DeploymentStatus,
@@ -17,6 +19,7 @@ import { ListTime } from "../../components/ui/ListTime";
 import { TableSkeleton } from "../../components/Skeleton";
 import { PageHeader, SectionHeading } from "../../components/ui";
 import { PageContainer } from "../../layout/PageContainer";
+import { AbandonDialog } from "./Transfers";
 
 export const SHAPE_LABEL: Record<DeploymentShape, string> = {
   lite: "Loom Lite",
@@ -114,6 +117,48 @@ function MovesTable({ moves }: { moves: DeploymentMove[] }) {
   );
 }
 
+function AbsorbsTable({
+  absorbs,
+  onAbandon,
+}: {
+  absorbs: DeploymentAbsorb[];
+  onAbandon: (absorb: DeploymentAbsorb) => void;
+}) {
+  return (
+    <Table
+      aria-label="Absorbs begun here"
+      size="sm"
+      headers={[{ label: "Orgs" }, { label: "From" }, { label: <span className="sr-only">Actions</span>, width: "120px" }]}
+      rows={absorbs.map((a) => ({
+        id: a.absorb_id,
+        items: [
+          { label: <span className="font-mono text-xs">{a.orgs.join(", ") || "—"}</span> },
+          {
+            label: (
+              <span>
+                Deployment <span className="font-mono text-xs">{a.deployment_id}</span>
+                {a.source && <span className="block font-mono text-xs text-text-muted">{a.source}</span>}
+              </span>
+            ),
+          },
+          {
+            label: (
+              <Button
+                type="danger"
+                htmlType="button"
+                aria-label={`Abandon the absorb of ${a.orgs.join(", ") || "no org"}`}
+                onClick={() => onAbandon(a)}
+              >
+                Abandon
+              </Button>
+            ),
+          },
+        ],
+      }))}
+    />
+  );
+}
+
 function NextMoves({ status }: { status: DeploymentStatus }) {
   return (
     <ul className="flex flex-col gap-3">
@@ -165,6 +210,7 @@ export function Deployment() {
   const [status, setStatus] = useState<DeploymentStatus | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reads, setReads] = useState(0);
+  const [abandoning, setAbandoning] = useState<DeploymentAbsorb | null>(null);
   useAbortableEffect(
     (signal, live) => {
       if (!allowed) return;
@@ -219,6 +265,16 @@ export function Deployment() {
             />
             <MovesTable moves={status.moves} />
           </section>
+          {status.absorbs.length > 0 && (
+            <section className="mt-8">
+              <SectionHeading
+                label="Absorbs begun here"
+                level={2}
+                caption="Absorbs of another deployment's orgs that have not landed: no org of these names is created, imported or absorbed here until each lands with its last pass or is abandoned. A move of this deployment waits for them too."
+              />
+              <AbsorbsTable absorbs={status.absorbs} onAbandon={setAbandoning} />
+            </section>
+          )}
           <section className="mt-8">
             <SectionHeading
               label="Move this deployment"
@@ -236,6 +292,15 @@ export function Deployment() {
             <BringIn status={status} />
           </section>
         </>
+      )}
+      {abandoning && (
+        <AbandonDialog
+          absorb={abandoning}
+          onClose={(done) => {
+            setAbandoning(null);
+            if (done) setReads((n) => n + 1);
+          }}
+        />
       )}
     </PageContainer>
   );

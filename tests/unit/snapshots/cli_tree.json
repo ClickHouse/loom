@@ -63210,6 +63210,7 @@
             "orgs",
             "source_secret_file",
             "live",
+            "abandon",
             "dry_run",
             "dry_run"
            ]
@@ -63252,7 +63253,7 @@
            "choices": null,
            "nargs": null,
            "type": null,
-           "required": true,
+           "required": false,
            "help": "The source's ClickHouse, https://user@host:8443[/database]; its password from the URL or LOOM_ABSORB_CH_PASSWORD",
            "metavar": "URL"
           },
@@ -63318,6 +63319,21 @@
           },
           {
            "option_strings": [
+            "--abandon"
+           ],
+           "dest": "abandon",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Abandon the absorb begun here and not landed with this id (`loom deployment status` lists each): delete what its passes copied here, and free its orgs' names; takes no other option but --apply",
+           "metavar": "ID"
+          },
+          {
+           "option_strings": [
             "--apply"
            ],
            "dest": "dry_run",
@@ -63328,7 +63344,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "copy (default: dry run)",
+           "help": "copy, or delete with --abandon (default: dry run)",
            "metavar": null
           },
           {

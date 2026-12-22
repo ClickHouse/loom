@@ -43,8 +43,9 @@ export interface Transfer {
   created_at: string;
   updated_at: string;
   expires_at: string;
-  /** An absorb's source deployment, with no password; null for other kinds. */
-  source?: { clickhouse: string; postgres: string; live: boolean } | null;
+  /** An absorb's source deployment, with no password, or for an abandon the absorb it
+   *  abandons (`abandon`, the source's fields empty); null for other kinds. */
+  source?: { clickhouse: string; postgres: string; live: boolean; abandon: string } | null;
 }
 
 /** The statuses of a transfer that has not ended. */
@@ -102,6 +103,13 @@ export function absorbDeployment(r: AbsorbRequest): Promise<Transfer> {
     live: r.live,
     apply: r.apply,
   });
+}
+
+/** Abandon an absorb begun here and not landed (`deployment.status` `absorbs`): with
+ *  `apply` the server's worker deletes what its passes copied here, then its record and
+ *  its claim of the orgs' names; without, it reports what it deletes. */
+export function abandonAbsorb(absorbId: string, apply: boolean): Promise<Transfer> {
+  return post<Transfer>("/v1/instance.absorb", { abandon: absorbId, apply });
 }
 
 export function deleteTransfer(id: string): Promise<Transfer> {

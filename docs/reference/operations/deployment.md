@@ -29,6 +29,7 @@ This deployment's shape, stores, memory authority and moves (platform admin).
 | `version` | `str` | This server's release. |
 | `build_commit` | `str` | This server's build commit. |
 | `moves` | `list[DeploymentMove]` | The moves these stores took part in, the latest first. |
+| `absorbs` | `list[DeploymentAbsorb]` | The absorbs of another deployment's orgs begun here that have not landed, each to finish with its last pass or to abandon. |
 | `next_moves` | `list[DeploymentNextMove]` | The moves open to this deployment: up the ladder or sideways, never down. |
 | `bring_in` | `list[DeploymentBringIn]` | The ways to bring another installation's orgs into this deployment. |
 

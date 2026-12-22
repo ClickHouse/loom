@@ -1,7 +1,9 @@
-import { cleanup, render, screen, within } from "../../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as deployment from "../../api/deployment";
 import type { DeploymentStatus } from "../../api/deployment";
+import type { Transfer } from "../../api/instance";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { useStore } from "../../lib/state";
 import { Deployment } from "./Deployment";
 
@@ -9,6 +11,9 @@ vi.mock("../../api/deployment", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/deployment")>();
   return { ...actual, getDeploymentStatus: vi.fn() };
 });
+const api = vi.hoisted(() => ({ abandonAbsorb: vi.fn(), getTransfer: vi.fn() }));
+vi.mock("../../api/instance", async (orig) => ({ ...(await orig<typeof import("../../api/instance")>()), ...api }));
+vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn().mockResolvedValue(true) }));
 
 const PLATFORM = {
   authenticated: true,
@@ -42,6 +47,7 @@ const STATUS: DeploymentStatus = {
       actor: "ops@bastion",
     },
   ],
+  absorbs: [],
   next_moves: [
     {
       to_shape: "clickhouse+postgres",
@@ -104,6 +110,50 @@ describe("Deployment", () => {
     const moves = await screen.findByRole("table", { name: "Moves" });
     expect(within(moves).getByText("Copying: the last run, with the source stopped, finishes")).toBeInTheDocument();
     expect(within(moves).getByText("Its absorbed orgs are suspended here; it serves the others")).toBeInTheDocument();
+  });
+
+  it("lists the absorbs begun here, and abandons one once its plan is read and the abandon confirmed", async () => {
+    const absorb = {
+      absorb_id: "absorb:d-2:*",
+      deployment_id: "d-2",
+      source: "team-b:8443/loom",
+      orgs: ["acme", "globex"],
+    };
+    vi.mocked(deployment.getDeploymentStatus)
+      .mockResolvedValueOnce({ ...STATUS, absorbs: [absorb] })
+      .mockResolvedValueOnce(STATUS);
+    const answer = (over: Partial<Transfer>): Transfer =>
+      ({
+        id: "t1",
+        kind: "absorb",
+        status: "done",
+        orgs: absorb.orgs,
+        apply: false,
+        error: "",
+        source: { clickhouse: "", postgres: "", live: false, abandon: absorb.absorb_id },
+        result: {},
+        ...over,
+      }) as Transfer;
+    api.abandonAbsorb
+      .mockResolvedValueOnce(answer({ result: { lines: ["  deletes what its passes copied here of acme: 6 rows"] } }))
+      .mockResolvedValueOnce(answer({ apply: true, result: { lines: ["✓ abandoned"] } }));
+    render(<Deployment />);
+    const absorbs = await screen.findByRole("table", { name: "Absorbs begun here" });
+    expect(within(absorbs).getByText("acme, globex")).toBeInTheDocument();
+    expect(within(absorbs).getByText("team-b:8443/loom")).toBeInTheDocument();
+    fireEvent.click(within(absorbs).getByRole("button", { name: "Abandon the absorb of acme, globex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Plan" }));
+    expect(await screen.findByText(/deletes what its passes copied here of acme: 6 rows/)).toBeInTheDocument();
+    expect(api.abandonAbsorb).toHaveBeenLastCalledWith("absorb:d-2:*", false);
+    fireEvent.click(screen.getByRole("button", { name: "Abandon" }));
+    expect(await screen.findByText("✓ abandoned")).toBeInTheDocument();
+    expect(confirmAction).toHaveBeenCalledTimes(1);
+    expect(api.abandonAbsorb).toHaveBeenLastCalledWith("absorb:d-2:*", true);
+    expect(screen.getByRole("button", { name: "Abandon" })).toBeDisabled();
+    // The footer's Close: the dialog's own corner button is named Close too.
+    fireEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
+    await waitFor(() => expect(screen.queryByRole("table", { name: "Absorbs begun here" })).not.toBeInTheDocument());
+    expect(deployment.getDeploymentStatus).toHaveBeenCalledTimes(2);
   });
 
   it("says a run that did not complete is resumed by running it again", async () => {

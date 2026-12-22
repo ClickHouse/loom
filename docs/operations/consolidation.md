@@ -182,8 +182,10 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
 - **Under the Postgres authority.** Name the team's Postgres too, and absorb every org it
   holds: with no org directory, a source of this shape cannot refuse the orgs it gave
   away, nor let one go. So the team takes on no org (no token is minted for a new one)
-  while its absorb runs: an org it takes on whose name another team's absorb brings here
-  keeps this absorb from landing. The passes while it serves copy ClickHouse alone, all
+  while its absorb runs: an org it takes on whose name an org here holds, or another
+  team's absorb brings here, keeps this absorb from landing. The refusal then says to
+  abandon the absorb (below) and to merge the team's orgs with `loom instance merge`
+  instead. The passes while it serves copy ClickHouse alone, all
   but the originals; the last one copies the orgs' Postgres rows in one transaction, then
   their accounts, then their originals. So the stop lasts as long as the originals take to
   copy: this deployment deletes an original's row that no Postgres catalog row names, and
@@ -208,6 +210,24 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   ([`loom deployment move --to-postgres`](deployment-moves.md), into a database of its
   own), then is absorbed. Source workers enroll here again, and their approvals are given
   again; a compiler-tier upload or a shipped index under way is sent again.
+
+- **Abandoning it.** An absorb begun here that has not landed keeps its orgs' names from
+  every other absorb, import, merge and new org here. `loom deployment status` lists each
+  with its id, and `loom instance absorb --abandon '<id>' --apply` deletes what its runs
+  copied here: the orgs' rows, the objects in this deployment's bucket that they name and,
+  under the Postgres authority, the vector state this deployment derived from them. Then
+  it lets the names go. Without `--apply` it reports what it would delete. It reads none
+  of the team's stores, and a run that stops part way is run again. Once the absorb
+  landed, or under the Postgres authority once its last run's Postgres copy committed,
+  the orgs are served here and the abandon refuses. A
+  [deployment move](deployment-moves.md) refuses while an absorb begun here has not
+  landed: finish or abandon each first.
+
+  ```bash
+  loom deployment status                      # absorbs begun here, not landed, with their ids
+  loom instance absorb --abandon 'absorb:<deployment id>:*'
+  loom instance absorb --abandon 'absorb:<deployment id>:*' --apply
+  ```
 
 - **Revocations.** The team's revocations of the orgs' end users, org admins and bots
   land before their accounts do, so nobody the team revoked reaches the orgs here. Its
@@ -456,6 +476,12 @@ t = await admin.client.instance.absorb(
 t = await admin.instance.wait(t["id"])
 print("\n".join(t["result"]["lines"]))
 ```
+
+**Abandon**, beside each absorb under **Absorbs begun here** on Deployment › Stores and
+moves, plans and then runs an [abandon](#absorb-a-whole-installation) on the servers: an
+`instance.absorb` call with `abandon` (the absorb's id, as `deployment.status` lists it
+under `absorbs`), `apply` and no other field. Its transfer holds no credential, and its
+`result` holds the report's `lines`.
 
 ### Export and import through the servers
 
@@ -791,7 +817,8 @@ way everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs 
 operation.
 
 - `instance.absorb` ([reference](../reference/operations/instance.md#instanceabsorb)): in the
-  dashboard, **Absorb a deployment** under Deployment › Instance transfers;
+  dashboard, **Absorb a deployment** under Deployment › Instance transfers, and
+  **Abandon** under Deployment › Stores and moves;
   `loom instance absorb`, which copies from this host, or `loom call instance.absorb`, which
   queues the pass for the server's worker. Not served over MCP: it takes the source's
   passwords and root secret, and a credential never passes through a chat.

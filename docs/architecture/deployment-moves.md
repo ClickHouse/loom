@@ -232,6 +232,12 @@ the source's alone. Two fences keep two copies of one deployment from serving at
 
 Nothing is deleted from the source.
 
+A move refuses while an absorb begun on its source has not landed
+(`deployment_move.check_no_absorb`): the absorb's claim, record and units are rows of
+`move_partitions`, which a move does not carry (`move_ch.NOT_COPIED`). On the new stores
+the absorb could neither land nor delete what it copied, and no claim would keep its orgs'
+names. The refusal names each absorb and its abandon.
+
 ## Absorbing an installation
 
 `loom instance absorb` (`server/cli/instance_absorb.py`, `server/cli/consolidate_ch.py`)
@@ -269,17 +275,20 @@ instead of replacing:
   until `org.get` reads it `deleted`), as that absorb's next pass takes every org the
   source holds. Under the Postgres authority an absorb brings every org its source holds,
   and that source, with no org directory, lets none go: the refusal offers a merge of
-  every org instead, and once an absorb began, an org its source takes on whose name
-  another absorb brings keeps it from landing, so such a source takes on no org (no token
-  is minted for a new one) while an absorb of it runs. A pass claims the orgs before it
+  every org instead, and once an absorb began, an org its source takes on whose name an
+  org here holds or another absorb claims keeps it from landing, so such a source takes on
+  no org (no token is minted for a new one) while an absorb of it runs. The refusal of a
+  later pass offers the way out: abandon the absorb (**Abandoning an absorb**) and merge
+  the source's orgs. A pass claims the orgs before it
   checks them (`ORGS_CLAIM`, which the checks of other absorbs, imports and creates read),
-  runs these checks again once its claim names them (`_check_recorded`), and records them
+  runs these checks again once its claim names them (`_check_claimed`), and records them
   only once they passed (`ORGS_RECORD`). On finding another absorb's claim, or rows an
   import or a merge wrote since, or on any other failure of the check, it puts its claim
   back as it was (none on a first pass) and stops, so of two absorbs that checked at once
   at most one copies. Should that write fail too, the claim still keeps the orgs from
   others, and since no record names them, the next pass checks them again and no pass
-  deletes their rows as its own. The checks read with sequential consistency, exact on
+  deletes their rows as its own; when no next pass comes, an abandon of the absorb lets
+  the claim go, as the refusal says. The checks read with sequential consistency, exact on
   SharedMergeTree and on one server; on a self-managed ReplicatedMergeTree cluster a
   replica can miss a claim no quorum wrote (`loom doctor`'s `replica_consistency` line).
   An import or a merge into such an org, and an org created or signed up under its name,
@@ -416,6 +425,21 @@ instead of replacing:
   released source serves again), naming them; each comes by its own run with `--org`, or,
   under the Postgres authority, where an absorb takes the whole source, by `loom instance
 merge`.
+- **Abandoning an absorb.** `loom instance absorb --abandon <id>`
+  (`instance_absorb.abandon`; `instance.absorb` with `abandon`, a transfer that holds no
+  credential; **Abandon** on the dashboard's deployment page) undoes an absorb begun here
+  that has not landed, which `deployment.status` lists by its claim
+  (`absorbs_here.begun`). It deletes by the record alone: the objects in this deployment's
+  bucket that the recorded orgs' rows name, those rows in every table the absorb copies,
+  the SLI roll-up's included, under the Postgres authority the vector state this
+  deployment's workers derived from them, then the absorb's `copying` row in
+  `deployment_moves`, its units and its record, and its claim last
+  (`consolidate_ch.forget_absorb`), so no other absorb, import or create takes the orgs
+  before their rows are gone. These rows are the absorb's own, as for a later pass that
+  copies their units again. A claim that no record joined, which a first pass that stopped
+  after claiming leaves, deletes no row. An abandon that stops part way is run again: it
+  lists what is left from the rows that remain. Once the absorb landed, or under the
+  Postgres authority once its Postgres copy committed, the orgs act here and it refuses.
 - **Fencing the source.** Once no active org of the source is left, the source's
   `deployment_moves` takes the row a move writes (role `source`, state `moved`), and its
   boot refuses. When it keeps other orgs, the absorbed ones are suspended in its own org

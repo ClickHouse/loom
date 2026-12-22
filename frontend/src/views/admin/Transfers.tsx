@@ -7,6 +7,7 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   OPEN_TRANSFER,
+  abandonAbsorb,
   absorbDeployment,
   deleteRemoteTransfer,
   deleteTransfer,
@@ -41,6 +42,7 @@ import { TableSkeleton } from "../../components/Skeleton";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
 import { Alert, PageHeader } from "../../components/ui";
+import type { DeploymentAbsorb } from "../../api/deployment";
 import { PageContainer } from "../../layout/PageContainer";
 
 const STATUS_STATE: Partial<Record<Transfer["status"], BadgeState>> = {
@@ -202,7 +204,7 @@ export function Transfers() {
           return {
             id: t.id,
             items: [
-              { label: t.kind },
+              { label: t.kind === "absorb" && t.source?.abandon ? "abandon" : t.kind },
               { label: <span className="font-mono text-xs">{t.orgs.join(", ") || "—"}</span> },
               { label: <Badge text={t.status} state={STATUS_STATE[t.status] ?? "neutral"} size="sm" /> },
               { label: t.size ? <span className="tabular">{formatBytesShort(t.size)}</span> : "—" },
@@ -460,38 +462,11 @@ function AbsorbDialog({ onClose }: { onClose: () => void }) {
     orgs: "",
     sourceSecret: "",
   });
-  const [current, setCurrent] = useState<Transfer | null>(null);
+  // A transfer refused for good (deleted, the role gone) stops being read: its last answer
+  // stays shown, and each step can run again with what was typed.
+  const [current, started, error, setError, running] = useTransfer();
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // A failed read leaves `current` as it was, so it counts here to schedule the next one.
-  // A refusal that will not change (the transfer deleted, the role gone) stops the reads,
-  // and the dialog stops waiting on that transfer: its last answer stays shown, and each
-  // step can run again with what was typed.
-  const [failedReads, setFailedReads] = useState(0);
-  const [lost, setLost] = useState(false);
   const field = (name: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [name]: value }));
-  const running = current !== null && OPEN_TRANSFER.has(current.status) && !lost;
-  useAbortableEffect(
-    (signal, live) => {
-      if (!running || !current) return;
-      const timer = setTimeout(() => {
-        getTransfer(current.id, signal)
-          .then((t) => {
-            if (!live()) return;
-            setCurrent(t);
-            setError(null);
-          })
-          .catch((e) => {
-            if (!live()) return;
-            setError(humanizeError(e));
-            if (refusedForGood(e)) setLost(true);
-            else setFailedReads((n) => n + 1);
-          });
-      }, POLL_MS);
-      signal.addEventListener("abort", () => clearTimeout(timer));
-    },
-    [current, failedReads, running],
-  );
   const run = async (step: AbsorbStep) => {
     if (step === "final") {
       const ok = await confirmAction({
@@ -507,8 +482,7 @@ function AbsorbDialog({ onClose }: { onClose: () => void }) {
     setSending(true);
     setError(null);
     try {
-      setCurrent(await absorbDeployment(request));
-      setLost(false);
+      started(await absorbDeployment(request));
     } catch (e) {
       setError(humanizeError(e));
     } finally {
@@ -630,6 +604,119 @@ function AbsorbDialog({ onClose }: { onClose: () => void }) {
           </Button>
         </ModalFooter>
       </form>
+    </Modal>
+  );
+}
+
+/** A transfer this dialog asked for, read again until it ends: a read that failed is
+ *  counted, so the next one is scheduled, and a refusal that will not change stops them. */
+function useTransfer(): [Transfer | null, (t: Transfer) => void, string | null, (e: string | null) => void, boolean] {
+  const [current, setCurrent] = useState<Transfer | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [failedReads, setFailedReads] = useState(0);
+  const [lost, setLost] = useState(false);
+  const running = current !== null && OPEN_TRANSFER.has(current.status) && !lost;
+  useAbortableEffect(
+    (signal, live) => {
+      if (!running || !current) return;
+      const timer = setTimeout(() => {
+        getTransfer(current.id, signal)
+          .then((t) => {
+            if (!live()) return;
+            setCurrent(t);
+            setError(null);
+          })
+          .catch((e) => {
+            if (!live()) return;
+            setError(humanizeError(e));
+            if (refusedForGood(e)) setLost(true);
+            else setFailedReads((n) => n + 1);
+          });
+      }, POLL_MS);
+      signal.addEventListener("abort", () => clearTimeout(timer));
+    },
+    [current, failedReads, running],
+  );
+  const started = (t: Transfer) => {
+    setCurrent(t);
+    setLost(false);
+  };
+  return [current, started, error, setError, running];
+}
+
+/**
+ * The abandon of an absorb begun here and not landed, as `loom instance absorb --abandon`
+ * runs it: a plan of what it deletes, then, confirmed, the abandon, which the server's
+ * worker runs. It deletes what the absorb's passes copied here, then its record and its
+ * claim, and frees the orgs' names. Refused once the absorb landed or its Postgres copy
+ * committed. `onClose` says whether the abandon ran.
+ */
+export function AbandonDialog({ absorb, onClose }: { absorb: DeploymentAbsorb; onClose: (done: boolean) => void }) {
+  const [current, started, error, setError, running] = useTransfer();
+  const [sending, setSending] = useState(false);
+  const orgs = absorb.orgs.join(", ") || "no org";
+  const run = async (apply: boolean) => {
+    if (apply) {
+      const ok = await confirmAction({
+        title: "Abandon this absorb?",
+        message: `Deletes what its passes copied here of ${orgs}, then its record and its claim: their names are free here again. Run no pass of it meanwhile; its source keeps everything.`,
+        confirmLabel: "Abandon",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setSending(true);
+    setError(null);
+    try {
+      started(await abandonAbsorb(absorb.absorb_id, apply));
+    } catch (e) {
+      setError(humanizeError(e));
+    } finally {
+      setSending(false);
+    }
+  };
+  const done = current?.apply === true && current.status === "done";
+  const busy = sending || running;
+  const lines = current?.result.lines ?? [];
+  return (
+    <Modal
+      open
+      onOpenChange={(v) => !v && !sending && onClose(done)}
+      title="Abandon an absorb"
+      className="w-full max-w-[680px]"
+    >
+      <div className="space-y-4">
+        <p className="text-sm text-text-muted leading-relaxed">
+          The absorb of {orgs} from deployment {absorb.deployment_id} has not landed. Abandoning it deletes what its passes
+          copied here and lets go of the orgs' names. Plan first to see what it deletes.
+        </p>
+        {current && (
+          <div className="space-y-2">
+            <div className="text-sm flex items-center gap-2">
+              {current.apply ? "Abandon" : "Plan"}:{" "}
+              <Badge text={current.status} state={STATUS_STATE[current.status] ?? "neutral"} size="sm" />
+            </div>
+            {lines.length > 0 && (
+              <pre className="max-h-[280px] text-xs font-mono bg-surface-2 rounded-lg p-3 overflow-auto whitespace-pre-wrap">
+                {lines.join("\n")}
+              </pre>
+            )}
+            {current.error && <Alert role="alert" state="danger" text={current.error} />}
+          </div>
+        )}
+        {error && <Alert role="alert" state="danger" text={error} />}
+      </div>
+      <ModalFooter>
+        <Button type="secondary" htmlType="button" disabled={sending} onClick={() => onClose(done)}>
+          Close
+        </Button>
+        <Button type="secondary" htmlType="button" disabled={busy || done} onClick={() => void run(false)}>
+          Plan
+        </Button>
+        <Button type="danger" htmlType="button" disabled={busy || done} onClick={() => void run(true)}>
+          Abandon
+        </Button>
+      </ModalFooter>
     </Modal>
   );
 }

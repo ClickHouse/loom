@@ -11,7 +11,7 @@ keeps, and a bot is judged by the version it keeps. The orgs' minutes of the SLI
 beside the schema land in every pass, and this deployment folds none of the ledger rows
 an absorb copies. A staging copy that merged on arrival passes only when a read with
 FINAL sees what the source's does. A first pass refuses orgs with rows here in any table
-it copies.
+it copies, and an abandon forgets its own records alone.
 
 Databases of their own on the test's ClickHouse stand for the source's and this
 deployment's; each is dropped after."""
@@ -599,6 +599,43 @@ def test_the_absorbs_begun_from_a_source_are_read_by_their_record_key(
         "absorb:d1:acme": [],
         "absorb:d1:beta,gamma": ["beta", "gamma"],
     }
+
+
+def test_an_abandon_forgets_its_own_rows_and_its_claim_last(
+    stores: tuple[move_ch.Endpoint, move_ch.Endpoint],
+) -> None:
+    """`forget_absorb` deletes the abandoned absorb's units and record, then its claim, and
+    no row of another absorb; once it ran, no claim of the absorb is read and the orgs'
+    names are free. A claim written after the abandon is read again."""
+    _, here = stores
+    dst = move_ch.connect(here)
+    gone, kept = "absorb:d1:*", "absorb:d2:*"
+    for absorb_id in (gone, kept):
+        cc.claim_orgs(dst, here.database, absorb_id, ["acme"])
+        cc.record_orgs(dst, here.database, absorb_id, ["acme"])
+        dst.insert(
+            f"{here.database}.move_partitions",
+            [[absorb_id, "memory_events", "202612", "p1", 3, 7, datetime.now()]],
+            column_names=[
+                "move_id",
+                "table_name",
+                "partition_id",
+                "source_parts",
+                "rows",
+                "checksum",
+                "copied_at",
+            ],
+        )
+    cc.forget_absorb(dst, here.database, gone)
+    assert cc.recorded(dst, here.database, gone) == {}
+    assert cc.begun_absorbs(dst, here.database, "absorb:d1:") == {}
+    assert set(cc.recorded(dst, here.database, kept)) == {
+        cc.ORGS_RECORD,
+        ("memory_events", "202612"),
+    }
+    assert cc.begun_absorbs(dst, here.database, "absorb:d2:") == {kept: ["acme"]}
+    cc.claim_orgs(dst, here.database, gone, ["acme"])
+    assert cc.begun_absorbs(dst, here.database, "absorb:d1:") == {gone: ["acme"]}
 
 
 def test_an_absorb_copies_the_org_tables_but_the_grants_to_sql_users(

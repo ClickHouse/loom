@@ -525,6 +525,8 @@ async def _absorb(row: dict[str, Any], run: _LedgerRun | _JobRun) -> dict[str, A
     from server.identity.domain.absorb_source import SEALED_PURPOSE
 
     source = json.loads(row["source"])
+    if source["abandon"]:
+        return await _abandon(row, run, source["abandon"])
     if refused := absorb_egress_refusal(source["clickhouse"], source["postgres"]):
         raise TransferRefused(refused)
     opened = unseal(SEALED_PURPOSE, row["sealed"]) if row["sealed"] else ""
@@ -560,6 +562,28 @@ async def _absorb(row: dict[str, Any], run: _LedgerRun | _JobRun) -> dict[str, A
     if out.landed:
         await ia.announce(out.orgs)
     result = {"lines": lines, "rows": out.rows, "landed": out.landed, "owed": out.owed}
+    return {"status": "done", "orgs": out.orgs, "result": json.dumps(result)}
+
+
+async def _abandon(
+    row: dict[str, Any], run: _LedgerRun | _JobRun, absorb_id: str
+) -> dict[str, Any]:
+    """The abandon of an absorb begun here, or its report (`instance_absorb.abandon`): it
+    holds no credential, and reads this deployment's stores alone. Its lines are its
+    result."""
+    from server.cli import instance_absorb as ia
+
+    lines: list[str] = []
+    result = {"lines": lines, "rows": 0, "landed": False, "owed": {}}
+    try:
+        out = await _saving(
+            row,
+            run,
+            lines,
+            lambda _stop: ia.abandon(absorb_id, dry_run=not row["apply"], say=lines.append),
+        )
+    except ia.AbsorbRefused as e:
+        return {"status": "failed", "error": str(e)[:2000], "result": json.dumps(result)}
     return {"status": "done", "orgs": out.orgs, "result": json.dumps(result)}
 
 

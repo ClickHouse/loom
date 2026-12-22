@@ -12,9 +12,11 @@ run it as often as wanted. The last run, `--apply` with every
 process of the source stopped, copies what changed since, lands those, and fences the
 source, which then refuses to start (`loom deployment move --release-source` undoes it);
 a source that keeps other orgs serves them and refuses the absorbed ones.
+`--abandon <id> --apply` undoes an absorb begun here that has not landed: it deletes what
+its passes copied here, then its record and its claim (`abandon`).
 
-`absorb` is the engine, which the `instance_transfers` worker runs too, for an
-`instance.absorb` a platform admin queues from the dashboard or an SDK.
+`absorb` and `abandon` are the engines, which the `instance_transfers` worker runs too,
+for an `instance.absorb` a platform admin queues from the dashboard or an SDK.
 """
 
 from __future__ import annotations
@@ -82,8 +84,8 @@ def add_absorb_parser(isub: Any) -> None:
     )
     p.add_argument(
         "--from-clickhouse",
-        required=True,
         metavar="URL",
+        default=None,
         help=f"The source's ClickHouse, https://user@host:8443[/database]; its password from "
         f"the URL or {PASSWORD_ENV}",
     )
@@ -114,7 +116,15 @@ def add_absorb_parser(isub: Any) -> None:
         help="Copy while the source serves, holding back its accounts, bots, grants and sign-in "
         "links; a later run without --live, with the source stopped, finishes",
     )
-    add_apply_flags(p, writes="copy")
+    p.add_argument(
+        "--abandon",
+        metavar="ID",
+        default=None,
+        help="Abandon the absorb begun here and not landed with this id (`loom deployment "
+        "status` lists each): delete what its passes copied here, and free its orgs' names; "
+        "takes no other option but --apply",
+    )
+    add_apply_flags(p, writes="copy, or delete with --abandon")
     p.set_defaults(func=_cli)
 
 
@@ -126,6 +136,26 @@ def _cli(args: argparse.Namespace) -> int:
 
 
 def run_absorb(args: argparse.Namespace) -> int:
+    if args.abandon is not None:
+        given = [
+            flag
+            for flag, value in (
+                ("--from-clickhouse", args.from_clickhouse),
+                ("--from-postgres", args.from_postgres),
+                ("--org", args.orgs),
+                ("--source-secret-file", args.source_secret_file),
+                ("--live", args.live),
+            )
+            if value
+        ]
+        if given:
+            raise AbsorbRefused(
+                f"--abandon names an absorb begun here alone: drop {', '.join(given)}"
+            )
+        abandon(args.abandon, dry_run=args.dry_run)
+        return 0
+    if args.from_clickhouse is None:
+        raise AbsorbRefused("name the source with --from-clickhouse, or an absorb with --abandon")
     request = Request(
         clickhouse=args.from_clickhouse,
         clickhouse_password=os.environ.get(PASSWORD_ENV, ""),
@@ -290,7 +320,7 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
     absorb_id = _absorb_key(checked, named)
     done = cc.recorded(dst, target.database, absorb_id)
     if not done:
-        _refuse_unheld(request.orgs, held_there, source)
+        _refuse_unheld(request.orgs, checked, absorb_id)
     fence = _Fence(
         (src, source.database),
         (dst, target.database),
@@ -340,9 +370,9 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
 
 
 def _orgs_of_whole(checked: _Checked) -> list[str]:
-    """The orgs the absorb of every org the source held copied rows of here, for a run of
-    every org once the source holds none: the run resumes that absorb, which then fences
-    the source it landed from, or deletes what it copied. Empty when none was begun here."""
+    """The orgs the absorb of every org the source held claims here, for a run of every org
+    once the source holds none: the run resumes that absorb, which then fences the source it
+    landed from, or deletes what it copied. Empty when none was begun here."""
     from server.cli import consolidate_ch as cc
 
     dst, target = checked.here
@@ -369,7 +399,10 @@ def _drop_left(
     copy = _Landing(checked, [], absorb_id, None, fence)
     left = copy.orgs_left(done, committed) if done else []
     if not left:
-        raise AbsorbRefused(f"{checked.there[1].describe} holds none of {', '.join(named)} now")
+        raise AbsorbRefused(
+            f"{checked.there[1].describe} holds none of {', '.join(named)} now"
+            + _abandon_hint(checked, absorb_id)
+        )
     if request.dry_run:
         say(
             f"  {', '.join(left)} left the source since an earlier pass: the run deletes what "
@@ -378,6 +411,73 @@ def _drop_left(
     else:
         copy._track_orgs(done, committed, say)
     return Outcome(left)
+
+
+def abandon(absorb_id: str, *, dry_run: bool = True, say: Say = print) -> Outcome:
+    """Abandon the absorb `absorb_id` begun here and not landed (`deployment.status` lists
+    each): delete what its passes copied here, as a pass deletes what it copied of an org
+    the source let go (`_Landing._track_orgs`), then its record and, last, its claim, which
+    frees its orgs' names here. Only the orgs its record names were copied: an org its
+    claim alone names was refused, or not yet checked, and rows of it here are another's.
+    It reads this deployment's stores alone, so a source that is gone keeps no claim here.
+    Refused once the absorb landed, and once its Postgres copy committed, from when its
+    orgs are served here. Run with no pass of the absorb running; a dry run reports what it
+    deletes, and an abandon stopped part way runs again."""
+    from server.cli import consolidate_ch as cc
+    from server.cli import move_ch
+    from server.core import object_store as objects
+    from server.settings import settings
+
+    here_pg = _refuse_lite_or_cell(postgres=False)
+    target = move_ch.server_endpoint(_here(settings))
+    dst, database = move_ch.connect(target), target.database
+    absorb = next((a for a in absorbs_here.unlanded_in(dst, database) if a.key == absorb_id), None)
+    if absorb is None:
+        if _landed(dst, database, absorb_id):
+            raise AbsorbRefused(f"the absorb {absorb_id} landed here: its orgs are served here")
+        raise AbsorbRefused(
+            f"no absorb {absorb_id} is begun here and not landed: `loom deployment status` "
+            "lists those that are"
+        )
+    side = _PgSide(None, None, settings.pg_dsn, say) if here_pg else None
+    if side is not None and side.copied(absorb_id):
+        raise AbsorbRefused(
+            "its last pass copied the source's Postgres, and its orgs are served here since: "
+            "finish it with the last pass, the source stopped"
+        )
+    orgs = cc.recorded_orgs(cc.recorded(dst, database, absorb_id))
+    try:
+        sli = move_ch.telemetry_database(dst, database)
+    except move_ch.MoveRefused as e:
+        raise AbsorbRefused(str(e)) from None
+    databases = [d for d in (database, sli) if d and orgs]
+    whence = f"deployment {absorb.deployment}" + (f" ({absorb.source})" if absorb.source else "")
+    say(f"Abandon the absorb of {', '.join(absorb.orgs)} from {whence}")
+    here = absorb_objects.here()
+    copies = cc.copied_objects(dst, database, orgs, here.root) if here and orgs else []
+    if dry_run:
+        rows = sum(
+            n for d in databases for t in cc.held_rows(dst, d, orgs).values() for n in t.values()
+        )
+        state = ", and the vector state this deployment's workers derived" if side else ""
+        say(
+            f"  deletes what its passes copied here of {', '.join(orgs) or 'none of them'}: "
+            f"{rows:,} rows, {len(copies):,} objects in this deployment's bucket{state}"
+        )
+        say("  then its record and its claim: the orgs' names are free here again")
+        return Outcome(list(absorb.orgs))
+    # The objects first: an abandon that stops after them finds the rows naming them again.
+    asyncio.run(objects.delete_locations(copies))
+    dropped = {f"{d}.{t}": n for d in databases for t, n in cc.drop_orgs(dst, d, orgs).items()}
+    derived = side.drop_worker_state(orgs) if side is not None and orgs else 0
+    _forget_move(dst, database, absorb_id)
+    cc.forget_absorb(dst, database, absorb_id)
+    say(
+        f"✓ abandoned: deleted {sum(dropped.values()):,} rows, {len(copies):,} objects in this "
+        f"deployment's bucket and {derived:,} vector state rows it copied or derived here; "
+        f"{', '.join(absorb.orgs)} are free here again"
+    )
+    return Outcome(list(absorb.orgs))
 
 
 def record_key(deployment_id: str, orgs: list[str], held_there: list[str]) -> str:
@@ -404,7 +504,7 @@ def _absorb_key(checked: _Checked, orgs: list[str]) -> str:
     bring (`_refuse_taken_on`).
 
     A pass whose own key no pass recorded takes the one begun absorb it is a pass of, once
-    the source let some of that absorb's orgs go: the pass names only orgs it copied, and
+    the source let some of that absorb's orgs go: the pass names only orgs it claims, and
     each of those the source still holds, and for `*` every org the source holds. The pass
     then deletes what was copied of the others (`_Landing._track_orgs`); without this, the
     run of exactly those orgs that `_refuse_beside_named` asks for would key a record of
@@ -419,9 +519,9 @@ def _absorb_key(checked: _Checked, orgs: list[str]) -> str:
     named, held = set(orgs), set(checked.held_there)
     found = [
         k
-        for k, copied in cc.begun_absorbs(dst, target.database, prefix).items()
-        if named <= set(copied)
-        and set(copied) & held <= named
+        for k, claimed in cc.begun_absorbs(dst, target.database, prefix).items()
+        if named <= set(claimed)
+        and set(claimed) & held <= named
         and (k != f"{prefix}*" or held <= named)
     ]
     return found[0] if len(found) == 1 else key
@@ -532,10 +632,12 @@ def _refuse_beside_named(checked: _Checked, orgs: list[str], *, own: str) -> Non
     )
 
 
-def _refuse_begun_elsewhere(checked: _Checked, orgs: list[str], *, resuming: bool) -> None:
-    """Refuse orgs new to the absorb that an absorb from another deployment names in its
-    record here and has not landed. That absorb records an org before the org's first rows
-    land, and until it lands each of its passes deletes the org's rows here, in every unit
+def _refuse_begun_elsewhere(
+    checked: _Checked, orgs: list[str], *, resuming: bool, own: str
+) -> None:
+    """Refuse orgs new to the absorb that an absorb from another deployment claims here and
+    has not landed. That absorb claims an org before it checks it and before the org's first
+    rows land, and until it lands each of its passes deletes the org's rows here, in every unit
     it copies, as its own copies: those of an org of the same name this absorb would land
     meanwhile. Once it landed it deletes nothing, and the org's rows are held here
     (`_target_checks`). The refusal names each such absorb's source, and leads with the
@@ -562,11 +664,12 @@ def _refuse_begun_elsewhere(checked: _Checked, orgs: list[str], *, resuming: boo
             f"`loom instance merge --from-env <the source's settings file> {renamed}`",
             postgres=checked.pg_side is not None,
             resuming=resuming,
+            own=own,
         )
     )
 
 
-def _begun_elsewhere_advice(merge: str, *, postgres: bool, resuming: bool) -> str:
+def _begun_elsewhere_advice(merge: str, *, postgres: bool, resuming: bool, own: str) -> str:
     """What `_refuse_begun_elsewhere` asks for. Under the ClickHouse authority the source's
     other orgs come by --org, and an org the source took on since a `*` absorb began leaves
     the source by `org.delete`, as that absorb's next pass takes every org the source holds.
@@ -574,11 +677,7 @@ def _begun_elsewhere_advice(merge: str, *, postgres: bool, resuming: bool) -> st
     source, with no org directory, lets none go: the orgs come by a merge, and once such
     an absorb began, it cannot land while the source holds them."""
     if postgres and resuming:
-        return (
-            "The source took these on since this absorb began, and under the Postgres "
-            "authority an absorb brings every org its source holds, which that source cannot "
-            "let go: this absorb cannot land while the source holds them"
-        )
+        return _postgres_stuck(own)
     if postgres:
         return (
             "Under the Postgres authority an absorb brings every org its source holds, which "
@@ -598,16 +697,31 @@ def _begun_elsewhere_advice(merge: str, *, postgres: bool, resuming: bool) -> st
     )
 
 
-def _check_recorded(checked: _Checked, orgs: list[str], own: str, *, resuming: bool) -> None:
-    """The checks of the orgs new to an absorb (`_preflight`), again once the pass's record
-    `own` names them: another absorb that recorded one, or an import or a merge that wrote
+def _postgres_stuck(own: str) -> str:
+    """What a resumed pass under the Postgres authority says of an org the source took on
+    since its absorb began that it cannot bring (another absorb claims it, or this
+    deployment holds it): that source lets no org go, so the absorb `own` cannot land, and
+    the way on is its abandon."""
+    return (
+        "The source took these on since this absorb began, and under the Postgres authority "
+        "an absorb brings every org its source holds, which that source cannot let go: this "
+        "absorb cannot land while the source holds them. Abandon it with `loom instance "
+        f"absorb --abandon '{own}' --apply`, which deletes what it copied here, and merge "
+        "the source's orgs with `loom instance merge` instead"
+    )
+
+
+def _check_claimed(checked: _Checked, orgs: list[str], own: str, *, resuming: bool) -> None:
+    """The checks of the orgs new to an absorb (`_preflight`), again once the pass's claim
+    `own` names them: another absorb that claimed one, or an import or a merge that wrote
     rows of one, since this pass checked is seen here. Of two absorbs that checked at once,
-    the later to record sees the other's record, so at most one copies; an import or a
-    create that checked before this record and writes after this check is not seen."""
+    the later to claim sees the other's claim, so at most one copies; an import or a create
+    that checked before this claim and writes after this check is not seen."""
     dst, target = checked.here
     _refuse_beside_named(checked, orgs, own=own)
-    _refuse_begun_elsewhere(checked, orgs, resuming=resuming)
-    _target_checks(dst, target.database, checked.telemetry.here, orgs)
+    _refuse_begun_elsewhere(checked, orgs, resuming=resuming, own=own)
+    stuck = _postgres_stuck(own) if checked.pg_side is not None and resuming else ""
+    _target_checks(dst, target.database, checked.telemetry.here, orgs, stuck=stuck)
     if checked.pg_side is not None:
         checked.pg_side.refuse_held(orgs)
 
@@ -632,20 +746,25 @@ def _refuse_this_deployment(request: Request) -> bool:
     """Refuse a deployment no absorb lands in, and a source whose Postgres this request
     names or leaves out against this deployment's type; whether this one runs under the
     Postgres authority."""
-    from server.core import pg
-    from server.settings import settings
-
-    if settings.storage == "chdb":
-        flags = lite_flags(settings.chdb_path)
-        raise AbsorbRefused(rules.absorb_on_lite(flags, postgres=bool(request.postgres)))
-    if settings.cell:
-        raise AbsorbRefused("a cell of a cells deployment places orgs with `loom cell`")
-    here_pg = pg.enabled()
+    here_pg = _refuse_lite_or_cell(postgres=bool(request.postgres))
     if request.postgres and not here_pg:
         raise AbsorbRefused(f"--from-postgres: {rules.shape_refusal(POSTGRES, CLICKHOUSE)}")
     if here_pg and not request.postgres:
         raise AbsorbRefused(f"--from-postgres: {rules.NAME_THE_POSTGRES}")
     return here_pg
+
+
+def _refuse_lite_or_cell(*, postgres: bool) -> bool:
+    """Refuse Loom Lite and a cell, where no absorb lands; whether this deployment runs
+    under the Postgres authority."""
+    from server.core import pg
+    from server.settings import settings
+
+    if settings.storage == "chdb":
+        raise AbsorbRefused(rules.absorb_on_lite(lite_flags(settings.chdb_path), postgres=postgres))
+    if settings.cell:
+        raise AbsorbRefused("a cell of a cells deployment places orgs with `loom cell`")
+    return pg.enabled()
 
 
 def _absorbed_orgs(request: Request, held_there: list[str], source: Any) -> list[str]:
@@ -669,17 +788,34 @@ def _absorbed_orgs(request: Request, held_there: list[str], source: Any) -> list
     return orgs
 
 
-def _refuse_unheld(named: Sequence[str], held_there: list[str], source: Any) -> None:
+def _refuse_unheld(named: Sequence[str], checked: _Checked, absorb_id: str) -> None:
     """Refuse, on a first pass, an org the request names that the source holds no namespace
     of: a typo would key a record no absorb of every org finds. A later pass may name one
     the source let go since, which that first pass found there: the key finds the record,
-    and the pass deletes what was copied of it here."""
+    and the pass deletes what was copied of it here. A claim of `absorb_id` that a first
+    pass stopped while it checked left here is named, with its abandon."""
+    held_there = checked.held_there
     if missing := sorted(set(named) - set(held_there)):
         held = ", ".join(held_there[:20]) + (" …" if len(held_there) > 20 else "")
         raise AbsorbRefused(
-            f"--org {', '.join(missing)}: {source.describe} holds no such org (it holds "
-            f"{held or 'none'})"
+            f"--org {', '.join(missing)}: {checked.there[1].describe} holds no such org (it "
+            f"holds {held or 'none'}){_abandon_hint(checked, absorb_id)}"
         )
+
+
+def _abandon_hint(checked: _Checked, absorb_id: str) -> str:
+    """How to let go what the absorb `absorb_id` left here, once no pass can go on with it:
+    a claim, which a first pass stopped while it checked leaves with no record, or a record
+    whose orgs all left the source. Empty when it left none."""
+    from server.cli import consolidate_ch as cc
+
+    dst, target = checked.here
+    if absorb_id not in cc.begun_absorbs(dst, target.database, absorb_id):
+        return ""
+    return (
+        f"; its claim here is let go by `loom instance absorb --abandon '{absorb_id}' --apply`, "
+        "which deletes what its passes copied"
+    )
 
 
 def _preflight(
@@ -706,8 +842,9 @@ def _preflight(
     if resuming and fresh:
         _refuse_beside_named(checked, fresh, own=own)
     # Before the rows held here, whose refusal advises a merge that absorb would delete.
-    _refuse_begun_elsewhere(checked, fresh, resuming=resuming)
-    _target_checks(dst, target.database, checked.telemetry.here, fresh)
+    _refuse_begun_elsewhere(checked, fresh, resuming=resuming, own=own)
+    stuck = _postgres_stuck(own) if side is not None and resuming else ""
+    _target_checks(dst, target.database, checked.telemetry.here, fresh, stuck=stuck)
     _refuse_custom_retention(src, source.database, orgs, side)
     _refuse_unrevoked(checked, orgs)
     found = {"ClickHouse": _bucket_objects(src, source.database, orgs, catalog=side is None)}
@@ -807,8 +944,8 @@ class _Landing:
             a.commit = lambda: self._revocations(say, a.held)
         if not request.live:
             self._settle(say, stop)
-        # The record of the orgs and its check first: a pass the check refuses writes no
-        # move row here.
+        # The claim of the orgs, their check and their record first: a pass the check
+        # refuses writes no move row here.
         self._track_orgs(done, committed, say)
         row = self._row(request, source, target)
         _record_move(dst, target.database, row, say)
@@ -897,7 +1034,7 @@ class _Landing:
         if new := sorted(set(orgs) - set(before)):
             begun = cc.ORGS_RECORD in done
             try:
-                _check_recorded(self.checked, new, self.absorb_id, resuming=begun)
+                _check_claimed(self.checked, new, self.absorb_id, resuming=begun)
             except BaseException:
                 # The claim back to the record, whatever stopped the check. Should that
                 # write fail too, the claim still refuses others the new orgs, and the
@@ -1293,10 +1430,14 @@ def _check_mode_steps(side: _PgSide | None) -> None:
         )
 
 
-def _target_checks(dst: Any, database: str, sli: str | None, orgs: list[str]) -> None:
+def _target_checks(
+    dst: Any, database: str, sli: str | None, orgs: list[str], *, stuck: str = ""
+) -> None:
     """Refuse orgs new to the absorb that this deployment's ClickHouse holds rows of, in
     its database or in the SLI roll-up's beside it (`sli`): every pass, the first included,
-    deletes the orgs' rows in each unit it copies as its own copies."""
+    deletes the orgs' rows in each unit it copies as its own copies. The refusal advises a
+    merge, or says `stuck`: a resumed pass under the Postgres authority, whose absorb still
+    brings the orgs, which a merge leaves held here (`_postgres_stuck`)."""
     from server.cli import consolidate_ch as cc
 
     if not orgs:
@@ -1305,8 +1446,12 @@ def _target_checks(dst: Any, database: str, sli: str | None, orgs: list[str]) ->
         raise AbsorbRefused(
             "this deployment already holds "
             + ", ".join(sorted(held))
-            + ": an absorb lands orgs that are new here; merge into an org that exists with "
-            "`loom instance merge`"
+            + ": an absorb lands orgs that are new here"
+            + (
+                f". {stuck}"
+                if stuck
+                else "; merge into an org that exists with `loom instance merge`"
+            )
         )
     rows = {
         (name if db == database else f"{db}.{name}"): by_org
@@ -1321,8 +1466,12 @@ def _target_checks(dst: Any, database: str, sli: str | None, orgs: list[str]) ->
             f"this deployment's ClickHouse holds rows of {', '.join(named)} ("
             + ", ".join(shown)
             + f"{more}), though no account, namespace or memory: an absorb replaces the orgs' "
-            "rows in each table it copies, so it lands orgs that hold none here; bring them "
-            "with `loom instance merge`, which adds to them"
+            "rows in each table it copies, so it lands orgs that hold none here"
+            + (
+                f". {stuck}"
+                if stuck
+                else "; bring them with `loom instance merge`, which adds to them"
+            )
         )
 
 
@@ -1641,6 +1790,17 @@ def _suspend(src: Any, database: str, orgs: list[str], rows: dict[str, dict[str,
             column_names=list(COLUMNS),
             settings={"async_insert": 0},
         )
+
+
+def _forget_move(client: Any, database: str, move_id: str) -> None:
+    """Delete an abandoned absorb's record in `database`.deployment_moves: it did not land,
+    and a later absorb of the source would read it as begun."""
+    client.command(
+        f"DELETE FROM `{database}`.deployment_moves WHERE move_id = {{m:String}} "
+        "AND role = 'target'",
+        parameters={"m": move_id},
+        settings={"lightweight_deletes_sync": 2},
+    )
 
 
 def _record_move(client: Any, database: str, row: dict[str, Any], say: Say = print) -> None:

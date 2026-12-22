@@ -7,9 +7,10 @@ import "encoding/json"
 
 // AbsorbSource is a model used by Loom operations.
 type AbsorbSource struct {
-	Clickhouse string `json:"clickhouse"`
-	Postgres   string `json:"postgres"`
-	Live       bool   `json:"live"`
+	Clickhouse string  `json:"clickhouse"`
+	Postgres   string  `json:"postgres"`
+	Live       bool    `json:"live"`
+	Abandon    *string `json:"abandon,omitempty"`
 }
 
 // AccessListIn is a model used by Loom operations.
@@ -7672,6 +7673,14 @@ type DependencyHoldOut struct {
 	BackoffS   *float64 `json:"backoff_s,omitempty"`
 }
 
+// DeploymentAbsorb is a model used by Loom operations.
+type DeploymentAbsorb struct {
+	AbsorbID     string   `json:"absorb_id"`
+	DeploymentID string   `json:"deployment_id"`
+	Source       string   `json:"source"`
+	Orgs         []string `json:"orgs"`
+}
+
 // DeploymentBringIn is a model used by Loom operations.
 type DeploymentBringIn struct {
 	What    string `json:"what"`
@@ -7719,6 +7728,7 @@ type DeploymentStatusOutput struct {
 	Version        string               `json:"version"`
 	BuildCommit    string               `json:"build_commit"`
 	Moves          []DeploymentMove     `json:"moves"`
+	Absorbs        []DeploymentAbsorb   `json:"absorbs"`
 	NextMoves      []DeploymentNextMove `json:"next_moves"`
 	BringIn        []DeploymentBringIn  `json:"bring_in"`
 }
@@ -9917,7 +9927,7 @@ type InspectView struct {
 
 // InstanceAbsorbInput is the request to instance.absorb.
 type InstanceAbsorbInput struct {
-	FromClickhouse     string    `json:"from_clickhouse"`
+	FromClickhouse     *string   `json:"from_clickhouse,omitempty"`
 	ClickhousePassword *string   `json:"clickhouse_password,omitempty"`
 	FromPostgres       *string   `json:"from_postgres,omitempty"`
 	PostgresPassword   *string   `json:"postgres_password,omitempty"`
@@ -9925,6 +9935,7 @@ type InstanceAbsorbInput struct {
 	SourceSecret       *string   `json:"source_secret,omitempty"`
 	Live               *bool     `json:"live,omitempty"`
 	Apply              *bool     `json:"apply,omitempty"`
+	Abandon            *string   `json:"abandon,omitempty"`
 }
 
 // InstanceAbsorbOutput is the response from instance.absorb.

@@ -293,6 +293,7 @@ def test_the_absorb_refuses_a_deployment_it_cannot_write(monkeypatch: pytest.Mon
         source_secret_file=None,
         live=False,
         dry_run=True,
+        abandon=None,
     )
     monkeypatch.setattr(settings, "storage", "chdb")
     with pytest.raises(instance_absorb.AbsorbRefused, match="ClickHouse server"):
@@ -374,6 +375,7 @@ def test_a_last_pass_refuses_until_every_replica_runs_the_absorb_migration(
         source_secret_file=None,
         live=live,
         dry_run=dry_run,
+        abandon=None,
     )
     if lands:
         assert instance_absorb.run_absorb(args) == 0
@@ -1015,7 +1017,7 @@ def test_an_org_that_left_the_source_between_passes_takes_what_was_copied_of_it(
     def check(c: Any, orgs: list[str], own: str, *, resuming: bool) -> None:
         checks.append((orgs, own, resuming))
 
-    monkeypatch.setattr(instance_absorb, "_check_recorded", check)
+    monkeypatch.setattr(instance_absorb, "_check_claimed", check)
     lines: list[str] = []
     if committed:
         with pytest.raises(
@@ -1111,14 +1113,34 @@ def test_an_org_named_on_the_command_line_must_name_a_tenant(org: str) -> None:
         instance_absorb._absorbed_orgs(request, ["acme"], source)
 
 
-def test_an_org_named_that_the_source_does_not_hold_is_refused() -> None:
-    source = argparse.Namespace(describe="the ClickHouse at team-a")
-    with pytest.raises(
-        instance_absorb.AbsorbRefused,
-        match=r"--org acmee: the ClickHouse at team-a holds no such org \(it holds acme, globex\)",
-    ):
-        instance_absorb._refuse_unheld(["acmee"], ["acme", "globex"], source)
-    instance_absorb._refuse_unheld(["acme"], ["acme"], source)
+def test_an_org_named_that_the_source_does_not_hold_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first pass refuses an org the source does not hold, and names the abandon of the
+    claim a first pass of the same orgs stopped while it checked left here."""
+    claims: dict[str, list[str]] = {}
+    monkeypatch.setattr(cc, "begun_absorbs", lambda client, db, prefix: dict(claims))
+    source = move_ch.Endpoint("the ClickHouse at team-a", "loom", lambda: None, "server")
+    here = move_ch.Endpoint("here", "loom", lambda: None, "server")
+    checked = instance_absorb._Checked(
+        (object(), source),
+        (object(), here),
+        None,
+        "d",
+        ["acme", "globex"],
+        instance_absorb._Telemetry(None, None),
+    )
+    refused = r"--org acmee: the ClickHouse at team-a holds no such org \(it holds acme, globex\)"
+    with pytest.raises(instance_absorb.AbsorbRefused, match=refused + "$"):
+        instance_absorb._refuse_unheld(["acmee"], checked, "absorb:d:acmee")
+    claims["absorb:d:acmee"] = ["acmee"]
+    with pytest.raises(instance_absorb.AbsorbRefused) as left:
+        instance_absorb._refuse_unheld(["acmee"], checked, "absorb:d:acmee")
+    assert str(left.value).endswith(
+        "; its claim here is let go by `loom instance absorb --abandon 'absorb:d:acmee' "
+        "--apply`, which deletes what its passes copied"
+    )
+    instance_absorb._refuse_unheld(["acme"], checked, "absorb:d:acme")
 
 
 def test_the_tables_whose_rows_name_a_bucket_object_are_the_ones_that_can() -> None:
@@ -1710,7 +1732,44 @@ class _KeptClient:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_a_first_pass_another_deployment_s_record_refuses_leaves_no_record(
+def test_an_abandon_deletes_the_absorbs_own_records_and_no_others(tmp_path: Path) -> None:
+    """On clickhouse-local: `forget_absorb` deletes the absorb's units, its record and its
+    claim, and `_forget_move` its move row here; another absorb's rows stay, and the
+    abandoned one is listed no more."""
+    kept = KeptCH(
+        tmp_path,
+        ddl("move_partitions"),
+        ddl("deployment_moves"),
+        "INSERT INTO loom.move_partitions (move_id, table_name, partition_id, source_parts) "
+        "VALUES ('absorb:d:*', 'memory', 'all', 'p1'), "
+        """('absorb:d:*', '', 'orgs', '["acme"]'), """
+        """('absorb:d:*', '', 'claim', '["acme","sandbox"]'), """
+        """('absorb:d2:beta', 'memory', 'all', 'p2'), """
+        """('absorb:d2:beta', '', 'orgs', '["beta"]'), """
+        """('absorb:d2:beta', '', 'claim', '["beta"]')""",
+        "INSERT INTO loom.deployment_moves (move_id, role, source, state, updated_at) VALUES "
+        "('absorb:d:*', 'target', 'http://team-a:8123/loom', 'copying', '2030-01-01 00:00:00'), "
+        "('absorb:d2:beta', 'target', 'http://team-b:8123/loom', 'copying', "
+        "'2030-01-01 00:00:00')",
+    )
+    client = _KeptClient(kept)
+    assert [a.key for a in absorbs_here.unlanded_in(client, "loom")] == [
+        "absorb:d2:beta",
+        "absorb:d:*",
+    ]
+    instance_absorb._forget_move(client, "loom", "absorb:d:*")
+    cc.forget_absorb(client, "loom", "absorb:d:*")
+    assert cc.recorded(client, "loom", "absorb:d:*") == {}
+    assert absorbs_here.unlanded_in(client, "loom") == [
+        absorbs_here.Unlanded("absorb:d2:beta", ("beta",), "http://team-b:8123/loom")
+    ]
+    assert instance_absorb._move_row(client, "loom", "absorb:d:*", "target") is None
+    assert instance_absorb._move_row(client, "loom", "absorb:d2:beta", "target") is not None
+    assert set(cc.recorded(client, "loom", "absorb:d2:beta")) == {("memory", "all"), cc.ORGS_RECORD}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_first_pass_another_deployment_s_claim_refuses_leaves_no_claim(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """d2's absorb claimed sandbox here between the checks of a first pass of every org of
@@ -1729,7 +1788,7 @@ def test_a_first_pass_another_deployment_s_record_refuses_leaves_no_record(
         "'2030-01-01 00:00:00')",
     )
     client = _KeptClient(kept)
-    monkeypatch.setattr(instance_absorb, "_target_checks", lambda *args: None)
+    monkeypatch.setattr(instance_absorb, "_target_checks", lambda *args, **kwargs: None)
     endpoint = move_ch.Endpoint("team-a", "loom", lambda: None, "server")
     checked = instance_absorb._Checked(
         (object(), endpoint),
@@ -1743,6 +1802,7 @@ def test_a_first_pass_another_deployment_s_record_refuses_leaves_no_record(
     with pytest.raises(instance_absorb.AbsorbRefused, match="names sandbox from deployment d2"):
         landing._track_orgs({}, False, lambda line: None)
     assert cc.recorded(client, "loom", "absorb:d:*") == {}
+    assert cc.begun_absorbs(client, "loom", "absorb:d:") == {}
     instance_absorb._refuse_beside_whole(checked)
     d2 = absorbs_here.Unlanded("absorb:d2:sandbox", ("sandbox",), "http://team-b:8123/loom")
     assert absorbs_here.unlanded_in(client, "loom") == [d2] and d2.deployment == "d2"

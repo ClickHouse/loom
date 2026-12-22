@@ -236,8 +236,13 @@ def test_a_named_absorb_whose_source_let_one_of_its_orgs_go_deletes_its_copies(
     assert absorb("acme", "globex", apply=True) == ["acme"]
     assert (dropped, runs[2:]) == ([["acme"]], [])
     records[named][cc.ORGS_RECORD] = cc.Done(json.dumps([]), 0, 0)
-    with pytest.raises(ia.AbsorbRefused, match="^x holds none of acme, globex now$"):
+    # What is left of the absorb, its claim and its empty record, goes by its abandon.
+    with pytest.raises(ia.AbsorbRefused) as refused:
         absorb("acme", "globex", "acme")
+    assert str(refused.value) == (
+        "x holds none of acme, globex now; its claim here is let go by `loom instance absorb "
+        f"--abandon '{named}' --apply`, which deletes what its passes copied"
+    )
     states[named] = "moved"
     records[named][cc.ORGS_RECORD] = cc.Done(json.dumps(["acme", "globex"]), 2, 0)
     assert absorb("acme", "globex", apply=True) == ["acme", "globex"]
@@ -351,7 +356,7 @@ def test_a_released_source_s_next_org_names_the_absorb_its_earlier_one_began(
     monkeypatch.setattr(
         ia, "_move_row", lambda client, db, key, role: {"state": "moved"} if key == whole else None
     )
-    monkeypatch.setattr(ia, "_target_checks", lambda *args: pytest.fail("ran the first pass"))
+    monkeypatch.setattr(ia, "_target_checks", lambda *a, **k: pytest.fail("ran the first pass"))
     with pytest.raises(ia.AbsorbRefused) as refused:
         ia.absorb(ia.Request(clickhouse="http://source:8123", dry_run=True), say=lambda line: None)
     assert str(refused.value) == (
@@ -414,7 +419,7 @@ def test_a_pass_of_every_org_names_the_absorbs_of_some_begun_here(
         "_move_row",
         lambda client, db, key, role: {"state": "moved"} if key in landed else None,
     )
-    monkeypatch.setattr(ia, "_target_checks", lambda *args: pytest.fail("ran the first pass"))
+    monkeypatch.setattr(ia, "_target_checks", lambda *a, **k: pytest.fail("ran the first pass"))
     request = ia.Request(clickhouse="http://source:8123", dry_run=True)
     with pytest.raises(ia.AbsorbRefused) as refused:
         ia.absorb(request, say=lambda line: None)
@@ -453,7 +458,7 @@ def test_a_pass_of_some_orgs_names_an_absorb_of_some_of_them_begun_under_another
         },
     )
     monkeypatch.setattr(ia, "_move_row", lambda client, db, key, role: None)
-    monkeypatch.setattr(ia, "_target_checks", lambda *args: pytest.fail("ran the first pass"))
+    monkeypatch.setattr(ia, "_target_checks", lambda *a, **k: pytest.fail("ran the first pass"))
     request = ia.Request(clickhouse="http://source:8123", orgs=named, dry_run=True)
     with pytest.raises(ia.AbsorbRefused) as refused:
         ia.absorb(request, say=lambda line: None)
@@ -713,6 +718,45 @@ async def test_the_worker_runs_the_engine_as_asked_and_keeps_no_credentials_once
     # No credentials stay, in this version or an older one; the orgs' caches were told.
     assert row["sealed"] == "" and fleet.pruned[t.id] == row["version"]
     assert announced == [["globex"]]
+
+
+async def test_an_abandon_is_queued_for_an_absorb_begun_here_and_run_with_no_credential(
+    fleet: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`abandon` names an absorb `deployment.status` lists, with no source field: the
+    transfer carries its claimed orgs, for an erasure to find, and the worker runs the
+    abandon with no sealed credential."""
+
+    async def begun(ch: Any) -> list[absorbs_here.Unlanded]:
+        return [absorbs_here.Unlanded("absorb:d:*", ("acme", "globex"), "")]
+
+    monkeypatch.setattr(absorbs_here, "begun", begun)
+    for given in ({"from_clickhouse": URL}, {"orgs": ["acme"]}, {"live": True}):
+        with pytest.raises(ValidationError, match="abandon names an absorb begun here alone"):
+            await h.handle_absorb(InstanceAbsorbInput(abandon="absorb:d:*", **given))
+    with pytest.raises(ValidationError, match="no absorb 'absorb:d:acme' is begun here"):
+        await h.handle_absorb(InstanceAbsorbInput(abandon="absorb:d:acme"))
+    with pytest.raises(ValidationError, match="from_clickhouse: name the source's ClickHouse"):
+        await h.handle_absorb(InstanceAbsorbInput())
+    ran: list[tuple[str, bool]] = []
+
+    def abandon(key: str, *, dry_run: bool, say: Any) -> ia.Outcome:
+        ran.append((key, dry_run))
+        say("✓ abandoned")
+        return ia.Outcome(["acme", "globex"])
+
+    monkeypatch.setattr(ia, "abandon", abandon)
+    monkeypatch.setattr(ia, "absorb", lambda *a, **k: pytest.fail("ran a pass"))
+    t = await h.handle_absorb(InstanceAbsorbInput(abandon="absorb:d:*", apply=True))
+    assert (t.kind, t.orgs, t.apply) == ("absorb", ["acme", "globex"], True)
+    assert t.source == AbsorbSource(clickhouse="", postgres="", live=False, abandon="absorb:d:*")
+    assert fleet.rows[t.id]["sealed"] == ""
+    assert {("acme", t.id), ("globex", t.id)} <= set(fleet.orgs)
+    assert await _pass() == 1
+    assert ran == [("absorb:d:*", False)]
+    done = await h.handle_get(TransferGetInput(transfer_id=t.id))
+    assert (done.status, done.error) == ("done", "")
+    assert done.result == {"lines": ["✓ abandoned"], "rows": 0, "landed": False, "owed": {}}
     assert await _pass() == 0
 
 
@@ -1186,11 +1230,15 @@ def test_under_the_postgres_authority_the_refusal_merges_every_org_of_the_source
     name another deployment's absorb brings keeps it from landing."""
     _resumed_preflight(monkeypatch, set(), {"absorb:d2:sandbox": ["sandbox"]})
     with pytest.raises(ia.AbsorbRefused) as refused:
-        ia._refuse_begun_elsewhere(_checked(object()), ["acme", "sandbox"], resuming=resuming)
+        ia._refuse_begun_elsewhere(
+            _checked(object()), ["acme", "sandbox"], resuming=resuming, own="absorb:d:*"
+        )
     advice = (
         "The source took these on since this absorb began, and under the Postgres authority "
         "an absorb brings every org its source holds, which that source cannot let go: this "
-        "absorb cannot land while the source holds them"
+        "absorb cannot land while the source holds them. Abandon it with `loom instance "
+        "absorb --abandon 'absorb:d:*' --apply`, which deletes what it copied here, and merge "
+        "the source's orgs with `loom instance merge` instead"
         if resuming
         else "Under the Postgres authority an absorb brings every org its source holds, which "
         "that source cannot let go: merge the source's orgs instead, these with `loom "
@@ -1251,6 +1299,164 @@ class _Records:
         return {cc.ORGS_RECORD: cc.Done(json.dumps(self.orgs[key]), 0, 0)}
 
 
+class _Here:
+    """This deployment's stores as an abandon reads and deletes them: each step it takes,
+    in order, and the rows of each org it holds, by database."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, records: _Records, **kw: Any) -> None:
+        from server.cli import absorb_objects
+        from server.core import object_store
+
+        self.records, self.steps = records, list[str]()
+        self.rows = {"loom": {"acme": 5, "sandbox": 2}, "sli": {"acme": 1}}
+        self.landed: set[str] = kw.get("landed", set())
+        self.committed: bool = kw.get("committed", False)
+        here = move_ch.Endpoint("here", "loom", lambda: None, "server")
+        monkeypatch.setattr(ia, "_refuse_lite_or_cell", lambda *, postgres: kw.get("pg", False))
+        monkeypatch.setattr(ia, "_here", lambda settings: None)
+        monkeypatch.setattr(move_ch, "server_endpoint", lambda address: here)
+        monkeypatch.setattr(move_ch, "connect", lambda endpoint: object())
+        monkeypatch.setattr(move_ch, "telemetry_database", lambda client, database: "sli")
+        monkeypatch.setattr(ia, "_landed", lambda dst, database, key: key in self.landed)
+        monkeypatch.setattr(absorb_objects, "here", lambda: absorb_objects.Relocation("s3://b/r"))
+        monkeypatch.setattr(
+            cc, "copied_objects", lambda dst, db, orgs, root: [f"{root}/{o}" for o in orgs]
+        )
+        monkeypatch.setattr(cc, "held_rows", self.held_rows)
+        monkeypatch.setattr(cc, "drop_orgs", self.drop_orgs)
+        monkeypatch.setattr(cc, "forget_absorb", self.forget)
+        monkeypatch.setattr(ia, "_forget_move", lambda c, db, key: self.steps.append("move row"))
+        monkeypatch.setattr(ia._PgSide, "copied", lambda side, key: self.committed)
+        monkeypatch.setattr(ia._PgSide, "drop_worker_state", lambda side, o: self.drop_state(o))
+
+        async def delete(locations: list[str]) -> None:
+            self.steps.append(f"objects {', '.join(locations)}")
+
+        monkeypatch.setattr(object_store, "delete_locations", delete)
+
+    def held_rows(self, client: Any, db: str, orgs: Any) -> dict[str, dict[str, int]]:
+        held = {o: n for o, n in self.rows[db].items() if o in orgs}
+        return {"memory": held} if held else {}
+
+    def drop_orgs(self, dst: Any, db: str, orgs: Any) -> dict[str, int]:
+        self.steps.append(f"rows {db} {', '.join(orgs)}")
+        return {"memory": sum(n for o, n in self.rows[db].items() if o in orgs)}
+
+    def drop_state(self, orgs: list[str]) -> int:
+        self.steps.append(f"vector state {', '.join(orgs)}")
+        return 4
+
+    def forget(self, dst: Any, db: str, key: str) -> None:
+        self.steps.append("record, then claim")
+        self.records.orgs.pop(key, None)
+        self.records.claims.pop(key)
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+def test_an_abandon_deletes_what_the_absorb_copied_here_then_its_record_and_its_claim(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """acme's check passed, and its passes copied rows of it: the abandon deletes those
+    objects, rows and the vector state derived from them, then the move row, the record
+    and, last, the claim. sandbox is claimed alone, its check refused: its rows here are
+    another's and stay. A dry run deletes nothing, and once abandoned the absorb is gone."""
+    own = "absorb:d:*"
+    records = _Records(monkeypatch)
+    records.begin(own, ["acme"])
+    records.claims[own] = ["acme", "sandbox"]
+    here = _Here(monkeypatch, records, pg=postgres)
+    lines: list[str] = []
+    assert ia.abandon(own, say=lines.append) == ia.Outcome(["acme", "sandbox"])
+    state = ", and the vector state this deployment's workers derived" if postgres else ""
+    assert lines == [
+        "Abandon the absorb of acme, sandbox from deployment d (http://team-b:8123/loom)",
+        f"  deletes what its passes copied here of acme: 6 rows, 1 objects in this "
+        f"deployment's bucket{state}",
+        "  then its record and its claim: the orgs' names are free here again",
+    ]
+    assert here.steps == [] and own in records.claims
+    lines.clear()
+    assert ia.abandon(own, dry_run=False, say=lines.append) == ia.Outcome(["acme", "sandbox"])
+    assert here.steps == [
+        "objects s3://b/r/acme",
+        "rows loom acme",
+        "rows sli acme",
+        *(["vector state acme"] if postgres else []),
+        "move row",
+        "record, then claim",
+    ]
+    assert lines[-1] == (
+        f"✓ abandoned: deleted 6 rows, 1 objects in this deployment's bucket and "
+        f"{4 if postgres else 0} vector state rows it copied or derived here; acme, sandbox "
+        "are free here again"
+    )
+    assert records.claims == records.orgs == {}
+    with pytest.raises(ia.AbsorbRefused, match=r"no absorb absorb:d:\* is begun here"):
+        ia.abandon(own, dry_run=False, say=lines.append)
+
+
+def test_an_abandon_of_a_claim_a_stopped_first_pass_left_deletes_no_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first pass stopped while it checked sandbox, and could not delete its claim: no
+    record names sandbox, so nothing here is the absorb's, and the abandon lets the claim
+    go alone."""
+    records = _Records(monkeypatch)
+    records.claims["absorb:d:sandbox"] = ["sandbox"]
+    here = _Here(monkeypatch, records)
+    lines: list[str] = []
+    ia.abandon("absorb:d:sandbox", say=lines.append)
+    assert lines[1] == (
+        "  deletes what its passes copied here of none of them: 0 rows, 0 objects in this "
+        "deployment's bucket"
+    )
+    ia.abandon("absorb:d:sandbox", dry_run=False, say=lines.append)
+    assert here.steps == ["objects ", "move row", "record, then claim"]
+    assert records.claims == {}
+
+
+def test_an_abandon_is_refused_once_the_absorb_landed_or_its_postgres_copy_committed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    records = _Records(monkeypatch)
+    records.begin("absorb:d:acme", ["acme"])
+    here = _Here(monkeypatch, records, pg=True, committed=True, landed={"absorb:d:globex"})
+    with pytest.raises(ia.AbsorbRefused, match="the absorb absorb:d:globex landed here"):
+        ia.abandon("absorb:d:globex", dry_run=False)
+    with pytest.raises(ia.AbsorbRefused, match="finish it with the last pass"):
+        ia.abandon("absorb:d:acme", dry_run=False)
+    assert here.steps == [] and records.claims == {"absorb:d:acme": ["acme"]}
+
+
+@pytest.mark.parametrize(
+    ("argv", "refused"),
+    [
+        (["--abandon", "absorb:d:*", "--org", "acme"], "drop --org"),
+        (
+            ["--abandon", "absorb:d:*", "--from-clickhouse", URL, "--live"],
+            "drop --from-clickhouse, --live",
+        ),
+        ([], "name the source with --from-clickhouse, or an absorb with --abandon"),
+    ],
+)
+def test_loom_instance_absorb_abandon_takes_the_absorb_alone(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], refused: str
+) -> None:
+    import argparse
+
+    p = argparse.ArgumentParser()
+    ia.add_absorb_parser(p.add_subparsers())
+    monkeypatch.setattr(ia, "abandon", lambda *a, **k: pytest.fail("abandoned"))
+    monkeypatch.setattr(ia, "absorb", lambda *a, **k: pytest.fail("absorbed"))
+    with pytest.raises(SystemExit, match=re.escape(refused)):
+        ia._cli(p.parse_args(["absorb", *argv]))
+    ran: list[tuple[str, bool]] = []
+    monkeypatch.setattr(ia, "abandon", lambda key, *, dry_run: ran.append((key, dry_run)))
+    for flags, dry_run in (([], True), (["--apply"], False)):
+        assert ia._cli(p.parse_args(["absorb", "--abandon", "absorb:d:*", *flags])) == 0
+        assert ran.pop() == ("absorb:d:*", dry_run)
+
+
 class _HeldSide:
     """This deployment's Postgres, holding rows of `held`."""
 
@@ -1272,13 +1478,13 @@ _WINDOW = {
 
 @pytest.mark.parametrize("since", _WINDOW)
 @pytest.mark.parametrize("resuming", [False, True])
-def test_a_pass_checks_its_new_orgs_again_once_recorded_and_puts_its_record_back(
+def test_a_pass_checks_its_new_orgs_again_once_claimed_and_puts_its_claim_back(
     monkeypatch: pytest.MonkeyPatch, since: str, resuming: bool
 ) -> None:
     """sandbox passed the checks of a pass of every org the source holds, then something
-    took it here before the pass recorded it. Once the record names sandbox the pass checks
-    it again, puts its record back as it was and refuses, before a unit copies a row: on a
-    first pass it deletes its record, so the next run of `*`, or of some orgs, is a first
+    took it here before the pass claimed it. Once the claim names sandbox the pass checks
+    it again, puts its claim back as it was and refuses, before a unit copies a row: on a
+    first pass it deletes its claim, so the next run of `*`, or of some orgs, is a first
     pass and no absorb of the whole source reads as begun."""
     own = "absorb:d:*"
     records = _Records(monkeypatch)
@@ -1315,7 +1521,7 @@ def test_a_pass_checks_its_new_orgs_again_once_recorded_and_puts_its_record_back
 
 
 @pytest.mark.parametrize("resuming", [False, True])
-def test_a_check_that_fails_after_the_record_puts_the_record_back(
+def test_a_check_that_fails_after_the_claim_puts_the_claim_back(
     monkeypatch: pytest.MonkeyPatch, resuming: bool
 ) -> None:
     """A ClickHouse error while the pass checks its new orgs again leaves the claim and the

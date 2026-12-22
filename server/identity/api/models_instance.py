@@ -39,6 +39,11 @@ class AbsorbSource(BaseModel):
         description="A pass while the source serves, holding back its accounts, bots, grants and "
         "sign-in links; false: the last pass, with the source stopped."
     )
+    abandon: str = Field(
+        default="",
+        description="The id of the absorb this transfer abandons, its other fields empty; "
+        "empty for a pass.",
+    )
 
 
 class Transfer(BaseModel):
@@ -131,13 +136,13 @@ class InstanceAbsorbInput(BaseModel):
     """Queue an absorb of another deployment's orgs, read from its stores (platform admin).
 
     A plan, a pass while the source serves (`live`), or the last pass with it stopped, which
-    lands its accounts and fences it."""
+    lands its accounts and fences it; or the abandon of an absorb begun here (`abandon`)."""
 
     from_clickhouse: str = Field(
-        min_length=1,
+        default="",
         max_length=2048,
         description="The source's ClickHouse, https://user@host:8443[/database] (http:// for "
-        "no TLS); on the same release as this deployment.",
+        "no TLS); on the same release as this deployment. Required but with `abandon`.",
     )
     clickhouse_password: str = Field(
         default="",
@@ -180,6 +185,14 @@ class InstanceAbsorbInput(BaseModel):
         default=False,
         description="Copy; false (the default) only plans, reporting what the orgs hold and "
         "what the source still owes.",
+    )
+    abandon: str = Field(
+        default="",
+        max_length=8192,
+        description="The id of an absorb begun here and not landed (`deployment.status` "
+        "`absorbs`) to abandon, every other field empty but `apply`: the transfer deletes "
+        "what its passes copied here, then its record and its claim of the orgs' names. "
+        "Refused once it landed or its Postgres copy committed; false `apply` only reports.",
     )
 
 

@@ -14,7 +14,7 @@ import json
 from typing import Any
 
 from server.auth import authz, machines, tenancy
-from server.core import ch, hosts, leases, pg
+from server.core import absorbs_here, ch, hosts, leases, pg
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
     NotFoundError,
@@ -266,6 +266,12 @@ async def handle_absorb(inp: InstanceAbsorbInput) -> Transfer:
         raise ValidationError(deployment_versions.absorb_on_lite(flags, postgres=postgres))
     if settings.cell:
         raise ValidationError("a cell of a cells deployment places orgs with `loom cell`")
+    if inp.abandon:
+        return await _queue_abandon(inp, actor)
+    if not inp.from_clickhouse:
+        raise ValidationError(
+            "from_clickhouse: name the source's ClickHouse, or an absorb begun here with abandon"
+        )
     try:
         ch_url, ch_password = absorb_source.clickhouse(inp.from_clickhouse)
         pg_dsn, pg_password = (
@@ -298,7 +304,7 @@ async def handle_absorb(inp: InstanceAbsorbInput) -> Transfer:
         "postgres": pg_password or inp.postgres_password,
         "source_root": inp.source_secret,
     }
-    source = {"clickhouse": ch_url, "postgres": pg_dsn, "live": inp.live}
+    source = {"clickhouse": ch_url, "postgres": pg_dsn, "live": inp.live, "abandon": ""}
     row = _new_row(
         "absorb",
         "queued",
@@ -313,6 +319,36 @@ async def handle_absorb(inp: InstanceAbsorbInput) -> Transfer:
     row = await _queue(row)
     if orgs:
         await store.index_orgs(row["id"], orgs, row["expires_at"])
+    return transfer(row)
+
+
+async def _queue_abandon(inp: InstanceAbsorbInput, actor: str) -> Transfer:
+    """Queue the abandon of the absorb `inp.abandon` begun here and not landed: the worker
+    deletes what its passes copied here, then its record and its claim
+    (`instance_absorb.abandon`), with no credential, as it reads this deployment's stores
+    alone. Its orgs are those the claim names, indexed for an erasure as a pass's are."""
+    named = ("from_clickhouse", "clickhouse_password", "from_postgres", "postgres_password")
+    others = (*named, "orgs", "source_secret", "live")
+    if given := [name for name in others if getattr(inp, name)]:
+        raise ValidationError(
+            f"abandon names an absorb begun here alone: leave {', '.join(given)} empty"
+        )
+    begun = await absorbs_here.begun(ch.get_client())
+    if (absorb := next((a for a in begun if a.key == inp.abandon), None)) is None:
+        raise ValidationError(
+            f"abandon: no absorb {quoted(inp.abandon)} is begun here and not landed; "
+            "deployment.status lists those that are"
+        )
+    if not await absorb_ready():
+        raise OverloadedError(
+            "not every replica serves absorbs yet; retry once the rollout is done",
+            retry_after_s=30,
+        )
+    source = {"clickhouse": "", "postgres": "", "live": False, "abandon": inp.abandon}
+    orgs = list(absorb.orgs)
+    row = _new_row("absorb", "queued", actor, orgs=orgs, apply=inp.apply, source=json.dumps(source))
+    row = await _queue(row)
+    await store.index_orgs(row["id"], orgs, row["expires_at"])
     return transfer(row)
 
 

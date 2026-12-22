@@ -13,6 +13,7 @@ import pytest
 from server.cli.deployment import register_deployment_cli
 from server.cli.instance import register_instance_cli
 from server.cli.serve import _add_serve_and_migrate_parsers
+from server.core import absorbs_here
 from server.core.errors import AuthInsufficientError
 from server.identity.api.models_deployment import DeploymentStatusInput
 from server.identity.app import deployment_status as ds
@@ -142,7 +143,11 @@ class _Fakes:
         async def pg_version() -> str:
             return "18.1"
 
+        async def begun(ch: Any) -> list[absorbs_here.Unlanded]:
+            return [absorbs_here.Unlanded("absorb:d-2:*", ("acme", "globex"), "team-b:8443/loom")]
+
         monkeypatch.setattr(ds, "_default_client", lambda: object())
+        monkeypatch.setattr(ds.absorbs_here, "begun", begun)
         monkeypatch.setattr(ds.pg_profile, "ch_record_if_migrated", record)
         monkeypatch.setattr(ds.store, "recent", recent)
         monkeypatch.setattr(ds.store, "clickhouse_version", version)
@@ -176,9 +181,33 @@ async def test_with_auth_off_the_status_names_the_stores_and_moves_and_no_creden
         True,
     )
     assert [m.state for m in out.moves] == ["moved"]
+    assert [(a.absorb_id, a.deployment_id, a.source, a.orgs) for a in out.absorbs] == [
+        ("absorb:d-2:*", "d-2", "team-b:8443/loom", ["acme", "globex"])
+    ]
     assert {m.to_shape for m in out.next_moves} == {"clickhouse+postgres"}
     dumped = out.model_dump_json()
     assert "ch-secret" not in dumped and "pg-secret" not in dumped
+
+
+@pytest.mark.asyncio
+async def test_loom_deployment_status_names_each_absorb_begun_here_with_its_abandon(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The absorb's id is quoted for the shell: a `*` absorb's names every org."""
+    from server.cli.deployment import _print_status
+
+    _Fakes(monkeypatch)
+    monkeypatch.setattr(type(ds.settings), "auth_actually_required", lambda self: False)
+    _print_status(await ds.handle_deployment_status(DeploymentStatusInput()))
+    out = capsys.readouterr().out
+    assert (
+        "absorbs begun here, not landed (each finishes with its last pass):\n"
+        "  acme, globex from deployment d-2 (team-b:8443/loom)\n"
+        "    abandon: loom instance absorb --abandon 'absorb:d-2:*'\n"
+    ) in out
+    argv = shlex.split(out.split("abandon: ", 1)[1].splitlines()[0])
+    args = _parser().parse_args(argv[1:])
+    assert (args.abandon, args.dry_run) == ("absorb:d-2:*", True)
 
 
 @pytest.mark.asyncio

@@ -220,6 +220,28 @@ def check_version(source: Side) -> None:
         raise MoveRefused(why)
 
 
+def check_no_absorb(source: Side) -> None:
+    """Refuse while an absorb begun on the deployment has not landed. A move carries no
+    absorb's record (`move_ch.NOT_COPIED`): on the new stores the absorb could neither land
+    nor delete what it copied, and no claim would keep its orgs' names; a move that changes
+    the type leaves it a target of another type too. No absorb lands in Loom Lite."""
+    from server.core import absorbs_here
+
+    if source.clickhouse.kind != "server":
+        return
+    client = move_ch.connect(source.clickhouse)
+    if begun := absorbs_here.unlanded_in(client, source.clickhouse.database):
+        which = "; ".join(
+            f"{', '.join(a.orgs)} from deployment {a.deployment} (abandon: `loom instance "
+            f"absorb --abandon '{a.key}' --apply`)"
+            for a in begun
+        )
+        raise MoveRefused(
+            f"an absorb begun here has not landed: {which}. A move carries no absorb's "
+            "record: land each with its last pass, or abandon it, then move"
+        )
+
+
 @dataclass(frozen=True)
 class Steps:
     copy_clickhouse: bool
@@ -432,6 +454,7 @@ def _sides(args: argparse.Namespace) -> tuple[Side, Side, Steps]:
     target = target_side(args, source)
     check_direction(source, target)
     check_version(source)
+    check_no_absorb(source)
     steps = steps_for(source, target)
     if args.allow_live and not steps.copy_clickhouse:
         raise MoveRefused(

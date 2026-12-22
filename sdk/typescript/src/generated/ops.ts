@@ -6387,6 +6387,17 @@ export interface DeploymentMove {
   actor: string;
 }
 
+export interface DeploymentAbsorb {
+  /** The absorb's id, which `instance.absorb` `abandon` and `loom instance absorb --abandon` take. */
+  absorb_id: string;
+  /** The id of the deployment it brings orgs from. */
+  deployment_id: string;
+  /** That deployment's ClickHouse as a pass recorded it, with no password; empty before a pass got that far. */
+  source: string;
+  /** The orgs it claims here: no import, create, sign-up or other absorb takes their names until it lands or is abandoned. */
+  orgs: string[];
+}
+
 export interface DeploymentNextMove {
   to_shape: "lite" | "clickhouse" | "clickhouse+postgres";
   /** Where the move takes the deployment. */
@@ -6474,6 +6485,8 @@ export interface DeploymentStatusOutput {
   build_commit: string;
   /** The moves these stores took part in, the latest first. */
   moves: DeploymentMove[];
+  /** The absorbs of another deployment's orgs begun here that have not landed, each to finish with its last pass or to abandon. */
+  absorbs: DeploymentAbsorb[];
   /** The moves open to this deployment: up the ladder or sideways, never down. */
   next_moves: DeploymentNextMove[];
   /** The ways to bring another installation's orgs into this deployment. */
@@ -7903,8 +7916,8 @@ export interface InsightsSqlAccessOutput {
 }
 
 export interface InstanceAbsorbInput {
-  /** The source's ClickHouse, https://user@host:8443[/database] (http:// for no TLS); on the same release as this deployment. */
-  from_clickhouse: string;
+  /** The source's ClickHouse, https://user@host:8443[/database] (http:// for no TLS); on the same release as this deployment. Required but with `abandon`. */
+  from_clickhouse?: string;
   /** Its password; kept sealed until the pass ends, never returned. */
   clickhouse_password?: string;
   /** The source's Postgres, postgres://user@host:5432/database, with sslmode and sslrootcert as query parameters where its TLS asks for them, when both deployments r */
@@ -7919,6 +7932,8 @@ export interface InstanceAbsorbInput {
   live?: boolean;
   /** Copy; false (the default) only plans, reporting what the orgs hold and what the source still owes. */
   apply?: boolean;
+  /** The id of an absorb begun here and not landed (`deployment.status` `absorbs`) to abandon, every other field empty but `apply`: the transfer deletes what its pas */
+  abandon?: string;
 }
 
 export interface AbsorbSource {
@@ -7928,6 +7943,8 @@ export interface AbsorbSource {
   postgres: string;
   /** A pass while the source serves, holding back its accounts, bots, grants and sign-in links; false: the last pass, with the source stopped. */
   live: boolean;
+  /** The id of the absorb this transfer abandons, its other fields empty; empty for a pass. */
+  abandon?: string;
 }
 
 export interface Transfer {

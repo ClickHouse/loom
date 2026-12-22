@@ -248,7 +248,8 @@ def held_rows(client: Any, database: str, orgs: Sequence[str]) -> dict[str, dict
     """This side's tables an absorb copies that hold rows of `orgs`: table -> org -> rows.
     Until the Postgres copy commits, a pass deletes the orgs' rows in each unit it copies,
     and every row of an org that left the source (`_Unit._drop_ours`, `drop_orgs`): those
-    are the absorb's own copies only when none were here as each org joined its record."""
+    are the absorb's own copies only when none were here as each org's check passed, once
+    its claim named the org."""
     where, params = _where(orgs, None)
     out = {}
     for name in sorted(org_tables(client, database)):
@@ -1040,14 +1041,27 @@ def _write_orgs(
 
 
 def forget_claim(dst: Any, database: str, absorb_id: str) -> None:
-    """Delete the absorb's claim, which a first pass refused after writing it leaves: no
-    record names an org it checked, and the claim would refuse others the orgs."""
+    """Delete the absorb's claim: a first pass refused after writing it, no record naming
+    an org it checked, or an abandon, last (`forget_absorb`)."""
     dst.command(
         f"DELETE FROM {move_ch.quoted(database)}.{move_ch.PARTITIONS_TABLE} WHERE move_id = "
         "{m:String} AND table_name = {t:String} AND partition_id = {i:String}",
         parameters={"m": absorb_id, "t": ORGS_CLAIM[0], "i": ORGS_CLAIM[1]},
         settings={"lightweight_deletes_sync": 2},
     )
+
+
+def forget_absorb(dst: Any, database: str, absorb_id: str) -> None:
+    """Delete an abandoned absorb's record, its units and its orgs (`ORGS_RECORD`), then
+    its claim, once what it copied here is deleted. The claim goes last: an abandon that
+    stops part way is still listed (`absorbs_here.unlanded_in`), and runs again."""
+    dst.command(
+        f"DELETE FROM {move_ch.quoted(database)}.{move_ch.PARTITIONS_TABLE} WHERE move_id = "
+        "{m:String} AND NOT (table_name = {t:String} AND partition_id = {i:String})",
+        parameters={"m": absorb_id, "t": ORGS_CLAIM[0], "i": ORGS_CLAIM[1]},
+        settings={"lightweight_deletes_sync": 2},
+    )
+    forget_claim(dst, database, absorb_id)
 
 
 def recorded(client: Any, database: str, absorb_id: str) -> dict[tuple[str, str], Done]:

@@ -55,6 +55,22 @@ class DeploymentMove(BaseModel):
     )
 
 
+class DeploymentAbsorb(BaseModel):
+    absorb_id: str = Field(
+        description="The absorb's id, which `instance.absorb` `abandon` and `loom instance "
+        "absorb --abandon` take."
+    )
+    deployment_id: str = Field(description="The id of the deployment it brings orgs from.")
+    source: str = Field(
+        description="That deployment's ClickHouse as a pass recorded it, with no password; "
+        "empty before a pass got that far."
+    )
+    orgs: list[str] = Field(
+        description="The orgs it claims here: no import, create, sign-up or other absorb "
+        "takes their names until it lands or is abandoned."
+    )
+
+
 class DeploymentNextMove(BaseModel):
     to_shape: ShapeName
     what: str = Field(description="Where the move takes the deployment.")
@@ -92,6 +108,10 @@ class DeploymentStatusOutput(BaseModel):
     build_commit: str = Field(description="This server's build commit.")
     moves: list[DeploymentMove] = Field(
         description="The moves these stores took part in, the latest first."
+    )
+    absorbs: list[DeploymentAbsorb] = Field(
+        description="The absorbs of another deployment's orgs begun here that have not "
+        "landed, each to finish with its last pass or to abandon."
     )
     next_moves: list[DeploymentNextMove] = Field(
         description="The moves open to this deployment: up the ladder or sideways, never down."

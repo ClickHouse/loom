@@ -18094,6 +18094,7 @@ class DeploymentStatusOutput(TypedDict, total=False):
     version: Required[str]
     build_commit: Required[str]
     moves: Required[list["DeploymentMove"]]
+    absorbs: Required[list["DeploymentAbsorb"]]
     next_moves: Required[list["DeploymentNextMove"]]
     bring_in: Required[list["DeploymentBringIn"]]
 
@@ -18116,6 +18117,13 @@ class DeploymentMove(TypedDict, total=False):
     started_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
     actor: Required[str]
+
+
+class DeploymentAbsorb(TypedDict, total=False):
+    absorb_id: Required[str]
+    deployment_id: Required[str]
+    source: Required[str]
+    orgs: Required[list[str]]
 
 
 class DeploymentNextMove(TypedDict, total=False):
@@ -20186,7 +20194,7 @@ class SqlAccessGrant(TypedDict, total=False):
 class InstanceAbsorbInput(TypedDict, total=False):
     "Queue an absorb of another deployment's orgs, read from its stores (platform admin)."
 
-    from_clickhouse: Required[str]
+    from_clickhouse: NotRequired[str]
     clickhouse_password: NotRequired[str]
     from_postgres: NotRequired[str]
     postgres_password: NotRequired[str]
@@ -20194,12 +20202,13 @@ class InstanceAbsorbInput(TypedDict, total=False):
     source_secret: NotRequired[str]
     live: NotRequired[bool]
     apply: NotRequired[bool]
+    abandon: NotRequired[str]
 
 
 class InstanceAbsorbBody(TypedDict, total=False):
     "Queue an absorb of another deployment's orgs, read from its stores (platform admin)."
 
-    from_clickhouse: Required[str]
+    from_clickhouse: NotRequired[str]
     clickhouse_password: NotRequired[str]
     from_postgres: NotRequired[str]
     postgres_password: NotRequired[str]
@@ -20207,6 +20216,7 @@ class InstanceAbsorbBody(TypedDict, total=False):
     source_secret: NotRequired[str]
     live: NotRequired[bool]
     apply: NotRequired[bool]
+    abandon: NotRequired[str]
 
 
 class Transfer(TypedDict, total=False):
@@ -20238,6 +20248,7 @@ class AbsorbSource(TypedDict, total=False):
     clickhouse: Required[str]
     postgres: Required[str]
     live: Required[bool]
+    abandon: NotRequired[str]
 
 
 class InstanceBundleGetPartInput(TypedDict, total=False):

@@ -10,11 +10,12 @@ from __future__ import annotations
 
 from server import __version__
 from server.auth import authz
-from server.core import pg, pg_profile
+from server.core import absorbs_here, pg, pg_profile
 from server.core.ch_target import ch_secure
 from server.core.lite_command import lite_flags
 from server.core.repo_base import _default_client
 from server.identity.api.models_deployment import (
+    DeploymentAbsorb,
     DeploymentBringIn,
     DeploymentMove,
     DeploymentNextMove,
@@ -51,6 +52,12 @@ async def deployment_status(moves_limit: int) -> DeploymentStatusOutput:
         version=__version__,
         build_commit=build_commit(),
         moves=[DeploymentMove(**row) for row in await store.recent(moves_limit, ch=ch)],
+        absorbs=[
+            DeploymentAbsorb(
+                absorb_id=a.key, deployment_id=a.deployment, source=a.source, orgs=list(a.orgs)
+            )
+            for a in await absorbs_here.begun(ch)
+        ],
         next_moves=[
             DeploymentNextMove(to_shape=m.to_shape, what=m.what, command=m.command)
             for m in _next_moves(shape)

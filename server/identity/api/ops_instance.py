@@ -43,6 +43,7 @@ def _absorb_subject(inp: InstanceAbsorbInput, response: Any) -> dict[str, Any]:
         "orgs": inp.orgs,
         "source": response["source"],
         "apply": inp.apply,
+        "abandon": inp.abandon,
     }
 
 

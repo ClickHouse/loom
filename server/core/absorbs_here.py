@@ -74,6 +74,16 @@ def unlanded_in(client: Any, database: str) -> list[Unlanded]:
     return [_parsed(*row) for row in rows.result_rows]
 
 
+async def begun(ch: Any) -> list[Unlanded]:
+    """Every absorb begun here and not landed, read as `unlanded` reads: what
+    `deployment.status` lists, and an abandon names."""
+    with sequential_reads():
+        rows = await ch.query_all(_statement("loom"), params=_PARAMS, settings=decision_settings())
+    return sorted(
+        (_parsed(r["move_id"], r["orgs"], r["source"]) for r in rows), key=lambda a: a.key
+    )
+
+
 async def unlanded(ch: Any, orgs: list[str]) -> dict[str, tuple[str, str]]:
     """Each of `orgs` an absorb begun here and not landed claims, with the id of the
     deployment it comes from and that deployment's address as the absorb recorded it. Read

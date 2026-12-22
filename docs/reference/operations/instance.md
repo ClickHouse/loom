@@ -16,7 +16,7 @@ Queue an absorb of another deployment's orgs, read from its stores (platform adm
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `from_clickhouse` | `str` | required | The source's ClickHouse, https://user@host:8443[/database] (http:// for no TLS); on the same release as this deployment. |
+| `from_clickhouse` | `str` | `''` | The source's ClickHouse, https://user@host:8443[/database] (http:// for no TLS); on the same release as this deployment. |
 | `clickhouse_password` | `str` | `''` | Its password; kept sealed until the pass ends, never returned. |
 | `from_postgres` | `str` | `''` | The source's Postgres, postgres://user@host:5432/database, with sslmode and sslrootcert as query parameters where its TLS asks for them, when both deployments run the Postgres memory authority; empty under the ClickHouse one. |
 | `postgres_password` | `str` | `''` | Its password; kept sealed until the pass ends, never returned. |
@@ -24,6 +24,7 @@ Queue an absorb of another deployment's orgs, read from its stores (platform adm
 | `source_secret` | `str` | `''` | The source's root secret (its LOOM_JWT_SECRET): the credentials it sealed are sealed again here; without it they stay behind. |
 | `live` | `bool` | `False` | Copy while the source serves, holding back its accounts, bots, grants and sign-in links; run it as often as wanted, then once with false and the source stopped. |
 | `apply` | `bool` | `False` | Copy; false (the default) only plans, reporting what the orgs hold and what the source still owes. |
+| `abandon` | `str` | `''` | The id of an absorb begun here and not landed (`deployment.status` `absorbs`) to abandon, every other field empty but `apply`: the transfer deletes what its passes copied here, then its record and its claim of the orgs' names. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -125,7 +125,7 @@ describe("Transfers", () => {
         kind: "absorb",
         status: "done",
         orgs: ["globex"],
-        source: { clickhouse: "https://loom@ch.team-a:8443/loom", postgres: "", live: true },
+        source: { clickhouse: "https://loom@ch.team-a:8443/loom", postgres: "", live: true, abandon: "" },
         ...over,
       });
     api.absorbDeployment
@@ -134,7 +134,7 @@ describe("Transfers", () => {
       .mockResolvedValueOnce(
         absorb({
           apply: true,
-          source: { clickhouse: "https://loom@ch.team-a:8443/loom", postgres: "", live: false },
+          source: { clickhouse: "https://loom@ch.team-a:8443/loom", postgres: "", live: false, abandon: "" },
           result: { lines: ["✓ absorbed. The source now refuses to start"], rows: 3, landed: true },
         }),
       );

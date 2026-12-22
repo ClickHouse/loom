@@ -89,6 +89,12 @@ def _print_status(status: Any) -> None:
         role = "moved from here" if m.role == "source" else "moved here"
         print(f"  {m.started_at:%Y-%m-%d %H:%M} {m.from_shape} → {m.to_shape}, {role}, {m.state}")
         print(f"    {m.source} → {m.target}")
+    if status.absorbs:
+        print("absorbs begun here, not landed (each finishes with its last pass):")
+    for a in status.absorbs:
+        whence = f" ({a.source})" if a.source else ""
+        print(f"  {', '.join(a.orgs)} from deployment {a.deployment_id}{whence}")
+        print(f"    abandon: loom instance absorb --abandon '{a.absorb_id}'")
     print("moves open to this deployment (a dry run until --apply, with every process stopped):")
     for n in status.next_moves:
         print(f"  {n.to_shape}: {n.what}")

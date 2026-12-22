@@ -1166,6 +1166,7 @@ def test_a_move_refuses_a_source_whose_sli_roll_up_is_ambiguous_before_it_writes
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
+    monkeypatch.setattr(dm, "check_no_absorb", lambda side: None)
     monkeypatch.setattr(dm, "_check_targets", lambda *a: None)
     monkeypatch.setattr(dm, "_check_stopped", lambda side: None)
     prepared: list[Any] = []
@@ -1188,6 +1189,7 @@ def test_a_move_refuses_a_target_whose_sli_roll_up_is_ambiguous_before_the_first
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
+    monkeypatch.setattr(dm, "check_no_absorb", lambda side: None)
     monkeypatch.setattr(dm, "_check_targets", lambda *a: None)
     monkeypatch.setattr(dm, "_check_stopped", lambda side: None)
     done: list[str] = []
@@ -1252,6 +1254,7 @@ def test_a_move_that_keeps_the_clickhouse_refuses_a_pre_copy_pass(
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
+    monkeypatch.setattr(dm, "check_no_absorb", lambda side: None)
     args = type("Args", (), {"apply": False, "allow_live": True})()
     with pytest.raises(MoveRefused, match="this move keeps the ClickHouse"):
         dm._move(args)
@@ -1345,6 +1348,7 @@ def test_a_rerun_after_the_target_recorded_the_move_writes_the_source_s_record_a
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
+    monkeypatch.setattr(dm, "check_no_absorb", lambda side: None)
     args = type("Args", (), {"apply": True, "allow_live": False})()
     assert dm._move(args) == 0
     (fence,) = there.inserts
@@ -1656,3 +1660,41 @@ def test_a_move_to_postgres_refuses_a_target_whose_pg_repack_cannot_serve_an_era
     else:
         dm._check_targets(object(), target, steps)
     assert conn.closed
+
+
+def test_a_move_refuses_while_an_absorb_begun_here_has_not_landed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A move carries no absorb's record: on the new stores the absorb could neither land
+    nor delete what it copied, and no claim would keep its orgs' names. The dry run
+    refuses too, naming each absorb with its abandon; Loom Lite, where no absorb lands, is
+    not read."""
+    from server.core import absorbs_here
+
+    begun = [absorbs_here.Unlanded("absorb:d2:*", ("acme",), "http://team-b:8123/loom")]
+    read: list[tuple[str, str]] = []
+
+    def unlanded_in(client: Any, database: str) -> list[absorbs_here.Unlanded]:
+        read.append((client.describe, database))
+        return list(begun)
+
+    monkeypatch.setattr(move_ch, "connect", lambda endpoint: endpoint)
+    monkeypatch.setattr(absorbs_here, "unlanded_in", unlanded_in)
+    source, target = _side(dm.CLICKHOUSE, "a"), _side(dm.CLICKHOUSE, "b")
+    monkeypatch.setattr(dm, "source_side", lambda: source)
+    monkeypatch.setattr(dm, "target_side", lambda args, src: target)
+    monkeypatch.setattr(dm, "check_version", lambda side: None)
+    args = SimpleNamespace(apply=False, allow_live=False)
+    with pytest.raises(MoveRefused) as refused:
+        dm._move(args)  # type: ignore[arg-type]
+    assert str(refused.value) == (
+        "an absorb begun here has not landed: acme from deployment d2 (abandon: `loom "
+        "instance absorb --abandon 'absorb:d2:*' --apply`). A move carries no absorb's "
+        "record: land each with its last pass, or abandon it, then move"
+    )
+    begun.clear()
+    dm.check_no_absorb(source)
+    dm.check_no_absorb(
+        dm.Side(dm.LITE, move_ch.Endpoint("lite", "loom", lambda: None, "chdb"), None, "")
+    )
+    assert read == [("a", "loom")] * 2

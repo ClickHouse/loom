@@ -41995,6 +41995,15 @@ pub struct DeploymentMove {
     pub actor: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DeploymentAbsorb {
+    pub absorb_id: String,
+    pub deployment_id: String,
+    pub source: String,
+    pub orgs: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum DeploymentNextMoveToShape {
@@ -42034,6 +42043,7 @@ pub struct DeploymentStatusOutput {
     pub version: String,
     pub build_commit: String,
     pub moves: Vec<DeploymentMove>,
+    pub absorbs: Vec<DeploymentAbsorb>,
     pub next_moves: Vec<DeploymentNextMove>,
     pub bring_in: Vec<DeploymentBringIn>,
 }
@@ -49135,6 +49145,8 @@ pub struct AbsorbSource {
     pub clickhouse: String,
     pub postgres: String,
     pub live: bool,
+    #[serde(default = "default_absorb_source_abandon")]
+    pub abandon: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49166,7 +49178,12 @@ pub struct Transfer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct InstanceAbsorbInput {
-    pub from_clickhouse: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub from_clickhouse: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -49209,11 +49226,22 @@ pub struct InstanceAbsorbInput {
         deserialize_with = "present_value"
     )]
     pub apply: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub abandon: Option<String>,
+}
+impl Default for InstanceAbsorbInput {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl InstanceAbsorbInput {
-    pub fn new(from_clickhouse: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
-            from_clickhouse: from_clickhouse.into(),
+            from_clickhouse: None,
             clickhouse_password: None,
             from_postgres: None,
             postgres_password: None,
@@ -49221,7 +49249,12 @@ impl InstanceAbsorbInput {
             source_secret: None,
             live: None,
             apply: None,
+            abandon: None,
         }
+    }
+    pub fn from_clickhouse(mut self, from_clickhouse: impl Into<String>) -> Self {
+        self.from_clickhouse = Some(from_clickhouse.into());
+        self
     }
     pub fn clickhouse_password(mut self, clickhouse_password: impl Into<String>) -> Self {
         self.clickhouse_password = Some(clickhouse_password.into());
@@ -49249,6 +49282,10 @@ impl InstanceAbsorbInput {
     }
     pub fn apply(mut self, apply: bool) -> Self {
         self.apply = Some(apply);
+        self
+    }
+    pub fn abandon(mut self, abandon: impl Into<String>) -> Self {
+        self.abandon = Some(abandon.into());
         self
     }
     pub async fn send(
@@ -141115,6 +141152,9 @@ fn default_insights_sql_access_output_restricted() -> bool {
 }
 fn default_insights_sql_access_output_restricted_in_configuration_only() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_absorb_source_abandon() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_transfer_source() -> Option<AbsorbSource> {
     serde_json::from_str("null").expect("schema default")

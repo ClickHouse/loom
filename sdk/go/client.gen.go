@@ -1715,6 +1715,9 @@ type DemonstrationRow = wire.DemonstrationRow
 // DependencyHoldOut is a model used by Loom operations.
 type DependencyHoldOut = wire.DependencyHoldOut
 
+// DeploymentAbsorb is a model used by Loom operations.
+type DeploymentAbsorb = wire.DeploymentAbsorb
+
 // DeploymentBringIn is a model used by Loom operations.
 type DeploymentBringIn = wire.DeploymentBringIn
 
@@ -9446,9 +9449,8 @@ func (s InsightsService) SQLAccess(ctx context.Context, opts ...Option[InsightsS
 
 // Absorb calls instance.absorb.
 // Use WithInput to supply additional request fields.
-func (s InstanceService) Absorb(ctx context.Context, fromClickhouse string, opts ...Option[InstanceAbsorbInput]) (*InstanceAbsorbOutput, error) {
+func (s InstanceService) Absorb(ctx context.Context, opts ...Option[InstanceAbsorbInput]) (*InstanceAbsorbOutput, error) {
 	in := applyOptions(opts)
-	in.FromClickhouse = fromClickhouse
 	return callOperation[InstanceAbsorbOutput](s.client, ctx, "instance.absorb", in)
 }
 
