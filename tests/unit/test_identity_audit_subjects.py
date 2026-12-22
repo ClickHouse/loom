@@ -43,9 +43,10 @@ VERIFIED_AT = "2030-01-02T03:04:05+00:00"
 # What a row says of the call's outcome: one of these keys, named as the op's answer names it.
 OUTCOME = {"changed", "created", "deleted", "removed", "revoked", "verified_at"}
 
-# The audited ops of the `org` and `person` groups whose row records the request alone:
-# their answer holds no field of `OUTCOME`. An op leaves the list when its row records one.
-REQUEST_ALONE = {
+# The audited ops of the `org` and `person` groups whose row records no outcome: no case
+# below covers them, and their answer holds no field named in `OUTCOME`. An op leaves the
+# list when its row records one.
+NO_OUTCOME = {
     "org.admin.add",
     "org.admin.remove",
     "org.create",
@@ -447,9 +448,9 @@ def test_every_audited_org_and_person_op_records_an_outcome() -> None:
     cases = [case.values for case in CASES if case.values[0] in audited]
     recorded = {name for name, *_ in cases}
     # An op of the groups is in one of the two: a case here, or the list above.
-    assert not recorded & REQUEST_ALONE
-    assert audited == recorded | REQUEST_ALONE
-    for name in sorted(REQUEST_ALONE):
+    assert not recorded & NO_OUTCOME
+    assert audited == recorded | NO_OUTCOME
+    for name in sorted(NO_OUTCOME):
         assert OUTCOME.isdisjoint(OPERATIONS_BY_NAME[name].output_model.model_fields), name
     for name, sent, answer, _stored in cases:
         assert OUTCOME & _subject(name, sent, answer).keys(), name

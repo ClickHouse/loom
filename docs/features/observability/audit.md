@@ -90,28 +90,40 @@ source's password, a repository's access token) declares an `audit_subject` that
 out. Grant `loom.audit_log` like the data it describes.
 
 The ops that change how an org's people and services sign in, and a live source's removal,
-declare an `audit_subject` that names the configuration the call changed in clear, since
-it is no secret, and the call's outcome as the op's answer names it. A person and an email
-address stay digests.
+declare an `audit_subject` that names the configuration the call changed in clear and the
+call's outcome as the op's answer names it. A person and an email address are digests.
 
-| Op                    | Its row names                                                                                                                                                                                                        |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `org.issuers.set`     | the issuer, its key URL, audiences and switch as stored, the names of the required claims the call sent (never their values), the `version` written and `created`, false for a change of a stored issuer             |
-| `org.issuers.delete`  | the issuer and `deleted`, false when the org had no such issuer                                                                                                                                                      |
-| `org.sso.set`         | the connection as the answer lists it (its id, issuer, client id, email domains, role, admin group, switch and version), `secret_changed` and `created`, false for a change of a stored connection; never the secret |
-| `org.sso.delete`      | the connection's id, `deleted`, false when the org had no such connection, and the issuer and the client id of the connection removed                                                                                |
-| `org.domain.verify`   | the domain as stored and `verified_at`, when the call recorded the org's claim                                                                                                                                       |
-| `org.domain.remove`   | the domain as stored and `removed`, false when the org did not hold it                                                                                                                                               |
-| `org.scim.issue`      | the token's id, never the token                                                                                                                                                                                      |
-| `org.scim.revoke`     | the token id the call named, empty for every token of the org, and `revoked`, how many live tokens the call revoked                                                                                                  |
-| `person.alias_add`    | the person and the address, each as `{"sha256", "chars"}`, and `changed`, false when the person already held the alias                                                                                               |
-| `person.alias_remove` | the person and the address in that shape, and `removed`, false when the person held no such alias                                                                                                                    |
-| `live.source.remove`  | the source, `removed`, whether it was there, `dry_run`, true for a call that only said what it would remove, and `operations`, the approved operations it held                                                       |
+| Op                    | Its row names                                                                                                                                                                                                                                         |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org.issuers.set`     | the issuer, its key URL, audiences and switch as stored, the names of the required claims the call sent (never their values), the `version` written and `created`, false for a change of a stored issuer                                              |
+| `org.issuers.delete`  | the issuer the call named, whether or not the org had it, and `deleted`, false when it had none                                                                                                                                                       |
+| `org.sso.set`         | the connection as the answer lists it (its id, issuer, client id, email domains, role, admin group, switch, version, `serving` and `not_serving_reason`), `secret_changed` and `created`, false for a change of a stored connection; never the secret |
+| `org.sso.delete`      | the connection id the call named, `deleted`, false when the org had no such connection, and the issuer and the client id of the connection removed                                                                                                    |
+| `org.domain.verify`   | the domain as stored and `verified_at`, when the call recorded the org's claim                                                                                                                                                                        |
+| `org.domain.remove`   | the domain as stored and `removed`, false when the org did not hold it                                                                                                                                                                                |
+| `org.scim.issue`      | the token's id, never the token                                                                                                                                                                                                                       |
+| `org.scim.revoke`     | the token id the call named, empty for every token of the org, and `revoked`, how many live tokens the call revoked                                                                                                                                   |
+| `person.alias_add`    | the person as the call named them and the address in lower case, as the alias is stored, each as `{"sha256", "chars"}`, and `changed`, false when the person already held the alias                                                                   |
+| `person.alias_remove` | the person and the address in that shape, and `removed`, false when the person held no such alias                                                                                                                                                     |
+| `live.source.remove`  | the source, `removed`, whether it was there, `dry_run`, true for a call that only said what it would remove, and `operations`, how many approved operations it held                                                                                   |
 
-An issuer, a key URL, an audience, a client id and a domain named in clear are each kept up
-to 256 characters, and an issuer's audiences up to 20 entries: a longer value ends in `…`,
-and a longer list in `+N` for the N left out (`audit.named`, `audit.named_list`).
-`org.domain.add` stores nothing and writes no row.
+A value named in clear is bounded. An issuer, an audience, a client id and a domain are
+kept whole up to 256 characters; a longer one is `{"text", "sha256", "chars"}`, its first
+255 characters ending in `…` with the SHA-256 and length of the whole, so two values with
+one beginning read apart (`audit.named`). A key URL and a connection's issuer are kept the
+same way when they hold no userinfo, query or fragment. Those parts can carry a credential:
+a URL with one is stored in that three-key shape, its `text` the scheme, host, port and
+path and its digest the whole URL's (`audit.named_url`). A connection's email domain is
+named as `mail_domains.normalized` spells it, and an entry that is no domain, such as an
+address typed there, is a digest. A list holds what the op's input admits: at most 20
+audiences and 100 email domains. `org.domain.add` stores nothing and writes no row.
+
+The rows of the `org` and `person` ops are filed under the org's `-` namespace. Whoever
+reads those rows, through `audit.list` or SQL on `loom.audit_log`, reads the issuers, key
+URLs, audiences, client ids and domains they name, which `org.issuers.get`, `org.sso.get`
+and `org.domain.list` answer to an org admin only. A domain that one person holds names
+that person: like the principals above, it stays in `loom.audit_log` in clear after an
+erasure.
 
 ## The row
 
