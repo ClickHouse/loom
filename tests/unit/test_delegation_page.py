@@ -549,7 +549,7 @@ def test_before_every_replica_serves_the_page_it_waits(
         (BackendUnavailableError("unread", operation="tenancy"), 503, "Not available right now"),
     ],
 )
-def test_a_link_of_an_org_the_cell_check_refuses_signs_in_and_records_nothing(
+async def test_a_link_of_an_org_the_cell_check_refuses_signs_in_and_records_nothing(
     site: dict[str, Any],
     store: Store,
     monkeypatch: pytest.MonkeyPatch,
@@ -557,9 +557,10 @@ def test_a_link_of_an_org_the_cell_check_refuses_signs_in_and_records_nothing(
     status: int,
     heading: str,
 ) -> None:
-    """Fails when a page reads an account or records a consent for a link whose org this
-    cell does not hold active (held elsewhere, suspended or gone since the link was signed,
-    or unread), or when its check could place the org: it names no principal."""
+    """Fails when a page, or the identity provider's callback, reads an account or records
+    a consent for a link whose org this cell does not hold active (held elsewhere,
+    suspended, with no registry row, or unread), when its check could place the org (it
+    names no principal), or when the page names the cell that holds the org."""
     client = _client()
     state = _link()
     ticket = _ticket(_sign_in(client, state))  # shown while the org was held
@@ -571,14 +572,28 @@ def test_a_link_of_an_org_the_cell_check_refuses_signs_in_and_records_nothing(
 
     monkeypatch.setattr(tenancy, "ensure_held", refused)
     monkeypatch.setattr(login, "resolve_user_credentials", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr(oauth, "_account_for", AsyncMock(side_effect=AssertionError))
+    pages = [
+        (page.status_code, page.text)
+        for page in (
+            client.get(consent.PAGE_PATH, params={"state": state}),
+            _sign_in(client, state),
+            _decide(client, ticket, "approve"),
+        )
+    ]
+    # The identity provider's callback, before the account is read, and a sign-in that
+    # resumes after an account link or a first sign-in, once it is.
+    pending = {"kind": "delegation", "link": state, "org": "acme"}
+    email = "ada@example.com"
     for page in (
-        client.get(consent.PAGE_PATH, params={"state": state}),
-        _sign_in(client, state),
-        _decide(client, ticket, "approve"),
+        await oauth.finish_sign_in(pending, email, {"email": email}, ""),
+        await oauth._signed_in_as(pending, ("ada", "acme", ["ada"], ["writer"]), "", email),
     ):
-        assert page.status_code == status and heading in page.text
-        assert 'name="password"' not in page.text and 'name="ticket"' not in page.text
-    assert asked == [("acme", None)] * 3
+        pages.append((page.status_code, page.body.decode()))
+    for code, text in pages:
+        assert code == status and heading in text and "eu-1" not in text
+        assert 'name="password"' not in text and 'name="ticket"' not in text
+    assert asked == [("acme", None)] * 5
     assert store.rows == []
 
 

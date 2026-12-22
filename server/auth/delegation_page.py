@@ -5,8 +5,9 @@ approves or denies.
 1. `GET /oauth/delegate?state=` reads the link and starts a sign-in of its own kind,
    `delegation`, at the identity provider, or shows the password form, which posts to
    `POST /oauth/delegate`. The sign-in names the link's org, so only that org's accounts
-   are read. Every page that reads a link checks first that this cell holds the link's
-   org and that the org is active (`tenancy.ensure_held`, with no principal, so nothing is
+   are read. Every page that reads a link, and the identity provider's callback before it
+   reads the account (`refused_sign_in`), checks that this cell holds the link's org and
+   that the org is active (`tenancy.ensure_held`, with no principal, so nothing is
    placed), as the op gate checks it for `delegation.grant`.
 2. `consent_page` runs once the person is signed in (`oauth._signed_in_as`, or after the
    password post): the link again, the person not revoked and the one it was made for, the
@@ -50,13 +51,13 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import token_id
 from server.core import write_deadline
-from server.core.errors import ORG_REFUSED, LoomServerError, OrgSuspendedError, WrongCellError
+from server.core.errors import LoomServerError, OrgNotFoundError, OrgSuspendedError, WrongCellError
 from server.core.request_ids import bind_request, request_id_from
 from server.observability import metrics
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from server.auth.login import Identity
 
@@ -224,20 +225,39 @@ def _bound(request: Request) -> str:
     return rid
 
 
-def _org_refused(e: LoomServerError, shown: str) -> Response:
-    """The page for the link's org that the cell check refused as suspended or missing."""
+def _request_id(request_id: str = "") -> str:
+    """`request_id`, else the one bound to this request, else a new one bound here: the
+    identity provider's callback binds none."""
+    from server.core.logging_config import request_id_var
+
+    rid = request_id or request_id_var.get() or ""
+    if not rid:
+        rid = request_id_from(None)
+        bind_request("delegation.page", rid)
+    return rid
+
+
+def _org_refused(e: LoomServerError, shown: str) -> Response | None:
+    """The page for the link's org that the cell check refused: held by another cell, which
+    the page never names, suspended, or with no registry row here; None for another error."""
+    if isinstance(e, WrongCellError):
+        return _said("This link is not served here", "Ask the bot for a new one.", 409, shown=shown)
     if isinstance(e, OrgSuspendedError):
         text = "Loom approves nothing for its bots while it is suspended."
         return _said("This organization is suspended", text, e.status_code, shown=shown)
-    text = "Ask the bot for a new link."
-    return _said("This organization is not on this server", text, e.status_code, shown=shown)
+    if isinstance(e, OrgNotFoundError):
+        text = "Loom approves nothing for an organization it does not serve here."
+        return _said("This organization is not on this server", text, e.status_code, shown=shown)
+    return None
 
 
 async def _open(state: str, request_id: str, shown: str = "") -> consent.LinkState | Response:
     """The link `state` signs, in an org this cell holds active, or the page that answers
-    instead. The link is signed by this cell for an org its gate admitted, so the org is
-    held; it is checked anyway, as the gate checks it for `delegation.grant`, so the page
-    reads and records nothing for an org suspended since or held elsewhere."""
+    instead. A link names the org of a bot this cell holds, but `delegation.consent_link`
+    signs it behind the op gate's cell check and the token endpoint (a `delegation_required`
+    answer's link, a renewal link) behind none, so the org is checked here, as the gate
+    checks it for `delegation.grant`: nothing is read or recorded for an org that is
+    suspended, has no registry row or is held elsewhere."""
     try:
         link = consent.read_link(state, now=datetime.now(UTC))
     except consent.LinkExpired as e:
@@ -253,13 +273,18 @@ async def _open(state: str, request_id: str, shown: str = "") -> consent.LinkSta
     write_deadline.start()  # before the check that admits the org
     try:
         await tenancy.ensure_held(link.org, None)  # no principal: nothing is placed
-    except WrongCellError:
-        return _said("This link is not served here", "Ask the bot for a new one.", 409, shown=shown)
-    except ORG_REFUSED as e:
-        return _org_refused(e, shown)
     except LoomServerError as e:
-        return _failed(e, request_id, shown, _not_now)
+        return _org_refused(e, shown) or _failed(e, request_id, shown, _not_now)
     return link
+
+
+async def refused_sign_in(pending: Mapping[str, Any]) -> Response | None:
+    """The page that answers an identity provider sign-in of this kind before its account
+    is read or attested, when the link it carries no longer opens (`_open`: expired,
+    delegation off, or an org this cell does not hold active); None to carry on to
+    `consent_page`, which opens the link again."""
+    opened = await _open(str(pending.get("link", "")), _request_id())
+    return opened if isinstance(opened, Response) else None
 
 
 @router.get(PATH)
@@ -352,12 +377,7 @@ async def consent_page(
     `email` of an identity provider sign-in, '' for a password one): the namespaces the bot
     asks for with a role on each, and a single-use ticket for Approve and Deny. Records
     nothing."""
-    from server.core.logging_config import request_id_var
-
-    rid = request_id or request_id_var.get() or ""
-    if not rid:  # the identity provider's callback binds none
-        rid = request_id_from(None)
-        bind_request("delegation.page", rid)
+    rid = _request_id(request_id)
     subject, org = identity[0], identity[1]
     shown = email or subject
     link = await _open(str(pending.get("link", "")), rid, shown)

@@ -1393,7 +1393,9 @@ ROUTES: dict[str, str] = {
     "/oauth/agent-claim POST": "named",
     "/oauth/alias-confirm POST": "starts an IdP round trip for the alias its sealed ticket "
     "names, read from this cell's alias rows: a ticket of an org held elsewhere finds none",
-    "/oauth/callback GET": "sign-in: JIT writes an account only in an org the cell holds (`jit._provision_jit`)",
+    "/oauth/callback GET": "sign-in: JIT writes an account only in an org the cell holds "
+    "(`jit._provision_jit`), and a consent link's sign-in checks the link's org's cell first "
+    "(`delegation_page.refused_sign_in`)",
     "/oauth/delegate GET": "named",
     "/oauth/delegate POST": "named",
     "/oauth/delegate/decide POST": "named",
@@ -1532,8 +1534,9 @@ _SIGN_UP_ORG = (
     "the body model bounds the name"
 )
 _LINK_ORG = (
-    "the org is the one the consent link names, signed by this cell for an org its gate "
-    "admitted (`delegation.consent_link`); a forged one is refused before it is read"
+    "the org is the one the consent link names, which this cell signs from a bot row it "
+    "holds (`delegation.consent_link`, and the token endpoint's `delegation_required` and "
+    "renewal links); a forged link is refused before its org is read"
 )
 _NAME_NOT_SENT = {
     "/oauth/agent-claim POST": "the form's namespace is refused past 64 characters, and "
