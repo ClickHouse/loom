@@ -12967,10 +12967,15 @@ in ClickHouse as before.
      and never replays an answer served for another audience. A delegation token's
      principal digest also covers its bot and its consent, so the quota key a live read
      sends its upstream for such a token differs between the builds; every other token's
-     digest is the one N-1 computes. A rollback leaves the revoked `public` rows revoked
-     and stores nothing else, and N-1 again ignores the field and the header.
-     `tests/unit/test_reach_audience.py`, `tests/unit/test_idempotency_transport.py` and
-     `tests/unit/test_principal_of.py` check N's side,
+     digest is the one N-1 computes. N records the audience on the ledger, a person by
+     login handle (`user:<handle>`), and its user erasure scrubs a ledger row whose
+     audience names the user under any spelling the directory ties to them; N-1's matches
+     `user:<user id>` as given, so a user erasure N-1 runs while both builds serve leaves
+     that audience on a row N wrote when it erases the person under another spelling, and
+     the same erasure run again on N takes it. A rollback leaves the revoked `public` rows
+     revoked and stores nothing else, and N-1 again ignores the field and the header.
+     `tests/unit/test_reach_audience.py`, `tests/unit/test_idempotency_transport.py`,
+     `tests/unit/test_principal_of.py` and `tests/unit/test_erasure_repo.py` check N's side,
      `tests/integration/test_grant_cache_spellings.py` the statement on both stores; the
      mixed-version gate checks N-1's answers by field and by header, N's refusal and
      `audience: pending` while N-1 serves.

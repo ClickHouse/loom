@@ -118,3 +118,25 @@ def test_a_bound_token_sent_for_another_audience_is_refused_and_counted(
     assert r.status_code == 403, r.text
     assert r.json()["detail"]["reason"] == "audience_bound"
     assert counted == ["audience_bound"]
+
+
+def test_the_gate_s_own_refusal_answers_as_the_route_always_did(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the audience's refusals keep their reason: a typed refusal of the gate itself
+    is the route's plain 403, its message alone."""
+    from server.core.errors import AuthInsufficientError
+    from server.knowledge.app import download_routes
+
+    async def refuse(*_: Any, **__: Any) -> None:
+        raise AuthInsufficientError("no viewer on team-alerts", reason="namespace_role")
+
+    monkeypatch.setattr(download_routes, "check_authorized", refuse)
+    _serve(monkeypatch, _row())
+
+    r = client.get(URL, headers={reach.AUDIENCE_HEADER: "group:g"})
+
+    assert r.status_code == 403, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["message"]) == ("AUTH_INSUFFICIENT", "no viewer on team-alerts")
+    assert "reason" not in detail

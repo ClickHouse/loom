@@ -126,8 +126,10 @@ class Reach:
     """Whom a request reads as, and for whom: `mode` `own` for a caller reading for
     itself, `delegated` for a bot holding a person's delegation token, `strict` or
     `attribution` for a trusted bot acting for a person; `bot` the bot's subject, `person`
-    the person read as (by login handle once a person audience is compared with it),
-    `reader` the person mirrored documents are read as."""
+    the person read as (by login handle once a person audience is compared with it): the
+    token's own person or a delegation's, and nobody for a trusted caller acting for a
+    person, whose read is not that person's own, so every audience narrows it; `reader`
+    the person mirrored documents are read as."""
 
     org: str
     mode: Mode = "own"
@@ -191,8 +193,13 @@ def parse_audience(text: str) -> Audience:
 
 
 def _is_person(subject: str, auth: AuthInfo) -> bool:
-    return not auth.is_service_account and not subject.startswith(
-        (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)
+    """Whether the request reads as the person `subject`, so an audience naming them
+    narrows nothing: their own token or a delegation's, never a trusted caller acting for
+    them, which reads under its own token's roles."""
+    return (
+        not auth.is_service_account
+        and not auth.impersonated_by
+        and not subject.startswith((SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES))
     )
 
 
@@ -352,7 +359,11 @@ async def audience_namespaces(org: str, audience: Audience) -> frozenset[str]:
     if state is None or state.reach.org != org or state.reach.audience != audience:
         return await _namespaces(org, audience)
     if state.namespaces is None:
-        state.namespaces = asyncio.ensure_future(_namespaces(org, audience))
+        read = asyncio.ensure_future(_namespaces(org, audience))
+        # The read runs on when every awaiter is cancelled, as a sibling task may still
+        # await it; its failure is retrieved here, so the loop never logs it unretrieved.
+        read.add_done_callback(lambda done: done.cancelled() or done.exception())
+        state.namespaces = read
     return await asyncio.shield(state.namespaces)
 
 

@@ -231,7 +231,9 @@ A request names the audience in the op's `audience` field or, over HTTP, the
 then every content read of the token is answered for it. The value is lower-cased; a
 person is matched by a verified address or handle. An audience only narrows: what the
 audience reads and the caller does not stays refused. An audience that is the reading
-person narrows nothing. A person is counted with at most
+person (a person's own token, or a delegation's) narrows nothing. A trusted caller
+acting for a person reads under its own token's roles, not as that person, so every
+audience narrows it, the person's own included. A person is counted with at most
 `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` groups; past it no group of theirs
 counts.
 
@@ -547,7 +549,9 @@ already past its maker check as that step runs can still write their id, as a gr
 issuer or an invitation's maker, as a `grants.create` in flight can; such a link admits
 nobody, since the step revokes the user's grants first. The request ledger keeps the
 user's calls for cost with their `user:<id>` subject scrubbed. A call answered to the user
-has its `user:<id>` audience scrubbed and keeps its caller's identity. The user's newest-call
+has its audience scrubbed when it names them under any spelling the directory ties to
+them (a read records a person audience by login handle), and keeps its caller's
+identity. The user's newest-call
 row is deleted. Deleting a SCIM group revokes the grants that named it, so a group made
 later under the same id starts with none. Collections that hold other writers' documents
 stay: Loom deletes only what its writer asked to delete. `collection.delete` purges what

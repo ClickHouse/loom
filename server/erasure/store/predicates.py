@@ -379,6 +379,12 @@ RECEIPT_READER = (
     " OR hasAny(arrayMap(a -> lowerUTF8(a), audience),"
     f" arrayMap(s -> concat('{USER}', s), {{spellings:Array(String)}})))"
 )
+# A ledger row whose answer reached the user: its `audience` is `user:<s>` for one of the
+# user's spellings (`spellings`, as for `RECEIPT_READER`). A read records a person
+# audience under their login handle, whichever spelling the request sent.
+EVENT_AUDIENCE_USER = (
+    f"has(arrayMap(s -> concat('{USER}', s), {{spellings:Array(String)}}), lowerUTF8(audience))"
+)
 # What a census counts of them: the reads stamped up to the second the erasure was
 # recorded in (`mutations.recorded_at`). That second counts: `ts` holds whole seconds, and
 # a read answered earlier in it came before the erasure. The saga's step deletes every one

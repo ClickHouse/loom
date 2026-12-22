@@ -251,6 +251,29 @@ def test_a_person_audience_names_the_login_handle(members: dict[str, Any]) -> No
         _resolve("user:nobody")
 
 
+def test_only_a_request_that_reads_as_the_person_is_not_narrowed_by_them(
+    members: dict[str, Any],
+) -> None:
+    """A delegation reads as its person, so `user:<them>` narrows nothing. A trusted
+    caller acting for them, strict or not and whatever its token, reads under its own
+    token's roles, so their audience narrows it as any other does."""
+    from server.auth.bot_flags import BotFlags
+
+    person = {"subject": "bob@example.com", "service_account": False}
+    delegated = _resolve("user:bob", act="sa:helper", **person)
+    assert (delegated.mode, delegated.person, delegated.narrowed) == ("delegated", "bob", False)
+    for flags, service_account in [(BotFlags(), True), (BotFlags(acting_for="strict"), False)]:
+        acting = _resolve(
+            "user:bob",
+            subject="bob@example.com",
+            service_account=service_account,
+            impersonated_by="sa:gateway",
+            bot_flags=flags,
+        )
+        assert acting.mode == flags.acting_for and acting.bot == "sa:gateway"
+        assert acting.person == "" and acting.narrowed
+
+
 def test_an_op_that_answers_no_content_reads_for_the_caller(members: dict[str, Any]) -> None:
     assert _resolve("group:nobody", content=False).audience is reach.SELF
     assert _resolve().audience is reach.SELF
@@ -329,3 +352,39 @@ def test_two_requests_never_share_a_cut_and_a_request_s_tasks_do() -> None:
         return list(await asyncio.gather(request(True), request(False)))
 
     assert asyncio.run(both()) == [True, False]
+
+
+def test_a_shared_read_s_failure_is_retrieved_once_its_awaiter_was_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The request's audience read runs on when its only awaiter is cancelled; when it
+    then fails, the loop has no unretrieved failure to report."""
+    import gc
+
+    release = asyncio.Event()
+    reported: list[dict[str, Any]] = []
+
+    async def _namespaces(org: str, audience: reach.Audience) -> frozenset[str]:
+        await release.wait()
+        raise RuntimeError("grant maps down")
+
+    monkeypatch.setattr(reach, "_namespaces", _namespaces)
+
+    async def request() -> None:
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _, context: reported.append(context)
+        )
+        group = _group()
+        with reach.bound(group):
+            waiter = asyncio.ensure_future(reach.audience_namespaces(ORG, group.audience))
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+        release.set()
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+    asyncio.run(request())
+    gc.collect()
+    assert reported == []

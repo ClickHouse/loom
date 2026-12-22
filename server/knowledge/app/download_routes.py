@@ -24,7 +24,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.single_user import bind_http_peer
 from server.core import ratelimit, tenant_slots
 from server.core.ch import sequential_reads
-from server.core.errors import AuthInsufficientError, LoomServerError
+from server.core.errors import AuthInsufficientError
 from server.identity.app.restricted_access import note_restricted_access
 from server.knowledge.app import copy_freshness, document_rules, hidden_reads
 from server.knowledge.domain import hidden_text, mark_notes
@@ -91,21 +91,15 @@ async def knowledge_download(
                 bind_http_peer(request.client.host if request.client else "")
                 namespace = personal_namespace(auth, org, namespace)
                 await check_acted_for(auth, org)  # what the op gate checks before it authorizes
-                bound = await _reach(request, auth, org)
-                scope.enter_context(reach.bound(bound))
+            except (ValueError, PermissionError) as e:
+                raise _refusal(e) from e
+            # Outside the gate's handler: an audience refusal keeps its status and reason.
+            bound = await _reach(request, auth, org)
+            scope.enter_context(reach.bound(bound))
+            try:
                 await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
-            except LoomServerError:
-                raise  # an audience refusal keeps its status and reason
-            except ValueError as e:
-                raise HTTPException(
-                    status_code=400,
-                    detail={"code": "VALIDATION_FAILED", "message": str(e)},
-                ) from e
-            except PermissionError as e:
-                raise HTTPException(
-                    status_code=403,
-                    detail={"code": "AUTH_INSUFFICIENT", "message": str(e)},
-                ) from e
+            except (ValueError, PermissionError) as e:
+                raise _refusal(e) from e
             if not token_org:
                 tenant_slots.hold_until_answered(org)  # a wildcard-org token's, once authorized
             ratelimit.admit_route(
@@ -129,6 +123,14 @@ async def knowledge_download(
     if echo := bound.audience.echo():
         answer.headers[reach.AUDIENCE_HEADER] = echo
     return answer
+
+
+def _refusal(error: ValueError | PermissionError) -> HTTPException:
+    """The gate's refusal as the route answers it: 400 for a value it cannot read, else
+    403, each with the message alone."""
+    if isinstance(error, ValueError):
+        return HTTPException(400, detail={"code": "VALIDATION_FAILED", "message": str(error)})
+    return HTTPException(403, detail={"code": "AUTH_INSUFFICIENT", "message": str(error)})
 
 
 async def _reach(request: Request, auth: AuthInfo | None, org: str) -> reach.Reach:
