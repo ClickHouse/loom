@@ -540,9 +540,9 @@ and their end rows, `RETRACT_PAGE_ROWS`). The first page of an attempt counts ea
 the per-item cap's upper bound, 20,000 links, since lowering the cap keeps the links an
 unchanged item holds (`first_page`), so it fits the tightest bound a statement of it runs
 under: the per-statement bound of the turn lease or claim it runs in
-(`leases.statement_bound`: 9 s under a 60 s document or sources claim, 18 s under the
-two-minute turn lease), or the statement
-deadline (`LOOM_CH_TIMEOUT_WRITE_S`) on a removal's own retraction. Each next page counts
+(`leases.statement_bound`: 9 s under a 60 s document claim or sources lease, 18 s under
+the two-minute turn lease), or the statement deadline (`LOOM_CH_TIMEOUT_WRITE_S`) on a
+removal's own retraction. Each next page counts
 each item at the link rows per item of the page before, with at most four times its items
 and at most 50,000 (`next_page`). A dense run of items after a sparse one can still meet a
 page too large and be cut. A failed statement leaves the records of its page and of the
