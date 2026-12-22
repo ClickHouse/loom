@@ -426,7 +426,8 @@ def test_a_pinned_token_that_reads_as_a_person_is_served_under_that_person_alone
     assert str(refused.value) == (
         "an audience-scoped read serves shared rows only, and this token reads one user's "
         "rows: send it without an audience, or with user:<the person this token reads as>, "
-        "spelled as the token carries it"
+        "spelled as the request names that person (the token's subject, or "
+        "X-Loom-On-Behalf-Of)"
     )
 
 

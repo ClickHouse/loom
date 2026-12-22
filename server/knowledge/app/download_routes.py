@@ -72,7 +72,8 @@ async def knowledge_download(
     document, and a served download echoes the audience in `X-Loom-Audience`. A
     document's end user records who wrote it, as on `knowledge.get`, and cuts nothing. A
     token pinned to one user's rows is served only under `user:<the person it reads as>`,
-    by the token's own spelling, and refused 403 `audience_user_rows` under any other, as
+    spelled as the request names that person (the token's subject, or
+    `X-Loom-On-Behalf-Of`), and refused 403 `audience_user_rows` under any other, as
     on `knowledge.get`; one that reads as no person (an end user's, a service account's
     pinned with `--read-user-id`, a caller acting for a person by attribution) is refused
     under every audience.
@@ -174,7 +175,8 @@ def _gate_refusals() -> Iterator[None]:
 async def _reach(request: Request, auth: AuthInfo | None, org: str) -> reach.Reach:
     """The download's reach: the audience the `X-Loom-Audience` header or the token's
     claim names. A token pinned to one user's rows is served only under
-    `user:<the person it reads as>`, by the token's own spelling, and one that reads as no
+    `user:<the person it reads as>`, spelled as the request names that person, and one
+    that reads as no
     person under no audience, as on every content read: any other is refused
     `audience_user_rows` before it is looked up (`reach.resolve`). An `audience_bound`
     refusal, and a bot's missing audience (`audience_required`), are counted in

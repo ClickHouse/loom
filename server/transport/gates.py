@@ -497,7 +497,8 @@ async def audience(
     or has a member. A token pinned to one user's rows, which `read_scope` refuses under
     an audience that narrows the read, is refused `audience_user_rows` before its
     audience is looked up, for the same reason, unless the audience is
-    `user:<the person it reads as>` by the token's own spelling (`reach.resolve`); as
+    `user:<the person it reads as>`, spelled as the request names that person
+    (`reach.resolve`); as
     `read_scope`'s, that refusal is not counted in `loom.auth.refusals`."""
     from server.auth.authz import may_act_in_org
     from server.identity.domain.read_scope import pinned_user

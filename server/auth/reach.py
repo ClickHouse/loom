@@ -107,7 +107,7 @@ _REQUIRED = (
 _PINNED_REFUSED = (
     "an audience-scoped read serves shared rows only, and this token reads one user's rows: "
     "send it without an audience, or with user:<the person this token reads as>, spelled as "
-    "the token carries it"
+    "the request names that person (the token's subject, or X-Loom-On-Behalf-Of)"
 )
 _PINNED_REFUSED_NO_PERSON = (
     "an audience-scoped read serves shared rows only, and this token reads one user's rows "
@@ -284,7 +284,8 @@ async def resolve(
     400 `audience_conflict` when the field and the header name different audiences, 403
     `audience_bound` when the token's `aud_principal` names another, 403
     `audience_user_rows` for a pinned token under any audience but
-    `user:<the person it reads as>` by the token's own spelling (`_names_the_caller`), so
+    `user:<the person it reads as>`, spelled as the request names that person
+    (`_names_the_caller`), so
     under every audience for one that reads as no person, decided with no lookup, so the
     answer is the same whether whom it names exists, and 422
     `audience_unresolved` for an audience that names nothing, no group of the org with a
@@ -339,8 +340,9 @@ def _reads_as_a_person(base: Reach) -> bool:
 
 
 def _names_the_caller(base: Reach, audience: Audience) -> bool:
-    """Whether `audience` names the person `base` reads as, by the spelling the token
-    carries (`person`: its subject, or the subject it acts for), decided with no lookup.
+    """Whether `audience` names the person `base` reads as, spelled as the request names
+    that person (`person`: the token's subject, or the subject `X-Loom-On-Behalf-Of`
+    names), decided with no lookup.
     None does unless the reach reads as a person (`_reads_as_a_person`). Another spelling
     of the same person (an address of a handle, or the reverse), which only the directory
     could tell, counts as another person, so it is refused: fail closed."""

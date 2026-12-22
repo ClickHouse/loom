@@ -296,17 +296,17 @@ person exists, and over MCP the audience does not address the call. The gate ref
 on the namespace it names or the one filled in, in the words of a namespace that does
 not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. A token pinned to
 one user's rows is served on any content read and on the download only under
-`user:<the person it reads as>`, spelled as the token carries it; any other audience is
-refused `audience_user_rows` before it is looked up, so the refusal is the same whether
-whom it names exists. Another spelling of the same person, which only the directory
-could tell, is refused as well. A pinned token that reads as no person (an end-user
-token, a service account's token pinned with `--read-user-id`, or a caller acting for a
-person by attribution) is refused under every audience. A token bound to an audience
-gets its `initialize` and `server/discover` instructions without the caller's profile,
-and the primer's other surfaces (the `loom` prompt, `resources/read` and the
-`loom_activate` tool) refuse it with `audience_unsupported`: the primer is the caller's
-own. A bot registered with `require_audience` gets each of these surfaces without its
-profile.
+`user:<the person it reads as>`, spelled as the request names that person (the token's
+subject, or `X-Loom-On-Behalf-Of`); any other audience is refused `audience_user_rows`
+before it is looked up, so the refusal is the same whether whom it names exists. Another
+spelling of the same person, which only the directory could tell, is refused as well. A
+pinned token that reads as no person (an end-user token, a service account's token
+pinned with `--read-user-id`, or a caller acting for a person by attribution) is refused
+under every audience. A token bound to an audience gets its `initialize` and
+`server/discover` instructions without the caller's profile, and the primer's other
+surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refuse it
+with `audience_unsupported`: the primer is the caller's own. A bot registered with
+`require_audience` gets each of these surfaces without its profile.
 
 | Refusal                              | When                                                                                                                                                                                                                                    |
 | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
