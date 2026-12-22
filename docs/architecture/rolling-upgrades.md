@@ -14672,7 +14672,7 @@ in ClickHouse as before.
      leaves nothing behind. `tests/unit/test_mcp_context_toolset.py` checks N's side;
      the mixed-version gate does not check this rule.
 
-651. **A document read from its source now** (no migration; wire change). N's
+652. **A document read from its source now** (no migration; wire change). N's
      `knowledge.get` takes `fresh`, and each document it serves then answers `fresh` or
      `fresh_unavailable` beside its stored copy. N-1 serves the copy alone and names
      `fresh` in `ignored_args`, and the Python and TypeScript SDKs raise their
@@ -14726,7 +14726,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - this build answers a `knowledge.get` with `fresh` of a document an agent added with
   its text and `fresh_unavailable: no_binding`, over HTTP and the MCP fetch tool, and a
   base build without `fresh` serves the text and names the field in `ignored_args` on
-  both (`fetch_fresh_across`, rule 651);
+  both (`fetch_fresh_across`, rule 652);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert
