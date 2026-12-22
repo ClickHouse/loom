@@ -1369,8 +1369,8 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`, `since`,
     # `history_coverage`) and what says which span the answer holds and how it continues
     # (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`,
-    # and with `fresh` `fresh` and `fresh_unavailable`); an unknown name is refused
-    # (reason `unknown_field`). Unset = every field.
+    # and with `fresh` `fresh` and `fresh_unavailable`), and the answer's `audience`; an
+    # unknown name is refused (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # Also read each document served from its source now, answered in `fresh` or
     # `fresh_unavailable` and never stored; false serves the stored copy alone.
@@ -1889,8 +1889,9 @@ class DocumentAnswer(FetchEvidence):
 
 # What a deferred item of a read of several documents serves: its address alone.
 _DEFERRED_ITEM_FIELDS = frozenset({"found", "source_uri", "namespace", "deferred"})
-# What the answer of a read of several documents serves beside its items.
-_ITEMS_ANSWER_FIELDS = frozenset({"found", "source_uri", "items", "truncated", "cut"})
+# What the answer of a read of several documents serves beside its items, the audience
+# echo included.
+_ITEMS_ANSWER_FIELDS = frozenset({"found", "source_uri", "items", "truncated", "cut", "audience"})
 
 
 class FetchItemOut(DocumentAnswer):
@@ -1910,7 +1911,8 @@ class FetchItemOut(DocumentAnswer):
 class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # With `items`: each document in the order the call named it, its `namespace` the one
     # it was read in; the answer then holds `found` (true when any item was found),
-    # `source_uri` '', `truncated` and `cut` alone. Absent on a read of one document.
+    # `source_uri` '', `truncated`, `cut` and `audience` alone. Absent on a read of one
+    # document.
     items: list[FetchItemOut] | None = None
 
     def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
