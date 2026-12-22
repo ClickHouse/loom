@@ -617,6 +617,12 @@ export interface CodeRepoFixture {
   searchable: boolean;
   /** The repository's trunk code namespace, whichever branch the row is. */
   primary_namespace?: string;
+  /** The trunk a call on the row's access reaches from: its own namespace on the trunk. */
+  trunk_namespace?: string;
+  /** How a branch stands toward its trunk's readers; "" on the trunk. */
+  inheritance?: "" | "inherits" | "from_upgrade" | "off";
+  inherits_trunk_access?: boolean | null;
+  inheritance_blocked_by?: "" | "field" | "undecided" | "classification" | "join_policy" | "unknown";
 }
 
 // `knowledge.formats` as a server answers it with the reference extractor and a transcriber
@@ -689,7 +695,19 @@ export const CODE_REPO = "ClickHouse/ClickHouse";
 
 // The keys `code.repos` sends on every row whatever `fields` names: the server's
 // `CODE_REPOS_ALWAYS` (`server/code/app/repos.py`), held equal by a unit test.
-const CODE_REPOS_ALWAYS = ["namespace", "tier_health", "groups", "default_branch", "documents", "pr_decisions"];
+const CODE_REPOS_ALWAYS = [
+  "namespace",
+  "tier_health",
+  "groups",
+  "default_branch",
+  "documents",
+  "pr_decisions",
+  "inherits_trunk_access",
+  "inheritance",
+  "inheritance_blocked_by",
+  "may_turn_on_inheritance",
+  "trunk_namespace",
+];
 
 export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
   const indexed = new Date(now - 2 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ");
@@ -716,11 +734,21 @@ export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
     source: "config",
     searchable: true,
     primary_namespace: "code-clickhouse",
+    trunk_namespace: "code-clickhouse",
+    inheritance: "",
+    inherits_trunk_access: null,
+    inheritance_blocked_by: "",
   });
+  // 25.8 takes the trunk's readers; 25.7's approval rule is stricter than the trunk's.
   return [
     row("code-clickhouse", "master"),
-    row("code-clickhouse-25-8", "25.8"),
-    row("code-clickhouse-25-7", "25.7", "approval"),
+    { ...row("code-clickhouse-25-8", "25.8"), inheritance: "inherits", inherits_trunk_access: true },
+    {
+      ...row("code-clickhouse-25-7", "25.7", "approval"),
+      inheritance: "off",
+      inherits_trunk_access: true,
+      inheritance_blocked_by: "join_policy",
+    },
   ];
 }
 

@@ -1,8 +1,9 @@
 """A branch's `inherits_trunk_access` against the live store: a row written without a value
 reads undecided, the refresher's decision lands only on a row still undecided and says
-whether it wrote, and a writer that copies the row whole keeps the decided value. The path
-every process takes to a config is read back each time (`registry_rows`, `row_to_config`).
-Skips without LOOM_CH_HOST."""
+whether it wrote, a writer that copies the row whole keeps the decided value, and a
+maintainer's access change sets it only when it names one. The path every process takes to
+a config is read back each time (`registry_rows`, `row_to_config`). Skips without
+LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -120,3 +121,37 @@ async def test_a_whole_row_writer_keeps_the_decided_value(world: Any) -> None:
     )
     kept = await _read(repo, org, ns)
     assert (kept.public, kept.inherits_trunk_access) == (False, False)
+
+
+async def test_an_access_change_sets_the_value_only_when_it_names_one(world: Any) -> None:
+    """A maintainer's access change writes a new version of the whole row with its
+    classification, join policy, author and, where it names one, the value; a later change
+    that names no value keeps the stored one. Every other column is copied as it was."""
+    from server.code.app.index import repo_registry as reg
+    from server.code.domain import inheritance
+
+    repo, org, tag = world
+    ns = f"code-inherit-set-{tag}"
+    await _add(org, ns, inherits_trunk_access=inheritance.YES)
+    changes: tuple[dict[str, Any], ...] = (
+        {
+            "classification": "restricted",
+            "join_policy": "closed",
+            "created_by": "maintainer-a",
+            "inherits_trunk_access": inheritance.NO,
+        },
+        {"classification": "standard", "join_policy": "approval", "created_by": "maintainer-b"},
+    )
+    for change in changes:
+        before = await repo.code_repo_row(org, ns)
+        await reg.upsert_access(await _read(repo, org, ns), current=before, **change)
+        after = await repo.code_repo_row(org, ns)
+        assert _unstamped(after) == {**_unstamped(before), **change}
+        assert after["version"] > before["version"]
+    kept = await _read(repo, org, ns)
+    assert (kept.classification, kept.inherits_trunk_access) == ("standard", False)
+
+
+def _unstamped(row: dict[str, Any]) -> dict[str, Any]:
+    """A registry row without the stamps every new version sets."""
+    return {k: v for k, v in row.items() if k not in ("updated_at", "version")}

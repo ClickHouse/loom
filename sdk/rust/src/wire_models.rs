@@ -26578,6 +26578,14 @@ impl CodeRepoRemoveAllInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct InheritancePreview {
+    pub trunk: String,
+    pub direct_grant_holders: Integer,
+    pub preview_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CodeRepoSetAccessOutput {
     pub org: String,
     pub namespace: String,
@@ -26588,6 +26596,16 @@ pub struct CodeRepoSetAccessOutput {
     pub previous_join_policy: String,
     pub directory_updated: bool,
     pub effective_within_s: Integer,
+    #[serde(default = "default_code_repo_set_access_output_inherits_trunk_access")]
+    pub inherits_trunk_access: Option<bool>,
+    #[serde(default = "default_code_repo_set_access_output_inheritance_turned_off")]
+    pub inheritance_turned_off: bool,
+    #[serde(default = "default_code_repo_set_access_output_applied_to")]
+    pub applied_to: Vec<String>,
+    #[serde(default = "default_code_repo_set_access_output_left_unchanged")]
+    pub left_unchanged: Vec<String>,
+    #[serde(default = "default_code_repo_set_access_output_preview")]
+    pub preview: Option<InheritancePreview>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26605,23 +26623,59 @@ pub struct CodeRepoSetAccessInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
-    pub classification: String,
-    pub join_policy: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub classification: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub join_policy: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub confirm: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub inherits_trunk_access: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
+}
+impl Default for CodeRepoSetAccessInput {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl CodeRepoSetAccessInput {
-    pub fn new(classification: impl Into<String>, join_policy: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
             org: None,
             namespace: None,
-            classification: classification.into(),
-            join_policy: join_policy.into(),
+            classification: None,
+            join_policy: None,
             confirm: None,
+            inherits_trunk_access: None,
+            dry_run: None,
+            preview_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -26632,8 +26686,40 @@ impl CodeRepoSetAccessInput {
         self.namespace = Some(namespace.into());
         self
     }
+    pub fn classification(mut self, classification: impl Into<String>) -> Self {
+        self.classification = Some(Some(classification.into()));
+        self
+    }
+    pub fn classification_null(mut self) -> Self {
+        self.classification = Some(None);
+        self
+    }
+    pub fn join_policy(mut self, join_policy: impl Into<String>) -> Self {
+        self.join_policy = Some(Some(join_policy.into()));
+        self
+    }
+    pub fn join_policy_null(mut self) -> Self {
+        self.join_policy = Some(None);
+        self
+    }
     pub fn confirm(mut self, confirm: impl Into<String>) -> Self {
         self.confirm = Some(confirm.into());
+        self
+    }
+    pub fn inherits_trunk_access(mut self, inherits_trunk_access: bool) -> Self {
+        self.inherits_trunk_access = Some(Some(inherits_trunk_access));
+        self
+    }
+    pub fn inherits_trunk_access_null(mut self) -> Self {
+        self.inherits_trunk_access = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
         self
     }
     pub async fn send(
@@ -27901,6 +27987,18 @@ pub struct CodeRepoSummary {
         deserialize_with = "present_value"
     )]
     pub inheritance_blocked_by: Option<CodeRepoSummaryInheritanceBlockedBy>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub may_turn_on_inheritance: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub trunk_namespace: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -136433,6 +136531,21 @@ fn default_code_repo_remove_refused_retired() -> bool {
 }
 fn default_code_repo_remove_all_output_refused() -> Vec<CodeRepoRemoveRefused> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_access_output_inherits_trunk_access() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_code_repo_set_access_output_inheritance_turned_off() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_set_access_output_applied_to() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_access_output_left_unchanged() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_access_output_preview() -> Option<InheritancePreview> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_code_repo_set_documents_output_paths() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

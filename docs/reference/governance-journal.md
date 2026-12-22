@@ -124,7 +124,7 @@ burst raised with the rate cut records both.
 | `loom.code_repo_groups` | `members` | `set_diff` (an added item widens) | org | `code.repo_group.set` | 279 |
 | `loom.code_repos` | `active` | `flag_off_restrictive` | namespace | `code.repo.add` | 279 |
 | `loom.code_repos` | `classification` | `per_value` (restricted restrictive, standard widening; another value unclassified) | namespace | `code.repo.set_access` | 279 |
-| `loom.code_repos` | `inherits_trunk_access` | `per_value` (0 restrictive, 1 widening, 2 nothing; another value unclassified) | namespace | none: no op sets an existing branch's value yet | 339 |
+| `loom.code_repos` | `inherits_trunk_access` | `per_value` (0 restrictive, 1 widening, 2 nothing; another value unclassified) | namespace | `code.repo.set_access` | 339 |
 | `loom.code_repos` | `join_policy` | `per_value` (approval restrictive, closed restrictive, open widening; another value unclassified) | namespace | `code.repo.set_access` | 279 |
 | `loom.collections` | `deleted` | `flag_on_restrictive` | namespace | `collection.create` | 279 |
 | `loom.collections` | `owner` | `any_restrictive` | namespace | never widens | 279 |

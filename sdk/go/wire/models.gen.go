@@ -3787,28 +3787,36 @@ type CodeRepoRemoveRefused struct {
 
 // CodeRepoSetAccessInput is the request to code.repo.set_access.
 type CodeRepoSetAccessInput struct {
-	Org            string  `json:"org"`
-	Namespace      string  `json:"namespace"`
-	Classification string  `json:"classification"`
-	JoinPolicy     string  `json:"join_policy"`
-	Confirm        *string `json:"confirm,omitempty"`
+	Org                 string           `json:"org"`
+	Namespace           string           `json:"namespace"`
+	Classification      Optional[string] `json:"classification,omitempty"`
+	JoinPolicy          Optional[string] `json:"join_policy,omitempty"`
+	Confirm             *string          `json:"confirm,omitempty"`
+	InheritsTrunkAccess Optional[bool]   `json:"inherits_trunk_access,omitempty"`
+	DryRun              *bool            `json:"dry_run,omitempty"`
+	PreviewSHA256       *string          `json:"preview_sha256,omitempty"`
 }
 
 // CodeRepoSetAccessOutput is the response from code.repo.set_access.
 type CodeRepoSetAccessOutput struct {
-	IgnoredArgs            *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean             *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored               *bool              `json:"mirrored,omitempty"`
-	Degraded               *[]string          `json:"degraded,omitempty"`
-	Org                    string             `json:"org"`
-	Namespace              string             `json:"namespace"`
-	Repo                   string             `json:"repo"`
-	Classification         string             `json:"classification"`
-	JoinPolicy             string             `json:"join_policy"`
-	PreviousClassification string             `json:"previous_classification"`
-	PreviousJoinPolicy     string             `json:"previous_join_policy"`
-	DirectoryUpdated       bool               `json:"directory_updated"`
-	EffectiveWithinS       int64              `json:"effective_within_s"`
+	IgnoredArgs            *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean             *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored               *bool                        `json:"mirrored,omitempty"`
+	Degraded               *[]string                    `json:"degraded,omitempty"`
+	Org                    string                       `json:"org"`
+	Namespace              string                       `json:"namespace"`
+	Repo                   string                       `json:"repo"`
+	Classification         string                       `json:"classification"`
+	JoinPolicy             string                       `json:"join_policy"`
+	PreviousClassification string                       `json:"previous_classification"`
+	PreviousJoinPolicy     string                       `json:"previous_join_policy"`
+	DirectoryUpdated       bool                         `json:"directory_updated"`
+	EffectiveWithinS       int64                        `json:"effective_within_s"`
+	InheritsTrunkAccess    Optional[bool]               `json:"inherits_trunk_access,omitempty"`
+	InheritanceTurnedOff   *bool                        `json:"inheritance_turned_off,omitempty"`
+	AppliedTo              *[]string                    `json:"applied_to,omitempty"`
+	LeftUnchanged          *[]string                    `json:"left_unchanged,omitempty"`
+	Preview                Optional[InheritancePreview] `json:"preview,omitempty"`
 }
 
 // CodeRepoSetDocumentsInput is the request to code.repo.set_documents.
@@ -3953,6 +3961,8 @@ type CodeRepoSummary struct {
 	InheritsTrunkAccess  Optional[bool]                `json:"inherits_trunk_access,omitempty"`
 	Inheritance          *string                       `json:"inheritance,omitempty"`
 	InheritanceBlockedBy *string                       `json:"inheritance_blocked_by,omitempty"`
+	MayTurnOnInheritance *bool                         `json:"may_turn_on_inheritance,omitempty"`
+	TrunkNamespace       *string                       `json:"trunk_namespace,omitempty"`
 	DocsNamespace        *string                       `json:"docs_namespace,omitempty"`
 	PrimaryNamespace     *string                       `json:"primary_namespace,omitempty"`
 	BoundTrackers        Optional[[]string]            `json:"bound_trackers,omitempty"`
@@ -9498,6 +9508,13 @@ type IngestionTotals struct {
 	WorkerEnabled         bool             `json:"worker_enabled"`
 	ExtractorConfigured   Optional[bool]   `json:"extractor_configured,omitempty"`
 	WithoutDocumentListed *[]SourceJobs    `json:"without_document_listed,omitempty"`
+}
+
+// InheritancePreview is a model used by Loom operations.
+type InheritancePreview struct {
+	Trunk              string `json:"trunk"`
+	DirectGrantHolders int64  `json:"direct_grant_holders"`
+	PreviewSHA256      string `json:"preview_sha256"`
 }
 
 // InsightsCatalogInput is the request to insights.catalog.

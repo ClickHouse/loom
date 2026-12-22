@@ -14375,7 +14375,23 @@ in ClickHouse as before.
      the runs and `tests/unit/test_live_sources.py` the remove; the mixed-version gate does
      not check this rule.
 
-641. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
+641. **A trunk access change's audit row names every branch it wrote** (no migration; the
+     subject of a `loom.audit_log` row): N stores in a `code.repo.set_access` row's
+     `applied_to` every branch that a call on a trunk wrote with it, and its `audit.list`,
+     `erasure.export` and `namespace.snapshot` audit tail name to each reader only the
+     branches `code.repos` lists to that reader: the first two count the others in
+     `hidden_branches`, and the tail names none. N-1 answers the subject as stored. While
+     both builds serve, and after a rollback, a reader of the trunk who cannot list a
+     restricted, closed branch is told its name by an N-1 replica and not by an N one.
+     Operators change a repository's access only once every replica runs N
+     ([upgrades](../operations/upgrades.md#branches-take-their-trunks-readers)), so no such
+     row is written during the rollout; a rollback leaves the rows written since, which
+     N-1 answers whole until N serves again
+     ([branch inheritance](branch-inheritance.md#mixed-versions-and-rollback)).
+     `tests/unit/test_code_audit_names.py` and `tests/unit/test_set_access_inheritance.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+642. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
      remote only when `code.repo.add` takes it** (no migration; no stored form differs):
      N starts a clone, a fetch or an `ls-remote` for a network remote only when the
      remote is one `code.repo.add` takes, or an `https://` URL it refuses for its
