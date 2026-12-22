@@ -315,9 +315,11 @@ class Member(NamedTuple):
     with a docstring's text left empty, `own` its tokens with each member declaration it
     nests as one placeholder ('' when it nests none), `members` each nested member's
     name and fingerprint in source order, `member_heads` each listed member's spelling,
-    head and the line its name is on, stripped, in source order, and `head` its head as a
+    head and the line its name is on, stripped, in source order, `head` its head as a
     vocabulary ref compares it: `signature`, but for a Go type the tokens before the
-    fields or methods it lists, which its `signature` covers (a Go type has no body)."""
+    fields or methods it lists, which its `signature` covers (a Go type has no body), and
+    `doc_blind_own` its own print as a vocabulary ref compares it: `own` with a
+    docstring's text left empty."""
 
     hashed: str
     shape: Shape
@@ -328,6 +330,7 @@ class Member(NamedTuple):
     members: tuple[tuple[str, str], ...] = ()
     member_heads: tuple[tuple[str, str, str], ...] = ()
     head: str = ""
+    doc_blind_own: str = ""
 
     @classmethod
     def unparsed(cls, hashed: str, shown: str) -> Member:
@@ -343,7 +346,7 @@ class Prints(NamedTuple):
     own statements with each member as a placeholder ('' for a leaf); `members` holds a
     container's (member name, member fingerprint), source order, overloads joined;
     `member_heads` its declarations' `Member.member_heads`, one after another; `head`
-    its declarations' `Member.head`."""
+    and `doc_blind_own` its declarations' `Member.head` and `Member.doc_blind_own`."""
 
     body: str
     shape: Shape
@@ -354,11 +357,13 @@ class Prints(NamedTuple):
     members: tuple[tuple[str, str], ...] = ()
     member_heads: tuple[tuple[str, str, str], ...] = ()
     head: str = ""
+    doc_blind_own: str = ""
 
     @classmethod
     def over(cls, members: Sequence[Member]) -> Prints:
         """The fingerprints and judge's text of `members` together, in order."""
         own = [m.own for m in members]
+        doc_blind_own = [m.doc_blind_own for m in members]
         return cls(
             fingerprint([m.hashed for m in members]),
             _joined([m.shape for m in members]),
@@ -369,6 +374,7 @@ class Prints(NamedTuple):
             _joined_members([m.members for m in members]),
             tuple(head for m in members for head in m.member_heads),
             fingerprint([m.head for m in members]),
+            fingerprint(doc_blind_own) if any(doc_blind_own) else "",
         )
 
 
@@ -662,16 +668,21 @@ class Declarations:
         head = (
             signature if opening is None else _guarded(guard, _signature(found[1], opening, tokens))
         )
+        own_print = doc_blind_own = ""
+        if spans:
+            as_written, blind = _own(tokens, [span for span, _, _ in spans])
+            own_print, doc_blind_own = _guarded(guard, as_written), _guarded(guard, blind)
         return Member(
             hashed,
             shape,
             shown,
             signature,
             _guarded(guard, _hashed(tokens._replace(texts=_doc_blind(tokens)))),
-            _guarded(guard, _own(tokens, [span for span, _, _ in spans])) if spans else "",
+            own_print,
             members,
             heads,
             head,
+            doc_blind_own,
         )
 
     def _nested(self, body: Any) -> list[tuple[tuple[int, int], str, tuple[Any, Any]]]:
@@ -1062,20 +1073,25 @@ def _doc_blind(tokens: _Tokens) -> list[str]:
     ]
 
 
-def _own(tokens: _Tokens, spans: Sequence[tuple[int, int]]) -> str:
+def _own(tokens: _Tokens, spans: Sequence[tuple[int, int]]) -> tuple[str, str]:
     """The tokens outside `spans` (its nested members) with each span as one `<member>`
-    token; a token's closing marks are left out, so a member's own nesting never reaches
-    the tokens after it."""
+    token, as written and with each docstring's text empty (as `_doc_blind` leaves it),
+    both read in one pass over the tokens; a token's closing marks are left out, so a
+    member's own nesting never reaches the tokens after it."""
     out: list[str] = []
+    blind: list[str] = []
     seen: set[tuple[int, int]] = set()
     for x, mark, text in zip(tokens.leaves, tokens.marks, tokens.texts, strict=False):
         span = next((s for s in spans if s[0] <= x.start_byte < s[1]), None)
         if span is None:
-            out.append(f"{mark.replace(')', '')} {text}")
+            opened = mark.replace(")", "")
+            out.append(f"{opened} {text}")
+            blind.append(f"{opened} {'' if isinstance(x, _DocGap) else text}")
         elif span not in seen:
             seen.add(span)
             out.append("<member>")
-    return "\n".join(out)
+            blind.append("<member>")
+    return "\n".join(out), "\n".join(blind)
 
 
 def _ends(parent: Any, node: Any) -> bool:

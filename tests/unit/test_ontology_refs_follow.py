@@ -15,7 +15,8 @@ as these read it), or baselined at head when their baseline cannot be printed ag
 flagged row keeps its flag, its next change judged against the text it was last checked
 at when that was its baseline's, whose fingerprint it takes under new rules, and read as
 a new change when that text has left the mirror too), while a change behind them is still
-found, also when the backlog outlasts a slice."""
+found, also when the backlog outlasts a slice. A class docstring and a method body edited
+in one pass are quiet together, as each is alone."""
 
 from __future__ import annotations
 
@@ -28,8 +29,9 @@ import pytest
 
 from server.code.app import anchor_follow, memory_links
 from server.code.app.anchor_reads import RepoReads, Turnover
+from server.code.domain.anchor import Definition
 from server.code.domain.declaration import fingerprint_version
-from server.code.domain.symbol_prints import PRINTS_VERSION
+from server.code.domain.symbol_prints import PRINTS_VERSION, Prints
 from server.identity.app import ontology_refs_follow as follow
 from server.identity.app import ontology_refs_pass as refs_pass
 from server.identity.app.code_refs import ResolvedRef
@@ -316,6 +318,53 @@ async def test_a_method_body_or_docstring_edit_in_a_referenced_class_is_quiet(
     )
     row, result = await _followed(table, c1, c2)
     assert (row["shown_state"], result.quiet) == ("current", 1)
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["one-commit", "two-commits"])
+async def test_a_docstring_and_a_method_body_edited_in_one_pass_are_quiet(
+    table: RefsTable, repo: _Repo, split: bool
+) -> None:
+    """The class docstring edit moves only the own print a memory link stores, the body
+    edit only the docstring-blind print; the follow compares the baseline with the head
+    alone, so both land together whether one commit or two make them."""
+    c0 = repo.commit({"a.py": ACCOUNT})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    documented = ACCOUNT.replace("A billing account.", "An account billed monthly.")
+    if split:
+        repo.commit({"a.py": documented})
+    head = repo.commit({"a.py": documented.replace("return True", "return bool(owner)")})
+    row, result = await _followed(table, c0, head)
+    assert (row["shown_state"], row["change_kind"], row["members_before"]) == ("current", "", [])
+    assert (row["baseline_commit"], result.quiet, result.flagged) == (head, 1, 0)
+
+
+async def test_a_class_flagged_by_its_docstring_under_prints_version_3_reads_current(
+    table: RefsTable, repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Version 3 compared a class's own print with its docstring's text in it, so a
+    docstring and a method body edited in one pass read as a members change with the same
+    members before and now. `settle_owed` prints the row again and clears the flag."""
+
+    def version_3(file: Any, d: Definition, def_kind: str) -> Prints:
+        members = d.members_sig if def_kind == "container" else ""
+        return Prints(d.head_hash, d.doc_blind_hash, d.own_hash, d.body_hash, members)
+
+    c0 = repo.commit({"a.py": ACCOUNT})
+    edited = ACCOUNT.replace("A billing account.", "One.").replace("return True", "return 1")
+    with monkeypatch.context() as v3:
+        v3.setattr(follow, "prints_of", version_3)
+        await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+        c1 = repo.commit({"a.py": edited})
+        row, _ = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"]) == ("changed", "members")
+    assert row["members_before"] == row["members_now"] != []
+    table.put(ref_row(row, prints_version=3))
+    result = RefsResult()
+    assert await settle_owed(OntologyRefs(ORG, CNS, c1, _files(), result), until=math.inf)
+    (now,) = table.live()
+    shown = ("shown_state", "change_kind", "members_before", "last_change_commit")
+    assert tuple(now[f] for f in shown) == ("current", "", [], "")
+    assert (now["prints_version"], result.rehashed, result.flagged) == (PRINTS_VERSION, 1, 0)
 
 
 async def test_a_method_renamed_in_a_referenced_class_reads_changed_with_its_members(
