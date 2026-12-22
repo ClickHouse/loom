@@ -1147,6 +1147,9 @@ async def test_a_document_page_stops_at_its_byte_budget(monkeypatch: pytest.Monk
         _doc_row("c", 0, title="x" * 30),
         _doc_row("d", 0, description="x" * 200),
         _doc_row("i", 0, metadata="x" * 60),
+        # The same content as a and b exceeds the budget with provenance.
+        _doc_row("k", 44, author_kind="person", evidence_class="firsthand"),
+        _doc_row("l", 44),
     ]
     ch = LocalCH("USE loom", ddl("documents"), _insert("documents", *rows))
     pages = await _drain(
@@ -1168,6 +1171,8 @@ async def test_a_document_page_stops_at_its_byte_budget(monkeypatch: pytest.Monk
         ["e", "f", "g"],
         ["i"],
         ["j"],
+        ["k"],
+        ["l"],
     ]
 
 
