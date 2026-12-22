@@ -14400,13 +14400,13 @@ in ClickHouse as before.
      gate counts its wait from N's first pass. N runs no `rescan/` entry N-1 left for
      such an org as that org's: a row of the entry's range that the read from seq 0
      does not reach is linked at the memory's next revision or the namespace's next
-     rescan. The paths N-1 left on an `unparsed/`
-     cursor and the documents on a `retry/` cursor are not retried: their links and
-     anchors are rechecked once a later commit changes their file. Until then an
-     anchor of such a document keeps the state of its checked commit, and N's guidance
-     reads a covered link on such a path as current once its checked commit is in the
-     checked head's history: the `unparsed/` cursor is what holds a parked path's links
-     back (`code_link_reads._guidance_coverage`), and N's does not hold the path. While
+     rescan. The paths N-1 left on an `unparsed/` cursor and the documents on a
+     `retry/` cursor are not retried: their links and anchors are rechecked once a
+     later commit changes their file. Until then an anchor of such a document keeps
+     the state of its checked commit, and N's guidance reads a covered link on such a
+     path as current once its checked commit is in the checked head's history: the
+     `unparsed/` cursor is what holds a parked path's links back
+     (`code_link_reads._guidance_coverage`), and N's does not hold the path. While
      both builds serve, each keeps its own cursors of such an org in the families read
      by name, a pass may recheck what the other build's pass rechecked, and each
      build's guidance holds back the paths its own passes parked. A build clears a
@@ -14421,8 +14421,8 @@ in ClickHouse as before.
      and leaves it where it is one. N's keys of an org whose name holds `/` or `%`, as
      `seq/a%2Fb/c` and `rescan/a%2Fb/`, are to N-1 the keys of an org that is not live,
      and each N-1 pass deletes them. N then reads the org's namespaces from seq 0
-     again, a redo, and the rescan a deleted entry stood for is lost as that of an
-     entry N-1 left is. `namespace.validate` answers from the cursor of the build that
+     again, a redo, and the rescan a deleted entry stood for is lost, as is that of an
+     entry N-1 left. `namespace.validate` answers from the cursor of the build that
      serves the call: on N, a memory of such an org that holds no link reads as
      waiting for the link pass until N's cursor passes it again.
      One collision stays: an org whose name, up to its first `/`, is what N writes for
