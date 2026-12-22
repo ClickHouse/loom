@@ -36,8 +36,8 @@ is judged as an agent gets it; filters, scope, depth, order and reply shape are 
 `knowledge.search` that leaves `rerank` out runs with `rerank="none"`, whatever the
 deployment default. A run records the server's embedding model and build and the corpus,
 queries and judgements it scored, and refuses a fake embedder; a hybrid or lexical arm
-whose lexical leg never fired fails, and so do an arm whose reranker did not run as it
-says (`check_arm_reranked`) and an answer that names a field the arm sent in
+whose lexical leg never fired fails, and so does a run whose reranker did not run as the
+arm says (`check_arm_reranked`) or whose answer names a field the arm sent in
 `ignored_args` or `applied`.
 
 `--op search.query` scores the knowledge section of `search.query` instead, as

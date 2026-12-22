@@ -586,8 +586,9 @@ missing record, a setting arm it knows the two runs cannot measure:
 - `search_rewrite_enabled`, which only a request for the rewrite leg reads, while a run
   whose `rewrite: "on"` is served off fails: measure the leg as a field arm
   (`--arm-field rewrite`) on a deployment that turns it on;
-- `memory_search_hyde_timeout_s`, which only the rewrite leg's model call reads: a run
-  whose call it cuts off serves the leg off and fails, so no harness run measures it.
+- `memory_search_hyde_timeout_s`, which only the rewrite leg's model call reads: a call it
+  cuts off gives no answer, so the leg is served off and the run fails, and no harness run
+  measures it.
 
 It checks no other setting: a weight of `search_fusion_weights` for a leg the runs never
 fire, or `search_prior_max_boost` on documents that no source grade, replacement or

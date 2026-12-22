@@ -138,12 +138,12 @@ def _unnamed(value: Any) -> bool:
 
 def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
     """Why two of the harness's reports with `report`'s params cannot measure the runtime
-    setting `setting`, and the runs that would; None when the gate knows no reason. A
-    `knowledge.search` report always sends `rerank` (`none` for an arm that leaves it out),
-    and a `search.query` report records the default reranker its requests that leave
-    `rerank` out ran at. A run whose `rewrite: "on"` is served off fails in the harness, so
-    no pair of its reports that reads the rewrite switch holds two values of it, and no
-    report holds a rewrite model call its timeout cut off."""
+    setting `setting`, and what would measure it, if anything; None when the gate knows
+    no reason. A `knowledge.search` report always sends `rerank` (`none` for an arm that
+    leaves it out), and a `search.query` report records the default reranker its
+    requests that leave `rerank` out ran at. A run whose `rewrite: "on"` is served off
+    fails in the harness, so no pair of its reports that reads the rewrite switch holds
+    two values of it, and no report holds a rewrite model call its timeout cut off."""
     params = report.get("params", {})
     named = params.get("rerank", report.get("settings", {}).get(DEFAULT_RERANKER_SETTING))
     reranker = _as_served(named)
@@ -175,8 +175,8 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
         )
     if setting == REWRITE_TIMEOUT_SETTING:
         return (
-            "only the rewrite leg's model call reads it, and a run whose call it cuts off"
-            " serves the leg off and fails, so no harness run measures it"
+            "only the rewrite leg's model call reads it, and a call it cuts off gives no answer,"
+            " so the leg is served off and the run fails: no harness run measures it"
         )
     return None
 
