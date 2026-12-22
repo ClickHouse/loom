@@ -467,6 +467,60 @@ def test_an_unread_count_is_a_warning_naming_why(
     assert doctor._doctor_sources_capped_check() == ("sources_capped", doctor.WARN, detail)
 
 
+REQUIRED = "audit_reads_required"
+
+
+def test_a_notice_for_the_stored_value_is_a_warning_with_its_sentence(
+    capped_count: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the doctor grades the environment's value rather than the stored override
+    the server applies, adopts that override into this process, takes an override the
+    server ignores, reports a notice as other words than its own, or reads without
+    checking the deployment it reads."""
+    from server.cli import doctor
+    from server.insights.app import setting_notices
+    from server.settings import settings
+
+    asked: list[Any] = []
+
+    async def standing(_ch: Any, *, in_force: Any) -> list[dict[str, Any]]:
+        value = in_force(REQUIRED)
+        asked.append(value)
+        if value == "off":
+            return []
+        return [{"code": "receipts_refused_while_replica_down", "setting": REQUIRED, "text": "T."}]
+
+    monkeypatch.setattr(setting_notices, "standing", standing)
+    assert doctor._doctor_settings_notices_check() == (
+        "settings_notices",
+        doctor.PASS,
+        "no notice holds for a value in force",
+    )
+    capped_count["stored"] = {(REQUIRED,): "Bots"}
+    assert doctor._doctor_settings_notices_check() == ("settings_notices", doctor.WARN, "T.")
+    capped_count["stored"] = {(REQUIRED,): "agents"}  # refused by its check: not applied
+    assert doctor._doctor_settings_notices_check()[1] == doctor.PASS
+    assert asked == ["off", "bots", "off"] and settings.audit_reads_required == "off"
+    assert all(kw["check_authority"] is True for kw in capped_count["connected"])
+
+
+def test_unread_notices_are_a_warning_naming_why(
+    capped_count: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli import doctor
+    from server.insights.app import setting_notices
+
+    async def standing(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(setting_notices, "standing", standing)
+    assert doctor._doctor_settings_notices_check() == (
+        "settings_notices",
+        doctor.WARN,
+        "not checked: ConnectionRefusedError: refused",
+    )
+
+
 # ----------------------------------------------------------------------
 # httpx stubs
 # ----------------------------------------------------------------------

@@ -143,6 +143,18 @@ export class ValidationError extends LoomError {}
 export class SecretRefused extends ValidationError {}
 /** 401 / 403: no or insufficient authorization for the op / namespace. */
 export class AuthError extends LoomError {}
+/**
+ * `Delegation.tokenFor`: the person has not approved the bot, or their consent ended. Show
+ * them `consentLink`, to them alone; "" when the server signed none.
+ */
+export class DelegationRequired extends AuthError {
+  readonly reason = "delegation_required";
+  readonly consentLink: string;
+  constructor(message: string, consentLink: string, opts: LoomErrorOptions = {}) {
+    super(message, { ...opts, detail: { ...opts.detail, reason: "delegation_required", consent_link: consentLink } });
+    this.consentLink = consentLink;
+  }
+}
 /** 404: the memory, document or namespace is not there. */
 export class NotFound extends LoomError {}
 /** 409 / 412: a version, idempotency or lifecycle precondition failed. */

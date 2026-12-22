@@ -3307,6 +3307,7 @@ type CodePathsStatusOutput struct {
 	CommitSHA      *string            `json:"commit_sha,omitempty"`
 	AppliedAt      *string            `json:"applied_at,omitempty"`
 	GitHead        *string            `json:"git_head,omitempty"`
+	IndexShipment  *string            `json:"index_shipment,omitempty"`
 	FormatVersion  *int64             `json:"format_version,omitempty"`
 	Shape          *map[string]string `json:"shape,omitempty"`
 	ExtractorStamp *string            `json:"extractor_stamp,omitempty"`
@@ -7457,6 +7458,58 @@ type DelegationGrantOutput struct {
 	ConsentID   string             `json:"consent_id"`
 	ExpiresAt   string             `json:"expires_at"`
 	NsRoles     [][2]string        `json:"ns_roles"`
+}
+
+// DelegationListInput is the request to delegation.list.
+type DelegationListInput struct {
+	Org    string  `json:"org"`
+	Scope  *string `json:"scope,omitempty"`
+	Bot    *string `json:"bot,omitempty"`
+	Person *string `json:"person,omitempty"`
+	Limit  *int64  `json:"limit,omitempty"`
+	Cursor *string `json:"cursor,omitempty"`
+}
+
+// DelegationListOutput is the response from delegation.list.
+type DelegationListOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	Org           string             `json:"org"`
+	Scope         string             `json:"scope"`
+	Delegations   []DelegationRow    `json:"delegations"`
+	NextCursor    *string            `json:"next_cursor,omitempty"`
+	LastUseUnread *bool              `json:"last_use_unread,omitempty"`
+}
+
+// DelegationRevokeInput is the request to delegation.revoke.
+type DelegationRevokeInput struct {
+	Org       string `json:"org"`
+	ConsentID string `json:"consent_id"`
+}
+
+// DelegationRevokeOutput is the response from delegation.revoke.
+type DelegationRevokeOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	ConsentID        string             `json:"consent_id"`
+	Revoked          bool               `json:"revoked"`
+	EffectiveWithinS int64              `json:"effective_within_s"`
+}
+
+// DelegationRow is a model used by Loom operations.
+type DelegationRow struct {
+	ConsentID  string   `json:"consent_id"`
+	Bot        string   `json:"bot"`
+	Person     string   `json:"person"`
+	Namespaces []string `json:"namespaces"`
+	GrantedAt  string   `json:"granted_at"`
+	ExpiresAt  string   `json:"expires_at"`
+	LastUsedAt *string  `json:"last_used_at"`
+	Renewable  bool     `json:"renewable"`
 }
 
 // DemonstrationRow is a model used by Loom operations.

@@ -61,7 +61,7 @@ _NOT_READS = {
     # transaction's writes.
     "pg_records": {
         "encode_payload", "decode_payload", "publish_rows", "lock_keys", "purge_records",
-        "purge_decision_heads", "close", "closed_now", "write", "write_anonymous", "retire",
+        "purge_writer_heads", "close", "closed_now", "write", "write_anonymous", "retire",
     },
     # What Postgres can store, and the boot's copy and the reconcile's repair, each in its
     # own transaction, whose reads decide only that transaction's writes.

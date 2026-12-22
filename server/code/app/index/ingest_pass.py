@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
 from server.code.app.index import erasing, history_bound, shards, tier_lags
+from server.code.app.index.denylist import scope_at
 from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
@@ -39,6 +40,7 @@ from server.code.app.index.pass_budget import (
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
+from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import governance_journal, leases, org_registry, pg, pg_registry
 from server.core.errors import caller_text
@@ -201,10 +203,10 @@ async def _refresh_leases(
     repos: list[Any], result: CodeIngestResult
 ) -> AsyncIterator[dict[tuple[str, str], leases.Lease]]:
     """The refresh lease of each entry, taken without waiting and kept renewed until the
-    block ends or gives it up (`_give_up`): the lease `code.refresh` takes, so this pass
-    and a refresh or another process never index one entry at once. An entry another
-    process holds waits for the next pass; one whose lease cannot be taken is an error of
-    this pass and waits too."""
+    block ends or gives it up (`_give_up`), so this pass never indexes an entry beside
+    another holder of that lease (`refresh_lease_name`). An entry another process holds
+    waits for the next pass; one whose lease cannot be taken is an error of this pass and
+    waits too."""
     from server.code.app.ingest import refresh_lease_name
 
     leased: dict[tuple[str, str], leases.Lease] = {}
@@ -674,17 +676,6 @@ async def _steady_state(
 _UNINDEXABLE_KEPT = 2000
 
 
-async def _scope_of(cfg: Any, head: str) -> Any:
-    """The entry's scope as a path predicate: under a configured prefix and not
-    refused by the path layers of its denylist (content rules need the bytes). A path
-    refused only as generated is in scope, as ingest keeps its declarations."""
-    from server.code.app.index import gitrepo
-    from server.code.app.index.denylist import load_denylist, takes_path
-
-    denylist = await load_denylist(cfg, head, gitrepo.show_file)
-    return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=True)
-
-
 async def _tombstone_gone(
     repo: Any, cfg: Any, head: str, paths: list[str]
 ) -> list[FileIngestStats]:
@@ -854,7 +845,7 @@ async def _retire_refused(
             owed = {}
         if not due:
             return
-        in_scope = await _scope_of(cfg, head)
+        in_scope = await scope_at(cfg, head)
         while True:
             if await _retire_spent(budget, keep, after, result, cfg, "retire@scan"):
                 return
@@ -1076,7 +1067,7 @@ async def _maybe_reconcile(
             cfg.namespace,
             head,
             max_commits=settings.code_reconcile_max_commits,
-            in_scope=await _scope_of(cfg, head),
+            in_scope=await scope_at(cfg, head),
             unindexable=prior,
         )
         drained, heal_budget = await _drain_dependents(repo, cfg, head, found, result, budget)
@@ -1246,7 +1237,7 @@ async def _record_stage_stamps(
         await repo.set_state(
             cfg.org,
             cfg.namespace,
-            f"extractor_stamp_{s}",
+            stage_stamp_key(s),
             current_stages[s],
             detail=json.dumps({"at": now, "from": recorded.get(s, ""), reason: True}),
         )
@@ -1305,7 +1296,7 @@ async def _record_language_stamps(
         await repo.set_state(
             cfg.org,
             cfg.namespace,
-            f"extractor_stamp_lang_{lang}",
+            language_stamp_key(lang),
             current[lang],
             detail=json.dumps({"at": now, "from": recorded.get(lang, ""), reason: True}),
         )
@@ -1467,11 +1458,9 @@ async def _maybe_rechunk(
             detail = json.loads(str(row.get("detail") or "{}"))
         except ValueError:
             detail = {}
-        recorded = {
-            s: str((prev.get(f"extractor_stamp_{s}") or {}).get("value") or "") for s in STAGES
-        }
+        recorded = {s: str((prev.get(stage_stamp_key(s)) or {}).get("value") or "") for s in STAGES}
         recorded_langs = {
-            lang: str((prev.get(f"extractor_stamp_lang_{lang}") or {}).get("value") or "")
+            lang: str((prev.get(language_stamp_key(lang)) or {}).get("value") or "")
             for lang in LANGUAGE_FAMILIES
         }
         action, stages, detail = _stage_plan(value, detail, recorded, current, current_stages)
