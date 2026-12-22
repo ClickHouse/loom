@@ -65,6 +65,14 @@ A claim is `w1.<row version>.<32 random bytes>`. Only its SHA-256 is kept, as th
 of the lease row and, beside the row version, as the state's `turn`. A turn ends by its
 last commit, by its age (the lease's TTL, never renewed), and by any rewrite of the
 registry row, which changes the version the claim names.
+
+A claim from a worker that holds a revision of the source's spec a namespace admin asked
+to qualify, and lists `qualify_revision`, may be a turn bound to that revision
+(`conformance.revision_due`): its `profile_digest` is the revision's, and it qualifies
+that spec and lists nothing. Its last commit records the report, the declared contract
+and the link pattern the revision sent beside the assigned spec's, and ends the turn
+leaving every other key of the sync state as the claim found it, so the source's next
+turn runs under the assigned spec at once.
 """
 
 from __future__ import annotations
@@ -91,7 +99,7 @@ from collections.abc import (
 )
 from datetime import datetime
 from itertools import islice
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
@@ -108,6 +116,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text, sha256_text
+from server.core.logging_config import log_value
 from server.core.pg_lease import PublicationPending
 from server.core.ratelimit import Slot, admit_route, caller_slot, org_charged
 from server.core.shielded import finish_cleanup, shielded
@@ -176,7 +185,7 @@ from server.knowledge.domain.assigned_source import (
     copy_uri,
     decode_assigned_source,
 )
-from server.knowledge.domain.source_contract import WordResult
+from server.knowledge.domain.source_contract import WordResult, check_link_pattern
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -476,6 +485,7 @@ async def _claim(
     due = [offer for offer in runs if claimable(offer)]
     may_write = _writer_gate(input.org)
     features = frozenset(input.features)
+    held = frozenset(input.profile_digests)
     # The turn that ended longest ago first, so a busy source hides no other.
     for offer in sorted(due, key=lambda o: o.state.turn_ended_at):
         key = (offer.namespace, offer.name)
@@ -490,7 +500,7 @@ async def _claim(
         # read above and the lease: the state read under the lease decides whether a
         # turn starts, and is the one the answer is built from.
         started = await _under_lease(
-            found, claim, claimable, waiting, input.budget_want_rps, features
+            found, claim, claimable, waiting, input.budget_want_rps, features, held
         )
         if started is not None:
             source_context.note(src.source_id)
@@ -541,6 +551,8 @@ class _Started(NamedTuple):
     budget: KnowledgeSourceWorkerBudget | None
     # The qualification the turn runs, None for none.
     qualify: KnowledgeSourceWorkerQualify | None
+    # The spec the turn binds: the assigned one, or the revision it qualifies.
+    digest: str
 
 
 async def _under_lease(
@@ -550,18 +562,19 @@ async def _under_lease(
     waiting: list[KnowledgeSourceWorkerAttention],
     want_rps: float | None,
     features: Collection[str],
+    held: Collection[str],
 ) -> _Started | None:
     """What the turn `claim` just took the lease of starts from: `found` with the sync
     state read under that lease, how many copies the source holds once those of
     excluded documents are retired, the upstream ids of the exclusion list read here,
-    the share of `want_rps` reserved for the turn, and the qualification it runs, which
-    the worker's `features` say whether to probe; None when that state is not
-    `claimable`, for a source whose exclusion list cannot be read, which joins
-    `waiting`, and once the claim no longer holds the lease. The qualification is judged
-    at the lease's taking, the instant the turn's last commit records as its claim, so a
-    request made since waits for the next turn there too. A qualification with an access
-    probe is recorded in the sync state (`_qualify_noted`) before the count, which then
-    holds no stale probe.
+    the share of `want_rps` reserved for the turn, and the qualification it runs and the
+    spec it binds, which the worker's `features` and the digests it `held` decide; None
+    when that state is not `claimable`, for a source whose exclusion list cannot be
+    read, which joins `waiting`, and once the claim no longer holds the lease. The
+    qualification is judged at the lease's taking, the instant the turn's last commit
+    records as its claim, so a request made since waits for the next turn there too. A
+    qualification with an access probe or bound to a revision is recorded in the sync
+    state (`_qualify_noted`) before the count, which then holds no stale probe.
     Nobody was told the claim yet, so a read or a write that fails or is cancelled gives
     the lease back, to the end, before it raises."""
     src = found.src
@@ -590,10 +603,9 @@ async def _under_lease(
         claimed_at = await _lease_taken_at(src, claim)
         if claimed_at is None:
             return None
-        qualify = _qualify_turn(src, found.config, detail, features, claimed_at)
-        canary = qualify.canary if qualify is not None else None
-        if canary is not None or conformance.TURN_KEY in detail:
-            await _qualify_noted(src, claim, detail.get(conformance.TURN_KEY), qualify)
+        qualify, digest = _qualify_turn(src, found.config, detail, features, held, claimed_at)
+        if _noted(qualify) or any(k in detail for k in _CLAIM_KEYS):
+            await _qualify_noted(src, claim, detail.get(conformance.TURN_KEY), qualify, digest)
         with sequential_reads():  # a replica behind the last turn's uploads
             home = await mirrors.assigned_home(src)
             copies = await store.count_assigned_copies(src.org, home, src.source_id) if home else 0
@@ -601,7 +613,7 @@ async def _under_lease(
         if want_rps is not None:
             budget = await TurnBudget.of(src, _holder(claim), detail).lease(want_rps)
         excluded = exclusions.upstream_ids(src.source_id, listed)
-        return _Started(fresh, copies, excluded, budget, qualify)
+        return _Started(fresh, copies, excluded, budget, qualify, digest)
     except BaseException:
         await finish_cleanup(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
@@ -622,24 +634,45 @@ def _qualify_turn(
     config: AssignedSourceConfig,
     detail: Mapping[str, Any],
     features: Collection[str],
+    held: Collection[str],
     claimed_at: datetime,
-) -> KnowledgeSourceWorkerQualify | None:
-    """The qualification a turn of `src` claimed at `claimed_at` runs
-    (`conformance.qualify_due`), with an access probe for a mirrored source whose worker
-    puts one, while its spec sends reports (`conformance.names_probe`); None when none
-    is due."""
+) -> tuple[KnowledgeSourceWorkerQualify | None, str]:
+    """The qualification a turn of `src` claimed at `claimed_at` runs, None for none, and
+    the digest of the spec the turn binds: a request for the assigned spec first, then a
+    revision of it the worker holds (`conformance.revision_due`), then the assigned
+    spec's other reasons (`conformance.qualify_due`). An access probe goes with it for a
+    mirrored source whose worker puts one, while its spec sends reports
+    (`conformance.names_probe`)."""
     digest = config.profile_digest
     reason = conformance.qualify_due(detail, digest, now=claimed_at)
-    if reason is None:
-        return None
+    revision = ""
+    if reason != "request":
+        revision = conformance.revision_due(
+            detail, digest, now=claimed_at, held=held, features=features
+        )
+    if revision:
+        digest, reason = revision, "request"
+    elif reason is None:
+        return None, digest
     probed = (
         src.access == MIRRORED_ACCESS
         and conformance.QUALIFY_CANARY in features
         and conformance.names_probe(detail, digest)
     )
-    return KnowledgeSourceWorkerQualify(
-        reason=reason, canary=leak_probe.new_canary() if probed else None
+    qualify = KnowledgeSourceWorkerQualify(
+        reason=reason, canary=leak_probe.new_canary() if probed else None, revision=bool(revision)
     )
+    return qualify, digest
+
+
+# The sync-state keys a claim records its qualification in, which the next claim drops.
+_CLAIM_KEYS: Final = (conformance.TURN_KEY, conformance.REVISION_TURN_KEY)
+
+
+def _noted(qualify: KnowledgeSourceWorkerQualify | None) -> bool:
+    """Whether the claim records the qualification `qualify` in the sync state: one with
+    an access probe, or bound to a revision, whose last commit must know which."""
+    return qualify is not None and (qualify.canary is not None or qualify.revision)
 
 
 def _claimed_qualification(detail: Mapping[str, Any], holder: str) -> Mapping[str, Any]:
@@ -667,11 +700,13 @@ async def _qualify_noted(
     claim: str,
     stale: object,
     qualify: KnowledgeSourceWorkerQualify | None,
+    digest: str,
 ) -> None:
     """Record in the sync state the qualification `qualify` the new turn `claim` runs when
-    it names an access probe, in place of the `stale` record an earlier turn left, whose
-    access probe is retired first: the copy a last commit keeps named, or the probe of a
-    claim that was lost or a turn that timed out. One write under the sources lease, on
+    it names an access probe (`TURN_KEY`) or binds the revision `digest`
+    (`REVISION_TURN_KEY`), in place of the records an earlier turn left, whose access
+    probe (`stale`) is retired first: the copy a last commit keeps named, or the probe of
+    a claim that was lost or a turn that timed out. One write under the sources lease, on
     the state read again there, which a commit writes under the same lease, so neither
     loses the other's keys."""
     if stale_id := _canary_id(stale):
@@ -680,13 +715,16 @@ async def _qualify_noted(
     async with source_ops.sources_lease(src.org, src.namespace):
         stored = await source_ops._read_state(src)
         after = domain.json_object(stored.get("detail", ""))
-        after.pop(conformance.TURN_KEY, None)
+        for key in _CLAIM_KEYS:
+            after.pop(key, None)
         if qualify is not None and qualify.canary is not None:
             after[conformance.TURN_KEY] = {
                 "holder": _holder(claim),
                 "reason": qualify.reason,
                 "canary": qualify.canary.model_dump(),
             }
+        if qualify is not None and qualify.revision:
+            after[conformance.REVISION_TURN_KEY] = {"holder": _holder(claim), "digest": digest}
         await store.write_state(
             src.org,
             src.namespace,
@@ -734,7 +772,7 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
             reader=config.reader,
             ref=config.ref,
             generation=config.generation,
-            profile_digest=config.profile_digest,
+            profile_digest=started.digest,
             selection=config.selection,
             changed_since=config.changed_since,
             items=[KnowledgeSourceWorkerItem(id=item.id) for item in items],
@@ -868,6 +906,24 @@ def _next_due_s(after: dict[str, Any], version: int, interval: int, now: datetim
     return max(0, math.ceil(wait.total_seconds()))
 
 
+async def _turn_ended(
+    turn: Turn,
+    after: dict[str, Any],
+    answer: KnowledgeSourceWorkerCommitOutput,
+    *,
+    interval: int,
+    now: datetime,
+    keep_lease: bool = False,
+) -> None:
+    """End the turn its last commit landed for: the answer names when the next turn is
+    due by the sync state `after`, and the turn lease is given up unless `keep_lease`,
+    as a turn that ended revoked keeps it for the commit that retires its copies."""
+    src = turn.src
+    answer.next_due_s = _next_due_s(after, src.version, interval, now)
+    if not keep_lease:
+        await _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder)
+
+
 def _reader_report(input: KnowledgeSourceWorkerCommitInput) -> dict[str, Any]:
     """What the reader reports of itself, stored with the turn's end; a field a worker
     leaves out keeps what the last turn sent. Options over their bound refuse the commit
@@ -940,7 +996,6 @@ async def _commit(
     async with source_ops.sources_lease(input.org, input.namespace):
         turn = await current(input.org, input.namespace, name, input.claim, ended_ok=True)
         src = turn.src
-        lease_name = domain.turn_lease_name(src.org, src.namespace, src.name)
         answer = KnowledgeSourceWorkerCommitOutput(status="ok", source_id=src.source_id)
         detail = turn.detail
         state = schedule.turn_state(detail)
@@ -952,14 +1007,16 @@ async def _commit(
             # and the answer names the next turn as the first one did. A turn that ended
             # revoked keeps its lease: the commit that ended it may still retire the
             # copies under it, and releases it when it is done.
-            if not (state.status == schedule.REVOKED and state.decided_version == src.version):
-                await _release(lease_name, turn.holder)
-            answer.next_due_s = _next_due_s(detail, src.version, interval, now)
+            kept = state.status == schedule.REVOKED and state.decided_version == src.version
+            await _turn_ended(turn, detail, answer, interval=interval, now=now, keep_lease=kept)
             return turn, answer
         if state.turn == turn_id and input.seq <= state.turn_seq:
             return turn, answer  # a replay: an older commit moves nothing back
         if state.status == schedule.REVOKED and state.decided_version == src.version:
             raise _lost()  # no commit clears `revoked`: only a new row version does
+        if revision := _revision_digest(turn):
+            await _revision_commit(turn, input, revision, answer, now=now, interval=interval)
+            return turn, answer
         full_interval = source_ops.assigned_full_interval(src)
         full = schedule.claimed_full(
             state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
@@ -1043,11 +1100,101 @@ async def _commit(
         _count_field_profile(after["counts"], state.counts if same_turn else {})
         if input.done:
             _verified(src)
-            answer.next_due_s = _next_due_s(after, src.version, interval, now)
-            if not revoked:
-                await _release(lease_name, turn.holder)
+            await _turn_ended(turn, after, answer, interval=interval, now=now, keep_lease=revoked)
     answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
     return turn, answer
+
+
+def _revision_digest(turn: Turn) -> str:
+    """The digest of the revision of the spec the turn's claim bound it to; '' for a turn
+    of the assigned spec."""
+    held = turn.detail.get(conformance.REVISION_TURN_KEY)
+    if not isinstance(held, Mapping) or held.get("holder") != turn.holder:
+        return ""
+    digest = held.get("digest")
+    return digest if isinstance(digest, str) else ""
+
+
+def _sent_pattern(turn: Turn, input: KnowledgeSourceWorkerCommitInput) -> str | None:
+    """The link pattern the commit sent, None for none; one that breaks a rule of the
+    template is logged and taken as none, so it resolves no link."""
+    pattern = input.link_pattern
+    if pattern and (rule := check_link_pattern(pattern)) is not None:
+        src = turn.src
+        log.warning(
+            "source link pattern refused org=%s namespace=%s source=%s rule=%s",
+            log_value(src.org),
+            log_value(src.namespace),
+            log_value(src.name),
+            rule,
+        )
+        return ""
+    return pattern
+
+
+async def _revision_commit(
+    turn: Turn,
+    input: KnowledgeSourceWorkerCommitInput,
+    digest: str,
+    answer: KnowledgeSourceWorkerCommitOutput,
+    *,
+    now: datetime,
+    interval: int,
+) -> None:
+    """Record the commit `input` of a turn bound to the revision `digest`: the turn's
+    progress, and on its last commit the report, the declared contract and the link
+    pattern the revision sent (`conformance.revision_recorded`), the access probe judged
+    and retired as on any qualification turn, and the turn ended. Nothing the revision's
+    reader sent is the assigned spec's, so every other key of the sync state stays as
+    the claim found it: the schedule, the cursor and the counts, which the source's next
+    turn starts from under the assigned spec, due at once while the request it was asked
+    with waits."""
+    assert turn.claimed_at is not None  # a turn already ended answered its retry
+    qualified, probe = await _canary_probed(turn, input)
+    after: dict[str, Any] = {
+        **turn.detail,
+        "turn": _turn_id(turn.src.version, turn.holder),
+        "turn_seq": input.seq,
+        "turn_done": input.done,
+    }
+    if input.done:
+        after, status = conformance.revision_recorded(
+            after,
+            input.qualification,
+            digest=digest,
+            contract=input.revision_contract,
+            pattern=_sent_pattern(turn, input),
+            check=input.link_pattern_check,
+            now=now,
+            claimed_at=turn.claimed_at,
+            probe=probe,
+        )
+        after.pop(conformance.REVISION_TURN_KEY, None)
+        after.pop(conformance.TURN_KEY, None)
+        if qualified:
+            after[conformance.TURN_KEY] = {"canary": qualified["canary"]}
+        if status:
+            answer.qualification = status
+            log.info(
+                "source qualification: source=%s/%s status=%s",
+                turn.src.namespace,
+                turn.src.name,
+                status,
+            )
+    elif input.qualification is not None:
+        answer.qualification = "not_last_commit"
+    src = turn.src
+    await store.write_state(
+        src.org,
+        src.namespace,
+        src.name,
+        source_id=src.source_id,
+        state_value=turn.stored.get("state_value", ""),
+        detail=after,
+    )
+    await _probe_retired(turn, qualified)
+    if input.done:
+        await _turn_ended(turn, after, answer, interval=interval, now=now)
 
 
 async def _canary_probed(
@@ -1124,11 +1271,15 @@ def _record_qualification(
             now=now,
             claimed_at=claimed_at,
             probe=probe,
+            check=input.link_pattern_check,
             reason=reason,
             mirrored=turn.src.access == MIRRORED_ACCESS,
         )
     after = conformance.contract_recorded(
         after, input.contract, profile_digest=digest, done=input.done
+    )
+    after = conformance.pattern_recorded(
+        after, _sent_pattern(turn, input), profile_digest=digest, done=input.done
     )
     if _canary_id(qualified):
         after[conformance.TURN_KEY] = {"canary": qualified["canary"]}

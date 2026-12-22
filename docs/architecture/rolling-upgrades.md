@@ -13517,6 +13517,42 @@ in ClickHouse as before.
      the mixed-version gate checks that N-1 answers `search.query` without a `catalog`
      section and a `catalog://` address as `found: false` (`catalog_section_across`).
 
+613. **Link patterns and revisions of a spec** (no migration; `link_patterns` in the
+     `server_features` of every `knowledge.source.worker.claim` answer, `qualify_revision`
+     in a claim's `features` and `revision` in a turn's `qualify`; `link_pattern`,
+     `link_pattern_check` and `revision_contract` on a done
+     `knowledge.source.worker.commit` and `stored_revision` in its answer;
+     `profile_digest` on `knowledge.source.sync_now`; the sync-state keys
+     `declared_link_pattern`, `qualify_revision`, `qualify_revision_turn` and
+     `qualification_revision`, and `link_pattern_check` inside a stored report; the
+     refusals `revision_unqualified` and `link_pattern_failed` of
+     `knowledge.source.worker_assign` and its preview). A worker sends `link_pattern` and
+     `link_pattern_check` only to a server whose claim answer lists `link_patterns`. A done
+     commit N-1 serves names both in `ignored_args`, neither a close match of a field N-1
+     declares, and stores its report without the check, so N serves no link through the
+     pattern until the next report N stores; N-1 reads a stored report ignoring the key.
+     N-1 ignores the word `qualify_revision` and answers no turn bound to a revision, so a
+     revision waits for a claim N answers. The last commit of a revision turn that N-1
+     serves is refused with 422 `UNKNOWN_ARGUMENT` when it carries `revision_contract`, a
+     close match of `contract`, and writes nothing: the worker ends the turn, its lease
+     runs out at the turn's bound, and since no attempt was recorded the next claim N
+     answers binds the revision again. One with no `revision_contract` N-1 serves as a
+     turn of the assigned spec that listed nothing: the report, of another digest, is not
+     stored, and the access probe is judged and retired as on N-1's own turns, since a
+     claim records the revision in `qualify_revision_turn`, apart from `qualify_turn`,
+     which N-1 reads as naming a probe. A `sync_now` with `qualify` and `profile_digest`
+     that N-1 serves records a qualification of the assigned spec and names
+     `profile_digest` in `ignored_args`; `APPLIED_FIELDS` lists the field, so each SDK
+     raises its not-applied error. N-1's `worker_assign` accepts a new digest at once, as
+     before, so an approval it serves takes effect with no report of the new digest,
+     which proves nothing until a turn qualifies it; N's refusals hold once every replica
+     runs N. Every N-1 writer of a source's sync state carries the keys it does not know,
+     as rule 575 says. A rollback leaves the keys, which N-1 never reads: a revision that
+     waits is not qualified, and N-1 serves no link through a pattern.
+     `tests/unit/test_source_revision.py`, `tests/unit/test_revision_assign.py` and
+     `tests/unit/test_source_state_round_trip.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
