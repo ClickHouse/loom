@@ -332,6 +332,10 @@
         "skipped"
       ]
     },
+    "coverage.legs[].rerank.words": {
+      "type": "null | string",
+      "required": false
+    },
     "coverage.legs[].retry_after_s": {
       "type": "null | number",
       "required": false

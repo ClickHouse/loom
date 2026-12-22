@@ -14046,7 +14046,7 @@ in ClickHouse as before.
      `tests/unit/test_parked_refs.py` check N's side; the mixed-version gate does not
      check this rule.
 
-604. **Card example questions** (no migration; wire change on `knowledge.source.update`
+629. **Card example questions** (no migration; wire change on `knowledge.source.update`
      `examples[].expected_call` and `examples[].expected_property`, and on the
      `knowledge.catalog` part `probe`: `hit_at_1` and each example's `card_rank`): N
      stores an example's expected call and property in the card's `examples` JSON beside

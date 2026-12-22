@@ -5,7 +5,7 @@ import type { CatalogCard, CatalogItem } from "../api/catalog";
 import { CardClocks, Word } from "../components/CardClocks";
 import { CardFindings } from "../components/CardFindings";
 import { ColumnValue } from "../components/ColumnValue";
-import { Chip, MetaList, MetaRow, Panel, SectionHeading } from "../components/ui";
+import { Chip, MetaList, MetaRow, Panel, SectionHeading, TipTarget } from "../components/ui";
 import {
   cardHeadline,
   CLOCK_WORDS,
