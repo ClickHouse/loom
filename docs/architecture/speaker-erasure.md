@@ -428,7 +428,9 @@ A passage shorter than a run counts as held where any copy holds text. The read 
 head (S9) takes at most 64 rows an address and the whole characters within a row's first
 1,000,000 bytes, and adds up the rows' byte lengths from `content.size` before it reads
 any text, so it reads the text of a page of 20 addresses only up to 8,000,000 bytes; a
-read that stopped short counts as held. A
+read that stopped short counts as held. It runs as a decision statement, with the query
+condition cache off, and the saga hashes the text it read away from the event loop, a
+window at a time, until every run of the address's passages is found. A
 change to other people's turns, a reply or another author's edit, never refuses: the
 document is erased as it reads at the confirmation. The ledger stores the scope hashed (`speaker:v1`:
 each identifier as `person_hash`, the narrowed labels as name hashes), and a requester who
@@ -578,8 +580,7 @@ document is stored, its subject the entry, the erasure, the document's address h
 turns and comments kept out (and, for a change-history row, its `kind`), the source id
 and the reason `excluded: person`, never the person; a mirrored source's lands in its
 mirror. Decisions mined from a held document that quote the person are purged as soon as
-they are mined (`speaker_saga.after_mined`, which reads a mirror's entries from the
-namespace it mirrors): memory is not held. Their keys are written
+they are mined (`speaker_saga.after_mined`): memory is not held. Their keys are written
 on the document's wait row first. A key that purge leaves unconfirmed fails the mining
 try: each later try purges the keys the row names with those it finds, and so does the
 release.

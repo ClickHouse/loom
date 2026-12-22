@@ -51,6 +51,7 @@ from server.knowledge.store import (
     source_controls,
     source_governance,
     source_retirements,
+    speaker_matches,
     transcribed_audio,
 )
 from server.knowledge.store import sources as source_store
@@ -436,6 +437,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["octo-ana"],
         after=0,
         limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The copies below a gone passage's head, which decide `erased` or `already_removed`.
+    "speaker retained copies": lambda c: speaker_matches.retained_text(
+        "acme",
+        "docs",
+        {"doc://acme/meetings/planning": (2, 2)},
+        per=64,
+        cap=100,
+        total=1_000,
         ch=c,  # type: ignore[arg-type]
     ),
     "hold release residue": _hold_release_residue,

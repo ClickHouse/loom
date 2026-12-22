@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -573,9 +573,12 @@ class World:
             return PurgeResult(done=sorted(uris), left=[], statements=1)
 
         async def retained_copies(
-            org: str, ns: str, heads: Mapping[str, LoadedDoc | None]
+            org: str,
+            ns: str,
+            heads: Mapping[str, LoadedDoc | None],
+            runs: Mapping[str, Collection[str]],
         ) -> dict[str, sm.Copies]:
-            return {u: sm.Copies.of(org, w.copies.get((ns, u), ())) for u in heads}
+            return {u: sm.Copies.of(org, w.copies.get((ns, u), ()), runs[u]) for u in heads}
 
         async def source_kinds(org: str, namespaces: Sequence[str]) -> list[str]:
             return ["recording"]

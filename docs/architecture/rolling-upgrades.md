@@ -13367,7 +13367,9 @@ in ClickHouse as before.
      ([rollback check](../operations/upgrades.md#rolling-back-below-the-keep-out-of-upstream-ids)).
      `tests/unit/test_speaker_prepare_refusals.py` checks the gate, and the mixed-version
      gate checks that N refuses a request by an upstream id beside N-1 and writes no
-     entry (`person_sources_wait_for_the_fleet`).
+     entry, that N accepts it once N-1 stops and the entry holds `uid_sha256`, and that
+     N-1, started again beside it, lists it and the runbook's rollback check counts it
+     (`person_sources_wait_for_the_fleet`).
 
 ## What checks them
 
@@ -13464,9 +13466,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   gate);
 - while a base build without the person sources gate serves, this build refuses a
   person erasure whose scope names an upstream id with a 503 `OVERLOADED`
-  `rollout_incomplete` and a 30-second retry, and writes no keep-out entry
+  `rollout_incomplete` and a 30-second retry, and writes no keep-out entry; once the base
+  build stops, this build accepts it and the entry holds the upstream id's hash, which the
+  base build, started again, lists and the runbook's rollback check counts
   (`person_sources_wait_for_the_fleet`, rule 603; skipped where the base build has the
-  gate);
+  gate; the listing noted, not judged, where the base build runs no keep-out of upstream
+  ids);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

@@ -24,7 +24,10 @@ In a namespace whose mirrored chat source keeps its copy of a thread in the name
 mirror, a mirror line the request includes loses the person's words in every row of the
 mirror while the other author's stay, the census counts none left, and the receipt's line
 counts the copy for a platform admin alone. A line the request leaves keeps the mirror's
-copies as they were, and the namespace's own thread is erased all the same.
+copies as they were, and the namespace's own thread is erased all the same. When the
+person's message in a thread is deleted and posted again corrected between the preview
+and the confirmation, the confirmation refuses nothing, and no row of the thread holds
+either message while the other author's stays.
 
 In a repository namespace whose history is read from the code host, the code-row step
 run in this process takes the text out of the change history, review comment and
@@ -37,9 +40,10 @@ author's edit or reply; a confirmation that refuses a passage its source removed
 erasure that leaves the revision below the head holding it; a passage no copy holds
 reported erased, or a deleted head left restorable; an included mirror line that keeps the
 person's words or loses another author's, a left one written to, or a line's count shown
-to a namespace admin; a code row that keeps the person's text, or loses another author's;
-a keep-out entry the next sync passes; a receipt without its sentences or with another
-view's.
+to a namespace admin; a message posted again corrected that refuses the confirmation, or
+either of its versions left; a code row that keeps the person's text, or loses another
+author's; a keep-out entry the next sync passes; a receipt without its sentences or with
+another view's.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -425,6 +429,48 @@ def test_a_left_mirror_line_keeps_its_copies_and_the_namespace_is_still_erased(
     assert status["mirror_lines"] == [{"code": chats.mirror, "choice": "leave", "count": None}], (
         status
     )
+
+
+ANSWER_CORRECTED = "Yes, the export ships on Thursday after the review."
+
+
+def test_a_message_posted_again_corrected_refuses_nothing_and_neither_is_left(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    org, ns = unique_org("speaker-repost"), f"eng-{uuid.uuid4().hex[:8]}"
+    chat = _speakers.source(org, ns, "eng-chat", "slack")
+    run(lambda: sources_store.insert_source(chat))
+    people = [ANA_CHAT, BEN_CHAT]
+    lines = [("Ben Ortiz", ASK), ("Ana Ruiz", ANSWER)]
+    uri = run(lambda: _speakers.thread(chat, "#launch thread", lines, people))
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    sent = _request(control_plane_url, admin, org, ns)
+
+    # Ana deletes her answer and posts it again corrected: a new message, at a new link.
+    corrected = [("Ben Ortiz", ASK), ("Ana Ruiz", ANSWER_CORRECTED)]
+    run(
+        lambda: _speakers.thread(
+            chat,
+            "#launch thread",
+            corrected,
+            people,
+            link=uri,
+            numbers=(1, 3),
+            modified=_speakers.START + timedelta(hours=1),
+        )
+    )
+    params = {"org": org, "ns": ns}
+
+    def contents() -> list[str]:
+        return [str(c) for (c,) in ch_client.query(_CONTENTS, parameters=params).result_rows]
+
+    before = contents()
+    assert any(ANSWER in c for c in before) and any(ANSWER_CORRECTED in c for c in before)
+
+    _erased(control_plane_url, admin, org, sent)
+    left = contents()
+    assert all(ANSWER not in c and ANSWER_CORRECTED not in c for c in left), left
+    assert any(ASK in c for c in left), left
 
 
 # The code rows' columns as the code plane's tables define them.

@@ -675,21 +675,30 @@ RETAINED_READ_BYTES = 8_000_000
 
 
 async def retained_copies(
-    org: str, ns: str, heads: Mapping[str, LoadedDoc | None]
+    org: str,
+    ns: str,
+    heads: Mapping[str, LoadedDoc | None],
+    runs: Mapping[str, Collection[str]],
 ) -> dict[str, Copies]:
     """What each address of `heads` (address -> its head, live or deleted, None for none)
-    still holds below its head, as `Copies`: an address no row holds holds none. A read
-    that stopped short (RETAINED_ROWS rows, a row past RETAINED_ROW_BYTES, the rows past
-    RETAINED_READ_BYTES for the page) is `partial`, which `speaker_match.gone` reads as a
-    copy that may hold the passage."""
+    still holds below its head of the runs `runs` names for it (its passages' `runs`), as
+    `Copies`: an address no row holds holds none. A read that stopped short (RETAINED_ROWS
+    rows, a row past RETAINED_ROW_BYTES, the rows past RETAINED_READ_BYTES for the page)
+    is `partial`, which `speaker_match.gone` reads as a copy that may hold the passage."""
     floors = {u: (d.row.revision, d.row.version) if d else None for u, d in heads.items()}
     found = await store.retained_text(
         org, ns, floors, per=RETAINED_ROWS, cap=RETAINED_ROW_BYTES, total=RETAINED_READ_BYTES
     )
-    out = dict.fromkeys(heads, Copies())
-    for uri, (texts, partial) in found.items():
-        out[uri] = Copies.of(org, texts, partial=partial)
-    return out
+
+    def judged() -> dict[str, Copies]:
+        return {
+            u: Copies.of(org, texts, runs.get(u, ()), partial=partial)
+            for u, (texts, partial) in found.items()
+        }
+
+    # Off the event loop: a page's copies hash up to RETAINED_READ_BYTES of text.
+    copies = await asyncio.to_thread(judged) if found else {}
+    return {u: copies.get(u, Copies()) for u in heads}
 
 
 async def source_kinds(org: str, namespaces: Sequence[str]) -> list[str]:

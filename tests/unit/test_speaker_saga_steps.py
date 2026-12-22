@@ -952,6 +952,40 @@ async def test_the_rewrite_judges_a_removed_passage_from_the_head_it_loaded(
     assert world.recorded("already_removed", NS) == {}
 
 
+# Fails when a listed document whose head lost the person's turns but keeps a title naming
+# them is recorded gone as well as retitled or removed: the receipt would count it twice,
+# and only on a first pass.
+@pytest.mark.parametrize("head", ["live", "deleted"])
+async def test_a_retitled_document_the_person_left_is_never_also_recorded_gone(
+    world: World, head: str
+) -> None:
+    title = "Planning with Ana Ruiz"
+    d = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)], title=title)
+    world.add(d)
+    world.preview(d, names=["Ana Ruiz"])
+    world.add(
+        sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), title=title, revision=3),
+        deleted=head == "deleted",
+    )
+    if head == "deleted":
+        del world.live[(NS, PLANNING)]
+    world.copies[(NS, PLANNING)] = [d.text]
+    run = _from_preview(world, names=["Ana Ruiz"], titles={NS: {PLANNING: "retitle"}})
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_rewrite(run)
+    written = "document" if head == "live" else "deleted"
+    assert set(world.recorded(written, NS)) == {PLANNING}
+    assert world.recorded("erased", NS) == world.recorded("already_removed", NS) == {}
+    await speaker_saga.step_purge_versions(run)
+    counted = "documents_rewritten" if head == "live" else "deleted_documents_purged"
+    assert (run.counts[counted], run.counts["copies_purged"], run.counts["already_removed"]) == (
+        1,
+        0,
+        0,
+    )
+    assert world.copies.get((NS, PLANNING)) is None
+
+
 async def test_a_listed_document_with_no_head_left_is_purged_whole(world: World) -> None:
     d = _removed_since(world, held=True)
     del world.live[(NS, PLANNING)]

@@ -13,6 +13,7 @@ import difflib
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import chain
 from typing import Any, Literal, Protocol
 
 from server.core.hashing import sha256_text, sha256_value
@@ -535,8 +536,12 @@ def quote_run_hashes(org: str, runs: Iterable[tuple[str, ...]]) -> frozenset[str
     """Keyed hashes, salted by the org as `person_hash` is, of runs of QUOTE_RUN words
     (`quote_runs` of the person's words in one item): what a preview record keeps of
     those words, never the words."""
-    prefix = f"{key_prefix(org)}quote_run:"
+    prefix = _run_prefix(org)
     return frozenset(sha256_text(prefix + " ".join(run)) for run in runs)
+
+
+def _run_prefix(org: str) -> str:
+    return f"{key_prefix(org)}quote_run:"
 
 
 def quotes_person(texts: Sequence[str], runs: Collection[tuple[str, ...]]) -> bool:
@@ -623,17 +628,27 @@ class ItemNow:
 
 @dataclass(frozen=True, slots=True)
 class Copies:
-    """What the item's retained revisions and its restorable head hold, as run hashes."""
+    """What the item's retained revisions and its restorable head hold of the passages
+    asked about, as run hashes."""
 
-    runs: frozenset[str] = frozenset()
+    runs: frozenset[str] = frozenset()  # the runs asked about that a copy holds
     any: bool = False  # whether any copy holds text at all
     # The read stopped short of every copy: one not read may hold the passage.
     partial: bool = False
 
     @classmethod
-    def of(cls, org: str, texts: Iterable[str], *, partial: bool = False) -> Copies:
+    def of(
+        cls, org: str, texts: Iterable[str], wanted: Collection[str], *, partial: bool = False
+    ) -> Copies:
+        """The copies `texts`, as the runs of `wanted` (passages' `runs`) they hold: one
+        text tokenized and one window hashed at a time, until every wanted run is found."""
         held = [t for t in texts if t.strip()]
-        return cls(quote_run_hashes(org, quote_runs(held)), bool(held), partial)
+        left = set(wanted)
+        prefix = _run_prefix(org)
+        windows = chain.from_iterable(_windows(refusals.tokens(t)) for t in held)
+        while left and (w := next(windows, None)) is not None:
+            left.discard(sha256_text(prefix + " ".join(w)))
+        return cls(frozenset(wanted) - left, bool(held), partial)
 
 
 def item_now(org: str, turn_map: TurnMap, text: str, m: DocMatch) -> ItemNow:

@@ -17,6 +17,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from server.core.ch import decision_settings
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.discussion import DISCUSSION_DOC_SQL, SLACK_ITEM_TYPES, speaker_key
@@ -648,7 +649,8 @@ async def retained_text(
     }
     texts: dict[str, list[str]] = {}
     cut: set[str] = set()
-    for r in await _client(ch).query_all(RETAINED_TEXT, params):
+    # A decision statement: its answer decides whether the saga purges a passage's copies.
+    for r in await _client(ch).query_all(RETAINED_TEXT, params, settings=decision_settings()):
         uri = str(r["source_uri"])
         texts.setdefault(uri, []).append(str(r["kept"]))
         if r["cut"]:

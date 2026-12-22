@@ -58,7 +58,7 @@ from server.erasure.domain.person_hash import (
     person_hash,
     text_names_person,
 )
-from server.erasure.domain.scope_sentences import View
+from server.erasure.domain.scope_sentences import requester_view
 from server.erasure.domain.scopes import (
     PERSON_SOURCES_MIGRATION,
     DecisionReach,
@@ -460,12 +460,8 @@ def registered_detail(auth: AuthInfo | None, reach: DecisionReach) -> str:
     confirms from, which the receipt's scope sentence follows whoever reads it
     (`scope_sentences.requester_view`). A detail key an older build keeps as it reads it,
     where a key of the stored scope would make it unreadable there."""
-    view: View = (
-        "namespace_admin"
-        if reach != "org"
-        else "platform_admin"
-        if auth is None or authz.is_platform_admin(auth)
-        else "org_admin"
+    view = requester_view(
+        reach, "platform_admin" if auth is None or authz.is_platform_admin(auth) else "org_admin"
     )
     return json.dumps({**_fresh_detail(), "view": view}, sort_keys=True, separators=(",", ":"))
 
@@ -827,10 +823,11 @@ async def step_suppress(run: SpeakerRun) -> int:
 
 async def _matched_ids(run: SpeakerRun) -> list[dict[str, str]]:
     """The upstream ids the preview matched, each as its hash with its kind and the step
-    that found it, once each across namespaces: what the receipt lists."""
+    that found it, once each across namespaces: what the receipt lists. Read from the
+    record's copy a page at a time, each namespace's ids one row."""
     seen: dict[tuple[str, str], dict[str, str]] = {}
-    for ns in run.scope.namespaces:
-        for value in (await run.values(speaker_items.PREVIEW_IDS, ns, [""])).values():
+    async for rows in run.recorded(speaker_items.PREVIEW_IDS, None):
+        for _kind, _ns, _key, value in rows:
             for i in json.loads(value or "{}").get("ids") or ():
                 seen.setdefault((str(i["kind"]), str(i["id_sha256"])), i)
     return [seen[k] for k in sorted(seen)]
@@ -1239,8 +1236,10 @@ async def step_rewrite(run: SpeakerRun) -> int:
 
 def _left_person(sel: Mapping[str, tuple[str, ...]], uri: str, p: Plan) -> bool:
     """Whether a document the preview listed holds none of the person's selected turns and
-    participants at the head its plan read."""
-    return bool(sel.get(uri)) and not (p.m.turn_ids or p.m.participants)
+    participants at the head its plan read, and has no title to change either: a document
+    its plan writes is rewritten, removed or left to its hold, which takes the versions
+    below with it."""
+    return bool(sel.get(uri)) and not p.writes()
 
 
 async def _record_gone(
@@ -1248,19 +1247,28 @@ async def _record_gone(
 ) -> None:
     """Each listed document of `heads` (address -> its head, live or, with `deleted`,
     deleted; None for none) that holds none of the person's selected turns, recorded once
-    unless this saga rewrote it: `already_removed` when no revision below its head or
-    restorable head holds a passage of the person the preview showed
+    unless this saga rewrote or removed it: `already_removed` when no revision below its
+    head or restorable head holds a passage of the person the preview showed
     (`speaker_match.gone`), else `erased`, which `speaker.purge_versions` purges every
     version of."""
     todo = sorted(heads)
-    for kind in ("document", "erased", "already_removed"):
+    for kind in ("document", "deleted", "erased", "already_removed"):
         done = await run.values(kind, ns, todo)
         todo = [u for u in todo if u not in done]
     if not todo:
         return
     docs = await run.values(speaker_items.PREVIEW_DOC, ns, todo)
     runs = await run.values(speaker_items.PREVIEW_RUNS, ns, todo)
-    copies = await speaker_documents.retained_copies(run.org, ns, {u: heads[u] for u in todo})
+    passages = {
+        u: sm.passages_of(json.loads(docs.get(u) or "{}"), json.loads(runs.get(u) or "{}"))
+        for u in todo
+    }
+    copies = await speaker_documents.retained_copies(
+        run.org,
+        ns,
+        {u: heads[u] for u in todo},
+        {u: {r for p in passages[u] for r in p.runs} for u in todo},
+    )
     rows: list[Item] = []
     for uri in todo:
         d = heads[uri]
@@ -1268,10 +1276,7 @@ async def _record_gone(
         if d is not None:
             mine = match_turn_map(run.person, d.turn_map, d.text, selected=None)
             now = sm.item_now(run.org, d.turn_map, d.text, mine)
-        passages = sm.passages_of(
-            json.loads(docs.get(uri) or "{}"), json.loads(runs.get(uri) or "{}")
-        )
-        if {sm.gone(p, now, copies[uri]) for p in passages} <= {"already_removed"}:
+        if {sm.gone(p, now, copies[uri]) for p in passages[uri]} <= {"already_removed"}:
             rows.append(("already_removed", ns, uri, ""))
             continue
         value: dict[str, Any] = {"rev": d.row.revision if d else 0, "deleted": False}
@@ -2001,13 +2006,12 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     written on the document's wait row first, and the keys that row names already, which
     an earlier purge left unconfirmed and no read finds again, are purged with them.
     SpeakerPurgeIncomplete when a key is still unconfirmed: the mining try fails, and the
-    next one, or the release, purges the row's keys again. A mirror's documents are kept
-    out by the entries of the namespace it mirrors. 0, with one keyed read, in a namespace
-    with no entry; 0 for a head that is absent, deleted or no meeting or chat, also when
-    the entries cannot be read (SuppressionUnreadable only for a meeting or chat)."""
-    home = await mirrors.home_of(org, namespace)
+    next one, or the release, purges the row's keys again. 0, with one keyed read, in a
+    namespace with no entry; 0 for a head that is absent, deleted or no meeting or chat,
+    also when the entries cannot be read (SuppressionUnreadable only for a meeting or
+    chat)."""
     try:
-        sup = await suppression.suppressor(org, home)
+        sup = await suppression.suppressor(org, namespace)
     except suppression.SuppressionUnreadable:
         if not await _discussion_head(org, namespace, source_uri):
             return 0
@@ -2035,7 +2039,7 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
             )
         if not hold_ids:
             return 0
-        se = await speaker_entries.entry(org, home, hit.entry_id)
+        se = await speaker_entries.entry(org, namespace, hit.entry_id)
         if se is not None:
             found.append((se, await _in_reach(org, namespace, d, m, se), len(m.turn_ids)))
     keys: set[MemoryKey] = set()
@@ -2205,7 +2209,7 @@ async def _erase_released(
             # A document purged whole since: a hold placed after the release leg read its
             # wait keeps it, by the source that row names, as no head names one. Else only
             # the keys its row names are left to purge, and every row of an `erased` one.
-            if held.covers(str(row_of[uri].get("source_name") or "") or None, uri):
+            if held.covers(row_of[uri].get("source_name") or None, uri):
                 left.add(uri)
             elif not await _release_decisions(org, namespace, se, erasure_id, row_of[uri]):
                 left.add(uri)

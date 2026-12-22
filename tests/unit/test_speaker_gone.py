@@ -79,6 +79,15 @@ def _now(turn_map: TurnMap, text: str) -> sm.ItemNow:
     return sm.item_now(ORG, turn_map, text, m)
 
 
+def _wanted(before: tuple[TurnMap, str]) -> set[str]:
+    """The runs of the passages `before` holds, which the copies are read for."""
+    return {r for p in _passages(*before) for r in p.runs}
+
+
+def _held(before: tuple[TurnMap, str], texts: list[str]) -> sm.Copies:
+    return sm.Copies.of(ORG, texts, _wanted(before))
+
+
 def _found(
     before: tuple[TurnMap, str], after: tuple[TurnMap, str] | None, copies: sm.Copies
 ) -> list[sm.Gone]:
@@ -135,7 +144,7 @@ def test_each_identity_form_tells_kept_changed_and_removed_apart(form: str) -> N
     # The turn is gone: removed when no copy holds its words, erased when one does.
     dropped = _map(kind, item_type, [_opener(form)])
     assert _found(before, dropped, sm.Copies()) == ["already_removed"]
-    held = sm.Copies.of(ORG, [before[1]])
+    held = _held(before, [before[1]])
     assert _found(before, dropped, held) == ["erased"]
 
 
@@ -183,13 +192,13 @@ def test_a_copy_the_read_did_not_reach_reports_erased() -> None:
     dropped = _map("chat", "slack_thread", [Said(1, OTHER, at=T0 + timedelta(1))])
     assert _found(before, dropped, sm.Copies(partial=True)) == ["erased"]
     # A copy that holds other words only does not hold the passage.
-    assert _found(before, dropped, sm.Copies.of(ORG, [OTHER])) == ["already_removed"]
+    assert _found(before, dropped, _held(before, [OTHER])) == ["already_removed"]
 
 
 def test_an_item_with_no_head_is_decided_by_its_copies() -> None:
     before = _map("chat", "slack_thread", [Said(0, WORDS, at=T0)])
     assert _found(before, None, sm.Copies()) == ["already_removed"]
-    assert _found(before, None, sm.Copies.of(ORG, [before[1]])) == ["erased"]
+    assert _found(before, None, _held(before, [before[1]])) == ["erased"]
 
 
 def test_a_passage_too_short_for_a_run_is_held_by_any_copy_with_text() -> None:
@@ -198,8 +207,31 @@ def test_a_passage_too_short_for_a_run_is_held_by_any_copy_with_text() -> None:
     assert passage.runs == frozenset()
     dropped = _map("chat", "slack_thread", [Said(1, OTHER, at=T0 + timedelta(1))])
     assert _found(before, dropped, sm.Copies()) == ["already_removed"]
-    assert _found(before, dropped, sm.Copies.of(ORG, ["  "])) == ["already_removed"]
-    assert _found(before, dropped, sm.Copies.of(ORG, [OTHER])) == ["erased"]
+    assert _found(before, dropped, _held(before, ["  "])) == ["already_removed"]
+    assert _found(before, dropped, _held(before, [OTHER])) == ["erased"]
+
+
+# Fails when a page's copies are hashed whole, or hold runs no passage asked about: a page
+# can carry millions of windows.
+def test_the_copies_are_read_only_until_every_run_asked_about_is_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = _map("chat", "slack_thread", [Said(0, WORDS, at=T0)])
+    wanted = _wanted(before)
+    tokenized: list[str] = []
+    tokens = sm.refusals.tokens
+
+    def counted(text: str) -> list[str]:
+        tokenized.append(text)
+        return tokens(text)
+
+    monkeypatch.setattr(sm.refusals, "tokens", counted)
+    held = sm.Copies.of(ORG, [f"{OTHER} and {WORDS}", before[1]], wanted)
+    assert (held.runs, held.any, tokenized) == (wanted, True, [f"{OTHER} and {WORDS}"])
+    # A passage too short for a run asks only whether a copy holds text.
+    tokenized.clear()
+    assert sm.Copies.of(ORG, [OTHER], ()) == sm.Copies(frozenset(), True)
+    assert tokenized == []
 
 
 def test_a_record_with_no_identity_reads_an_absent_passage_as_changed() -> None:
