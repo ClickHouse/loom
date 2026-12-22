@@ -1472,6 +1472,29 @@ async def _make_driver(
         raise
 
 
+def timeout_cut_a_write(e: TimeoutError) -> bool:
+    """Whether the bound that raised `e` cut a write or DDL statement that may run on the
+    server all the same: `asyncio.timeout` raises `e` from the cancel that cut its block,
+    which `_cut_may_leave_a_write` marked. A statement awaited behind a shield, in a task
+    group or in a `gather` whose sibling ended first is not seen: the cancel that reaches
+    the block is then another one."""
+    return bool(getattr(e.__cause__, "write_in_flight", False))
+
+
+@contextmanager
+def _cut_may_leave_a_write(cls: str) -> Iterator[None]:
+    """Mark a cancel that leaves the block for `timeout_cut_a_write`, unless the statement
+    is a read: the block is one attempt of the statement, or the reconnect after an
+    attempt the network cut, and the server may run what it was sent whoever stopped
+    waiting for its answer."""
+    try:
+        yield
+    except asyncio.CancelledError as e:
+        if cls != "read":
+            e.write_in_flight = True  # type: ignore[attr-defined]
+        raise
+
+
 class CHClient:
     """Singleton-ish wrapper. Use `get_client()` to fetch."""
 
@@ -1738,28 +1761,30 @@ class CHClient:
         self._inflight[gen] = self._inflight.get(gen, 0) + 1
         limit = class_timeout_s(cls)
         try:
-            if limit <= 0:
-                return await fn()
-            try:
-                async with asyncio.timeout(limit) as cm:
+            with _cut_may_leave_a_write(cls):
+                if limit <= 0:
                     return await fn()
-            except TimeoutError:
-                if not cm.expired():
-                    raise
-                _POOL_TIMEOUTS_TOTAL += 1
-                from server.core.errors import BackendTimeoutError
+                try:
+                    async with asyncio.timeout(limit) as cm:
+                        return await fn()
+                except TimeoutError:
+                    if not cm.expired():
+                        raise
+                    _POOL_TIMEOUTS_TOTAL += 1
+                    from server.core.errors import BackendTimeoutError
 
-                log.warning(
-                    "ch %s: %s statement ran past its %.0f s deadline; slot released, not retried",
-                    op_name,
-                    cls,
-                    limit,
-                )
-                raise BackendTimeoutError(
-                    f"ClickHouse {cls} statement exceeded {limit:g} s",
-                    statement_class=cls,
-                    timeout_s=limit,
-                ) from None
+                    log.warning(
+                        "ch %s: %s statement ran past its %.0f s deadline; slot released, "
+                        "not retried",
+                        op_name,
+                        cls,
+                        limit,
+                    )
+                    raise BackendTimeoutError(
+                        f"ClickHouse {cls} statement exceeded {limit:g} s",
+                        statement_class=cls,
+                        timeout_s=limit,
+                    ) from None
         finally:
             self._inflight[gen] = self._inflight.get(gen, 1) - 1
             await self._retire_if_done(gen)
@@ -1954,7 +1979,8 @@ class CHClient:
                     type(e).__name__,
                 )
                 try:
-                    await self._reconnect(seen)
+                    with _cut_may_leave_a_write(cls):  # the cut attempt may have landed
+                        await self._reconnect(seen)
                     return await self._bounded(op_name, cls, fn)
                 except Exception as retry_error:
                     if not is_transient_network_error(retry_error):

@@ -37,7 +37,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.core import pg
-from server.core.ch import own_write_reads, statement_timeout
+from server.core.ch import own_write_reads, statement_timeout, timeout_cut_a_write
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.leases import Lease, LeaseUnavailable, release_shielded, take, work_left
 from server.core.listed_names import quoted_name
@@ -269,8 +269,9 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
     """The change itself: cut off at `change_s`, each statement at `statement_s`
     server-side, so it ends well before its claim may be taken over. Its reads
     are sequentially consistent: the last holder may have written on another
-    replica. A change cut off from a Postgres COMMIT on answers `outcome_unknown`: the
-    commit stays on the primary, and nobody heard its answer."""
+    replica. A change cut off from a Postgres COMMIT on, or at a ClickHouse write
+    statement, answers `outcome_unknown`: the write stays with its store, and nobody heard
+    its answer."""
     try:
         if change_s <= 0:
             raise TimeoutError
@@ -278,9 +279,9 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
             with own_write_reads(), statement_timeout(statement_s):
                 yield
     except TimeoutError as e:
-        if pg.timeout_cut_a_commit(e):
+        if pg.timeout_cut_a_commit(e) or timeout_cut_a_write(e):
             raise BackendUnavailableError(
-                f"the change to {what} was cut off at a commit and may be in force; "
+                f"the change to {what} was cut off at a write and may be in force; "
                 "read it before sending it again",
                 operation="grant_change",
                 outcome_unknown=True,

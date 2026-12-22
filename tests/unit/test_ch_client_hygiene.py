@@ -427,6 +427,89 @@ async def test_a_hung_statement_is_cut_at_the_class_deadline_and_not_retried(
     assert r["in_use"] == 0 and r["timeouts_total"] == before + 1
 
 
+async def _cut_once(sent: Any, run: Any) -> TimeoutError:
+    """`run()` under a bound that ends once `sent()` holds: the TimeoutError it raises."""
+    with pytest.raises(TimeoutError) as cut:
+        async with asyncio.timeout(None) as bound:
+
+            async def _cut() -> None:
+                await _until(sent)
+                bound.reschedule(asyncio.get_running_loop().time())
+
+            cutter = asyncio.create_task(_cut())
+            await run()
+    assert cutter.done()
+    return cut.value
+
+
+@pytest.mark.parametrize(
+    ("statement", "may_run"),
+    [
+        ("INSERT INTO loom.t (a) SELECT 1", True),
+        ("DELETE FROM loom.t WHERE a = 1", True),
+        ("SELECT 1", False),
+    ],
+)
+async def test_a_bound_that_cuts_a_sent_write_statement_knows_it_may_run(
+    monkeypatch: pytest.MonkeyPatch, statement: str, may_run: bool
+) -> None:
+    """The server runs what it was sent whoever stopped waiting for the answer: a bound
+    that cuts a write or DDL statement in flight reads that, and a read leaves nothing."""
+    fake = _FakeAsync(plan={statement: [asyncio.Event()]})
+    c = _client(monkeypatch, fake)
+    send = c.execute if may_run else c.query_all
+    cut = await _cut_once(lambda: fake.calls, lambda: send(statement))
+    assert ch_mod.timeout_cut_a_write(cut) is may_run
+
+
+async def test_a_bound_that_cuts_a_sent_insert_knows_it_may_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeAsync(plan={"loom.t": [asyncio.Event()]})
+    c = _client(monkeypatch, fake)
+    cut = await _cut_once(
+        lambda: [k for k, _key, _s in fake.calls if k == "insert"],
+        lambda: c.insert("loom.t", [{"a": 1}]),
+    )
+    assert ch_mod.timeout_cut_a_write(cut) is True
+
+
+async def test_a_bound_that_cuts_a_write_still_waiting_for_a_slot_leaves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write that never reached the driver cannot land."""
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [held]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=1, ch_pool_wait_ms=60_000)
+    holder = asyncio.create_task(c.query_all("SELECT slow"))
+    await _until(lambda: fake.calls)
+    cut = await _cut_once(
+        lambda: ch_mod.pool_reading()["waiters"],
+        lambda: c.execute("INSERT INTO loom.t (a) SELECT 1"),
+    )
+    assert ch_mod.timeout_cut_a_write(cut) is False
+    assert [k for k, _key, _s in fake.calls] == ["query"]
+    held.set()
+    await holder
+
+
+async def test_a_bound_that_cuts_the_reconnect_after_a_dropped_write_knows_it_may_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write whose socket dropped may have reached the server before the drop."""
+    fake = _FakeAsync(plan={"INSERT": [OperationalError(_NET)]})
+    c = _client(monkeypatch, fake)
+    reconnecting = asyncio.Event()
+
+    async def _never_connects() -> None:
+        reconnecting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(c, "connect", _never_connects)
+    cut = await _cut_once(reconnecting.is_set, lambda: c.execute("INSERT INTO loom.t (a) SELECT 1"))
+    assert ch_mod.timeout_cut_a_write(cut) is True
+
+
 # ------------------------------------------------------------ slot gate
 
 

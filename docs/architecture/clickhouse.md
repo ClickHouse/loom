@@ -3038,6 +3038,13 @@ errors get the one reconnect-retry. A statement that gets no pool slot within
 `LOOM_CH_POOL_WAIT_MS` fails with 503 `OVERLOADED` (`LOOM_CH_POOL_MAXSIZE` slots per
 process).
 
+A caller's own bound can end the wait for a statement before its deadline does: the bound
+of a claim (`leases.holding`, `leases.holding_all`) or of a grant change. The server may
+run a `write` or `ddl` statement it holds whoever stopped waiting for its answer, so such
+a cut answers 503 `BACKEND_UNAVAILABLE` with `outcome_unknown: true`, and so does a cut
+during the reconnect after the network dropped one (`timeout_cut_a_write`). A cut at a
+read, or at a statement still waiting for its pool slot, answers `outcome_unknown: false`.
+
 The request pool is one of five gates in the client. The pool's share stands in front of it
 for work that fans out wider than the pool. Each of the other three keeps one kind of work
 from waiting behind requests, and requests from waiting behind it:

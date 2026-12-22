@@ -1575,12 +1575,13 @@ async def _claim_block(
     `settle_writes`, early enough that every insert ends before the TTL), each statement
     within `_STATEMENT_SHARE`; ClaimExpired past that, `outcome_unknown` when the cut
     came at a write that may be in force: one whose cancel carries the mark of
-    `pg.mark_commit_in_flight`, or with `settle_writes` a send the server has not
+    `pg.mark_commit_in_flight` or of a ClickHouse write statement
+    (`ch.timeout_cut_a_write`), or with `settle_writes` a send the server has not
     answered; LeaseUnavailable, `outcome_unknown` too, when a send is unanswered at the
     end. A claim with a send unanswered leaves its keys to expire, and its refusal's
     retry hint is the TTL. Releases every lease, to its end even when cancelled."""
     from server.core import rmt_carry
-    from server.core.ch import statement_timeout
+    from server.core.ch import statement_timeout, timeout_cut_a_write
 
     # From when the earliest winning attempt was sent, not when its reply came: a reply
     # held up past the TTL must not open the block beside the claim's next holder.
@@ -1610,7 +1611,7 @@ async def _claim_block(
                 else:
                     yield
     except TimeoutError as e:
-        if pg.timeout_cut_a_commit(e) or pending:
+        if pg.timeout_cut_a_commit(e) or timeout_cut_a_write(e) or pending:
             raise ClaimExpired(
                 "the work under this claim was cut off at a write that may be in force; "
                 "read what it wrote before sending the call again",

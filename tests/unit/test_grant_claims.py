@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from server.auth import grant_claims
-from server.core import pg
+from server.core import ch, pg
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.leases import LeaseUnavailable
 from server.identity.api.models_grants import GrantsApproveInput, GrantsCreateInput
@@ -108,6 +108,37 @@ async def test_a_change_cut_off_from_its_commit_on_may_be_in_force(
     assert conn.landed == ["UPDATE t SET a = 1"] and len(released) == 1
     assert cut.value.extra["outcome_unknown"] is True
     assert "may be in force" in cut.value.message
+
+
+class _UnansweredDriver:
+    """A ClickHouse driver whose statements reach the server and are never answered."""
+
+    async def command(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+        await asyncio.Event().wait()
+
+    query = command
+
+
+@pytest.mark.parametrize(
+    ("statement", "may_land"),
+    [("INSERT INTO loom.t (a) SELECT 1", True), ("SELECT 1", False)],
+)
+async def test_a_change_cut_off_at_a_clickhouse_write_may_be_in_force(
+    monkeypatch: pytest.MonkeyPatch, statement: str, may_land: bool
+) -> None:
+    """The change's bound can cut a ClickHouse statement the server holds: a write may run
+    there all the same, and a read leaves nothing."""
+    released = _held(monkeypatch)
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.05)
+    client = ch.CHClient()
+    client._client = _UnansweredDriver()  # type: ignore[assignment]
+    send = client.execute if may_land else client.query_all
+    with pytest.raises(BackendUnavailableError) as cut:
+        async with grant_claims.grant_change("acme", "team", "alice"):
+            await send(statement)
+    assert len(released) == 1
+    assert cut.value.extra["outcome_unknown"] is may_land
+    assert ("may be in force" in cut.value.message) is may_land
 
 
 def test_changes_of_different_grants_do_not_wait_on_each_other() -> None:
