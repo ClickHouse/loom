@@ -44,6 +44,7 @@ from server.clients import _vendor, upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
 from server.clients._http import get_client
 from server.core.capped_body import read_capped
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -68,7 +69,8 @@ _KEY_RE = re.compile(r"[\x21-\x7e]{8,512}")
 # header carries it.
 _CLIENT_RE = re.compile(r"[\x21-\x7e]{1,256}")
 _TOKEN_RE = re.compile(r"[\x21-\x7e]{1,8192}")
-_TOKEN_URL = "https://api.linear.app/oauth/token"
+# The token endpoint, which the connected-account flow (`connected_oauth`) shares.
+TOKEN_URL = "https://api.linear.app/oauth/token"
 _TOKEN_SCOPE = "read"  # not a setting: a source only reads, so no token may hold more
 # A minted token is minted again this long before it expires, or at half the life of a
 # token that lives under twice this.
@@ -359,8 +361,8 @@ class AppToken:
 _app_tokens: TtlCache[str, AppToken] = TtlCache(
     _UNSTATED_TTL_S, name="linear.app_tokens", maxsize=10_000
 )
-# Cache key -> the mint running for it, which concurrent requests join.
-_minting: dict[str, asyncio.Task[AppToken]] = {}
+# The mint running for each cache key, which concurrent requests join.
+_mints: SingleFlight[str, AppToken] = SingleFlight()
 
 
 def valid_id(value: str) -> bool:
@@ -404,15 +406,7 @@ async def app_token(org: str, app: AppClient) -> AppToken:
     key = f"{org}:{digest}"
     if (token := _app_tokens.get(key)) is not None:
         return token
-    task = _minting.get(key)
-    if task is None or task.get_loop() is not asyncio.get_running_loop():
-        task = asyncio.get_running_loop().create_task(_mint(key, app))
-        _minting[key] = task
-        task.add_done_callback(
-            lambda t: _minting.pop(key, None) if _minting.get(key) is t else None
-        )
-    # Shielded: a caller cancelled while waiting leaves the mint to the others.
-    return await asyncio.shield(task)
+    return await _mints.run(key, lambda: _mint(key, app))
 
 
 async def _mint(key: str, app: AppClient) -> AppToken:
@@ -425,7 +419,7 @@ async def _mint(key: str, app: AppClient) -> AppToken:
     try:
         answer = await _vendor.exchange_token(
             get_client(),
-            _TOKEN_URL,
+            TOKEN_URL,
             what,
             data={"grant_type": "client_credentials", "scope": _TOKEN_SCOPE},
             auth=httpx.BasicAuth(app.client_id, app.secret),
@@ -441,7 +435,7 @@ async def _mint(key: str, app: AppClient) -> AppToken:
         raise LinearError(
             what, f"http_{e.status}" if e.status else "no_token", status=e.status
         ) from e
-    if _scopes(answer.get("scope")) != frozenset({_TOKEN_SCOPE}):
+    if _vendor.granted_scopes(answer.get("scope")) != frozenset({_TOKEN_SCOPE}):
         raise CredentialRefused(what, "not_read_only")
     if not _TOKEN_RE.fullmatch(answer["access_token"]):
         raise LinearError(what, "not_a_token")
@@ -450,16 +444,6 @@ async def _mint(key: str, app: AppClient) -> AppToken:
     stated = isinstance(lifetime, int) and not isinstance(lifetime, bool) and lifetime > 0
     _app_tokens.put(key, token, ttl_s=_ttl(lifetime if stated else None), started=started)
     return token
-
-
-def _scopes(stated: Any) -> frozenset[str] | None:
-    """The scopes a token answer grants: a string split at spaces or commas, or a list of
-    strings; None when it states none."""
-    if isinstance(stated, str):
-        return frozenset(s for s in re.split(r"[\s,]+", stated) if s)
-    if isinstance(stated, list) and all(isinstance(s, str) for s in stated):
-        return frozenset(stated)
-    return None
 
 
 def _ttl(expires_in: int | None) -> int:
@@ -563,10 +547,12 @@ async def _authorization(credential: str, what: str, *, drawn: bool) -> tuple[st
         if not valid_key(key):
             raise CredentialRefused(what, "not_an_api_key")
         return key, None
-    app = client_credentials(key)
-    scope = upstream_draw.current() if drawn else None
-    if app is None or scope is None:
+    if (app := client_credentials(key)) is None:
         raise CredentialRefused(what, "not_client_credentials")
+    if not drawn:
+        raise CredentialRefused(what, "app_credentials_need_a_source")
+    scope = upstream_draw.current()
+    assert scope is not None  # `graphql` drew in it
     token = await app_token(scope.org, app)
     return f"Bearer {token.value}", token
 
@@ -1059,6 +1045,7 @@ __all__ = [
     "MAX_ISSUE_COMMENTS",
     "PAGE_PACE_S",
     "PAGE_SIZE",
+    "TOKEN_URL",
     "AppClient",
     "AppToken",
     "CredentialRefused",

@@ -91,7 +91,6 @@ UNBOUNDED: dict[str, str] = {
     "server/boot.py::_BOOT_TASKS": _IN_FLIGHT,
     "server/boot.py::_WARM": _CODE_KEYED,
     "server/clients/_http.py::_ca_clients": _CODE_KEYED,
-    "server/clients/linear.py::_minting": _IN_FLIGHT,
     "server/code/app/common.py::_ASK_CACHE_COUNTERS": _CODE_KEYED,
     "server/code/app/common.py::_TRACE_TASKS": _IN_FLIGHT,
     "server/code/app/commit_cache.py::_RUNNING": _IN_FLIGHT,

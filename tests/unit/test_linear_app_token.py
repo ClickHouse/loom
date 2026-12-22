@@ -32,8 +32,11 @@ class _Tracker:
     def __init__(self) -> None:
         self.mints: list[httpx.Request] = []
         self.calls: list[httpx.Request] = []
-        self.answer: dict[str, Any] = {"token_type": "Bearer", "expires_in": 2_591_999}
-        self.answer["scope"] = "read"
+        self.answer: dict[str, Any] = {
+            "token_type": "Bearer",
+            "expires_in": 2_591_999,
+            "scope": "read",
+        }
         self.mint_status = 200
         self.refuse_calls = False
 
@@ -156,8 +159,8 @@ def test_a_token_is_kept_until_a_day_before_it_expires_or_half_its_life(
 
 @pytest.mark.parametrize(
     "scope",
-    ["read,write", "read write", ["read", "admin"], "write", "", None, ["read", 1]],
-    ids=["comma", "space", "list", "write", "empty", "missing", "not-strings"],
+    ["read,write", "read,", "read write", ["read", "admin"], "write", "", None, ["read", 1]],
+    ids=["comma", "trailing-comma", "space", "list", "write", "empty", "missing", "not-strings"],
 )
 def test_a_token_granted_anything_but_read_alone_is_refused(tracker: _Tracker, scope: Any) -> None:
     if scope is None:
@@ -172,7 +175,7 @@ def test_a_token_granted_anything_but_read_alone_is_refused(tracker: _Tracker, s
     assert len(tracker.mints) == 2
 
 
-@pytest.mark.parametrize("scope", ["read", ["read"], " read, "])
+@pytest.mark.parametrize("scope", ["read", ["read"], " read\n"])
 def test_the_read_scope_alone_is_accepted_in_any_form(tracker: _Tracker, scope: Any) -> None:
     tracker.answer["scope"] = scope
     assert _ask() == "tracker-org"
@@ -209,8 +212,9 @@ def test_the_token_and_the_secret_never_show(
     caplog.set_level(logging.DEBUG)
     _ask()
     app = linear.client_credentials(APP)
-    token = asyncio.run(linear.app_token("acme", app)) if app is not None else None
-    assert app is not None and token is not None and token.value == "minted-token-1"
+    assert app is not None
+    token = asyncio.run(linear.app_token("acme", app))
+    assert token.value == "minted-token-1"
     tracker.refuse_calls = True
     refused = _refusal()
     tracker.refuse_calls, tracker.mint_status = False, 401
@@ -225,7 +229,7 @@ def test_the_operator_feed_never_mints(tracker: _Tracker) -> None:
         asyncio.run(
             linear.graphql_undrawn(APP, "query { viewer { id } }", {}, "feed", max_bytes=1024)
         )
-    assert e.value.reason == "not_client_credentials"
+    assert e.value.reason == "app_credentials_need_a_source"
     assert tracker.mints == [] and tracker.calls == []
 
 

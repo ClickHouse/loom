@@ -2503,8 +2503,8 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
   linear: {
     about:
-      "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them; Loom checks the key, and the projects or teams, before anything is stored. A private team's issues are left out.",
-    reads: "The key reads the projects",
+      "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them, or an app's client credentials; Loom checks the credential, and the projects or teams, before anything is stored. A private team's issues are left out.",
+    reads: "The credential reads the projects",
     noCredential: "Paste the read-only API key.",
   },
   notion: {

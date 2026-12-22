@@ -4463,9 +4463,10 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   `include` is refused `BAD_CONFIG` (`reason: "include"`). Customer requests are offered
   and read only on a restricted namespace (`reason: "namespace_not_restricted"`
   elsewhere), and their copies are removed once the namespace is no longer restricted.
-- **The key.** A shared source only, with a read-only API key; a team's key resolves to
-  the one team the key's account sees under it. The check refuses a team the account
-  cannot see, and says how many private teams it withholds.
+- **The credential.** A shared source only, with a read-only API key or an app's client
+  credentials ([a tracker app's credentials](#a-tracker-apps-client-credentials)); a
+  team's key resolves to the one team the credential sees under it. The check refuses a
+  team the credential cannot see, and says how many private teams it withholds.
 - **Issues.** Each issue is one document titled `<identifier> <title>`, its comments
   its turns, with `team:`, `project:`, `state:`, `label:` and `priority:` tags. A person
   is keyed by the tracker's user id, so speaker erasure finds their comments. An issue

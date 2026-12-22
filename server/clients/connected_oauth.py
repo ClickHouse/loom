@@ -22,6 +22,8 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 
 from server.clients._http import get_client
+from server.clients._vendor import granted_scopes
+from server.clients.linear import TOKEN_URL as LINEAR_TOKEN_URL
 from server.clients.notion import API_VERSION
 from server.core.capped_body import read_capped
 from server.settings import settings
@@ -39,7 +41,7 @@ _AUTHORIZE = {
 _TOKEN = {
     "gdrive": "https://oauth2.googleapis.com/token",
     "notion": "https://api.notion.com/v1/oauth/token",
-    "linear": "https://api.linear.app/oauth/token",
+    "linear": LINEAR_TOKEN_URL,
 }
 _REVOKE = {
     "gdrive": "https://oauth2.googleapis.com/revoke",
@@ -102,11 +104,7 @@ def _scopes(kind: Kind, value: Any) -> tuple[str, ...]:
     if kind == "notion":
         # An opaque introspection scope cannot prove registration capabilities.
         return ()
-    if isinstance(value, str):
-        values = value.split()
-    elif isinstance(value, (tuple, list)) and all(isinstance(v, str) for v in value):
-        values = list(value)
-    else:
+    if (values := granted_scopes(value)) is None:
         raise OAuthError("scope_refused")
     actual = frozenset("email" if v == _EMAIL_SCOPE and kind == "gdrive" else v for v in values)
     if actual != _SCOPES[kind]:

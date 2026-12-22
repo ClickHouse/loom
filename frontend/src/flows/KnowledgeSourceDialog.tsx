@@ -767,7 +767,7 @@ function SourceRegistration({
           subject={
             slack
               ? KIND_FORM.slack.reads
-              : `${linearTeams(form) ? "The key reads the teams" : KIND_FORM[form.kind].reads}: ${normalisedName(form.name)}`
+              : `${linearTeams(form) ? "The credential reads the teams" : KIND_FORM[form.kind].reads}: ${normalisedName(form.name)}`
           }
           before={
             destination && (
