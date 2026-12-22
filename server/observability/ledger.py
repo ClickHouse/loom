@@ -379,8 +379,7 @@ def emit_agent_event(
             from server.observability.code_response import record_response_counts
 
             record_response_counts(projected_result)
-    _add_request_work(args)
-    _add_source(args)
+    _add_request_facts(args)
     # The mentor hint this response carried, so "was the
     # hinted op called later in the session" is one query per code.
     _hint = current_hint_code()
@@ -463,6 +462,18 @@ def _record_request(event: AgentEvent, error: BaseException | str | None) -> Non
         budget_ms=event.budget_ms,
         error_code="" if event.success else wire_code(error, event.error_code),
     )
+
+
+def _add_request_facts(args: dict[str, str]) -> None:
+    """What the request adds to its row: its work bag, the MCP listing the call came from
+    (`invocation.mcp_call`, or a hook's declared header), a label cost reports group by and
+    never a claim of reach, and the source it proved."""
+    from server.observability import invocation
+
+    _add_request_work(args)
+    if toolset := invocation.declared("toolset"):
+        args["toolset"] = toolset
+    _add_source(args)
 
 
 def _add_request_work(args: dict[str, str]) -> None:

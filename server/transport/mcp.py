@@ -241,16 +241,25 @@ def _version_refusal(payload: dict[str, Any]) -> dict[str, Any] | None:
     return unsupported_version_error(payload.get("id"), version)
 
 
+def _connection_toolset(request: Request) -> str:
+    """The listing the connection's URL names: the label on the ledger row of each of
+    its calls."""
+    from server.settings import settings
+
+    return resolve_toolset(_listing_params(request)["toolset"], settings.mcp_toolset)
+
+
 async def _gate_and_observe(
     payload: Any,
     *,
     headers: Mapping[str, str],
     dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]],
     auth: Any,
+    toolset: str = "",
 ) -> dict[str, Any] | None:
     """A message with no `id` runs nothing; then refuse an id no answer can return, then
     an unsupported protocol version, then dispatch; a `tools/call` runs in its own call
-    span."""
+    span, which names ``toolset``, the connection's listing."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
     # A message with no `id` is a notification whatever its method: it gets no answer,
@@ -266,7 +275,7 @@ async def _gate_and_observe(
     params = payload.get("params")
     params = params if isinstance(params, dict) else {}
     operation = _call_label(params)
-    with invocation.mcp_call(params, headers=headers, operation=operation) as span:
+    with invocation.mcp_call(params, headers=headers, operation=operation, toolset=toolset) as span:
         otel.stamp_token_identity(auth, operation)
         result = refusal if refusal is not None else await dispatch(payload)
         if result is not None:
@@ -993,6 +1002,7 @@ def attach(app: FastAPI) -> None:
                         call,
                         headers=request.headers,
                         auth=auth,
+                        toolset=_connection_toolset(request),
                         dispatch=lambda c: _charged_call(
                             c, auth, partial(_routed, c, client_name, listing)
                         ),
@@ -1024,6 +1034,7 @@ def attach(app: FastAPI) -> None:
             headers=request.headers,
             dispatch=partial(_admitted_entry, run=_dispatch_one),
             auth=auth,
+            toolset=_connection_toolset(request),
         )
 
         if isinstance(payload, list):

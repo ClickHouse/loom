@@ -185,6 +185,23 @@ def test_the_plugin_skip_list_is_the_servers_default() -> None:
     assert plugin == Settings.model_fields["observe_skip_tools"].default.split(",")
 
 
+def test_the_plugin_knows_every_listing() -> None:
+    """Fails when the endpoint parser's rosters differ from the server's: the hooks would
+    read a toolset the server lists as unknown, or name in the ledger one it never
+    lists, and a `coding+context` entry would lose its code routing and its label."""
+    from server.operations.toolsets import CURATED_TOOLSETS, MCP_TOOLSETS
+
+    source = (PLUGIN / "lib" / "mcp-endpoint.mjs").read_text(encoding="utf-8")
+
+    def roster(name: str) -> set[str]:
+        found = re.search(rf"const {name} = new Set\(\[([^\]]*)\]\);", source)
+        assert found, f"lib/mcp-endpoint.mjs no longer defines {name}"
+        return set(re.findall(r'"([^"]+)"', found.group(1)))
+
+    assert roster("CURATED") == CURATED_TOOLSETS
+    assert roster("WHOLE") == set(MCP_TOOLSETS) - CURATED_TOOLSETS
+
+
 def test_the_plugin_budget_bounds_are_the_ops() -> None:
     """Fails when the session-start hook clamps `LOOM_CONTEXT_TOKEN_BUDGET` to
     another range than `context.pack` takes for `token_budget`: the op refuses
