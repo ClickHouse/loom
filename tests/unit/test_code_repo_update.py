@@ -1,8 +1,8 @@
 """Per-repository settings on the registry row: `code.repo.add` and `code.repo.add_branch` take
 the fields only the operator's configuration set (forge, depends_on, further compiler tiers,
-org_readable and the two directories, the last three a platform admin's), a registry row reads
-them into its `RepoConfig`, and `code.repo.update` refuses what it does not change before any
-write."""
+and org_readable, a platform admin's), a registry row reads them into its `RepoConfig`, a row
+written restricted is never org-readable, and `code.repo.update` refuses what it does not
+change before any write."""
 
 from __future__ import annotations
 
@@ -58,17 +58,10 @@ def _member() -> AuthInfo:
 async def test_an_add_stores_what_only_the_configuration_set(plane: Any) -> None:  # noqa: F811
     from tests.unit.principals import acting_as
 
-    mirror, checkout = f"{ROOT}/mine.git", f"{ROOT}/mine-checkout"
     with acting_as(_platform_admin()):
         await admin.handle_code_repo_add(
             CodeRepoAddInput(
-                org=ORG,
-                repo="acme/widgets",
-                branch="main",
-                org_readable=True,
-                git_dir=mirror,
-                scip_checkout_dir=checkout,
-                **FIELDS,
+                org=ORG, repo="acme/widgets", branch="main", org_readable=True, **FIELDS
             )
         )
     (row,) = _registered(plane)
@@ -77,7 +70,9 @@ async def test_an_add_stores_what_only_the_configuration_set(plane: Any) -> None
     assert cfg.forge == "forgejo" and cfg.depends_on == ("code-zlib",)
     assert cfg.scip_extra_producers == ("python",) and cfg.scip_ts_projects == ("web",)
     assert cfg.org_readable is True
-    assert (cfg.git_dir, cfg.scip_checkout_dir) == (mirror, checkout)
+    # the directories stay the derived ones
+    assert cfg.git_dir == reg.git_dir_for(ORG, "acme/widgets", cfg.git_remote)
+    assert cfg.scip_checkout_dir == reg.checkout_dir_for(ORG, cfg.namespace)
 
 
 async def test_a_restricted_row_is_never_org_readable_and_a_plain_row_derives_its_paths() -> None:
@@ -90,33 +85,13 @@ async def test_a_restricted_row_is_never_org_readable_and_a_plain_row_derives_it
     assert plain.scip_checkout_dir == reg.checkout_dir_for(ORG, plain.namespace)
 
 
-@pytest.mark.parametrize("field", ["org_readable", "git_dir", "scip_checkout_dir"])
-async def test_only_a_platform_admin_names_the_reach_and_the_directories(
-    plane: Any,  # noqa: F811
-    field: str,
-) -> None:
+async def test_only_a_platform_admin_names_org_readable(plane: Any) -> None:  # noqa: F811
     from tests.unit.principals import acting_as
 
-    value: Any = True if field == "org_readable" else f"{ROOT}/x"
     with acting_as(_member()):
-        with pytest.raises(AuthInsufficientError, match=field):
+        with pytest.raises(AuthInsufficientError, match="org_readable"):
             await admin.handle_code_repo_add(
-                CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", **{field: value})
-            )
-    assert _registered(plane) == []
-
-
-@pytest.mark.parametrize("path", ["relative/dir", "/elsewhere/mirror", f"{ROOT}/../out", ROOT])
-async def test_a_directory_outside_the_repositories_root_is_refused(
-    plane: Any,  # noqa: F811
-    path: str,
-) -> None:
-    from tests.unit.principals import acting_as
-
-    with acting_as(_platform_admin()):
-        with pytest.raises(ValidationError, match="repositories root"):
-            await admin.handle_code_repo_add(
-                CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", git_dir=path)
+                CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", org_readable=True)
             )
     assert _registered(plane) == []
 
@@ -138,26 +113,38 @@ async def test_a_restricted_add_is_never_org_readable(plane: Any) -> None:  # no
     assert _registered(plane) == []
 
 
-async def test_the_other_branches_of_an_add_take_no_checkout_of_the_first(
-    plane: Any,  # noqa: F811
-) -> None:
+async def test_the_other_branches_of_an_add_take_its_fields(plane: Any) -> None:  # noqa: F811
     from tests.unit.principals import acting_as
 
-    checkout = f"{ROOT}/mine-checkout"
     with acting_as(_platform_admin()):
         await admin.handle_code_repo_add(
             CodeRepoAddInput(
-                org=ORG,
-                repo="acme/widgets",
-                branch="main",
-                scip_checkout_dir=checkout,
-                branches=["release/1.2"],
-                **FIELDS,
+                org=ORG, repo="acme/widgets", branch="main", branches=["release/1.2"], **FIELDS
             )
         )
-    first, second = _registered(plane)
-    assert (first["scip_checkout_dir"], second["scip_checkout_dir"]) == (checkout, "")
+    _, second = _registered(plane)
     assert second["forge"] == "forgejo" and second["depends_on"] == ["code-zlib"]
+
+
+async def test_a_row_written_restricted_stores_no_org_readable(plane: Any) -> None:  # noqa: F811
+    """Fails when an add whose entry ends restricted by a path other than its own
+    classification (a name taken back restricted) stores `org_readable`: a later widening
+    by `code.repo.set_access` would then make the index org-readable unrecorded."""
+    await reg.insert_entry(
+        org=ORG,
+        namespace="code-widgets",
+        repo="acme/widgets",
+        branch="main",
+        classification="restricted",
+        join_policy="approval",
+        github_token="",
+        path_prefixes=[],
+        exclude=[],
+        created_by="alice@x",
+        columns={"org_readable": 1},
+    )
+    (row,) = _registered(plane)
+    assert (row["classification"], row["org_readable"]) == ("restricted", 0)
 
 
 async def test_a_branch_takes_the_fields_it_names_and_inherits_the_others(
@@ -177,7 +164,7 @@ async def test_a_branch_takes_the_fields_it_names_and_inherits_the_others(
         )
     _, branch = _registered(plane)
     assert branch["forge"] == "git" and branch["depends_on"] == ["code-zlib"]
-    assert branch["org_readable"] == 0 and branch["git_dir"] == ""
+    assert branch["org_readable"] == 0
 
 
 @pytest.mark.parametrize(
@@ -185,8 +172,6 @@ async def test_a_branch_takes_the_fields_it_names_and_inherits_the_others(
     [
         ("repo", "acme/other"),
         ("branch", "dev"),
-        ("git_dir", f"{ROOT}/x"),
-        ("scip_checkout_dir", f"{ROOT}/x"),
         ("path_prefixes", ["src/"]),
         ("exclude", ["vendor/"]),
         ("exclude_generated", True),

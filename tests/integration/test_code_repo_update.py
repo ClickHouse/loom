@@ -5,7 +5,6 @@ token, and a write over a row that changed since it was read writes nothing."""
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 import pytest
@@ -13,10 +12,6 @@ import pytest
 from tests.integration.test_code_repo_name_stem import world  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
-
-
-def _mirror(root: str) -> str:
-    return os.path.join(os.path.abspath(root), "mine.git")
 
 
 @pytest.fixture
@@ -45,10 +40,8 @@ async def test_an_add_and_an_update_move_the_fields_only_the_configuration_set(
     from server.code.app import repo_admin
     from server.code.app.index import repo_registry as reg
     from server.code.domain.index.repos import repo_for_namespace
-    from server.settings import settings
 
     org = admin_of
-    mirror = _mirror(settings.code_repos_root)
     added = await repo_admin.handle_code_repo_add(
         CodeRepoAddInput(
             org=org,
@@ -60,11 +53,10 @@ async def test_an_add_and_an_update_move_the_fields_only_the_configuration_set(
             scip_extra_producers=["python"],
             scip_ts_projects=["web"],
             org_readable=True,
-            git_dir=mirror,
         )
     )
     cfg = repo_for_namespace(org, added.namespace)
-    assert cfg is not None and cfg.git_dir == mirror and cfg.org_readable
+    assert cfg is not None and cfg.org_readable
     assert (cfg.forge, cfg.depends_on) == ("forgejo", ("code-zlib",))
     assert (cfg.scip_extra_producers, cfg.scip_ts_projects) == (("python",), ("web",))
 
@@ -92,7 +84,7 @@ async def test_an_add_and_an_update_move_the_fields_only_the_configuration_set(
     assert "access_token" in out.applies_next_pass
     await reg.refresh_db_repos(force=True)  # read back from the registry, as a restart does
     cfg = repo_for_namespace(org, added.namespace)
-    assert cfg is not None and not cfg.org_readable and cfg.git_dir == mirror
+    assert cfg is not None and not cfg.org_readable
     assert (cfg.forge, cfg.depends_on, cfg.scip_producer) == ("git", (), "go")
     assert (cfg.github_token, cfg.scip_extra_producers, cfg.scip_ts_projects) == (
         "second-token",

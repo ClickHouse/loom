@@ -126,12 +126,9 @@ def _row_remote(r: Mapping[str, Any], repo: str) -> str:
 
 
 def row_git_dir(r: Mapping[str, Any]) -> str:
-    """The mirror of a registry row: the directory a platform admin named for it, else
-    `git_dir_for` with the remote its entry is fetched from."""
+    """`git_dir_for` of a registry row, with the remote its entry is fetched from."""
     repo = str(r.get("repo") or "")
-    return str(r.get("git_dir") or "") or git_dir_for(
-        str(r.get("org") or ""), repo, _row_remote(r, repo)
-    )
+    return git_dir_for(str(r.get("org") or ""), repo, _row_remote(r, repo))
 
 
 def checkout_dir_for(org: str, namespace: str) -> str:
@@ -140,14 +137,6 @@ def checkout_dir_for(org: str, namespace: str) -> str:
     without one would fall back to `code_scip_checkout_dir`, the operator entry's
     checkout, and a tier pass would check this repository out over it."""
     return os.path.join(settings.code_repos_root, _named(f"checkout-{namespace}", org, namespace))
-
-
-def row_checkout_dir(r: Mapping[str, Any]) -> str:
-    """The compiler-tier checkout of a registry row: the directory a platform admin named
-    for it, else `checkout_dir_for`."""
-    return str(r.get("scip_checkout_dir") or "") or checkout_dir_for(
-        str(r.get("org") or ""), str(r.get("namespace") or "")
-    )
 
 
 def remote_for(repo: str) -> str:
@@ -231,7 +220,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
         # A restricted entry is never org-readable, whatever its row says.
         org_readable=bool(r.get("org_readable")) and not restricted,
-        scip_checkout_dir=row_checkout_dir(r),
+        scip_checkout_dir=checkout_dir_for(org, namespace),
         exclude=_strings(r.get("exclude")),
         classification=classification,
         public=(policy == "open") and not restricted,
@@ -492,8 +481,9 @@ async def insert_entry(
     ch: Any | None = None,
 ) -> None:
     """Write a new version of the entry's row. `columns` are the row's other columns
-    (`indexing_columns`), written over the defaults. `inherits_trunk_access`: whether a
-    branch takes its trunk's readers; undecided leaves it to the refresher's rule."""
+    (`indexing_columns`), written over the defaults; a row written restricted is never
+    org-readable, whatever `columns` says. `inherits_trunk_access`: whether a branch takes
+    its trunk's readers; undecided leaves it to the refresher's rule."""
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
@@ -520,6 +510,9 @@ async def insert_entry(
             "indexer": indexer,
             "name_stem": name_stem,
             "inherits_trunk_access": inherits_trunk_access,
+            "org_readable": int(
+                bool((columns or {}).get("org_readable")) and classification != "restricted"
+            ),
             "created_by": created_by,
             "active": True,
             "created_at": now,

@@ -2700,8 +2700,6 @@ async def test_a_branch_of_an_operator_entry_over_a_path_is_registered(
         "active": True,
         "indexer": "local",
         "org_readable": 0,
-        "git_dir": "",
-        "scip_checkout_dir": "",
         **reg.indexing_columns(repos.repo_for_namespace(ORG, "code-widgets")),
     }
     # read back: an entry of the registry over a path, which the workers clone as they
@@ -3464,6 +3462,12 @@ async def test_the_one_user_adds_a_repository_by_its_path(
         "embed_exclude": [],
         "include_contrib": 0,
         "include_contrib_paths": [],
+        # the per-repository settings an add by path names none of
+        "forge": "",
+        "depends_on": [],
+        "scip_extra_producers": [],
+        "scip_ts_projects": [],
+        "org_readable": 0,
         "created_by": "you",
         "active": True,
     }

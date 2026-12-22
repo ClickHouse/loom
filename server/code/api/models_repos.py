@@ -422,11 +422,6 @@ class CodeRepoAddInput(BaseModel):
     # Every member of the org reads the index, as `org_readable` does for an operator's
     # entry; never a restricted one's. Only a platform admin may set it.
     org_readable: bool = False
-    # The directory of the entry's bare mirror and of its compiler-tier checkout, absolute,
-    # in place of the ones derived from the org, repository and namespace; a branch
-    # registered beside it names its own. Only a platform admin may set either.
-    git_dir: str = ""
-    scip_checkout_dir: str = ""
     # More branches chosen at add time, each its own index sharing the mirror and
     # inheriting rule, token, git proxy identity, paths and indexing fields; per-branch
     # refusals come back in `skipped`, never undoing the ones registered.
@@ -519,15 +514,12 @@ class CodeRepoAddBranchInput(BaseModel):
     # What the branch takes in place of the index's own; None keeps the index's. `forge`,
     # `depends_on` and the two further-tier fields are as `code.repo.add` takes them.
     forge: _Forge | None = None
-    depends_on: list[str] | None = None
-    scip_extra_producers: list[_Producer] | None = None
-    scip_ts_projects: list[str] | None = None
-    # A branch is org-readable only when told so here, never one of a restricted index;
-    # the two directories are the branch's own. Only a platform admin may set any of the
-    # three, as for `code.repo.add`.
+    depends_on: list[str] | None = Field(default=None, fail_fast=True)
+    scip_extra_producers: list[_Producer] | None = Field(default=None, fail_fast=True)
+    scip_ts_projects: list[str] | None = Field(default=None, fail_fast=True)
+    # A branch is org-readable only when told so here, never one of a restricted index.
+    # Only a platform admin may set it, as for `code.repo.add`.
     org_readable: bool = False
-    git_dir: str = ""
-    scip_checkout_dir: str = ""
 
 
 class CodeRepoRemoveInput(BaseModel):
@@ -558,16 +550,16 @@ class CodeRepoUpdateInput(BaseModel):
     (a rotation: the new token is checked against the remote, then stored sealed) and its
     compiler tiers. Name the fields to change; None keeps a field. An operator's entry
     (listed in the deployment's configuration) changes there. What decides what is indexed
-    (the remote, the branch, the mirror and checkout directories, the paths and excludes,
-    the embedding and contrib rules, the ignore file) is not changed here: naming one is
-    refused, and the way is `code.repo.remove` and `code.repo.add`."""
+    (the remote, the branch, the paths and excludes, the embedding and contrib rules, the
+    ignore file) is not changed here: naming one is refused, and the way is
+    `code.repo.remove` and `code.repo.add`."""
 
     org: str
     namespace: str
     # Applies at the next pass: the history of merged pull requests reads it then.
     forge: _Forge | None = None
     # Applies at once (the entry is read per request); `[]` clears.
-    depends_on: list[str] | None = None
+    depends_on: list[str] | None = Field(default=None, fail_fast=True)
     # Applies at once; only a platform admin may set it, and a restricted index is never
     # org-readable.
     org_readable: bool | None = None
@@ -582,19 +574,17 @@ class CodeRepoUpdateInput(BaseModel):
     # The compiler tier's producer, '' inferred; applies at the next pass, which runs the
     # new producer.
     scip_producer: Literal["", "go", "typescript", "clang", "python", "jvm"] | None = None
-    scip_extra_producers: list[_Producer] | None = None
-    scip_ts_projects: list[str] | None = None
+    scip_extra_producers: list[_Producer] | None = Field(default=None, fail_fast=True)
+    scip_ts_projects: list[str] | None = Field(default=None, fail_fast=True)
     # Refused with REMOVE_AND_ADD when named: each decides what is indexed.
     repo: str | None = None
     branch: str | None = None
-    git_dir: str | None = None
-    scip_checkout_dir: str | None = None
-    path_prefixes: list[str] | None = None
-    exclude: list[str] | None = None
+    path_prefixes: list[str] | None = Field(default=None, fail_fast=True)
+    exclude: list[str] | None = Field(default=None, fail_fast=True)
     exclude_generated: bool | None = None
-    embed_exclude: list[str] | None = None
+    embed_exclude: list[str] | None = Field(default=None, fail_fast=True)
     include_contrib: bool | None = None
-    include_contrib_paths: list[str] | None = None
+    include_contrib_paths: list[str] | None = Field(default=None, fail_fast=True)
     ignore_file: str | None = None
 
 
