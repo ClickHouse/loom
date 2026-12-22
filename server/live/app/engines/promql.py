@@ -80,17 +80,20 @@ CHECK_BODY_MAX_BYTES: Final = 1024 * 1024
 # not a setting: a protocol bound, alike on every deployment
 ERROR_BODY_MAX_BYTES: Final = 64 * 1024
 # The time the upstream's own `timeout` leaves for the answer to arrive.
+# not a setting: a protocol bound, alike on every deployment
 _ANSWER_SLACK_S: Final = 0.25
 _TAG: Final = "live.check.promql"
 # The words an `execution` error names when the upstream stopped at a limit of its own.
 _LIMIT_WORDS: Final = ("sample", "point", "series")
 # A version the credential item names: the upstream's words, kept only in this form.
 _VERSION_CHARS: Final = 64
+# not a setting: the most of the enforced matchers a checklist item's subject shows
 _SUBJECT_MAX: Final = 512
 # The checklist's caps: the lowest and highest points caps Loom serves. A range call that
 # spans one step holds two points, so a cap of 1 would refuse every range call that does.
 # not a setting: a protocol bound, alike on every deployment
 POINTS_CAP_MIN: Final = 2
+# not a setting: a protocol bound, alike on every deployment
 POINTS_CAP_MAX: Final = 1_000_000
 NO_MATCHERS: Final = "none: every series the credential reads is readable"
 
