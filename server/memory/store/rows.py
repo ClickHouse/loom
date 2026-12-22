@@ -287,6 +287,12 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
     )
     state["value"] = compared_value(row)
     state["updated_at"] = row.updated_at or row.created_at
+    # A row with no recheck time hashes as a build without the columns hashes it: a delete
+    # check one build records, a build on the other side of the upgrade recovers.
+    if state.get("recheck_at") is None:
+        state.pop("recheck_at", None)
+    if not state.get("recheck_after_seconds"):
+        state.pop("recheck_after_seconds", None)
     return state
 
 

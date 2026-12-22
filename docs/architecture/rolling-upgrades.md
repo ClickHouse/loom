@@ -13218,7 +13218,12 @@ in ClickHouse as before.
      its reason `source_recheck_needed` are values N-1's clients know, and
      `freshness.recheck` is a field they ignore, so a client generated before this rule,
      the Rust SDK included, parses the hit (`sdk/rust/tests/compatibility.rs`). A
-     snapshot N-1 takes carries no recheck time, and neither does a restore it writes. A
+     snapshot N-1 takes carries no recheck time, and neither does a restore it writes. The
+     hash of a head that a delete's check stores for its recovery leaves out the columns of
+     a row that holds no time, as N-1's head holds no such field, so such a delete checked
+     on one build is recovered on the other. A check N stores over a row with a time hashes
+     the time: N-1 recovers it as `version_changed` and writes no tombstone, so that delete,
+     which answered without one, removes the row when it is sent again. A
      rollback under the ClickHouse authority needs no step: N-1 never reads the columns.
      Under the Postgres authority a rollback loses the times N set: N-1's next version of
      such a row drops both columns from the head; an N process that has not yet seen
