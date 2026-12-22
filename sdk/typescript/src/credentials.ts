@@ -1217,7 +1217,7 @@ export async function whoami(profile?: string, opts: CredentialOptions = {}): Pr
   const key = (envVar("LOOM_API_KEY") ?? "").trim();
   if (key) return whoamiWith(key, "LOOM_API_KEY", "LOOM_API_KEY", server, opts);
   const bot = machineLogin(server, { fetch: opts.fetch });
-  if (bot) return whoamiWith(await bot.token(), "LOOM_CLIENT_ID", `the token from ${bot.label}`, server, opts);
+  if (bot) return whoamiWith(await bot.token(), "LOOM_CLIENT_ID", `the token from ${bot.label}`, server, opts, bot);
   const session = await storedLogin(server, undefined, opts);
   if (session) return whoamiAs(session.profile, session.server, opts);
   const file = tokenFromFile();
@@ -1263,15 +1263,19 @@ async function whoamiAs(
   return { profile, server: serverShown(server), ...json(r) } as WhoAmI & { profile: string };
 }
 
-/** `whoami()` asked with `token`, which `source` holds: a refusal names it, since a new sign-in would not be sent. */
+/**
+ * `whoami()` asked with `token`, which `source` holds: a refusal names it, since a new sign-in would not be sent.
+ * `signer`: the bot login whose token it is, which sends a token bound to its key with a proof.
+ */
 async function whoamiWith(
   token: string,
   source: string,
   named: string,
   server: string,
   opts: CredentialOptions,
+  signer?: TokenProvider,
 ): Promise<WhoAmI> {
-  const r = await askWhoami(token, named, server, opts);
+  const r = await askWhoami(token, named, server, opts, signer);
   if (r.status === 200) return { credential: source, server: serverShown(server), ...json(r) } as WhoAmI;
   if ((r.status === 401 || r.status === 403) && oauthField(r, "error") !== "access_denied") {
     let fix = "replace or unset it";
@@ -1288,14 +1292,22 @@ async function whoamiWith(
 }
 
 /** GET /v1/whoami with `token`, its ends trimmed; refused before a request for one that is not printable ASCII. */
-async function askWhoami(token: string, named: string, server: string, opts: CredentialOptions): Promise<Answer> {
+async function askWhoami(
+  token: string,
+  named: string,
+  server: string,
+  opts: CredentialOptions,
+  signer?: TokenProvider,
+): Promise<Answer> {
   const sent = token.trim();
   // The refusal holds no part of the token.
   if (sent && !HEADER_TEXT.test(sent))
     throw new AuthError(
       `${named} must be printable ASCII: it holds a line break or another character outside printable ASCII`,
     );
-  return exchange(opts.fetch, `${server}/v1/whoami`, WHOAMI, { headers: { Authorization: `Bearer ${sent}` } });
+  const url = `${server}/v1/whoami`;
+  const headers = (await signer?.authorization?.(sent, "GET", url)) ?? { Authorization: `Bearer ${sent}` };
+  return exchange(opts.fetch, url, WHOAMI, { headers });
 }
 
 /**

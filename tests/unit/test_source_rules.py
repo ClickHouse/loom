@@ -109,6 +109,8 @@ def test_each_kind_parses_into_its_keys() -> None:
         ("recording", "participant", {"email": "a@b.c", "speaker_name": "Ana"}, "", "value"),
         ("recording", "participant", {"email": "not-an-email"}, "", "value"),
         ("recording", "meeting", {"meeting_id": "12345"}, "", "meeting_id"),
+        # Digits of another script, which a recording config refuses too.
+        ("recording", "meeting", {"meeting_id": "\u0661" * 10}, "", "meeting_id"),
         (
             "recording",
             "occurrence",

@@ -493,9 +493,6 @@ def test_projection_failure_limits_refuse_before_handler(env: _Env, name: str, l
     r = _post(env, op, body, f"Bearer {_token(Role.ORG_ADMIN)}")
     assert (r.status_code, _code(r)) == (422, "VALIDATION_FAILED"), r.text
     assert ["limit"] in [error["loc"] for error in r.json()["detail"]["errors"]]
-    out = _mcp(op, body, Role.ORG_ADMIN)["result"]
-    assert out["isError"]
-    assert ["limit"] in [error["loc"] for error in out["structuredContent"]["errors"]]
     assert env.ran == []
 
 

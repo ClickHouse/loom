@@ -23,7 +23,7 @@ from server.knowledge.domain.catalog_card import DESCRIPTION_MAX, ITEM_CARD_ENTR
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL
 from server.operations.read_projection import ProjectedRow
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
 # An empty `git_proxy_identity` (the deployment's default) or one identity.
@@ -34,7 +34,7 @@ _GIT_PROXY_IDENTITY_OR_EMPTY = f"^(?:{GIT_PROXY_IDENTITY.pattern})?$"
 # ============================================================
 
 
-class CodeReposInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeReposInput(_CodeIdentity, ReplyResume, PerItemInput):
     """List readable repositories and permitted request-only or adoption metadata.
 
     Each row names its organization. Rows with readable=False expose namespace
@@ -251,6 +251,33 @@ class CodeRepoSummary(ProjectedRow):
     # `not_member` (no grant; join or request), `closed` (otherwise). Empty on a
     # readable row, and where a grant read of the listing failed.
     unreadable_reason: str = ""
+    # Whether this branch takes its trunk's readers: its stored or configured value; null
+    # on a trunk, on a branch not decided yet, on an operator entry that sets no value, and
+    # on a row the caller may not read.
+    inherits_trunk_access: bool | None = None
+    # `inherits`: whoever reads the trunk reads this branch; `from_upgrade`: it will once
+    # every live process runs migration 339; `off`: it keeps its own readers, for the reason
+    # `inheritance_blocked_by` gives; '' on a trunk, on a branch of a repository with no
+    # trunk entry, and on a row the caller may not read.
+    inheritance: Literal["", "inherits", "from_upgrade", "off"] = ""
+    # Why a branch with `inheritance` `off` keeps its own readers: `field` (its value is
+    # false: set so, or, for a restricted operator entry that sets none, the rule's),
+    # `undecided` (waits for the code-repos refresher to decide it), `classification`
+    # (classified otherwise than its trunk), `join_policy` (a stricter join rule than its
+    # trunk's), `unknown` (a classification or join rule could not be read),
+    # `several_trunks` (more than one entry could be the repository's trunk, so it has
+    # none), `newer_trunk` (the trunk was added from the page after this branch, so it
+    # never takes its readers).
+    inheritance_blocked_by: Literal[
+        "",
+        "field",
+        "undecided",
+        "classification",
+        "join_policy",
+        "unknown",
+        "several_trunks",
+        "newer_trunk",
+    ] = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.
     docs_namespace: str = ""
@@ -301,6 +328,18 @@ class CodeRepoAddInput(BaseModel):
     repo: str = Field(..., description="GitHub owner/name or an HTTPS/SSH Git URL.")
     # Blank asks the remote for its symbolic default branch.
     branch: str = ""
+    name: str = Field(
+        "",
+        # `code-`, the stem, `-` and one branch character fill a namespace's 63 characters.
+        pattern=r"^([a-z0-9]+(-[a-z0-9]+)*)?$",
+        max_length=56,
+        description=(
+            "The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, "
+            "`code-<name>-<branch>` for any other, in place of the last segment of the "
+            "repository's path. Lowercase letters, digits and single hyphens between them, "
+            "at most 56 characters. Default '': the repository's own name."
+        ),
+    )
     # `open`: any org member joins at once; `approval`: a maintainer approves each
     # request. A `restricted` repository is registered as `approval`, or `closed` when
     # its name is taken back from a closed one.
@@ -427,6 +466,12 @@ class CodeRepoAddBranchInput(BaseModel):
     namespace: str
     # The branch to index as a new namespace; it must exist on the remote.
     branch: str
+    # Whether the new branch takes its trunk's readers (it must also be classified as the
+    # trunk is, with a join rule no stricter); false closes the new branch to the trunk's
+    # readers from creation. True stores the branch undecided, decided by the rule against
+    # the trunk, on a repository with no trunk yet and from a branch registered before its
+    # trunk (`newer_trunk`), whose readers that branch never takes.
+    inherits_trunk_access: bool = True
 
 
 class CodeRepoRemoveInput(BaseModel):

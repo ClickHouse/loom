@@ -391,6 +391,15 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
   namespace borrows the org's standard fit.
 - **The vector leg lags by at most one pass**, and a query-time catch-up embeds items
   changed since the pass within `LOOM_TRACKER_SIMILAR_CATCH_UP_BUDGET_MS`.
+- **A vector leg held for its endpoint is left out.** When the embedding endpoint may
+  not receive the query text the leg embeds ([model endpoint
+  posture](../../architecture/security.md#model-endpoint-posture)), nothing is sent: the
+  leg reads `tracker_unavailable`, `degraded` names `vector_leg_dropped`, and the other
+  legs answer. A duplicate check's `leg_status` gives the reason
+  `model_endpoint_insecure` and its `epistemic` is `degraded`. A held catch-up sends
+  nothing either: the leg keeps the table's answer and `degraded` names
+  `vector_fresh_dropped`. The weekly refit stops at the first held replay and stores
+  nothing, so the stored fit keeps serving.
 - **A template answers `not_provided` for what a source lacks.** A `tracker.answer`
   template answers `not_provided`, never `empty`, naming each input it decides on that
   the source lacks or fills with a default, such as the file list `prs_touching` reads. A

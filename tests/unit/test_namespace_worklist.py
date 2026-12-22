@@ -856,6 +856,7 @@ class _SlackSources:
 def slack_sources(monkeypatch: pytest.MonkeyPatch) -> _SlackSources:
     found = _SlackSources()
     monkeypatch.setattr(knowledge_worklist, "sources_store", found)
+    monkeypatch.setattr(knowledge_worklist.slack_sources, "store", found)
     return found
 
 

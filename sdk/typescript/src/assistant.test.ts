@@ -8,7 +8,7 @@ import {
   type AssistantTurn,
 } from "./assistant.js";
 import { LoomClient } from "./client.js";
-import { AuthError, BackendUnavailable, LoomError, RateLimited, TimeoutError } from "./errors.js";
+import { AnswerAlreadyStarted, AuthError, BackendUnavailable, LoomError, RateLimited, TimeoutError } from "./errors.js";
 import type { TokenProvider } from "./machine.js";
 import { Transport } from "./transport.js";
 
@@ -43,6 +43,7 @@ const NO_FIELDS = {
   tags: [],
   snippet: "",
   sqlDigest: "",
+  docSets: [],
 };
 
 function sse(...events: unknown[]): string {
@@ -148,6 +149,15 @@ describe("loom.assistant.stream", () => {
     const step = { op: "namespace.audit", ok: true, origin: "host_context", duration_ms: 12, phase: "reading" };
     const failed = { op: "memory.search", ok: false, origin: "model_tool", duration_ms: 4, phase: "searching" };
     const read = { ...step, label: "Reading the audit" };
+    const query = {
+      op: "insights.query",
+      ok: true,
+      origin: "model_tool",
+      duration_ms: 9,
+      phase: "counting",
+      label: "Running a SQL query",
+      statement: "-- doc_set a: {}\nSELECT count() FROM docs_a",
+    };
     // A step as an older server sends it, with no label, is left out.
     const older = { op: "help.get", text: "Read a page of Loom's docs", ok: true };
     const stream = sse(
@@ -159,7 +169,7 @@ describe("loom.assistant.stream", () => {
         object: "loom.citations",
         id: "chatcmpl-1",
         citations: [],
-        steps: [read, { ...failed, label: "A search failed" }, older],
+        steps: [read, { ...failed, label: "A search failed" }, query, { ...query, statement: 7 }, older],
         steps_cut: true,
       },
     );
@@ -175,6 +185,7 @@ describe("loom.assistant.stream", () => {
         durationMs: 12,
         phase: "reading",
         label: "Reading the audit",
+        statement: "",
       },
       {
         op: "memory.search",
@@ -183,6 +194,26 @@ describe("loom.assistant.stream", () => {
         durationMs: 4,
         phase: "searching",
         label: "A search failed",
+        statement: "",
+      },
+      {
+        op: "insights.query",
+        ok: true,
+        origin: "model_tool",
+        durationMs: 9,
+        phase: "counting",
+        label: "Running a SQL query",
+        statement: "-- doc_set a: {}\nSELECT count() FROM docs_a",
+      },
+      // A statement that is not text reads as none.
+      {
+        op: "insights.query",
+        ok: true,
+        origin: "model_tool",
+        durationMs: 9,
+        phase: "counting",
+        label: "Running a SQL query",
+        statement: "",
       },
     ]);
     expect(last?.type === "answer" && last.answer.stepsCut).toBe(true);
@@ -292,6 +323,40 @@ describe("loom.assistant.stream", () => {
     expect(plain).not.toHaveProperty("loom");
   });
 
+  it("sends the turn key in the loom object beside the other options", async () => {
+    const { loom, sent } = client(() => new Response(body(ANSWER)));
+    await collect(loom, { namespace: "handbook", question: "q", turnKey: "chat-42:3" });
+    await collect(loom, { namespace: "handbook", question: "q", turnKey: "chat-42:4", answerChars: 400 });
+    const [keyed, both] = sent.map(({ init }) => JSON.parse(String(init.body)));
+    expect(keyed.loom).toEqual({ turn_key: "chat-42:3" });
+    expect(both.loom).toEqual({ answer_chars: 400, turn_key: "chat-42:4" });
+  });
+
+  it("throws a repeated turn key as AnswerAlreadyStarted naming the run, and never resends it", async () => {
+    const runId = `assistant-${"d".repeat(32)}`;
+    const detail = { code: "ANSWER_ALREADY_STARTED", message: "m", reason: "completed", run_id: runId };
+    const { loom, sent } = client(() => new Response(JSON.stringify({ detail }), { status: 409 }));
+    const err = await collect(loom, { namespace: "handbook", question: "q", turnKey: "chat-42:3" }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(AnswerAlreadyStarted);
+    expect([(err as AnswerAlreadyStarted).reason, (err as AnswerAlreadyStarted).runId]).toEqual(["completed", runId]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("reads whether the turn key was checked, absent when the server sends no boolean", async () => {
+    const checkedOf = async (value: unknown) => {
+      const done = { object: "loom.done", id: "chatcmpl-1", completion: { turn_key_checked: value } };
+      const { loom } = client(() => new Response(body(sse(chunk("Seven."), done))));
+      const last = (await collect(loom)).at(-1);
+      return last?.type === "answer" ? last.answer.completion : undefined;
+    };
+    expect((await checkedOf(false))?.turnKeyChecked).toBe(false);
+    expect((await checkedOf(true))?.turnKeyChecked).toBe(true);
+    expect(await checkedOf("yes")).not.toHaveProperty("turnKeyChecked");
+    expect(await checkedOf(undefined)).not.toHaveProperty("turnKeyChecked");
+  });
+
   it("reads every display field of a verified citation", async () => {
     const shown = {
       kind: "doc",
@@ -346,6 +411,94 @@ describe("loom.assistant.stream", () => {
         tags: ["deploys", "policy"],
         snippet: "Deploys freeze from Friday noon until Monday morning.",
         sqlDigest: "sha256:5d1c",
+        docSets: [],
+      },
+    ]);
+  });
+
+  it("reads every filter of each document set a statement citation read, and a value of another shape as its default", async () => {
+    const cited = {
+      kind: "sql",
+      text: "```sql\nSELECT count() FROM docs_a\n```",
+      verified: true,
+      doc_sets: [
+        {
+          name: "a",
+          predicate: "out of memory",
+          contains_whole: true,
+          tags: ["incident"],
+          prefix: ["runbooks/"],
+          window: { since: "2026-01-01T00:00:00+00:00", until: "", date: "created" },
+          documents: 10000,
+          truncated: true,
+          cut: "cap",
+        },
+        {
+          name: "b",
+          query: "slow page load",
+          match: "all",
+          tags: ["incident", "web"],
+          tags_every: true,
+          sources: ["team-wiki"],
+          kinds: ["wiki"],
+          window: { since: "", until: "2026-06-30T00:00:00+00:00", date: "event" },
+          documents: 2,
+        },
+        { name: "c", match: "some", window: "2026", documents: "many" },
+        "d",
+      ],
+    };
+    const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [cited] });
+    const { loom } = client(() => new Response(body(stream, [])));
+    const last = (await collect(loom)).at(-1);
+    expect(last?.type === "answer" && last.answer.citations[0]?.docSets).toEqual([
+      {
+        name: "a",
+        predicate: "out of memory",
+        containsWhole: true,
+        query: "",
+        match: "any",
+        tags: ["incident"],
+        tagsEvery: false,
+        prefix: ["runbooks/"],
+        sources: [],
+        kinds: [],
+        window: { since: "2026-01-01T00:00:00+00:00", until: "", date: "created" },
+        documents: 10000,
+        truncated: true,
+        cut: "cap",
+      },
+      {
+        name: "b",
+        predicate: "",
+        containsWhole: false,
+        query: "slow page load",
+        match: "all",
+        tags: ["incident", "web"],
+        tagsEvery: true,
+        prefix: [],
+        sources: ["team-wiki"],
+        kinds: ["wiki"],
+        window: { since: "", until: "2026-06-30T00:00:00+00:00", date: "modified" },
+        documents: 2,
+        truncated: false,
+        cut: "",
+      },
+      {
+        name: "c",
+        predicate: "",
+        containsWhole: false,
+        query: "",
+        match: "any",
+        tags: [],
+        tagsEvery: false,
+        prefix: [],
+        sources: [],
+        kinds: [],
+        window: null,
+        documents: 0,
+        truncated: false,
+        cut: "",
       },
     ]);
   });

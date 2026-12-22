@@ -115,14 +115,17 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "date",
         # A search's enum and numeric knobs, never text: whether a literal matched as a
         # whole identifier, whether every query word must match, whether the literal
-        # passes ran, the similarity floor asked for, and whether copies fold and one hit
-        # per document is kept.
+        # passes ran, the similarity floor asked for, whether copies fold and one hit
+        # per document is kept, the ranking preferences and whether the rewrite leg was
+        # asked for.
         "contains_whole",
         "match",
         "literal",
         "min_similarity",
         "dedupe",
         "collapse_documents",
+        "prefer",
+        "rewrite",
         "as_of",
         "as_of_basis",
         "from_org",
@@ -146,6 +149,11 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "mid_model",
         "mid_routes",
         "offset",
+        # The position a call that continues a cut reply reads from, and how far into
+        # the item there, which only a `cut.next` sends: a count of a read's calls counts
+        # the first page alone.
+        "reply_offset",
+        "reply_item_offset",
         "char_limit",
         "ttl_seconds",
         "weight",
@@ -414,6 +422,8 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "min_similarity",
         "dedupe",
         "collapse_documents",
+        "prefer",
+        "rewrite",
         "read_scope",
         "namespace_scope",
         "as_of",
@@ -556,8 +566,9 @@ TEXT_KEYS: frozenset[str] = frozenset(
 )
 
 # Stored as their count: the names a search filters by may name a customer or a team,
-# and the refs it excludes name memory keys.
-COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude"})
+# the refs it excludes name memory keys, and the namespaces a search names may be ones the
+# caller cannot read, which no row names.
+COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude", "namespaces"})
 
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20
@@ -1023,6 +1034,32 @@ def coverage_columns(result: Mapping[str, Any]) -> dict[str, str]:
     return out
 
 
+# The ops whose knowledge leg names its reranker (`coverage.legs[].rerank`).
+_RERANK_OPS: frozenset[str] = frozenset({"search.query", "knowledge.search"})
+
+
+def _rerank_columns(result: Mapping[str, Any]) -> dict[str, str]:
+    """The knowledge leg's reranker on the ledger: `out_rerank_endpoint` (its configured
+    name or a builtin, never a URL), `out_rerank_state` (`applied` or `skipped`) and, for a
+    skip, `out_rerank_reason`. {} when the leg names none."""
+    coverage = result.get("coverage")
+    legs = coverage.get("legs") if isinstance(coverage, Mapping) else None
+    for leg in legs or ():
+        if not isinstance(leg, Mapping) or leg.get("leg") != "knowledge":
+            continue
+        rerank = leg.get("rerank")
+        if not isinstance(rerank, Mapping) or not rerank.get("state"):
+            return {}
+        out = {
+            RESULT_PREFIX + "rerank_endpoint": str(rerank.get("endpoint") or "")[:_MAX_MAP_CHARS],
+            RESULT_PREFIX + "rerank_state": str(rerank["state"]),
+        }
+        if rerank.get("reason"):
+            out[RESULT_PREFIX + "rerank_reason"] = str(rerank["reason"])
+        return out
+    return {}
+
+
 # The ops whose document hits fold copies (`dedupe`), and where their answer counts them.
 _FOLDING_OPS: Mapping[str, str] = MappingProxyType(
     {"knowledge.search": "dedupe_collapsed", "search.query": "knowledge.dedupe_collapsed"}
@@ -1037,6 +1074,13 @@ def _folded_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
         return {}
     folded = sum(n for n in counts.values() if isinstance(n, int) and not isinstance(n, bool))
     return {RESULT_PREFIX + "dedupe_collapsed": str(folded)} if folded else {}
+
+
+def _catalog_column(result: dict[str, Any]) -> dict[str, str]:
+    """`out_catalog_hits`: how many catalogue card hits a `search.query` answer served;
+    nothing for an answer without a catalogue section."""
+    hits = _at(result, "catalog.results")
+    return {RESULT_PREFIX + "catalog_hits": str(len(hits))} if isinstance(hits, list) else {}
 
 
 def _joined_within(entries: list[str], limit: int) -> str:
@@ -1160,8 +1204,12 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
         # Before the identifier loop, so the map's entry cap never drops these keys.
         if op_name in COVERAGE_OPS:
             out.update(coverage_columns(result))
+        if op_name in _RERANK_OPS:
+            out.update(_rerank_columns(result))
         if op_name in _FOLDING_OPS:
             out.update(_folded_column(op_name, result))
+        if op_name == "search.query":
+            out.update(_catalog_column(result))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
         if op_name == "insights.query":

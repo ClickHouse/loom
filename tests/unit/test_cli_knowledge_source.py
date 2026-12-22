@@ -39,7 +39,8 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
     base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
     base |= {"backfill_days": None, "confirm_channel": [], "notice_sha256": None}
-    base |= {"meeting_id": [], "recording_links": False}
+    base |= {"meeting_id": [], "recording_links": False, "config": None}
+    base |= {"participants_notified": None, "rule_json": []}
     base |= {"retention_days": None, "retention_scope": None, "follow_store": False}
     base |= {"description": None, "tag": None, "add_tag": [], "remove_tag": []}
     base |= {"clear_tags": False, "item_description": [], "item_tag": [], "authority": None}
@@ -2810,3 +2811,176 @@ def test_a_burst_at_the_printed_cap_is_sent(monkeypatch: pytest.MonkeyPatch) -> 
         {"rate_budget": {"declared_rps": 0.03, "burst": 3.0}},
         {"rate_budget": {"declared_rps": 1.234567, "burst": 123.4567}},
     ]
+
+
+ZOOM_CREDENTIAL = '{"account_id": "acme-1", "client_id": "app-1", "client_secret": "s-1"}'
+PEOPLE = {"provider": "zoom", "scope": "users", "users": ["ana@example.com", "ben@example.com"]}
+PEOPLE_NOTICE = "Loom copies the transcripts of the recorded meetings you hold."
+ADD_CALLS = ["knowledge", "source", "add", "--namespace", "calls", "--org", "acme"]
+ADD_CALLS += ["--name", "team-calls"]
+UPDATE_CALLS = ["knowledge", "source", "update", "--namespace", "calls", "--org", "acme"]
+UPDATE_CALLS += ["--name", "team-calls"]
+
+
+def _written(tmp_path: Path, name: str, text: str) -> str:
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def _recording_argv(tmp_path: Path, config: dict[str, Any] | None = PEOPLE) -> list[str]:
+    """An add of a recording source with its credential file, and `config` in a file."""
+    argv = [*ADD_CALLS, "--credential-file", _written(tmp_path, "app.json", ZOOM_CREDENTIAL)]
+    if config is None:
+        return argv
+    return [*argv, "--config", _written(tmp_path, "people.json", json.dumps(config))]
+
+
+def test_a_config_file_adds_a_recording_source_with_the_participants_statement(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    args = _command([*_recording_argv(tmp_path), "--participants-notified"])
+    assert cli._cmd_add(args) == 0
+    [(op, body)] = calls
+    assert (op, body["kind"], body["dry_run"]) == ("knowledge.source.add", "recording", False)
+    assert body["config"] == PEOPLE | {"participants_notified": True}
+    assert not {"links", "items", "backfill_days"} & set(body)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [{"provider": "zoom", "ids": ["85512345678"]}, None],
+    ids=["config-ids", "meeting-id"],
+)
+def test_a_recording_add_of_meeting_ids_asks_no_statement(
+    tmp_path: Path, calls: list[Any], config: dict[str, Any] | None
+) -> None:
+    argv = _recording_argv(tmp_path, config)
+    if config is None:
+        argv += ["--kind", "recording", "--meeting-id", "85512345678"]
+    assert cli._cmd_add(_command(argv)) == 0
+    [(_, body)] = calls
+    assert body["config"] == {"provider": "zoom", "ids": ["85512345678"]}
+    assert body["dry_run"] is False
+
+
+def test_a_recording_add_of_named_people_without_the_statement_prints_the_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"notice": PEOPLE_NOTICE, "dry_run": True})
+    args = _command([*_recording_argv(tmp_path), "--declared-rps", "2"])
+    assert cli._cmd_add(args) == 2
+    assert [b["dry_run"] for b in sent] == [True] and sent[0]["config"] == PEOPLE
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    lines = printed.err.strip().split("\n")
+    assert lines[0].startswith("Tell the people whose meetings") and PEOPLE_NOTICE in lines
+    again = _command(shlex.split(lines[-1])[1:])
+    assert (again.participants_notified, again.dry_run, again.kind) == (True, False, "recording")
+    assert (again.config, again.credential_file, again.declared_rps) == (
+        args.config,
+        args.credential_file,
+        2.0,
+    )
+
+
+def test_an_asked_recording_dry_run_prints_the_answer_the_notice_and_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"notice": PEOPLE_NOTICE, "dry_run": True})
+    assert cli._cmd_add(_command([*_recording_argv(tmp_path), "--dry-run"])) == 0
+    assert sent[0]["dry_run"] is True
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["notice"] == PEOPLE_NOTICE
+    lines = printed.err.strip().split("\n")
+    assert lines[0] == "Give this notice to the people whose meetings this source reads:"
+    assert lines[-2] == "Then add the source:" and "--dry-run" not in lines[-1]
+    assert shlex.split(lines[-1])[-1] == "--participants-notified"
+
+
+def test_a_config_read_from_standard_input_is_replayed_as_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"notice": PEOPLE_NOTICE})
+    monkeypatch.setattr(cli, "_json_file", lambda *a: dict(PEOPLE))
+    args = _command([*_recording_argv(tmp_path, None), "--config", "-"])
+    assert cli._cmd_add(args) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert command[command.index("--config") + 1] == "<file>"
+
+
+@pytest.mark.parametrize(
+    ("config", "extra", "said"),
+    [
+        (None, [], "give --kind"),
+        (PEOPLE, ["--meeting-id", "1"], "give --meeting-id or --config, not both"),
+        (PEOPLE, ["--backfill-days", "7"], "recording: put backfill_days in the --config file"),
+        (PEOPLE, ["--link", LINK], cli._RECORDING_ITEMS),
+        (PEOPLE, ["--kind", "slack", "--link", SLACK_LINK], cli._MEETING_ID_ALONE),
+        (None, ["--kind", "gdrive", "--link", LINK, "--participants-notified"], "recording only"),
+    ],
+    ids=["no-kind", "both", "backfill", "link", "slack-config", "statement-elsewhere"],
+)
+def test_an_add_the_recording_flags_do_not_fit_is_refused_before_any_request(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    config: dict[str, Any] | None,
+    extra: list[str],
+    said: str,
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {})
+    assert cli._cmd_add(_command([*_recording_argv(tmp_path, config), *extra])) == 2
+    assert sent == []
+    assert said in capsys.readouterr().err
+
+
+def test_a_config_and_a_credential_cannot_both_read_standard_input(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {})
+    args = _command([*ADD_CALLS, "--credential-file", "-", "--config", "-"])
+    assert cli._cmd_add(args) == 2 and sent == []
+    assert capsys.readouterr().err.strip() == cli._BOTH_STDIN
+
+
+def test_a_refusal_naming_a_scope_key_says_an_older_build_may_be_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    detail = {"code": "BAD_CONFIG", "message": "config: unknown key 'scope'"}
+    _slack_server(monkeypatch, 422, {"detail": detail})
+    args = _command([*_recording_argv(tmp_path), "--participants-notified"])
+    assert cli._cmd_add(args) == 1
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert "'scope'" in lines[0] and lines[-1] == cli._OLDER_BUILD
+
+
+def test_a_recording_update_refused_for_its_notice_prints_it_and_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"code": "BAD_CONFIG", "reason": "notice_required", "notice": PEOPLE_NOTICE}
+    sent = _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "notice: …"}})
+    config = _written(tmp_path, "people.json", json.dumps(PEOPLE))
+    args = _command([*UPDATE_CALLS, "--config", config, "--token", "secret-token"])
+    assert cli._cmd_update(args) == 1
+    assert sent[0]["config"] == PEOPLE
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0].startswith("Tell the people whose meetings") and PEOPLE_NOTICE in lines
+    command = shlex.split(lines[-1])
+    assert command[-1] == "--participants-notified" and "secret-token" not in lines[-1]
+    assert _command(command[1:]).config == config
+
+
+def test_a_recording_update_sends_the_statement_inside_its_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "team-calls"})
+    config = _written(tmp_path, "people.json", json.dumps(PEOPLE))
+    args = _command([*UPDATE_CALLS, "--config", config, "--participants-notified"])
+    assert cli._cmd_update(args) == 0
+    assert sent[0]["config"] == PEOPLE | {"participants_notified": True}
+    assert "participants_notified" not in sent[0]
+    # The statement alone says nothing about a config.
+    assert cli._cmd_update(_command([*UPDATE_CALLS, "--participants-notified"])) == 2
+    assert len(sent) == 1
+    assert "--participants-notified goes with --config" in capsys.readouterr().err

@@ -56,6 +56,10 @@ _ca_clients: dict[str, httpx.AsyncClient] = {}
 
 # Provider credentials that ride a header other than Authorization.
 KEY_HEADERS = ("x-api-key", "x-goog-api-key", "api-key")
+# A request extension naming the URL its trace span records in place of the one sent, for
+# a request whose path names a person or whose query carries a page token
+# (`server.observability.otel`).
+SPAN_URL = "loom_span_url"
 
 
 def _origin(url: httpx.URL) -> tuple[str, str, int | None]:

@@ -339,8 +339,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "UPDATE", "{_REPORTS}"): 1,
         ("", "DELETE FROM", "{_CORRECTIONS}"): 2,
         ("", "UPDATE", "{_CORRECTIONS}"): 1,
-        ("_rewrite_verifier", "UPDATE", "{heads}"): 1,
-        ("_rewrite_verifier", "UPDATE", "{journal}"): 1,
+        ("_head_page", "UPDATE", "{heads}"): 1,
+        ("_rewrite_commits", "UPDATE", "{journal}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).

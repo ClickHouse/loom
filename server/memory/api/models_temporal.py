@@ -16,14 +16,14 @@ from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.domain.past_time import ChangeKind, StartBasis
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # memory.history — list version history for a memory_key
 # ============================================================
 
 
-class MemoryDigestsInput(_Identity, ReplyChars, PerItemInput):
+class MemoryDigestsInput(_Identity, ReplyResume, PerItemInput):
     """List the session digests of a namespace. `session_id`
     "*" (the default of a namespace audit) or "-" lists every session; a concrete
     session id lists that one."""
@@ -54,7 +54,7 @@ class MemoryDigestsOutput(BaseModel):
     truncated: bool = False
 
 
-class MemoryOutlineInput(_Identity, ReplyChars, PerItemInput):
+class MemoryOutlineInput(_Identity, ReplyResume, PerItemInput):
     """A namespace's table of contents, read from structure alone: row counts by type,
     the dated sessions with their digest's first line, the hub entities by degree, the
     communities when a pass has computed them, and whether a consolidated profile exists
@@ -106,7 +106,7 @@ class MemoryOutlineOutput(BaseModel):
     profile_chars: int = 0
 
 
-class MemoryBacklinksInput(_Identity, ReplyChars, PerItemInput):
+class MemoryBacklinksInput(_Identity, ReplyResume, PerItemInput):
     """What points at one memory: its version chain, the
     digests whose lineage names it, the typed links in and out of it, how
     many evidence turns support it, and the memories that share its
@@ -170,7 +170,7 @@ class MemoryBacklinksOutput(BaseModel):
     resting_documents_total: int = 0
 
 
-class MemoryHistoryInput(_Identity, ReplyChars, PerItemInput):
+class MemoryHistoryInput(_Identity, ReplyResume, PerItemInput):
     """Enumerate the version history of one memory_key. Returns rows
     ordered newest-version-first, including tombstoned and redacted
     rows so callers can audit the full timeline."""
@@ -282,7 +282,7 @@ class MemoryHistoryOutput(BaseModel):
 # ============================================================
 
 
-class MemoryChangesInput(ReplyChars, PerItemInput):
+class MemoryChangesInput(ReplyResume, PerItemInput):
     """List the keys of a namespace that changed between two record times, how each
     changed and who wrote the change. No entry carries a value: read the two texts
     with memory.get and `version`."""
@@ -374,7 +374,7 @@ class MemoryChangesOutput(BaseModel):
 # ============================================================
 
 
-class MemoryTimelineInput(_Identity, ReplyChars, PerItemInput):
+class MemoryTimelineInput(_Identity, ReplyResume, PerItemInput):
     """Return memories about an entity (or matching a tag filter) in strict
     temporal order — newest first, with optional since/until windows. Serves
     the temporal-reasoning case vector search can't.
@@ -509,7 +509,7 @@ class MemoryOutcomeRunOutput(BaseModel):
 # ============================================================
 
 
-class MemoryRecallInput(_Identity, ReplyChars, PerItemInput):
+class MemoryRecallInput(_Identity, ReplyResume, PerItemInput):
     """Search the raw conversation turns behind this namespace's memories —
     the messages `memory.set_from_messages` extracted from — by text and by
     time. This is the read for what the extractor did not keep as a fact:

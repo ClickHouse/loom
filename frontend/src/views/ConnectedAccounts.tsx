@@ -10,6 +10,7 @@ import {
   type ConnectionKind,
 } from "../api/connections";
 import { aliasConfirmTicket, listMyAliases, type AliasOrigin, type PersonAlias } from "../api/aliases";
+import { listDelegations, revokeDelegation, type DelegationRow } from "../api/delegation";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { Loading, PageHeader } from "../components/ui";
@@ -25,6 +26,7 @@ import { goToConnectionConsent } from "../lib/navigation";
 import { urlParam, useStore } from "../lib/state";
 import { PROVIDER_LABELS } from "../lib/connections";
 import { canCallOwnConnections, isOwnPerson } from "../lib/ownConnections";
+import { utcDate } from "../lib/format";
 import { isAuthDisabled } from "../api";
 
 export function ConnectedAccounts() {
@@ -50,7 +52,10 @@ export function ConnectedAccounts() {
         Connect your own account to use it with document sources. These connections belong to you in this organization.
       </p>
       {available && whoami?.subject ? (
-        <OwnConnections key={JSON.stringify([org, whoami.subject])} org={org} subject={whoami.subject} />
+        <>
+          <OwnConnections key={JSON.stringify([org, whoami.subject])} org={org} subject={whoami.subject} />
+          <BotsThatReadAsYou key={JSON.stringify(["bots", org, whoami.subject])} org={org} subject={whoami.subject} />
+        </>
       ) : (
         <p role="status" className="text-sm text-text-muted">
           {isAuthDisabled()
@@ -259,6 +264,146 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
             );
           })}
         </ul>
+      )}
+    </section>
+  );
+}
+
+/** A listed consent, with whether its page could read the last uses. */
+type ShownDelegation = DelegationRow & { lastUseUnread: boolean };
+
+function lastUse(row: ShownDelegation): string {
+  if (row.lastUseUnread) return "last use unknown";
+  return row.last_used_at ? `last used ${utcDate(row.last_used_at)}` : "not in 30 days";
+}
+
+/** The consents the person gave bots to read as them, and Revoke. A renewal starts from the
+ *  bot's own link, so nothing here renews. */
+function BotsThatReadAsYou({ org, subject }: { org: string; subject: string }) {
+  const mounted = useMounted();
+  const actions = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    actions.current = controller;
+    return () => controller.abort();
+  }, []);
+  const [rows, setRows] = useState<ShownDelegation[] | null>(null);
+  const [cursor, setCursor] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [reload, setReload] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const shown = (page: { delegations: DelegationRow[]; last_use_unread: boolean }) =>
+    page.delegations.map((row) => ({ ...row, lastUseUnread: page.last_use_unread }));
+
+  useAbortableEffect(
+    async (signal, live) => {
+      setError(null);
+      try {
+        const page = await listDelegations({ org, scope: "own" }, { signal });
+        if (!live()) return;
+        setRows(shown(page));
+        setCursor(page.next_cursor);
+      } catch (e) {
+        if (live()) setError(e);
+      }
+    },
+    [org, subject, reload],
+  );
+
+  const showMore = async () => {
+    if (!cursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await listDelegations({ org, scope: "own", cursor }, { signal: actions.current?.signal });
+      if (!mounted.current) return;
+      setRows((current) => [...(current ?? []), ...shown(page)]);
+      setCursor(page.next_cursor);
+    } catch (e) {
+      if (mounted.current) toastError("Couldn't load more bots", e);
+    } finally {
+      if (mounted.current) setLoadingMore(false);
+    }
+  };
+
+  const revoke = async (row: ShownDelegation) => {
+    if (busy !== null) return;
+    setBusy(row.consent_id);
+    try {
+      const confirmed = await confirmAction({
+        title: `Stop ${row.bot} reading as you?`,
+        message: "Its next request with this consent is refused.",
+        confirmLabel: "Revoke",
+        danger: true,
+      });
+      if (!confirmed || !mounted.current) return;
+      const result = await revokeDelegation({ org, consentId: row.consent_id }, { signal: actions.current?.signal });
+      if (!mounted.current) return;
+      toast(
+        result.revoked
+          ? `${row.bot} no longer reads as you; its next request is refused within ${result.effective_within_s} seconds`
+          : `${row.bot} was already stopped`,
+        "ok",
+      );
+      setReload((n) => n + 1);
+    } catch (e) {
+      if (mounted.current) toastError("Couldn't revoke", e);
+    } finally {
+      if (mounted.current) setBusy(null);
+    }
+  };
+
+  return (
+    <section aria-labelledby="bots-reading-as-you" className="mt-8">
+      <SectionHeading id="bots-reading-as-you" label="Bots that read as you" level={2} />
+      {!!error && <ListState kind="error" things="bots" error={error} onRetry={() => setReload((n) => n + 1)} />}
+      {!error && rows === null && <Loading label="Loading bots that read as you" />}
+      {!error && rows?.length === 0 && (
+        <ListState
+          kind="empty"
+          icon="user"
+          title="No bot reads as you."
+          description="A bot asks first, on an authorization page."
+        />
+      )}
+      {!error && !!rows?.length && (
+        <>
+          <ul className="divide-y divide-border">
+            {rows.map((row) => (
+              <li key={row.consent_id} className="flex flex-wrap items-center gap-3 py-3">
+                <div className="min-w-0 flex-1 basis-40">
+                  <p className="m-0 break-all text-sm font-semibold">{row.bot}</p>
+                  <p className="m-0 break-all text-sm text-text-muted">Reads {row.namespaces.join(", ")}</p>
+                  <p className="m-0 text-sm text-text-muted">{lastUse(row)}</p>
+                  <Badge
+                    text={
+                      row.renewable
+                        ? `Expires ${utcDate(row.expires_at)}; the bot asks you again before then`
+                        : `Expires ${utcDate(row.expires_at)}`
+                    }
+                    state="neutral"
+                    size="sm"
+                  />
+                </div>
+                <BusyButton
+                  type="danger"
+                  htmlType="button"
+                  busy={busy === row.consent_id}
+                  disabled={busy !== null}
+                  aria-label={`Revoke ${row.bot}`}
+                  onClick={() => void revoke(row)}
+                >
+                  Revoke
+                </BusyButton>
+              </li>
+            ))}
+          </ul>
+          {!!cursor && (
+            <BusyButton type="secondary" htmlType="button" busy={loadingMore} onClick={() => void showMore()}>
+              Show more
+            </BusyButton>
+          )}
+        </>
       )}
     </section>
   );

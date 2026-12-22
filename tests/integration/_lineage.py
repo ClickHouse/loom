@@ -123,6 +123,7 @@ async def add_meeting(
         "id": f"rec-{meeting}",
         "name": title,
         "modifiedTime": start.isoformat().replace("+00:00", "Z"),
+        "start": start.isoformat().replace("+00:00", "Z"),
         "uri": f"https://api.zoom.us/v2/meetings/{meeting}/recordings",
         "meeting_id": meeting,
     }

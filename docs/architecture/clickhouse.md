@@ -2994,7 +2994,8 @@ A step whose reads are told apart from the rest of its request runs them under
 `server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
 tag and so keeps the operation and the request id first: `namespace.tune <id>
 code.domain_types` for the reads that draft entity types from code, and `facts.traverse
-<id> memory.facts_closure` for a closure's hops.
+<id> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
+names they reach.
 
 ```sql
 -- ClickHouse work per operation over the last hour
@@ -3392,7 +3393,7 @@ Postgres authority):
 | Read                                                            | What its answer decides                                                                                                                                                                               |
 | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | whether a namespace is a repository's                           | the authorization gate asks it before platform or org admin authority covers a namespace, and the vocabulary reconcile pass asks it under a retired repository's lease before it deletes its ref rows |
-| the registry's rows, read into the snapshot each process serves | the gate reads the snapshot before it asks, and the reconcile pass lists the retired repositories from it                                                                                             |
+| the registry's rows, read into the snapshot each process serves | the gate checks the snapshot, the reconcile pass lists retired repositories from it and an add checks it for a duplicate branch while holding the branch claim                                        |
 | the count of an org's repositories                              | the repository cap admits or refuses an add                                                                                                                                                           |
 | the row `code.repo.set_access` reads                            | the change is refused as removed, or replaces the row                                                                                                                                                 |
 | the row the registrar reads                                     | a namespace's directory row is registered, opened, narrowed or widened                                                                                                                                |

@@ -24,9 +24,10 @@ from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, authz, revocation, scim, scim_people
+from server.auth import alias_rows, aliases, authz, consent, revocation, scim, scim_people
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
+from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.core import ch, control_state, grant_cache, idempotency, lease_writes
@@ -34,8 +35,9 @@ from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census, speaker_code_rows
+from server.erasure.store import census, speaker_code_rows, steps_principals
 from server.erasure.store.org_deletions import Deletion
+from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
@@ -373,7 +375,7 @@ async def _provisioning_decision(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", owners)
         patch.setattr(client, "query_one", one_row)
         patch.setattr(scim_people, "requires_provisioning", lambda: True)
-        patch.setattr(authz, "_remembered", unkept)
+        patch.setattr(authz, "remembered", unkept)
         assert await scim_people.refuses_subject("ada", org="globex", home="acme", issued_at=0)
     assert "loom.sso_links" in client.sent[-1][0]
 
@@ -394,6 +396,49 @@ async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
         patch.setattr(namespace_classification, "_cache", {})
         patch.setattr(namespace_classification, "_closed", {})
         await read()
+
+
+class _AddStopped(Exception):
+    pass
+
+
+async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
+    """The registry read an add of a repository makes under its claim, whose snapshot decides
+    whether the repository is already indexed. The add is stopped at its next check."""
+
+    @asynccontextmanager
+    async def claim(org: str, namespace: str) -> AsyncIterator[None]:
+        yield
+
+    async def taken(org: str, namespace: str) -> bool:
+        raise _AddStopped
+
+    read = repo_registry.read_registry
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(repo_admin, "account_change", claim)
+        patch.setattr(repo_admin, "_namespace_taken", taken)
+        patch.setattr(repo_admin, "current_caller", lambda: ("ada", None))
+        patch.setattr(repo_admin.reg, "read_registry", lambda: read(client))
+        patch.setattr(repo_registry, "set_registry_repos", lambda *_: None)
+        patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
+        patch.setattr(repo_registry.settings, "code_self_service_enabled", True)
+        patch.setattr(repo_registry.pg, "enabled", lambda: False)
+        patch.setattr(repo_admin.code_repos, "configured_repos", lambda: [])
+        with pytest.raises(_AddStopped):
+            await repo_admin._register(
+                org="acme",
+                namespace="code-x",
+                repo="o/x",
+                git_remote="https://github.com/o/x",
+                provider="github",
+                branch="main",
+                classification="standard",
+                join_policy="open",
+                github_token="",
+                path_prefixes=[],
+                exclude=[],
+                remote_head="abc",
+            )
 
 
 async def _withheld_sources(client: _SettingsRecorder) -> None:
@@ -552,8 +597,28 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", ["ada", "ada@example.com"], c
     ),
     "org deletion count": _org_deletion_count,
+    "repository add registry read": _repo_add_registry_read,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
+    # A person's consent to a bot, by bot and person and by its whole key, the consents a
+    # disable revokes, and those an erasure revokes, the unended ones, before it deletes them.
+    "delegation consent": lambda c: consent.live("acme", "helpdesk", "ada"),
+    "delegation consent by key": lambda c: consent._by_key(
+        "acme", consent.ConsentKey("helpdesk", "ada", "c" * 32)
+    ),
+    "a bot's unended consents": lambda c: consent.unended("acme", "helpdesk"),
+    "erased user's consents": lambda c: steps_principals.matched_consents(
+        "acme",
+        CONSENT_PERSON,
+        {"spellings": ["ada"]},
+        unended=consent.UNENDED,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The consents a person lists, cut to their view, and the one a revoke names by its id.
+    "delegation consent listing": lambda c: consent.listing(
+        "acme", persons=["ada"], view=None, limit=10
+    ),
+    "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
@@ -612,6 +677,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    "turn key marker read": lambda c: idempotency.read_marker(
+        idempotency.Scope(key="key-1", org="acme", subject="alice")
+    ),
     "transcription quota read": lambda c: transcribed_audio.seconds_today(
         "acme",
         "docs",

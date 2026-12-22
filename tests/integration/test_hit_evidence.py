@@ -210,7 +210,9 @@ async def test_a_reranked_hit_carries_its_score_and_names_its_reranker(
     from server.memory.app import rerank as rerank_mod
     from server.settings import settings
 
-    async def scored(url: str, body: dict[str, Any], headers: Any) -> httpx.Response:
+    async def scored(
+        url: str, body: dict[str, Any], headers: Any, read_s: Any = None
+    ) -> httpx.Response:
         """The reranker: the candidates in reverse, each scored by its place."""
         ranked = [
             {"memory_key": c["memory_key"], "namespace": c["namespace"], "rank_score": float(i)}
@@ -220,9 +222,7 @@ async def test_a_reranked_hit_carries_its_score_and_names_its_reranker(
             200, json={"ranked": ranked[::-1]}, request=httpx.Request("POST", url)
         )
 
-    monkeypatch.setattr(
-        type(settings), "rerank_endpoint_map", lambda self: {"acme": "https://rerank.example"}
-    )
+    monkeypatch.setattr(settings, "rerank_endpoints_json", '{"acme": "https://rerank.example"}')
     monkeypatch.setattr(settings, "knowledge_search_rerank_top", 2)
     monkeypatch.setattr(rerank_mod, "_post", scored)
     org, ns = unique_org("hit-rerank"), f"hr-{uuid.uuid4().hex[:8]}"

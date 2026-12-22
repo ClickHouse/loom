@@ -27,7 +27,7 @@ from server.identity.domain.collection_names import SHAPING
 from server.knowledge.api.models_anchors import ClientChannelIn, DocumentRulesOut
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # Format characters a title keeps: the joiners emoji and some scripts need, the soft
 # hyphen, and the tag characters of subdivision flags. When titles are compared the soft
@@ -238,7 +238,7 @@ class CollectionDocumentRulesSetOutput(BaseModel):
     children_without: list[str]
 
 
-class CollectionListInput(ReplyChars, PerItemInput):
+class CollectionListInput(ReplyResume, PerItemInput):
     """List the collections the caller can read, by name."""
 
     org: str

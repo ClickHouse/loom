@@ -7,6 +7,7 @@ import {
   copiesWithheld,
   DOCUMENTS_IN_LIBRARY,
   evidenceWords,
+  fileTypePatterns,
   kindLabel,
   LAST_FULL_LISTING,
   NO_DOCUMENT_LIMIT,
@@ -188,7 +189,11 @@ export function Overview({
             </MetaRow>
           ))
         )}
-        {!!detail.include?.length && <MetaRow label="File kinds">{detail.include.join(", ")}</MetaRow>}
+        {!!detail.include?.length && (
+          <MetaRow label="File types" mono>
+            {fileTypePatterns(detail.include)}
+          </MetaRow>
+        )}
         {!!rolling && <MetaRow label="Derived copies">{rolling}</MetaRow>}
         {!!copyAge && <MetaRow label="Copy age">{copyAge}</MetaRow>}
         {!!rolling && detail.credential_mode === "shared" && detail.access === "namespace" && (

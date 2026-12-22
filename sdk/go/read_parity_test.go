@@ -61,6 +61,9 @@ var parityCalls = map[string]parityCall{
 	"cost.summary": typedCall(func(ctx context.Context, c *Client, in CostSummaryInput) (*CostSummaryOutput, error) {
 		return c.Cost.Summary(ctx, in)
 	}),
+	"delegation.list": typedCall(func(ctx context.Context, c *Client, in DelegationListInput) (*DelegationListOutput, error) {
+		return c.Delegation.List(ctx, WithInput(in))
+	}),
 	"erasure.list": typedCall(func(ctx context.Context, c *Client, in ErasureListInput) (*ErasureListOutput, error) {
 		return c.Erasure.List(ctx, WithInput(in))
 	}),

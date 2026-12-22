@@ -11,11 +11,11 @@ from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_seri
 from server.code.api.models_common import _CodeIdentity, _drop_unset_overlay, _PrPostImage
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 from server.tasks.api.models_run import LinkedRun
 
 
-class CodePrCheckInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodePrCheckInput(_CodeIdentity, ReplyResume, PerItemInput):
     """A PR draft asks whether a PR like it already exists. Every field is
     defaulted; the handler raises ValidationError after the gate when
     neither a title, changed paths nor an issue number is given."""
@@ -63,7 +63,7 @@ class CodePrCheckOutput(BaseModel):
 # ============================================================
 
 
-class CodeReviewBriefInput(_CodeIdentity, _PrPostImage, ReplyChars, PerItemInput):
+class CodeReviewBriefInput(_CodeIdentity, _PrPostImage, ReplyResume, PerItemInput):
     """A merged PR's review brief: the point read of what the ingest built at merge —
     touched symbols with callers and fan-in, coverage verdicts, setting facts,
     regression history, blame of the deleted lines, path classes, the tracker record and

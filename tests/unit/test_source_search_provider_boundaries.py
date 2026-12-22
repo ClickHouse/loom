@@ -18,6 +18,7 @@ from server.knowledge.app.source_access import Admitted
 from server.knowledge.app.source_search import Hydrated
 from server.knowledge.domain.serving import Serving
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 
 @pytest.mark.parametrize("provider", ["rerank", "spans"])
@@ -97,6 +98,7 @@ async def test_lost_provider_proof_rebuilds_the_whole_ordinary_search_reply(
                 legs=("semantic",),
                 fallback=ordinary,
                 top_k=3,
+                fusion=DEFAULT_FUSION,
             )
             return [("team", ordinary)]
 

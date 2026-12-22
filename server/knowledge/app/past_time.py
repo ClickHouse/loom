@@ -63,6 +63,7 @@ from server.knowledge.app import (
     search,
     vector_index_read,
 )
+from server.knowledge.domain import doc_lines
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as store
@@ -280,7 +281,8 @@ async def _missing(
 
 
 async def _exact(input: KnowledgeGetInput, head: DocumentRow, asked: _Asked) -> KnowledgeGetOutput:
-    """The document's current row, which is what the namespace held at the time asked."""
+    """The document's current row, which is what the namespace held at the time asked, its
+    text whole: `knowledge.get` serves the span and page asked of it."""
     from server.knowledge.app.document_reads import _get_output
 
     if await _fenced(input.org, input.namespace, head.user_id, head.ingested_at):
@@ -289,7 +291,8 @@ async def _exact(input: KnowledgeGetInput, head: DocumentRow, asked: _Asked) -> 
         input.namespace, input.source_uri, revision=head.revision, doc_version=head.version
     )
     found = _Found(level="exact", reason=None, todays=list(_TODAYS_EXACT))
-    return _get_output(head, input.source_uri, include_hidden=input.include_hidden).model_copy(
+    paged = _get_output(head, input.source_uri, include_hidden=input.include_hidden, paged=True)
+    return paged.model_copy(
         update={
             "as_recorded": "exact",
             "doc_version": head.version,
@@ -361,7 +364,8 @@ async def _identified(
 ) -> KnowledgeGetOutput:
     """The passages of an earlier ingestion with the head row's title, description, tags
     and metadata, which are today's; none of the four for a document deleted now, whose
-    row is no longer the document's."""
+    row is no longer the document's. `lines` and `chars` address one text, which the
+    passages are not: either is refused."""
     from server.knowledge.domain.sources import json_object
 
     org, ns, uri = input.org, input.namespace, input.source_uri
@@ -375,6 +379,8 @@ async def _identified(
         if await _fenced(org, ns, user, first):
             # uncounted: the answer of a document that is not there
             return await _missing(input, asked)
+    if input.lines is not None or input.chars is not None:
+        raise PastTimeUnsupportedError(doc_lines.PASSAGES_PAST_TIME)
     passages = []
     for r in rows:
         meta = read_structure(r["chunk_metadata"])
@@ -502,11 +508,12 @@ async def passages_as_served(
 # ------------------------------------------------------------------- knowledge.search
 
 
-def _check_search(input: KnowledgeSearchInput) -> None:
+def check_search(input: KnowledgeSearchInput) -> None:
     """Refuse what a search at a past time cannot honour: more than one namespace, an
     order by date (its page reads today's rows), live sources, the glossary (it reads
     today's definitions), and a filter by source or by creation date, which its legs do
-    not apply."""
+    not apply. `search.query` runs it before any of its sections reads, so a refusal
+    answers the whole request."""
     refused = ""
     if input.namespaces:
         refused = "namespaces"
@@ -543,7 +550,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     from server.knowledge.app import knowledge_search as live
 
     assert input.known_as_of is not None
-    _check_search(input)
+    check_search(input)
     asked = _Asked.at(input.known_as_of)
     request = await live.resolve_search(input.model_copy(update={"namespace_scope": "this"}))
     input = request.input
@@ -567,11 +574,14 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             kept, heads = await _kept(input, asked, query.embedding_model, hits, restores)
             results = live._as_search_hits([(ns, kept)], literal=input.contains is not None)
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
-            reranked_by, ordered = "", 0
-            if endpoint and len(results) > 1:
-                results, ordered = await live._rerank(endpoint, input.query, results, pool, org=org)
-                reranked_by = endpoint if ordered else ""
-            hit_evidence.label_ranking(results, reranked_by, ordered)
+            reranked_by = ""
+            reranked: list[_SearchHit] = []
+            if endpoint:
+                # The past-time block names no leg: a skip shows as an empty `reranked_by`.
+                step = await live._rerank(endpoint, input.query, results, pool, org=org)
+                results, reranked = step.hits, step.reranked
+                reranked_by = endpoint if step.leg.state == "applied" else ""
+            hit_evidence.label_ranking(results, endpoint, reranked)
             if input.collapse_sections:
                 results = live._collapse_by_section(results)
             # No document row is read before the cut: only the same text folds.
@@ -646,9 +656,9 @@ def _query_at(
 
 async def _ranked_at(input: KnowledgeSearchInput, query: search.HybridSearchQuery) -> list[Any]:
     """The legs' fused hits over the chunks `query` reads."""
-    from server.knowledge.app.search_legs import collect
+    from server.knowledge.app.search_legs import collect, read_fusion
 
-    legs = await collect(query, input.search_mode, lexical_weight=input.lexical_weight)
+    legs = await collect(query, input.search_mode, fusion=read_fusion(input.lexical_weight))
     hits, _ = await legs.read(await legs.ranked())
     return hits
 
@@ -771,4 +781,4 @@ async def _mark(
     found.unrecorded = len({hit.source_uri for hit in top if hit.restored_since})
 
 
-__all__ = ["get_past", "history_start", "search_past"]
+__all__ = ["check_search", "get_past", "history_start", "search_past"]

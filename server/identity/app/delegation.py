@@ -1,0 +1,403 @@
+"""delegation.consent_link / delegation.grant / delegation.list / delegation.revoke
+handlers: a bot asks for a person's consent link, and the person approves it from their own
+sign-in session (`server.auth.consent`); the person lists and revokes their consents, and an
+org admin every person's.
+
+`consent_link` answers only a bot's own token: a bot registered with `delegation:
+consented`, asking for one of its registered redirect URIs. `grant` answers only the
+person's own first-party session, and approves through `consent.approve`, the one path the
+authorization page takes too, with the namespaces `consent.offered` cuts: what the person
+was shown is what the consent records.
+
+`list` and `revoke` answer the person a sign-in session of theirs names (`reader_subject`),
+a third-party client's session included, so an MCP client the person signed in to manages
+them too; never a token that reads as them: a bot holding the person's delegation token
+neither lists nor revokes their consents. Both cut every consent to the caller's org-wide view
+(`org_view.admits_org_wide`): the person's own, so a namespace they can no longer read is
+never named to them, or an org admin's. A consent the view reaches none of is not read, and
+a revoke of one answers as for an unknown id.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import json
+import logging
+import math
+from datetime import UTC, datetime
+from typing import Any
+
+from server.auth import agents, aliases, authz, consent, fail_closed, machines, org_view
+from server.auth.authz import Role
+from server.auth.context import current_auth
+from server.auth.jwt import AuthInfo
+from server.auth.reader_identity import reader_subject
+from server.auth.sessions import is_primary_session
+from server.core import ch
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    LoomServerError,
+    NotFoundError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.core.logging_config import log_value
+from server.identity.api.models_delegation import (
+    DelegationConsentLinkInput,
+    DelegationConsentLinkOutput,
+    DelegationGrantInput,
+    DelegationGrantOutput,
+    DelegationListInput,
+    DelegationListOutput,
+    DelegationRevokeInput,
+    DelegationRevokeOutput,
+    DelegationRow,
+)
+from server.observability import metrics
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+_NOT_THE_BOT = "delegation.consent_link is called by the bot with its own token"
+_OTHER_ORG = "a bot asks for consent links in its own org only"
+_NOT_THE_PERSON = "delegation.grant is approved by the person in their own session"
+_DISABLED = "delegation is turned off in this deployment"
+_NO_ADDRESS = (
+    "this server names no address of its own for a consent link to open: an operator sets "
+    "LOOM_PUBLIC_BASE_URL or LOOM_OAUTH_ISSUER"
+)
+_NOT_A_PERSON = "a personal signed-in identity is required to manage the bots that read as you"
+_NOT_FOR_BOTS = "a bot that reads as a person neither lists nor revokes the person's consents"
+_OWN_ORG = "the bots that read as you are listed and revoked in your own org"
+
+
+def _root_bot(auth: AuthInfo | None) -> str:
+    """The bot whose own token `auth` is, else '': no token a person or another bot minted
+    from it, no agent of a workload trust, no call acting for anyone."""
+    if (
+        auth is None
+        or not auth.is_service_account
+        or not auth.subject.startswith("sa:")
+        or auth.creator
+        or auth.parents
+        or auth.impersonated_by
+        or agents.parse(auth.subject) is not None
+    ):
+        return ""
+    return auth.subject.removeprefix("sa:")
+
+
+def _disabled() -> AuthInsufficientError:
+    return AuthInsufficientError(_DISABLED, reason="delegation_disabled")
+
+
+def _nothing_to_approve() -> ValidationError:
+    return ValidationError(
+        "this bot reads nothing you can read, so there is nothing to approve",
+        reason="nothing_to_approve",
+    )
+
+
+def _not_registered(e: Exception) -> AuthInsufficientError:
+    return AuthInsufficientError(str(e), reason="delegation_not_registered")
+
+
+async def handle_consent_link(input: DelegationConsentLinkInput) -> DelegationConsentLinkOutput:
+    auth = current_auth()
+    bot = _root_bot(auth)
+    if not bot or auth is None:
+        raise AuthInsufficientError(_NOT_THE_BOT)
+    if (input.org or auth.org) != auth.org:
+        raise AuthInsufficientError(_OTHER_ORG)
+    if not settings.auth_delegation_enabled:
+        raise _disabled()
+    origin = consent.page_origin(auth.org)
+    if not origin:
+        raise PreconditionFailedError(_NO_ADDRESS, reason="no_public_address")
+    try:
+        m = await consent.consented_bot(auth.org, bot)
+    except consent.BotNotConsented as e:
+        raise _not_registered(e) from e
+    if input.return_url not in m["redirect_uris"]:
+        raise ValidationError(
+            "return_url: not one of the bot's registered redirect URIs", field="return_url"
+        )
+    await machines.require_fleet(ch.get_client(), consent.DELEGATION_CONSENTS_MIGRATION)
+    try:
+        state, expires_at = consent.link(
+            auth.org,
+            bot,
+            hint=input.platform_user_hint,
+            return_url=input.return_url,
+            client_state=input.client_state,
+            code_challenge=input.code_challenge,
+            now=datetime.now(UTC),
+        )
+    except consent.LinkTooLong as e:
+        raise ValidationError(
+            "return_url, client_state, platform_user_hint: the three share one link, and "
+            "these make it longer than a sign-in carries; send a shorter client_state or "
+            "platform_user_hint, or register a shorter redirect URI",
+            field="return_url",
+            reason="link_too_long",
+        ) from e
+    metrics.record_delegation(outcome="link_issued")
+    return DelegationConsentLinkOutput(url=consent.page_url(origin, state), expires_at=expires_at)
+
+
+def consent_link_audit_subject(
+    input: DelegationConsentLinkInput, output: dict[str, Any]
+) -> dict[str, Any]:
+    """What delegation.consent_link's audit row records: the return URL, never the person's
+    address or the link."""
+    return {"return_url": input.return_url}
+
+
+async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
+    auth = current_auth()
+    # A primary session carries the time it was issued; the second test narrows the type.
+    if auth is None or not is_primary_session(auth) or auth.issued_at is None:
+        raise AuthInsufficientError(_NOT_THE_PERSON)
+
+    async def shown(m: machines.Machine) -> list[tuple[str, str]]:
+        # The transport bound the caller, whose own reach `consent.offered` reads.
+        roles = await consent.offered(m, auth)
+        if not roles:
+            raise _nothing_to_approve()
+        return roles
+
+    try:
+        link = consent.read_link(input.state, now=datetime.now(UTC))
+        await machines.require_fleet(ch.get_client(), consent.DELEGATION_CONSENTS_MIGRATION)
+        approved, url = await consent.approve(
+            link,
+            person=auth.subject,
+            org=auth.org,
+            verified_email="",
+            signed_in_at=auth.issued_at,
+            shown=shown,
+        )
+    except consent.LinkInvalid as e:
+        raise ValidationError("state: not a consent link", field="state") from e
+    except consent.LinkExpired as e:
+        raise PreconditionFailedError(
+            "this approval link has expired; ask the bot for a new one", reason="link_expired"
+        ) from e
+    except consent.LinkSpent as e:
+        raise PreconditionFailedError(
+            "this approval link was used already; ask the bot for a new one",
+            reason="link_spent",
+        ) from e
+    except consent.SignInRevoked as e:
+        raise AuthInsufficientError(
+            "your sign-in is revoked; nothing was recorded", reason="revoked"
+        ) from e
+    except consent.WrongAccount as e:
+        metrics.record_delegation(outcome="hint_mismatch")
+        raise AuthInsufficientError(str(e)) from e
+    except consent.DelegationDisabled as e:
+        raise _disabled() from e
+    except consent.BotNotConsented as e:
+        raise _not_registered(e) from e
+    except consent.NothingOffered as e:
+        raise _nothing_to_approve() from e
+    metrics.record_delegation(outcome="approved")
+    return DelegationGrantOutput(
+        redirect_url=url,
+        consent_id=approved.consent_id,
+        expires_at=approved.expires_at,
+        ns_roles=list(approved.roles),
+    )
+
+
+def grant_audit_subject(input: DelegationGrantInput, output: dict[str, Any]) -> dict[str, Any]:
+    """What delegation.grant's audit row records: the consent's id, never the link."""
+    return {"consent_id": output["consent_id"]}
+
+
+# ---- who lists and revokes ------------------------------------------------------------------
+
+
+async def _spellings(org: str, subject: str) -> list[str]:
+    """`subject`, the canonical subject the directory folds it onto, and every spelling tied
+    to that: what a consent's person may be stored as. 503 when the directory cannot be
+    read, never a shorter list."""
+    try:
+        canonical = await aliases.canonical_subject(org, subject)
+        tied = await aliases.aliases_of(org, canonical)
+    except LoomServerError:
+        raise
+    except Exception as e:  # any directory failure refuses, never a shorter list
+        raise BackendUnavailableError(
+            "the directory of people cannot be read; retry", retryable=True
+        ) from e
+    return list(dict.fromkeys((canonical, subject, *tied)))
+
+
+def _no_delegation_token(auth: AuthInfo | None) -> None:
+    """Refuse a token a bot holds to read as a person: it never manages the consents."""
+    if auth is not None and auth.act:
+        raise AuthInsufficientError(_NOT_FOR_BOTS)
+
+
+async def _person(auth: AuthInfo | None) -> list[str]:
+    """The spellings of the person a sign-in session of theirs names, a third-party
+    client's included; 403 for a token that reads as its creator (every delegation token
+    does), a service account or no person."""
+    subject = reader_subject(auth)
+    if auth is None or not subject or auth.reads_as_creator or auth.is_service_account:
+        raise AuthInsufficientError(_NOT_A_PERSON)
+    return await _spellings(auth.org, subject)
+
+
+async def _org_view(auth: AuthInfo | None, org: str) -> org_view.OrgWideView | None:
+    """The caller's org-wide view, a platform admin's included; None, cutting nothing,
+    only with auth off. 503 while the org's restricted namespaces cannot be told."""
+    if auth is None and not settings.auth_actually_required():
+        return None
+    if auth is None:
+        raise AuthInsufficientError(_NOT_A_PERSON)
+    view = await org_view.org_wide_view(auth, org)
+    if view is None:
+        raise BackendUnavailableError(
+            "the restricted namespaces of this org cannot be read yet", retryable=True
+        )
+    return view
+
+
+def _seen(namespaces: tuple[str, ...], view: org_view.OrgWideView | None) -> list[str]:
+    return [ns for ns in namespaces if view is None or org_view.admits_org_wide(ns, view)]
+
+
+def _cursor(c: consent.Consent) -> str:
+    # As UTF-8, not escaped: a subject of 320 characters out of ASCII stays within the
+    # input's bound.
+    raw = json.dumps([c.bot, c.person, c.consent_id], separators=(",", ":"), ensure_ascii=False)
+    return base64.urlsafe_b64encode(raw.encode()).decode()
+
+
+def _after(cursor: str) -> tuple[str, str, str]:
+    """The key a page starts after; 422 for a cursor no page answered."""
+    if not cursor:
+        return "", "", ""
+    try:
+        key = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        key = None
+    if not (isinstance(key, list) and len(key) == 3 and all(isinstance(k, str) for k in key)):
+        raise ValidationError("cursor: not a next_cursor this op answered", field="cursor")
+    return key[0], key[1], key[2]
+
+
+async def handle_delegation_list(input: DelegationListInput) -> DelegationListOutput:
+    auth = current_auth()
+    _no_delegation_token(auth)
+    after = _after(input.cursor)
+    persons: list[str] | None
+    if input.scope == "own":
+        if input.bot or input.person:
+            raise ValidationError("bot and person filter the org scope", field="scope")
+        if auth is not None and auth.org != input.org:
+            raise AuthInsufficientError(_OWN_ORG)
+        persons = await _person(auth)
+    else:
+        if auth is not None and not authz.org_wide_admin(auth, input.org):
+            raise AuthInsufficientError("an org admin lists every person's consents")
+        wanted = input.person.strip()
+        wanted = wanted.lower() if "@" in wanted else wanted
+        persons = await _spellings(input.org, wanted) if wanted else None
+    view = await _org_view(auth, input.org)
+    consents, more = await consent.listing(
+        input.org, persons=persons, bot=input.bot, view=view, after=after, limit=input.limit
+    )
+    shown = [(c, _seen(c.namespaces, view)) for c in consents]
+    # A consent cut to the view answers no last use: a token issued under it can serve a
+    # read in a namespace the caller does not see, and its time moves with that read.
+    whole = [c.consent_id for c, seen in shown if len(seen) == len(c.namespaces)]
+    used = await consent.last_used(input.org, whole)
+    last = used or {}
+    now = datetime.now(UTC)
+    return DelegationListOutput(
+        org=input.org,
+        scope=input.scope,
+        delegations=[
+            DelegationRow(
+                consent_id=c.consent_id,
+                bot=c.bot,
+                person=c.person,
+                namespaces=seen,
+                granted_at=c.granted_at,
+                expires_at=c.expires_at,
+                last_used_at=last.get(c.consent_id),
+                renewable=consent.renewal_due(c.expires_at, now),
+            )
+            for c, seen in shown
+        ],
+        next_cursor=_cursor(consents[-1]) if more else "",
+        last_use_unread=used is None,
+    )
+
+
+async def _revoker(auth: AuthInfo | None, c: consent.Consent) -> str:
+    """Who the caller revokes `c` as: `person` (its own), `org_admin` (an org admin whose
+    view reaches one of its namespaces) or `namespace_admin` (an admin of one); '' for a
+    caller who may not, to whom the consent answers as missing. A check that could not be
+    read, with none passing, marks that answer the server's."""
+    if auth is None:
+        return "" if settings.auth_actually_required() else "org_admin"
+    unread = False
+    try:
+        if c.person in await _person(auth):
+            return "person"
+    except AuthInsufficientError:
+        pass  # no person: the other checks decide
+    except BackendUnavailableError:
+        unread = True
+    if authz.org_wide_admin(auth, c.org):
+        view = await org_view.org_wide_view(auth, c.org)
+        if view is not None and _seen(c.namespaces, view):
+            return "org_admin"
+        unread = unread or view is None
+    reaches = await asyncio.gather(*(authz.row_reach(c.org, ns, Role.ADMIN) for ns in c.namespaces))
+    if any(r is True for r in reaches):
+        return "namespace_admin"
+    if unread or any(r is None for r in reaches):
+        fail_closed.note_answered_unverified()
+    return ""
+
+
+async def handle_delegation_revoke(input: DelegationRevokeInput) -> DelegationRevokeOutput:
+    auth = current_auth()
+    _no_delegation_token(auth)
+    found = await consent.by_id(input.org, input.consent_id)
+    revoker = "" if found is None else await _revoker(auth, found)
+    if found is None or not revoker:
+        raise NotFoundError(f"no consent {input.consent_id} here")
+    revoked = not found.revoked and await consent.revoke(
+        input.org,
+        consent.ConsentKey(found.bot, found.person, found.consent_id),
+        by=auth.subject if auth is not None else "-",
+        reason="delegation_revoked",
+    )
+    if revoked:
+        log.info(
+            "delegation revoked consent=%s bot=%s by=%s",
+            log_value(found.consent_id),
+            log_value(found.bot),
+            log_value(revoker),
+        )
+    return DelegationRevokeOutput(
+        consent_id=found.consent_id,
+        revoked=revoked,
+        # The revocation list's refresh on every other replica.
+        effective_within_s=math.ceil(settings.jwt_revocation_cache_ttl_seconds),
+    )
+
+
+def revoke_audit_subject(input: DelegationRevokeInput, output: Any) -> dict[str, Any]:
+    """What delegation.revoke's audit row records: ids, never the person's address."""
+    revoked = output.get("revoked") if isinstance(output, dict) else None
+    return {"consent_id": input.consent_id, "revoked": revoked}

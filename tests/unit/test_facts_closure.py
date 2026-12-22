@@ -18,7 +18,7 @@ from server.memory.app import facts as facts_handlers
 from server.memory.app import facts_closure
 from server.memory.app import identity as identity_app
 from server.memory.app.facts_closure import not_transitive_text
-from tests.unit.ch_fake import identity_answers_nothing
+from tests.unit.ch_fake import identity_has_time
 
 SCOPE: dict[str, Any] = {"org": "o", "namespace": "n"}
 T0 = datetime(2026, 3, 1, tzinfo=UTC)
@@ -26,8 +26,8 @@ T0 = datetime(2026, 3, 1, tzinfo=UTC)
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each test walks afresh, every name is its own entity, and `depends_on` is the
-    namespace's one transitive relation."""
+    """Each test walks afresh, and `depends_on` is the namespace's one transitive
+    relation."""
     from server.memory.app import graph_write_marks
 
     facts_handlers.reset_traverse_cache()
@@ -40,13 +40,13 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(graph_write_marks, "last_write", never_written)
     monkeypatch.setattr(namespace_ontology, "load_transitive", transitive)
-    identity_answers_nothing(monkeypatch)
 
 
 class ClosureCH:
     """Answers a closure hop from `edges` (subject -> [(object, weight)]) as the statement
     does: the half its direction reads, the visited names left out, each new name once
-    through its strongest edge, at most `cap` rows."""
+    through its strongest edge, at most `cap` rows. Every other statement, the identity's
+    reads among them, answers no rows, so every name is its own entity."""
 
     def __init__(self, edges: dict[str, list[tuple[str, int]]]) -> None:
         self.edges = edges
@@ -307,20 +307,37 @@ async def test_under_the_support_test_each_chunk_is_one_statement(
 
 
 @pytest.mark.asyncio
-async def test_the_hop_reads_carry_the_requests_tag_and_memory_facts_closure(
+async def test_the_walks_statements_carry_the_requests_tag_and_memory_facts_closure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Fails when a hop read goes out under the request's tag alone, which the query log
-    # cannot tell from a plain walk's, or under its own tag alone, which no longer names
-    # the request; the walk's other reads keep the request's tag.
+    # Fails when a statement of the walk goes out under the request's tag alone, which the
+    # query log cannot tell from a plain walk's, or under its own tag alone, which no
+    # longer names the request; or when a read before or after the walk carries the
+    # closure's tag. The identity's reads go through `ch`, so the names each statement
+    # binds show which tag each read carries.
+    identity_has_time(monkeypatch)
     ch = ClosureCH(GRAPH)
     with query_tag("facts.traverse r1"):
         await _closure(monkeypatch, ch)
         assert current_query_tag() == "facts.traverse r1"
-    tags = {("frontier" in p, tag) for (_, p), tag in zip(ch.calls, ch.tags, strict=True)}
-    assert tags == {
-        (True, "facts.traverse r1 memory.facts_closure"),
-        (False, "facts.traverse r1"),
+    bound: dict[tuple[str, str], set[str]] = {}
+    for (_, p), tag in zip(ch.calls, ch.tags, strict=True):
+        if "frontier" in p:
+            read, names = "hop", p["frontier"]
+        elif "ents" in p:
+            read, names = "communities", p["ents"]
+        else:
+            read, names = "identity", p.get("names", p.get("heads", ()))
+        bound.setdefault((read, tag), set()).update(names)
+    walk = "facts.traverse r1 memory.facts_closure"
+    assert bound == {
+        ("hop", walk): {"checkout", "cart", "ledger", "pricing", "tax"},
+        # the identity rounds for the names the hops reach
+        ("identity", walk): {"cart", "ledger", "pricing", "tax"},
+        # the seed's identity rounds, before the walk
+        ("identity", "facts.traverse r1"): {"checkout"},
+        # the community read for the seed and every node, after the walk
+        ("communities", "facts.traverse r1"): {"checkout", "cart", "ledger", "pricing", "tax"},
     }
 
 

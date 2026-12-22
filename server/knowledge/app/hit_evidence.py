@@ -24,13 +24,16 @@ from server.knowledge.domain.lifecycle import LifecycleMap
 from server.knowledge.store.documents import PageDocument
 
 
-def label_ranking(hits: Sequence[_SearchHit], reranker: str, ordered: int) -> None:
+def label_ranking(
+    hits: Sequence[_SearchHit], reranker: str, reranked: Sequence[_SearchHit]
+) -> None:
     """Set `ranked_by` on each of `hits`, in relevance order: `rerank:<reranker>` on the
-    first `ordered`, the ones the reranker ordered (0 when none did), `fusion` on every
+    ones the reranker ordered (`reranked`, none when it was skipped), `fusion` on every
     other."""
     by = f"rerank:{reranker}"
-    for i, hit in enumerate(hits):
-        hit.ranked_by = by if i < ordered else "fusion"
+    ordered = {id(hit) for hit in reranked}
+    for hit in hits:
+        hit.ranked_by = by if id(hit) in ordered else "fusion"
 
 
 def default_next(hit: _SearchHit, known_as_of: datetime | None = None) -> NextCall:

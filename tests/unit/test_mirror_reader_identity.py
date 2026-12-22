@@ -39,6 +39,19 @@ def auth_on(monkeypatch: pytest.MonkeyPatch) -> None:
         ({"creator": "alice", "reads_as_creator": True, "impersonated_by": "bob"}, ""),
         ({"session_id": "sid", "agent_principal": "agent:bot"}, ""),
         ({"session_id": "sid", "read_user_id": "end-user"}, ""),
+        # A delegation token reads as the person who consented to its bot; a strict bot's
+        # call for a person, whom the person never consented to, as nobody.
+        (
+            {
+                "creator": "alice",
+                "reads_as_creator": True,
+                "ceiling_bound": True,
+                "act": "sa:helpdesk",
+                "delegation_id": "e" * 32,
+            },
+            "alice",
+        ),
+        ({"creator": "alice", "ceiling_bound": True, "impersonated_by": "sa:chat"}, ""),
     ],
 )
 def test_reader_subject_matrix(claims: dict[str, Any], subject: str) -> None:
