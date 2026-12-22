@@ -519,6 +519,8 @@ describe("Add repository — a checkout on a single-user server", () => {
     // The path is under no listed directory: the list as the server holds it.
     "the path is not under a directory LOOM_CODE_LOCAL_ROOTS lists; it is compared as written, with no symlink followed, against the list as the server resolved it: /home/me/code",
     "/home/me/src/widgets is a linked worktree; add its main repository /home/me/src/main instead",
+    // Another entry holds the checkout's name: BAD_REPO, so no lead-in says it is indexed already.
+    "another entry already holds the name this checkout gets; rename the checkout's folder",
   ])("shows the server's reason for a path it does not take: %s", async (sentence) => {
     vi.mocked(remoteBranches).mockRejectedValueOnce(refused("BAD_REPO", sentence));
     vi.mocked(addCodeRepo).mockRejectedValueOnce(refused("BAD_REPO", sentence));
@@ -534,8 +536,8 @@ describe("Add repository — a checkout on a single-user server", () => {
     expect(addButton()).toBeEnabled();
   });
 
-  it("a checkout whose HEAD names no branch is refused in the server's words, with the Branch field to fill", async () => {
-    const sentence = "the checkout's HEAD names no branch; pass branch";
+  it("a repository whose HEAD names no branch is refused in the server's words, with the Branch field to fill", async () => {
+    const sentence = "the repository's HEAD names no branch that has a commit; name a branch";
     vi.mocked(addCodeRepo).mockRejectedValueOnce(refused("BAD_BRANCH", sentence));
     mount();
     await fillRepo(PATH);
