@@ -14564,9 +14564,10 @@ in ClickHouse as before.
      call returns whichever form the replica sent. `loom docs search` refuses an answer
      that names a token it sent in `ignored_args`, and prints a table page and an
      objects page alike (`answer_hits`). N's `loom.agent_events` rows hold
-     `snippet_chars` and `format` in the `args` map and count `fields` there, keys of the
-     existing map with no DDL, which N-1 does not read. A rollback leaves N's parked
-     lists, which N-1 serves as above until they expire after `search_page_ttl_s`.
+     `snippet_chars`, `format` and the names of `fields` in the `args` map (rule 670),
+     keys of the existing map with no DDL, which N-1 does not read. A rollback leaves
+     N's parked lists, which N-1 serves as above until they expire after
+     `search_page_ttl_s`.
      `tests/unit/test_reply_shaping.py`, `tests/unit/test_cli_docs_search.py`,
      `tests/unit/test_sdk_knowledge_search_shaping.py` and
      `tests/integration/test_reply_budget.py` check N's side; the mixed-version gate does
@@ -15278,6 +15279,28 @@ in ClickHouse as before.
      sources in place, serving nothing until N serves again; N-1 removes one as it
      removes any source. `tests/unit/test_live_engine_seams_mixed.py` checks N-1's side
      with the adapter removed; the mixed-version gate does not check this rule.
+
+670. **A read's ledger row names its `fields`, and rows count what a document read served
+     and what a live query sent upstream** (no migration, no statement; keys of the `args`
+     map of a `loom.agent_events` row): N stores a read's `fields` by name, joined by `,`
+     (`event_args.NAME_LIST_KEYS`), where N-1 stores how many names it held, so while both
+     builds serve `args['fields']` holds a number on N-1's rows and names on N's, and a
+     reader of the key reads both. N stores the `live_sources` of a `knowledge.search`
+     request as their count, which N-1 leaves out, and a row that no check placed in a
+     namespace keeps `snippet_chars` and `format` on N and drops them on N-1. A successful
+     `knowledge.get` row of one document carries `out_body_total`, `out_char_start`,
+     `out_char_end` and `out_complete` on N, and a `live.query` row carries `out_calls`,
+     `out_upstream_calls` and `out_format` beside its `out_status` on N; a row N-1 writes
+     lacks them all. No server path reads these keys, and the analysis views of
+     `insights.query` grant no request argument. The read-surface bench's proofs read them
+     and fail a row that lacks one: B's proof a successful `live.query` row without
+     `out_upstream_calls`, and the ablation arms' proofs (`bench/ablation_proofs.py`) a
+     row without the key their lever shows or with `fields` as a count, so a run of those
+     arms proves only once every replica of its bench server runs N. Each build writes its
+     own rows and no build rewrites one, so a rollback leaves N's rows as N wrote them;
+     the new keys hold field names, fixed words and counts, never content.
+     `tests/unit/test_event_args.py` and `tests/unit/test_ledger_invariants.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
