@@ -673,13 +673,13 @@ def _unreadable_refusal(
     # Sent with every relation field at its default, a relation of a seed relation's name
     # follows that seed and serves its aliases (`relations.inherited`), so one that folds as
     # a word of the term would refuse it again.
-    seed = relations.inherited(RelationDef(other["name"])).aliases
+    seed_aliases = relations.inherited(RelationDef(other["name"])).aliases
     term_words = {key, *map(key_text, own)}
-    served = next((a for a in seed if key_text(a) in term_words), None)
-    if served is None:
+    seed_alias = next((a for a in seed_aliases if key_text(a) in term_words), None)
+    if seed_alias is None:
         text = _TEXT["alias_unreadable"].format(**words)
     else:
-        text = _TEXT["alias_unreadable_seed"].format(**words, seed=served)
+        text = _TEXT["alias_unreadable_seed"].format(**words, seed=seed_alias)
     return ValidationError(text, reason="alias_taken", field="name", **_who(other))
 
 
