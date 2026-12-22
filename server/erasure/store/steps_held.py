@@ -561,17 +561,17 @@ async def _stored_at(
     the `_unpublished` heads name, the scope's and the rest: a document held only through
     such a head is not among the documents ClickHouse lists, so `originals_sql` reads
     none of them. For a user's scope every stored version, the head ClickHouse stores
-    there and each older one whose row is still stored, and with them those the
-    deliveries not yet settled there name, any writer's
-    (`steps_pg.unsettled_originals_at`): versions Postgres holds that ClickHouse does
-    not store yet, read first, so one published in between is stored at the second
-    read. For a namespace's the head ClickHouse stores alone. Read after the heads, as
+    there and each older one whose row is still stored; for a namespace's the head
+    ClickHouse stores alone. With them, for either scope, those the deliveries not yet
+    settled there name, any writer's (`steps_pg.unsettled_originals_at`): versions
+    Postgres holds that ClickHouse does not store yet, read first, so a version
+    published between the two reads is in one of them. Read after the heads, as
     `held_scope` orders its reads, with one ClickHouse statement per 64 KiB of
     addresses and no read with no such head. HoldsUnreadable when a read fails."""
     heads = (*unpublished.mine, *unpublished.others)
     pairs = sorted({h[:2] for h in heads})
     unsettled: list[dict[str, Any]] = []
-    if user and pairs:
+    if pairs:
         from server.erasure.store import steps_pg
 
         try:
@@ -709,7 +709,7 @@ async def held_scope(
     names, what ClickHouse stores at its address names (`_stored_at`): for a user every
     stored version there, for a namespace the head stored there, kept also where an
     erasable head names the same bytes. At the address of a held head not yet published
-    a user's scope also keeps an original that a delivery not yet settled there names,
+    either scope also keeps an original that a delivery not yet settled there names,
     any writer's. For a
     user, another writer's such head that does not name them is a held document of the
     scope where ClickHouse stores a row of the user's at its address, or Postgres a

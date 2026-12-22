@@ -621,9 +621,10 @@ away while the hold was active, stays until the original is swept or the user's 
 runs again. The census counts a user's upload records in a held namespace but those of
 the kept originals, so a record the step left fails the erasure. Its counts of the
 document tables leave out the documents ClickHouse lists as held: while a document is
-held only through a head not yet published, the census counts the scope's rows kept at
-its address, so the erasure fails, and its next run verifies it once the head's
-delivery has landed.
+held only through a head not yet published, the census counts the rows of the scope that
+ClickHouse stores at its address, so the erasure fails, and its next run verifies it once
+the head's delivery has landed. With no such row the erasure completes with the
+document's wait row.
 
 Under the Postgres authority the records are rows of `loom.document_uploaders`, counted
 by the same rule. Beside a hold `pg_document_catalog.delete` first erases whole, as
@@ -674,8 +675,8 @@ the versions stored at those heads' addresses name, and those the deliveries not
 settled there name. A
 namespace's erasure keeps every original of a held namespace but those an erasable head
 names and no held head does. It also keeps an original that the head ClickHouse stores
-at the address of a held head not yet published names, whether or not an erasable head
-names the same bytes.
+at the address of a held head not yet published names, or that a delivery not yet
+settled there names, whether or not an erasable head names the same bytes.
 
 Under the Postgres authority its `pg_document_catalog.delete` then deletes, in a held
 namespace, the catalog row of each original whose bytes are gone and that no held head

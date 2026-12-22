@@ -1535,8 +1535,9 @@ def test_the_originals_of_deliveries_not_settled_at_an_unpublished_held_heads_ad
     reads them by exactly those addresses, after the read of the heads and before the
     read of the versions ClickHouse stores there, so a delivery published in between is
     read at the second. One the user's upload record names is among the held uploads and
-    not among the erasable originals. A namespace's held scope sends no such read, and a
-    read that fails is one of holds that cannot be read."""
+    not among the erasable originals. A namespace's held scope sends the same read and
+    keeps what it answers, also where an erasable head names the same bytes, and a read
+    that fails is one of holds that cannot be read."""
     from server.core import pg
     from server.knowledge.domain.owed_originals import OWED_SHAS
 
@@ -1544,6 +1545,7 @@ def test_the_originals_of_deliveries_not_settled_at_an_unpublished_held_heads_ad
     order: list[str] = []
     sent: list[tuple[str, tuple[Any, ...]]] = []
     state = {"unread": False}
+    of_erasable_heads = steps_held.originals_sql(held=False)
 
     async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
         order.append("unpublished")
@@ -1561,6 +1563,8 @@ def test_the_originals_of_deliveries_not_settled_at_an_unpublished_held_heads_ad
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if sql.startswith(_STORED_AT):
             order.append("stored at")
+        if sql == of_erasable_heads:
+            return [{"namespace": NS, "sha": delivered}]  # an erasable head names it too
         return _one_held_namespace(sql, params)
 
     _under_postgres(monkeypatch, [(NS, delivered)])
@@ -1594,8 +1598,10 @@ def test_the_originals_of_deliveries_not_settled_at_an_unpublished_held_heads_ad
     assert bound["held_unpublished"] == [(NS, original), (NS, delivered)]
     assert order == ["unpublished", "deliveries", "stored at"]
 
-    read(lambda ch: steps_held.held_scope(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
-    assert order == ["unpublished", "stored at"] and sent == []
+    held = read(lambda ch: steps_held.held_scope(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
+    assert order == ["unpublished", "deliveries", "stored at"]
+    assert [args for _, args in sent] == [(ORG, [NS], [owed])]
+    assert held.erasable_blobs == () and held.keeps_object(NS, delivered)
 
     state["unread"] = True
     with pytest.raises(steps_held.HoldsUnreadable):

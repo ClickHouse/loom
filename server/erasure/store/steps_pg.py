@@ -1098,8 +1098,8 @@ async def unsettled_originals_at(
 ) -> list[dict[str, Any]]:
     """(namespace, sha) of the originals and artifacts that the deliveries not yet
     settled at `addresses` (namespace, source_uri) name, any writer's: versions Postgres
-    holds that ClickHouse does not store yet. Beside a legal hold a user's erasure keeps
-    them at the address of a held head not yet published (`steps_held._stored_at`)."""
+    holds that ClickHouse does not store yet. Beside a legal hold an erasure keeps them
+    at the address of a held head not yet published (`steps_held._stored_at`)."""
     # No delivery holds an org, a namespace or an address Postgres cannot store.
     pairs = _storable_pairs(addresses)
     if not pg.enabled() or pg.unstorable(org) or not pairs[0]:
