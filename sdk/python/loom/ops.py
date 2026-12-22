@@ -25371,7 +25371,7 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     limits: NotRequired[list[str]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     capped: NotRequired[bool]
-    recheck_after_s: NotRequired[int]
+    recheck_after_s: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):

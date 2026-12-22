@@ -1542,8 +1542,9 @@ class KnowledgeSourceAccessRule(BaseModel):
     capped: bool = False
     # For a source that takes one (shared or connected, its copies read per item), the
     # seconds after its listing past which a copy is rechecked live before it is served,
-    # and withheld when the source gives no answer; 0 when off, and for every other source.
-    recheck_after_s: int = 0
+    # and withheld when the source gives no answer; 0 when off. None for a source that
+    # takes none, which is offered no age.
+    recheck_after_s: int | None = None
 
 
 class KnowledgeSourceWorker(BaseModel):

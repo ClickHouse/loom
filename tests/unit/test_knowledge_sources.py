@@ -718,7 +718,7 @@ def test_every_source_answer_states_its_access_rule(
             "limits": [],
             "permission_lag_bound_s": None,  # only a mirrored source has a bound
             "capped": False,
-            "recheck_after_s": 0,  # only a source read per item takes one
+            "recheck_after_s": None,  # only a source read per item takes one
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")

@@ -2,11 +2,13 @@
 connected source whose copies are read per item, and every read path asks the source live
 before serving a copy whose list is older, in one call; a copy the source denies is left
 out uncounted, and one it gives no answer for is withheld and counted
-`recheck_unavailable`. A read asks about the copies it keeps once its mirror stream is
-closed and outside the plan's lock, search and listing only about copies they may show,
-and a listing reads on for the copies its page lost. The age is stored in a native row's options, set alone, at most the list bound, and
-only once every live process keeps it. The registry, the mirror, its streams, the clock
-and the source's live answers are fakes."""
+`recheck_unavailable`, unread and unasked when no source can answer for it. A read asks
+about the copies it keeps once its mirror stream is closed and outside the plan's lock,
+search and listing only about copies they may show; a listing gives a copy no source can
+answer for no place on its page, and reads on once for the copies its page lost. The age
+is stored in a native row's options, set alone, at most the list bound, and only once
+every live process keeps it. The registry, the mirror, its streams, the clock and the
+source's live answers are fakes."""
 
 from __future__ import annotations
 
@@ -170,6 +172,17 @@ def _mirrored(fake: _Store, **kw: Any) -> KnowledgeSource:
     return fake.rows[KEY]
 
 
+def _inspected() -> Any:
+    """The source's access rule, as inspect answers it."""
+    seen = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+        )
+    )
+    assert seen.access_rule is not None
+    return seen.access_rule
+
+
 def test_update_sets_and_clears_it_and_the_same_value_writes_nothing(
     fake: _Store, fleet: dict[str, Any]
 ) -> None:
@@ -180,13 +193,9 @@ def test_update_sets_and_clears_it_and_the_same_value_writes_nothing(
     written = fake.rows[KEY]
     asyncio.run(app.handle_knowledge_source_update(_update(recheck_after_s=900)))
     assert fake.rows[KEY] is written
-    seen = asyncio.run(
-        app.handle_knowledge_source_inspect(
-            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
-        )
-    )
-    assert seen.access_rule is not None and seen.access_rule.recheck_after_s == 900
+    assert _inspected().recheck_after_s == 900
     asyncio.run(app.handle_knowledge_source_update(_update(recheck_after_s=0)))
+    assert _inspected().recheck_after_s == 0
     # Every other field of the source stays as it was.
     assert dataclasses.replace(fake.rows[KEY], version=held.version) == dataclasses.replace(
         held, version=held.version
@@ -225,6 +234,8 @@ def test_a_source_not_read_per_item_takes_none(fake: _Store, fleet: dict[str, An
     assigned to a worker are refused naming why, and a source worker's own registration
     as its owner's."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
+    # Offered no age: the dashboard shows the field only where one is answered.
+    assert _inspected().recheck_after_s is None
     e = _refused(app.handle_knowledge_source_update(_update(recheck_after_s=60)))
     assert e.to_detail()["code"] == "BAD_CONFIG" and e.extra["reason"] == "recheck_after_s"
     held = fake.rows[KEY]
@@ -355,6 +366,8 @@ class _Mirror:
             "source_id": SOURCE_ID,
             "owner_subject": "",
             "worker_subject": "",
+            "kind": "",
+            "source_kind": self.kind,
             "discover_org_wide": False,
             "recheck_after_s": self.age,
         }
@@ -490,9 +503,20 @@ def _served(*batches: list[int]) -> tuple[list[list[str]], dict[str, int]]:
 
 def test_the_plan_binds_each_sources_age(mirror: _Mirror, reader: None) -> None:
     plan = asyncio.run(_plan())
-    assert plan.recheck_ages == {(MIRROR, SOURCE_ID): 600}
+    assert plan.recheck_ages == {(MIRROR, SOURCE_ID): plan_app.RecheckAge(600, "gdrive")}
     mirror.age = 0
     assert asyncio.run(_plan()).recheck_ages == {}
+
+
+def test_a_rows_age_names_its_kind_and_a_connected_accounts_owner() -> None:
+    row = {"credential_mode": "shared", "recheck_after_s": 60, "kind": "gdrive"}
+    assert plan_app.recheck_age(row) == plan_app.RecheckAge(60, "gdrive")
+    # The registry's own reading: `source_kind`, else the legacy `kind`.
+    assert plan_app.recheck_age({**row, "source_kind": "slack"}) == plan_app.RecheckAge(60, "slack")
+    connected = {**row, "credential_mode": "connected", "owner_subject": "user:ann"}
+    assert plan_app.recheck_age(connected) == plan_app.RecheckAge(60, "gdrive", "user:ann")
+    assert plan_app.recheck_age({**row, "recheck_after_s": 0}) is None
+    assert plan_app.recheck_age({**row, "credential_mode": "worker"}) is None
 
 
 def test_a_copy_within_the_age_is_served_and_its_source_not_asked(
@@ -601,7 +625,17 @@ def test_a_read_for_the_person_it_reads_as_withholds_a_copy_past_the_age_unasked
     monkeypatch.setattr(permission_recheck.broker, "request_reach", request_reach)
     with auth_reach.bound(person):
         assert _served([1, 2]) == ([[]], {"recheck_unavailable": 2})
-    assert upstream.verified == []
+    assert upstream.verified == [] and mirror.page_reads == []
+
+
+def test_a_copy_its_kinds_reader_cannot_reread_is_withheld_unread_and_unasked(
+    mirror: _Mirror, upstream: _Upstream, reader: None
+) -> None:
+    """A chat source's reader re-reads a thread, never a channel-day, whose address the
+    copies here hold: past the age they are withheld before any row read."""
+    mirror.kind = "slack"
+    assert _served([1, 2]) == ([[]], {"recheck_unavailable": 2})
+    assert upstream.verified == [] and mirror.page_reads == []
 
 
 # ---- a discovery read asks once its stream is closed, about what it shows ----
@@ -733,19 +767,40 @@ def test_a_listing_reads_on_for_the_copies_its_source_leaves_out(
     assert stream.opened == 2
 
 
-def test_a_source_that_answers_for_no_copy_costs_a_few_passes(
+def test_a_listing_reads_the_stream_at_most_twice_whatever_its_sources_answer(
     mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each refill that loses copies too doubles the next: fifteen copies with no answer
-    on a page of one take passes of 2, 2, 4 and 8 copies, each copy asked once. Fails
-    when a refill reads only as many copies as the last lost, which takes eight."""
+    """Fifteen copies whose source fails every recheck, on a page of one: the first pass
+    picks the page and the copy past it, the second the four copies below them, twice
+    what the page lacks, and the page ends short. Fails when a refill reads on again."""
     numbers = range(1, 16)
     for n in numbers:
-        upstream.answers[_uri(n)] = FreshUnavailable(reason="not_permitted")
+        upstream.answers[_uri(n)] = FreshUnavailable(reason="rate_limited")
     stream = _listed(monkeypatch, *numbers)
-    assert _selected(stream, upstream, limit=1) == ([], {"recheck_unavailable": 15})
-    assert sorted(upstream.verified) == sorted(_uri(n) for n in numbers)
-    assert stream.opened == 4
+    assert _selected(stream, upstream, limit=1) == ([], {"recheck_unavailable": 6})
+    # Listed by served address, last first.
+    assert upstream.verified == [_uri(n) for n in (9, 8, 7, 6, 5, 4)]
+    assert stream.opened == 2
+
+
+def test_a_copy_no_source_can_answer_for_takes_no_place_on_a_listings_page(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The source's reader re-reads only the odd copies: the even ones, listed between
+    them, are withheld unread and unasked before they are placed, so one pass fills the
+    page of one and the copy past it. Fails when they take a place and the page is
+    refilled for them."""
+    entry = read_item.reader_for("gdrive")
+    assert entry is not None
+    odd = {_uri(n) for n in (1, 3, 5)}
+    monkeypatch.setitem(
+        read_item.READERS, "gdrive", dataclasses.replace(entry, binds=odd.__contains__)
+    )
+    stream = _listed(monkeypatch, *range(1, 7))
+    assert _selected(stream, upstream, limit=1) == ([_uri(5), _uri(3)], {"recheck_unavailable": 3})
+    assert upstream.verified == [_uri(5), _uri(3)]
+    assert mirror.page_reads == [[(MIRROR, _uri(3)), (MIRROR, _uri(5))]]
+    assert stream.opened == 1
 
 
 # ---- a connected source: only its owner's session reads it live ----
@@ -773,7 +828,7 @@ def _held_plan() -> plan_app.ReadPlan:
     plan._auth = current_auth()
     plan.sources = {(MIRROR, SOURCE_ID): NS}
     plan.listing_starts = {(MIRROR, SOURCE_ID): NOW - timedelta(minutes=20)}
-    plan.recheck_ages = {(MIRROR, SOURCE_ID): 600}
+    plan.recheck_ages = {(MIRROR, SOURCE_ID): plan_app.RecheckAge(600, "notion", OWNER)}
     return plan
 
 
@@ -788,8 +843,8 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
     monkeypatch: pytest.MonkeyPatch, subject: str, served: bool
 ) -> None:
     """The live re-read refuses every reader but the account's owner before any upstream
-    call, so past the age a non-owner's copy is withheld and counted, and the owner's is
-    served once the source admits it."""
+    call, so past the age a non-owner's copy is withheld and counted with no row read, and
+    the owner's is served once the source admits it."""
     from server.knowledge.app import connected_accounts
 
     reread: list[str] = []
@@ -819,7 +874,10 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
         ),
     )
 
+    read: list[tuple[str, str]] = []
+
     async def page_documents(org: str, addresses: list[tuple[str, str]]) -> list[Any]:
+        read.extend(addresses)
         return [_page_row(uri, "notion", "pages") for _, uri in addresses]
 
     monkeypatch.setattr(plan_app.documents, "page_documents", page_documents)
@@ -833,3 +891,4 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
     assert kept == ([copy] if served else [])
     assert tally.counts() == ({} if served else {"recheck_unavailable": 1})
     assert reread == ([copy.candidate["source_uri"]] if served else [])
+    assert read == ([(MIRROR, copy.candidate["source_uri"])] if served else [])

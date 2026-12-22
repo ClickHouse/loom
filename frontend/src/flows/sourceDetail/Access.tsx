@@ -25,7 +25,6 @@ import {
   ruleCountLine,
   ruleLabel,
   takesControls,
-  takesRecheck,
   type AccessRuleWords,
   type KnowledgeSourceDetail,
   type KnowledgeSourceExclusion,
@@ -143,6 +142,8 @@ export function Access({
       : unchecked.has(t)
         ? `${t} (couldn't be checked: admits nothing for now)`
         : t;
+  // The server answers an age, 0 when off, only for a source that takes one.
+  const recheck = detail.access_rule?.recheck_after_s;
   return (
     <div className="space-y-4">
       <MetaList>
@@ -189,14 +190,8 @@ export function Access({
           </MetaRow>
         )}
       </MetaList>
-      {caller.admin && takesRecheck(detail) && (
-        <RecheckAge
-          org={org}
-          namespace={namespace}
-          name={detail.name}
-          seconds={detail.access_rule?.recheck_after_s ?? 0}
-          onSaved={onRecheckSaved}
-        />
+      {caller.admin && recheck != null && (
+        <RecheckAge org={org} namespace={namespace} name={detail.name} seconds={recheck} onSaved={onRecheckSaved} />
       )}
       <ExplainAccess place={{ org, namespace }} caller={caller} />
       {takesControls(detail) ? (

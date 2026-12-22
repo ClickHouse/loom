@@ -65373,7 +65373,7 @@ pub struct KnowledgeSourceAccessRule {
     #[serde(default = "default_knowledge_source_access_rule_capped")]
     pub capped: bool,
     #[serde(default = "default_knowledge_source_access_rule_recheck_after_s")]
-    pub recheck_after_s: Integer,
+    pub recheck_after_s: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150775,8 +150775,8 @@ fn default_knowledge_source_access_rule_permission_lag_bound_s() -> Option<Integ
 fn default_knowledge_source_access_rule_capped() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_knowledge_source_access_rule_recheck_after_s() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_knowledge_source_access_rule_recheck_after_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_add_output_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")

@@ -12382,7 +12382,7 @@ type KnowledgeSourceAccessRule struct {
 	Limits              *[]string       `json:"limits,omitempty"`
 	PermissionLagBoundS Optional[int64] `json:"permission_lag_bound_s,omitempty"`
 	Capped              *bool           `json:"capped,omitempty"`
-	RecheckAfterS       *int64          `json:"recheck_after_s,omitempty"`
+	RecheckAfterS       Optional[int64] `json:"recheck_after_s,omitempty"`
 }
 
 // KnowledgeSourceAddInput is the request to knowledge.source.add.

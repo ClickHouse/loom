@@ -131,6 +131,12 @@ def deadline() -> float:
     return time.monotonic() + max(0.0, min(settings.knowledge_live_search_timeout_s, left))
 
 
+def asks(auth: AuthInfo | None) -> bool:
+    """Whether a recheck for the caller `auth` names asks any source: not under a bound
+    audience, where `recheck` answers every target `unavailable`."""
+    return not broker.request_reach(auth).audience
+
+
 async def recheck(
     org: str,
     targets: Sequence[tuple[str, PageDocument]],
@@ -386,6 +392,7 @@ def _unadmitted(refs: Sequence[str], n: int, notes: CoverageNotes) -> list[str]:
 
 __all__ = [
     "RECHECK_TAIL_S",
+    "asks",
     "clamp",
     "deadline",
     "item_notes",

@@ -937,7 +937,7 @@ def _access_rule(
     names exact resources and no mode adds one, so its answer is false for every reader.
     A mirrored assignment also answers the bound every read applies to a copy's list, and
     whether its own is above the deployment's cap, which applies instead. A source that
-    takes a recheck age (`domain.takes_recheck`) answers it."""
+    takes a recheck age (`domain.takes_recheck`) answers it, and any other None."""
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -969,7 +969,7 @@ def _access_rule(
         limits=list(rule.limits),
         permission_lag_bound_s=bound,
         capped=capped,
-        recheck_after_s=src.recheck_after_s if domain.takes_recheck(src) else 0,
+        recheck_after_s=src.recheck_after_s if domain.takes_recheck(src) else None,
     )
 
 

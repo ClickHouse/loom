@@ -126,11 +126,11 @@ class _Selection:
                 if self.source_id is None
                 else set()
             )
-            for item in batch:
-                if _family(item) not in shadows:
-                    heapq.heappush(self.heap, (_position(item, self.input.order), item))
-                    if len(self.heap) > self.size:
-                        heapq.heappop(self.heap)
+            # A copy no source can answer a recheck for takes no place on the page.
+            for item in await self.plan.settle([i for i in batch if _family(i) not in shadows]):
+                heapq.heappush(self.heap, (_position(item, self.input.order), item))
+                if len(self.heap) > self.size:
+                    heapq.heappop(self.heap)
         except Exception:  # noqa: BLE001 — a failed property or shadow read invalidates the mirror leg
             self.plan.failed = True
 
@@ -199,6 +199,8 @@ class _Selection:
         """The winning copies of the first `size` families after `cursor`, in the list's
         order, from one pass of the stream; none when the pass fails, which fails the
         plan."""
+        # Set on every pass: each batch's check tags the task `knowledge.mirror.check`.
+        set_query_tag("knowledge.mirror.select")
         try:
             async with store.list_candidates(self.plan.org, self.sources, coarse) as stream:
                 batch = []
@@ -230,12 +232,12 @@ async def select(
     covered: Covered | None = None,
 ) -> list[Admitted]:
     """Select metadata families; a source inspection selects only its own copies, and
-    `covered`, when given, keeps a copy by its served address. The copies picked past
-    their source's recheck age are asked about once each pass's stream is closed
-    (`ReadPlan.confirm`); when that leaves a full pass short, another pass reads on below
-    its last copy for the copies it lacks, so the page and the copy past it are filled
-    while the mirror holds more."""
-    set_query_tag("knowledge.mirror.select")
+    `covered`, when given, keeps a copy by its served address. A copy past its source's
+    recheck age that no source can answer for takes no place on the page
+    (`ReadPlan.settle`), and the rest picked are asked about once the pass's stream is
+    closed (`ReadPlan.confirm`). When that leaves a full pass short, one more pass reads
+    on below its last copy for twice the copies the page lacks; a page that loses more
+    than that ends short."""
     sources = {
         key: original for key, original in plan.discovery_sources.items() if original in namespaces
     }
@@ -244,24 +246,21 @@ async def select(
     if not sources:
         return []
     coarse = None if pg.enabled() else plan.discovery_keys()
-    want = size = input.limit + 1
-    kept: list[Admitted] = []
-    refilled = False
-    while True:
-        picked = await _Selection(
-            plan, input, cursor, sources, size, source_id=source_id, covered=covered
-        ).read(coarse)
-        kept += await plan.confirm(picked)
-        if plan.failed or plan.unread:
-            return []
-        if len(kept) >= want or len(picked) < size:
-            return kept[:want]
-        # Read on below the last copy picked for the copies the page lacks. A refill that
-        # loses copies too doubles the next, so a source that answers for none of its
-        # copies costs a few passes of the stream, not one for every page's worth.
-        cursor = _position(picked[-1], input.order)
-        size = max(want - len(kept), 2 * size if refilled else 0)
-        refilled = True
+
+    def selection(after: Position | None, size: int) -> _Selection:
+        return _Selection(plan, input, after, sources, size, source_id=source_id, covered=covered)
+
+    # The page and the copy past it, which tells whether a next page exists.
+    want = input.limit + 1
+    first = await selection(cursor, want).read(coarse)
+    kept = await plan.confirm(first)
+    if not (plan.failed or plan.unread) and len(first) == want and len(kept) < want:
+        # The sources revoked copies of a full pass or gave no answer for them: one more
+        # pass reads on below its last copy, for twice the copies the page lacks.
+        after = _position(first[-1], input.order)
+        more = await selection(after, 2 * (want - len(kept))).read(coarse)
+        kept += await plan.confirm(more)
+    return [] if plan.failed or plan.unread else kept[:want]
 
 
 async def renew(plan: ReadPlan, items: list[Admitted]) -> list[Admitted] | None:

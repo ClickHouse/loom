@@ -12074,7 +12074,7 @@ export interface KnowledgeSourceAccessRule {
   limits?: string[];
   permission_lag_bound_s?: number | null;
   capped?: boolean;
-  recheck_after_s?: number;
+  recheck_after_s?: number | null;
 }
 
 export interface KnowledgeSourceAddOutput {

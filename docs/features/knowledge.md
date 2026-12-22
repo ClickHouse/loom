@@ -5246,9 +5246,11 @@ Search and listing never ask about a copy they would leave out for the caller an
 as an org-wide copy its source does not show in search. A search asks about the copies
 each of its legs keeps, up to the leg's pool, before the legs are fused into the page. A
 listing asks about its page and the one copy past it, which tells it whether a next page
-exists. When the source leaves out copies of a full page, the listing reads on below the
-page for as many more, each further pass reading twice as many, so a revoked copy
-shortens no page.
+exists. A copy that can get no answer, in the cases listed below, is withheld without a
+read of its row or an ask, and a listing gives it no place on the page. When the source
+revokes copies of a full page or gives no answer for them, the listing reads on once
+below the page, for twice as many copies as the page lacks; a page that loses more than
+that ends short.
 
 - **Admitted.** The copy is served.
 - **Revoked.** The copy is left out and counted nowhere.

@@ -129,7 +129,7 @@ def world(monkeypatch):
 
     plan.check = AsyncMock(side_effect=check)
     # No source of the fixture sets a recheck age.
-    plan.confirm = AsyncMock(side_effect=lambda items: items)
+    plan.settle = plan.confirm = AsyncMock(side_effect=lambda items: items)
     monkeypatch.setattr(source_documents.store.pg, "enabled", lambda: False)
     monkeypatch.setattr(source_documents.store, "list_candidates", discovery)
     monkeypatch.setattr(

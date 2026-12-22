@@ -296,9 +296,10 @@ export interface AccessRule {
   permission_lag_bound_s?: number | null;
   /** The source's own bound is above the deployment's cap, which reads apply instead. */
   capped?: boolean;
-  /** A source that takes one (`takesRecheck`): the age of a copy's access list, in seconds,
-   *  past which a read asks the source before serving it; 0 or absent when off. */
-  recheck_after_s?: number;
+  /** The age of a copy's access list, in seconds, past which a read asks the source before
+   *  serving it; 0 when off. Null or absent for a source that takes none, which is offered
+   *  no age. */
+  recheck_after_s?: number | null;
 }
 
 /** One team of a tracker source of team or workspace items, as its sync turns left it. */
@@ -4008,20 +4009,6 @@ export const RECHECK_HINT =
   "Once a copy's access list is older than this, Loom asks the source whether the reader may still open it before showing it, and holds it back when the source does not answer. 0 turns rechecks off. Two reads never get an answer, so past this age their copies are held back until the next sync reads the lists again: any read made for an audience, even one that is only the person an agent reads as, and a read of a connected account's copies by anyone but its owner. A copy Loom cannot read live is held back past this age too.";
 export const SAVE_RECHECK = "Save recheck age";
 export const RECHECK_SAVED = "Recheck age saved.";
-
-/** Whether a source takes a recheck age, as the server's rule holds it: the sync writes its
- *  copies into the place's mirror through a shared or connected credential, the two a live
- *  re-read reads with. A crawl's copies are never re-read live, and a source worker's,
- *  assigned or its own, are judged by their own lists' age. */
-export function takesRecheck(s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access">): boolean {
-  if (s.access !== "mirrored" || isWorkerSource(s)) return false;
-  const mode = s.credential_mode;
-  return (
-    (s.kind === "gdrive" && (mode === "shared" || mode === "connected")) ||
-    (mode === "connected" && (s.kind === "notion" || s.kind === "linear")) ||
-    (s.kind === "slack" && mode === "shared")
-  );
-}
 
 /** The secret policies a namespace admin picks from, in the order the dialog lists them. */
 export const SECRET_POLICY_OPTIONS = [
