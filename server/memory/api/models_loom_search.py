@@ -30,7 +30,14 @@ from pydantic import (
 from typing_extensions import TypedDict
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Applied, Coverage, CoverageView, Cut, NextCall
+from server.core.read_envelope import (
+    Applied,
+    Coverage,
+    CoverageView,
+    Cut,
+    NextCall,
+    SourceState,
+)
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_docset import (
@@ -46,6 +53,7 @@ from server.knowledge.api.models_docset import (
     WholeIdentifier,
     clean_uri_prefixes,
 )
+from server.knowledge.domain.catalog_card import IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain.model import LegResult
@@ -57,7 +65,8 @@ from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 # The corpora `search.query` searches; the live sources are asked for by `live`.
-SectionName = Literal["memory", "knowledge", "profile", "conversations", "tracker"]
+# `catalog` is searched on a first page alone.
+SectionName = Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]
 
 
 class SearchInput(ReplyChars, PerItemInput):
@@ -201,7 +210,7 @@ class SearchInput(ReplyChars, PerItemInput):
     include_turns: bool = False
     # The corpora to search, each named once; unset searches every one. A corpus left
     # out is not searched, its section answers `{"results": [], "skipped": "sections"}`
-    # and coverage does not list it.
+    # and coverage does not list it; `catalog` left out, or on a later page, is absent.
     sections: list[SectionName] | None = Field(default=None, min_length=1, max_length=8)
     # How much the coverage block lists: `summary` keeps it within 1,000 characters,
     # `full` lists every leg, source and namespace; default `summary`.
@@ -211,8 +220,9 @@ class SearchInput(ReplyChars, PerItemInput):
     # namespace's factor, `exclude_archived` leaves them out and counts them in coverage.
     lifecycle: LifecycleOption = Field(default="include", json_schema_extra=MCP_HIDDEN)
     # Refs not to serve again, such as those of an earlier answer: a document hit's or a
-    # conversation turn's `ref`, or a memory key. A knowledge hit one of whose
-    # `alternates` is excluded is left out too. At most `search_exclude_max`. Empty = none.
+    # conversation turn's `ref`, a memory key, or the `catalog://` address a catalogue
+    # hit's `next` reads. A knowledge hit one of whose `alternates` is excluded is left
+    # out too. At most `search_exclude_max`. Empty = none.
     exclude: list[SeenRef] = Field(
         default_factory=list,
         max_length=EXCLUDE_WIRE_MAX,
@@ -335,6 +345,38 @@ class SearchSection(  # type: ignore[call-arg]  # mypy does not read PEP 728 `ex
     cut: Cut
 
 
+class CatalogSearchHit(BaseModel):
+    """A catalogue card the query names or means: where to read, never an answer.
+
+    Its `next` fetches the whole card (`catalog://<namespace>/<card>`); an item's fetches
+    its source's card."""
+
+    # source or item.
+    type: IndexCardType
+    name: str
+    namespace: str
+    kind: str
+    # The first sentence of the card's or the item's description; null for an item the
+    # reader sees by name alone, or one with no description.
+    description: Annotated[str | None, CONTENT] = None
+    # How the source is read (`index`, `rolling(<days>)`, `cache(<ttl>s)`, `live`,
+    # `none`); null for an item the reader sees by name alone.
+    mode: str | None = None
+    state: SourceState
+    # A catalogue hit carries no record time: it says where to look.
+    evidence: Literal["discovery"] = "discovery"
+    next: NextCall | None = None
+
+
+class CatalogSearchSection(TypedDict, total=False):
+    """The catalogue cards the query named exactly, then those it means, best first."""
+
+    results: list[CatalogSearchHit]
+    error: str
+    skipped: str
+    cut_off: str
+
+
 class SearchOutput(BaseModel):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, `{"error": ..., "results": []}` when that leg failed, or
@@ -365,7 +407,7 @@ class SearchOutput(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for key in ("tracker", "live", "set_changed"):
+        for key in ("tracker", "live", "catalog", "set_changed"):
             if data.get(key) is None:
                 data.pop(key, None)
         if not data.get("applied"):
@@ -413,3 +455,9 @@ class SearchOutput(BaseModel):
     profile: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The `conversation.search` hits under `results`.
     conversations: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
+    # Catalogue cards the query names, then those whose line it means at the catalogue
+    # similarity floor (`mcp_loom_search_catalog_min_similarity`) or above, each as its
+    # reader is shown it. Absent when the request's `sections` leave it out, on a later
+    # page, at another time (`known_as_of`, `as_of`), and when the deployment turns it
+    # off (`mcp_loom_search_catalog_enabled`) for a request that names no `sections`.
+    catalog: CatalogSearchSection | None = None

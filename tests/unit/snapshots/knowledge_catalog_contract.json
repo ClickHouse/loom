@@ -979,9 +979,17 @@
       "type": "string",
       "required": true
     },
+    "repository_sets[].contract.qualification.requalify": {
+      "type": "boolean",
+      "required": false
+    },
     "repository_sets[].contract.qualification.stage": {
       "type": "string",
       "required": true
+    },
+    "repository_sets[].contract.qualify_requested_at": {
+      "type": "null | string",
+      "required": false
     },
     "repository_sets[].contract.spec_digest": {
       "type": "string",
@@ -1948,9 +1956,17 @@
       "type": "string",
       "required": true
     },
+    "sources[].contract.qualification.requalify": {
+      "type": "boolean",
+      "required": false
+    },
     "sources[].contract.qualification.stage": {
       "type": "string",
       "required": true
+    },
+    "sources[].contract.qualify_requested_at": {
+      "type": "null | string",
+      "required": false
     },
     "sources[].contract.spec_digest": {
       "type": "string",

@@ -2801,16 +2801,18 @@ async def assigned_held(
 
 
 async def count_assigned_copies(
-    org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, source_id: str, *, besides: str = "", ch: _CHClient | None = None
 ) -> int:
-    """How many live copies the assigned source `source_id` owns (`assigned_copies`)."""
+    """How many live copies the assigned source `source_id` owns (`assigned_copies`), the
+    one at the address `besides` left out ('' leaves none out)."""
     row = await (ch or _default_client()).query_one(
-        f"SELECT count() AS n {_ASSIGNED_COPIES}",
+        f"SELECT count() AS n {_ASSIGNED_COPIES} AND source_uri != {{besides:String}}",
         params={
             "org": org,
             "ns": namespace,
             "prefix": assigned_prefix(source_id),
             "actor": SYNC_WORKER_ACTOR,
+            "besides": besides,
         },
     )
     return int((row or {}).get("n") or 0)

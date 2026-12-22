@@ -4,7 +4,8 @@ to another origin and advises on text that does not say what a source holds, the
 an update over a stored card (docs/features/knowledge.md, Source cards), and a card's
 examples: the questions its probe runs, the fields they rely on and when a probe flags the
 card (Card examples and field checks). Pure: the caller passes the origins, the operation
-names and the phrases in force."""
+names and the phrases in force. A card's line for the catalogue index and the `catalog://`
+address of a card (Catalogue hits)."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Annotated, Literal, NamedTuple, Protocol, get_args
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from pydantic import AfterValidator, Field, StringConstraints
 from pydantic import ValidationError as ModelError
@@ -616,3 +617,101 @@ def rung_text(rung: RungLike) -> str:
     if rung.name == "rolling" and rung.days:
         return f"rolling({rung.days})"
     return rung.name
+
+
+INDEX_LINE_MAX = 300  # not a setting: the characters of one catalogue index line
+CARD_URI_SCHEME = "catalog://"
+# The cards the catalogue index holds a line of: a source and an item of one. A provider of
+# another card type adds its value with a gate on every replica knowing it: a refresh
+# tombstones each line of the namespace that its build did not produce.
+IndexCardType = Literal["source", "item"]
+INDEX_CARD_TYPES: tuple[IndexCardType, ...] = get_args(IndexCardType)
+# The card type of a namespace's marker row in the index, one a namespace under the key
+# '': each refresh writes it again with the time it started, which orders the governance
+# pass's index lane and decides when the namespace is next due. Written removed, with no
+# line, so no search reads it, and no read takes it as a card; a namespace erasure deletes
+# it with the lines.
+INDEX_MARKER_TYPE = "refresh"
+# The marker's name when its refresh left work for the next one: it raised, or stopped
+# embedding at its bound, or left tombstones past their keep. The next pass takes it again.
+INDEX_INCOMPLETE = "incomplete"
+# A sentence ends at '.', '!' or '?' before white space, or at a line break.
+_SENTENCE_END_RE = re.compile(r"[.!?](?=\s)|\n")
+
+
+def _clip(text: str, max_chars: int) -> str:
+    """`text` cut to `max_chars` at a word boundary, '…' marking the cut."""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 1:
+        return ""
+    cut = text[: max_chars - 1]
+    if (space := cut.rfind(" ")) > 0:
+        cut = cut[:space]
+    return cut.rstrip() + "…"
+
+
+def first_sentence(text: str, max_chars: int) -> str:
+    """The first sentence of `text`, its white space folded, at most `max_chars`."""
+    sentence = text.strip()
+    end = _SENTENCE_END_RE.search(sentence)
+    if end is not None:
+        sentence = sentence[: end.start()] if end.group() == "\n" else sentence[: end.end()]
+    return _clip(" ".join(sentence.split()), max_chars)
+
+
+def _line(head: str, description: str | None) -> str:
+    """`head`, then the first sentence of `description` in the room INDEX_LINE_MAX leaves."""
+    room = INDEX_LINE_MAX - len(head) - 3
+    said = first_sentence(description, room) if description and room > 0 else ""
+    return _clip(f"{head} — {said}" if said else head, INDEX_LINE_MAX)
+
+
+def index_line(
+    name: str, kind: str, mode: str | None, tier: str | None, description: str | None
+) -> str:
+    """A source card's index line: `<name> · <kind> · mode <mode> · <tier> — <first
+    sentence of its description>`, at most INDEX_LINE_MAX characters. `mode` is the printed rung
+    (`rung_text`); a part that is None is left out. It takes no count, so the line holds
+    no figure that changes with the copies."""
+    parts = [name, kind, *([f"mode {mode}"] if mode else []), *([tier] if tier else [])]
+    return _line(" · ".join(parts), description)
+
+
+def index_item_line(source: str, item: str, kind: str, description: str | None) -> str:
+    """An item's index line: `<source>/<item> · <kind> item — <first sentence of its
+    description>`, at most INDEX_LINE_MAX characters."""
+    return _line(f"{source}/{item} · {kind} item", description)
+
+
+def index_key(card: str, item_key: str = "") -> str:
+    """The index key of a card's line, `<card>`, or of one of its items' lines,
+    `<card>/<item key>`."""
+    return f"{card}/{item_key}" if item_key else card
+
+
+def card_of_key(card_key: str, item_key: str) -> str:
+    """The card an index key belongs to: the key less `/<item key>` for an item's line."""
+    suffix = f"/{item_key}"
+    return card_key.removesuffix(suffix) if item_key and card_key.endswith(suffix) else card_key
+
+
+def card_uri(namespace: str, card: str) -> str:
+    """The address `knowledge.get` reads a catalogue card at: `catalog://<namespace>/<card>`,
+    each part percent-encoded whole, so a card name holding '/' keeps it."""
+    return f"{CARD_URI_SCHEME}{quote(namespace, safe='')}/{quote(card, safe='')}"
+
+
+def parse_card_uri(uri: str) -> tuple[str, str] | None:
+    """(namespace, card) of a card address as `card_uri` writes it; None for any other
+    text, an address in another spelling included."""
+    if not uri.startswith(CARD_URI_SCHEME):
+        return None
+    namespace, slash, card = uri.removeprefix(CARD_URI_SCHEME).partition("/")
+    if not (slash and namespace and card):
+        return None
+    try:
+        parsed = (unquote(namespace, errors="strict"), unquote(card, errors="strict"))
+    except UnicodeDecodeError:
+        return None
+    return parsed if card_uri(*parsed) == uri else None

@@ -185,6 +185,10 @@ def terms_json(terms: Terms) -> dict[str, Any]:
     return {"storage": terms.storage, "bounded_days": days, "note": terms.note}
 
 
+# The card columns a contract is stored in (`columns_of`).
+CONTRACT_COLUMNS: Final = ("mode_choices", "lag_bounds", "terms_override")
+
+
 def columns_of(new: CardContract, stored: CardContract) -> dict[str, str]:
     """The card columns whose part `new` changes from `stored`, as canonical JSON, so a
     part this build could not read is written only when the call replaces it."""

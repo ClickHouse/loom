@@ -301,6 +301,21 @@ def _register_slack_follow_gauge(meter: Any, probe: Callable[[], CodeSeries] | N
     )
 
 
+def _register_requalify_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The worker sources whose qualification lost a word. No probe, no gauge. Cached
+    five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.source.requalify_sources",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "requalify_sources")],
+        description="Active sources assigned to a worker subject whose last qualification "
+        "run no longer proves a capability word an earlier run under the same spec proved, "
+        "as their newest catalogue contract row says",
+        unit="{source}",
+    )
+
+
 def _register_agent_trust_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
     """The workload trusts' deployment totals. No probe, no gauges. Cached five minutes."""
     if probe is None:
@@ -1683,6 +1698,7 @@ def register_state_gauges(
     agent_trusts_probe: Callable[[], CodeSeries] | None = None,
     index_cache_probe: Callable[[], CodeSeries] | None = None,
     slack_follow_probe: Callable[[], CodeSeries] | None = None,
+    requalify_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1709,6 +1725,7 @@ def register_state_gauges(
         _register_storage_gauges(meter, storage_probe)
         _register_agent_trust_gauges(meter, agent_trusts_probe)
         _register_slack_follow_gauge(meter, slack_follow_probe)
+        _register_requalify_gauge(meter, requalify_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)

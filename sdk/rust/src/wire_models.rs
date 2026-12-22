@@ -2987,6 +2987,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("discover_org_wide", ""),
         ],
     ),
+    ("knowledge.source.sync_now", &[("qualify", "")]),
     (
         "knowledge.source.update",
         &[
@@ -44551,6 +44552,8 @@ pub struct QualificationView {
     #[serde(default = "default_qualification_view_api_version")]
     pub api_version: String,
     pub ran_at: String,
+    #[serde(default = "default_qualification_view_requalify")]
+    pub requalify: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44572,6 +44575,8 @@ pub struct ContractView {
     pub deletion_lag_action: ContractViewDeletionLagAction,
     #[serde(default = "default_contract_view_qualification")]
     pub qualification: Option<QualificationView>,
+    #[serde(default = "default_contract_view_qualify_requested_at")]
+    pub qualify_requested_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58688,6 +58693,12 @@ pub struct KnowledgeSourceSyncNowInput {
         deserialize_with = "present_value"
     )]
     pub accept_absent: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub qualify: Option<bool>,
 }
 impl KnowledgeSourceSyncNowInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -58697,6 +58708,7 @@ impl KnowledgeSourceSyncNowInput {
             name: name.into(),
             full: None,
             accept_absent: None,
+            qualify: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -58713,6 +58725,10 @@ impl KnowledgeSourceSyncNowInput {
     }
     pub fn accept_absent(mut self, accept_absent: bool) -> Self {
         self.accept_absent = Some(accept_absent);
+        self
+    }
+    pub fn qualify(mut self, qualify: bool) -> Self {
+        self.qualify = Some(qualify);
         self
     }
     pub async fn send(
@@ -59783,6 +59799,18 @@ pub enum KnowledgeSourceWorkerQualifyReason {
     First,
     #[serde(rename = "retry")]
     Retry,
+    #[serde(rename = "request")]
+    Request,
+    #[serde(rename = "nightly")]
+    Nightly,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerCanary {
+    pub document_id: String,
+    pub member: String,
+    pub group: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59791,6 +59819,8 @@ pub struct KnowledgeSourceWorkerQualify {
     #[serde(default = "default_knowledge_source_worker_qualify_stage")]
     pub stage: KnowledgeSourceWorkerQualifyStage,
     pub reason: KnowledgeSourceWorkerQualifyReason,
+    #[serde(default = "default_knowledge_source_worker_qualify_canary")]
+    pub canary: Option<KnowledgeSourceWorkerCanary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59881,6 +59911,12 @@ pub struct KnowledgeSourceWorkerClaimInput {
         deserialize_with = "present_nullable"
     )]
     pub budget_want_rps: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub features: Option<Vec<String>>,
 }
 impl KnowledgeSourceWorkerClaimInput {
     pub fn new(
@@ -59892,6 +59928,7 @@ impl KnowledgeSourceWorkerClaimInput {
             readers: readers.into_iter().map(Into::into).collect(),
             profile_digests: profile_digests.into_iter().map(Into::into).collect(),
             budget_want_rps: None,
+            features: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -59904,6 +59941,10 @@ impl KnowledgeSourceWorkerClaimInput {
     }
     pub fn budget_want_rps_null(mut self) -> Self {
         self.budget_want_rps = Some(None);
+        self
+    }
+    pub fn features(mut self, features: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.features = Some(features.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -60652,6 +60693,12 @@ pub struct KnowledgeSourceWorkerCommitInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub canary_put: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub budget_want_rps: Option<Option<f64>>,
@@ -60683,6 +60730,7 @@ impl KnowledgeSourceWorkerCommitInput {
             reader_stats: None,
             qualification: None,
             contract: None,
+            canary_put: None,
             budget_want_rps: None,
             rate_limit_answers: None,
         }
@@ -60774,6 +60822,10 @@ impl KnowledgeSourceWorkerCommitInput {
     }
     pub fn contract_null(mut self) -> Self {
         self.contract = Some(None);
+        self
+    }
+    pub fn canary_put(mut self, canary_put: bool) -> Self {
+        self.canary_put = Some(canary_put);
         self
     }
     pub fn budget_want_rps(mut self, budget_want_rps: f64) -> Self {
@@ -109328,6 +109380,77 @@ pub struct LiveSearchResults {
     pub results: Vec<LiveSearchHit>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogSearchHitType {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "item")]
+    Item,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogSearchHitState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "behind")]
+    Behind,
+    #[serde(rename = "not_syncing")]
+    NotSyncing,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogSearchHitEvidence {
+    #[serde(rename = "discovery")]
+    Discovery,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SearchOutputNextCall {
+    pub op: String,
+    #[serde(default)]
+    pub arguments: Option<std::collections::HashMap<String, Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CatalogSearchHit {
+    #[serde(rename = "type")]
+    pub r#type: CatalogSearchHitType,
+    pub name: String,
+    pub namespace: String,
+    pub kind: String,
+    #[serde(default = "default_catalog_search_hit_description")]
+    pub description: Option<String>,
+    #[serde(default = "default_catalog_search_hit_mode")]
+    pub mode: Option<String>,
+    pub state: CatalogSearchHitState,
+    #[serde(default = "default_catalog_search_hit_evidence")]
+    pub evidence: CatalogSearchHitEvidence,
+    #[serde(default = "default_catalog_search_hit_next")]
+    pub next: Option<SearchOutputNextCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CatalogSearchSection {
+    #[serde(default)]
+    pub results: Option<Vec<CatalogSearchHit>>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub skipped: Option<String>,
+    #[serde(default)]
+    pub cut_off: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SearchOutput {
@@ -109351,6 +109474,8 @@ pub struct SearchOutput {
     pub profile: std::collections::HashMap<String, Value>,
     #[serde(default = "default_search_output_conversations")]
     pub conversations: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_search_output_catalog")]
+    pub catalog: Option<CatalogSearchSection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109445,6 +109570,8 @@ pub enum SearchInputSectionsItem {
     Conversations,
     #[serde(rename = "tracker")]
     Tracker,
+    #[serde(rename = "catalog")]
+    Catalog,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127999,7 +128126,13 @@ fn default_contract_view_deletion_lag_action() -> ContractViewDeletionLagAction 
 fn default_qualification_view_api_version() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_qualification_view_requalify() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_contract_view_qualification() -> Option<QualificationView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_contract_view_qualify_requested_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_catalog_card_contract() -> Option<ContractView> {
@@ -131081,6 +131214,9 @@ fn default_knowledge_source_worker_turn_permission_lag_bound_s() -> Integer {
 }
 fn default_knowledge_source_worker_qualify_stage() -> KnowledgeSourceWorkerQualifyStage {
     serde_json::from_str("\"live\"").expect("schema default")
+}
+fn default_knowledge_source_worker_qualify_canary() -> Option<KnowledgeSourceWorkerCanary> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_turn_qualify() -> Option<KnowledgeSourceWorkerQualify> {
     serde_json::from_str("null").expect("schema default")
@@ -137767,6 +137903,21 @@ fn default_search_output_profile() -> std::collections::HashMap<String, Value> {
 }
 fn default_search_output_conversations() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_catalog_search_hit_description() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_search_hit_mode() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_search_hit_evidence() -> CatalogSearchHitEvidence {
+    serde_json::from_str("\"discovery\"").expect("schema default")
+}
+fn default_catalog_search_hit_next() -> Option<SearchOutputNextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_search_output_catalog() -> Option<CatalogSearchSection> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_session_brief_close_output_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
