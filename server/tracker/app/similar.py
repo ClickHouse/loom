@@ -352,7 +352,7 @@ async def _guarded(
     try:
         return name, await coro
     except (TrackerUnavailable, ModelEndpointInsecure) as e:
-        if not isinstance(e, ModelEndpointInsecure):  # a hold is logged where it is held
+        if isinstance(e, TrackerUnavailable):  # a hold is logged where it is held
             common._unavailable(f"tracker.similar/{name}", ns, e)
         status[name] = "tracker_unavailable"
         if errors is not None:
