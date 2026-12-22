@@ -24,8 +24,8 @@ query reaches `mcp_loom_search_catalog_min_similarity`; the words a line shares 
 query only order it. Exact names come first, then the reciprocal rank fusion of
 similarity and shared words. A line is served only through the card its reader is shown
 (`catalog.cards_for`): a card or item the reader may not see is left out and counted
-nowhere. A query that cannot be embedded gets the cards it names exactly,
-and the leg is partial.
+nowhere. A query that cannot be embedded gets the cards it names exactly, and the leg is
+partial.
 """
 
 from __future__ import annotations
