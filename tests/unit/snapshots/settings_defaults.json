@@ -43,6 +43,7 @@
  "auth_delegation_enabled": false,
  "auth_delegation_link_ttl_s": 600,
  "auth_delegation_max_days": 90,
+ "auth_delegation_renew_notice_days": 7,
  "auth_delegation_token_ttl_s": 300,
  "auth_machine_discovery_ttl_s": 3600,
  "auth_oidc_discovery_ttl_s": 3600.0,

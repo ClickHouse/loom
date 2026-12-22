@@ -76,6 +76,8 @@ _CLIENT_ATTRS: tuple[str, ...] = (
     "policy",
     "decision",
     "tracker",
+    # Tokens that read as a person: `sa.delegation.token_for(person)` blocks.
+    "delegation",
 )
 
 _P = ParamSpec("_P")
@@ -258,6 +260,7 @@ class SyncAgent:
     policy: _SyncClientProxy
     decision: _SyncClientProxy
     tracker: _SyncClientProxy
+    delegation: _SyncClientProxy
 
     def __init__(
         self,

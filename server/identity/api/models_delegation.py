@@ -1,14 +1,17 @@
-"""delegation.consent_link / delegation.grant: wire models.
+"""delegation.consent_link / delegation.grant / delegation.list / delegation.revoke: wire
+models.
 
 A bot registered with `delegation: consented` asks for a person's consent link, which opens
 an authorization page; the person approves there, or with `delegation.grant` from their own
 sign-in session. A consent records the namespaces the person approved, each at the role
-the page showed, until it expires.
+the page showed, until it expires. The person lists and revokes their consents, and an org
+admin every person's.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -74,4 +77,80 @@ class DelegationGrantOutput(BaseModel):
             "What the consent records: each namespace and the role the person approved on it,"
             " the bot's role there cut to what the person does there themself."
         )
+    )
+
+
+class DelegationListInput(BaseModel):
+    """List the live consents that let bots read as people, each cut to the caller's view
+    of the org: the caller's own, or as an org admin every person's."""
+
+    org: str = Field(description="The org; the token's.")
+    scope: Literal["own", "org"] = Field(
+        default="own",
+        description=(
+            "`own`: the consents you gave. `org`: every person's, for an org admin. Default `own`."
+        ),
+    )
+    bot: str = Field(default="", max_length=64, description="With scope `org`: one bot's only.")
+    person: str = Field(
+        default="",
+        max_length=320,
+        description="With scope `org`: one person's only, by any address or handle of theirs.",
+    )
+    limit: int = Field(
+        default=50, ge=1, le=200, description="Consents per page; 50 by default, at most 200."
+    )
+    # The urlsafe base64 of the last row's key: a bot's name, a person's subject, an id.
+    cursor: str = Field(
+        default="", max_length=4096, description="The `next_cursor` of the previous page."
+    )
+
+
+class DelegationRow(BaseModel):
+    consent_id: str = Field(description="The consent's id, which `delegation.revoke` takes.")
+    bot: str = Field(description="The bot that reads as the person.")
+    person: str = Field(description="The person it reads as.")
+    namespaces: list[str] = Field(
+        description="What it may read as the person, of what your view of the org reaches."
+    )
+    granted_at: datetime = Field(description="When it was approved (UTC).")
+    expires_at: datetime = Field(description="When it ends unless renewed (UTC).")
+    last_used_at: datetime | None = Field(
+        description=(
+            "When a token was last issued under it (UTC); null for none in 30 days, for a "
+            "consent cut to your view, or when the last use could not be read."
+        )
+    )
+    renewable: bool = Field(
+        description="It ends within the renewal notice: the bot asks the person again first."
+    )
+
+
+class DelegationListOutput(BaseModel):
+    org: str
+    scope: Literal["own", "org"]
+    delegations: list[DelegationRow]
+    next_cursor: str = Field(default="", description="Pass as `cursor` for the next page.")
+    last_use_unread: bool = Field(
+        default=False,
+        description=(
+            "The last uses could not be read in time; every row answers `last_used_at` null."
+        ),
+    )
+
+
+class DelegationRevokeInput(BaseModel):
+    """End a consent: the bot no longer reads as the person under it."""
+
+    org: str = Field(description="The org; the token's.")
+    consent_id: str = Field(
+        pattern=r"^[0-9a-f]{32}$", description="The consent's id, as `delegation.list` answers."
+    )
+
+
+class DelegationRevokeOutput(BaseModel):
+    consent_id: str
+    revoked: bool = Field(description="False: it was revoked already, and nothing changed.")
+    effective_within_s: int = Field(
+        description="Seconds within which every server refuses the bot's next request with it."
     )

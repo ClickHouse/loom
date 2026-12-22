@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol
 
+from loom_chat_app.renderer import ir
+
 
 @dataclass(frozen=True)
 class MessageRef:
@@ -99,8 +101,14 @@ class Adapter(Protocol):
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         """The message as it reads now; None once it was deleted."""
 
-    async def post(self, target: Target, text: str, *, metadata: Mapping[str, str]) -> Posted:
-        """Post `text`, carrying `metadata` with the post."""
+    def render(self, doc: ir.Document) -> ir.Payload:
+        """The platform payload of a document. Only `inventory.render` calls it, and seals
+        what it returns."""
+
+    async def post(
+        self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
+    ) -> Posted:
+        """Post an inventory payload, carrying `metadata` with the post."""
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         """The app's posts in the target's conversation whose metadata names this turn

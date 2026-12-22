@@ -793,6 +793,11 @@ class Transport:
         return self._base_url
 
     @property
+    def machine_login(self) -> MachineLogin | None:
+        """The bot login that sends this transport's token, None for any other credential."""
+        return self._auth if isinstance(self._auth, MachineLogin) else None
+
+    @property
     def has_credential(self) -> bool:
         """Whether an `Authorization` header goes out with every request."""
         return self._auth is not None or "Authorization" in self._client.headers

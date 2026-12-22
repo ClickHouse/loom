@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -301,9 +301,58 @@ def test_whoami_names_a_delegation_tokens_bot_and_consent(
     assert (body["subject"], body["act"], body["delegation_id"]) == ("ada", "sa:helpdesk", CONSENT)
     assert (body["effective_subject"], body["impersonated_by"]) == ("ada", "")
     assert body["ceiling"] == [{"namespace": "n", "role": "viewer"}]
+    # A token minted with no consent end answers none, and no renewal link.
+    assert body["consent_expires_at"] is None and "renewal_link" not in body
     person = mint_token(subject="ada", org="o", namespaces=["n"], roles=["viewer"])
     alone = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {person}"}).json()
     assert "act" not in alone and "delegation_id" not in alone
+    assert "consent_expires_at" not in alone
+
+
+@pytest.mark.parametrize(("left_days", "renewal"), [(40, False), (3, True)])
+def test_whoami_says_when_a_delegation_tokens_consent_ends_and_offers_renewal_in_the_notice(
+    monkeypatch: pytest.MonkeyPatch, left_days: int, renewal: bool
+) -> None:
+    """Fails when whoami does not answer the consent's end from the token's claim, or
+    offers no renewal link within the notice, or one outside it."""
+    import time
+    from urllib.parse import parse_qs, urlsplit
+
+    from server.auth import authz, consent
+    from server.core.datetimes import iso_utc_ms
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "auth_delegation_enabled", True)
+    monkeypatch.setattr(settings, "oauth_issuer", "https://loom.example.com")
+    monkeypatch.setattr(authz, "bot_ended", AsyncMock(return_value=False))
+    monkeypatch.setattr(consent, "creator_account_active", AsyncMock(return_value=True))
+    cid, now = "e" * 32, int(time.time())
+    ends = now + left_days * 86400
+    token = mint_token(
+        subject="ada",
+        org="o",
+        namespaces=["n"],
+        roles=[],
+        ns_roles={"n": "viewer"},
+        is_service_account=False,
+        issued_at=now,
+        parents=[cid],
+        parent_subjects=["sa:helpdesk"],
+        parent_iats=[now],
+        creator="ada",
+        reads_as_creator=True,
+        ceiling_bound=True,
+        act="sa:helpdesk",
+        delegation_id=cid,
+        consent_exp=ends,
+    )
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert body["consent_expires_at"] == iso_utc_ms(datetime.fromtimestamp(ends, UTC))
+    assert ("renewal_link" in body) is renewal
+    if renewal:
+        state = parse_qs(urlsplit(body["renewal_link"]).query)["state"][0]
+        link = consent.read_link(state, now=datetime.now(UTC))
+        assert (link.renew_of, link.hint, link.bot) == (cid, "ada", "helpdesk")
 
 
 def test_whoami_from_an_untrusted_bearer_ignores_the_header(

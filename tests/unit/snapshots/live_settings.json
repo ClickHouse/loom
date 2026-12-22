@@ -14,6 +14,7 @@
  "auth_delegation_enabled",
  "auth_delegation_link_ttl_s",
  "auth_delegation_max_days",
+ "auth_delegation_renew_notice_days",
  "auth_delegation_token_ttl_s",
  "auth_machine_discovery_ttl_s",
  "auth_oidc_discovery_ttl_s",

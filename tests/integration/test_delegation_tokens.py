@@ -142,7 +142,7 @@ async def _redeem(w: World, bot: str, key: str, code: str) -> httpx.Response:
     return await w.client.post("/oauth/token", data=form)
 
 
-async def _exchange(w: World, bot: str, key: str, grant: str) -> httpx.Response:
+async def _exchange(w: World, bot: str, key: str, grant: str, **extra: str) -> httpx.Response:
     form = {
         "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
         "client_id": bot,
@@ -150,6 +150,7 @@ async def _exchange(w: World, bot: str, key: str, grant: str) -> httpx.Response:
         "subject_token_type": "urn:ietf:params:oauth:token-type:refresh_token",
         "actor_token": key_proof(bot, key),
         "actor_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        **extra,
     }
     return await w.client.post("/oauth/token", data=form)
 
