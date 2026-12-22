@@ -974,6 +974,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceCrawlProof.read_scopes": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceCrawlProof.subject_hashes": "hash",
     "server.knowledge.api.models_sources:KnowledgeSourceCrawlProof.write_denials": "config",
+    "server.knowledge.api.models_sources:KnowledgeSourceDisabled.action": "config",
+    "server.knowledge.api.models_sources:KnowledgeSourceDisabled.at": "time",
     "server.knowledge.api.models_sources:KnowledgeSourceDocument.item_time": "time",
     "server.knowledge.api.models_sources:KnowledgeSourceDocument.source_revision": "version",
     "server.knowledge.api.models_sources:KnowledgeSourceDocument.time_precision": "enum",
