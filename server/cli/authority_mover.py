@@ -1219,6 +1219,8 @@ _DOCUMENT_TEXT = (
     "protected_channel",
     "change_note",
     "published_by",
+    "author_kind",
+    "evidence_class",
 )
 _DOCUMENT_LISTS = ("tags", "hidden_visible", "hidden_reviewed")
 _DOCUMENT_BYTES = " + ".join(
