@@ -120,7 +120,6 @@ def _run(monkeypatch: pytest.MonkeyPatch, outcome: Any, *argv: str) -> int:
         return outcome
 
     monkeypatch.setattr("server.cli._ch.run_connected", _connected)
-    monkeypatch.setattr("server.cli._entrypoint._load_dotenv_like_the_container", lambda: None)
     from server.cli.app import main
 
     return main(["compliance", "verify-chain", *argv])

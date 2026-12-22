@@ -1060,8 +1060,8 @@ def _init_audit_chain_instruments(meter: Any) -> None:
 
 
 def _init_compliance_instruments(meter: Any) -> None:
-    """The evidence pack's instruments, one record per export the stream route or the plan
-    answered."""
+    """The evidence pack's instruments: one record per pack the stream route ends, and per
+    plan or export refused or failed before the stream."""
     global _compliance_exports, _compliance_export_bytes, _compliance_export_duration
     _compliance_exports = meter.create_counter(
         name="loom.compliance.exports",

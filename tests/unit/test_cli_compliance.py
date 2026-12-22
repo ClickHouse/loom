@@ -2,7 +2,8 @@
 the org the session holds, the plan printed before any download, `--check` writing
 nothing, the file written whole or not at all and never through a file or link left at
 its name, refusals, an unreachable server and a file that cannot be written exiting 1,
-and the SDK's and the server's `compliance` parsers building side by side."""
+and the SDK's and the server's `compliance` parsers building side by side, with the
+server's `verify-chain` alone run with the checkout's .env."""
 
 from __future__ import annotations
 
@@ -360,3 +361,29 @@ def test_the_family_names_verify_chain_and_both_parsers_build() -> None:
         add(sub)
     assert "compliance" in _help(server)
     _help(server, "doctor")
+
+
+@pytest.mark.parametrize(
+    ("argv", "server_side"),
+    [
+        (["compliance", "verify-chain", "--json"], True),
+        (["compliance", "export", "--check"], False),
+        (["compliance", "verify", "pack.zip"], False),
+    ],
+)
+def test_verify_chain_runs_with_the_checkout_env_and_the_sdk_commands_without(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], server_side: bool
+) -> None:
+    """`loom compliance verify-chain` reads the server's ClickHouse, so the entrypoint loads
+    the checkout's .env before it runs, as for every server command; the SDK's commands
+    run with the user's session and never read it."""
+    from server.cli import _entrypoint, compliance_chain
+
+    loaded: list[bool] = []
+    ran: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(_entrypoint, "_load_dotenv_like_the_container", lambda: loaded.append(True))
+    monkeypatch.setattr(app, "run_sdk_command", lambda sent: ran.append(("sdk", sent)) or 0)
+    monkeypatch.setattr(compliance_chain, "main", lambda sent: ran.append(("server", sent)) or 0)
+    assert _entrypoint.main(argv) == 0
+    assert loaded == ([True] if server_side else [])
+    assert ran == ([("server", argv[2:])] if server_side else [("sdk", argv)])

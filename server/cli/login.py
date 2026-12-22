@@ -121,6 +121,15 @@ SDK_COMMANDS = {
 # server's parser, whose help is the SDK's line, and `main` hands every subcommand but the
 # server's own to the SDK.
 SHARED_FAMILIES = frozenset({"compliance"})
+# The server's own subcommand of a shared family. It reads the server's ClickHouse, so it
+# runs with the checkout's .env, as every server command does.
+VERIFY_CHAIN = ["compliance", "verify-chain"]
+
+
+def runs_sdk_command(argv: list[str]) -> bool:
+    """Whether `loom <argv>` is the SDK's command, which runs with the user's session and
+    never the checkout's .env: one of `SDK_COMMANDS`, less `VERIFY_CHAIN`."""
+    return bool(argv) and argv[0] in SDK_COMMANDS and argv[:2] != VERIFY_CHAIN
 
 
 def run_sdk_command(argv: list[str]) -> int:

@@ -1,6 +1,8 @@
 """`compliance.export` and `POST /v1/compliance/pack` against a live server: the default
 plan, a pack that verifies offline, the export's row and audit row naming the manifest's
-digest, and the refusals of a window too wide, of another org's admin (as for an org nobody
+digest, the audit file against the `audit.list` pages of the window, the read files of an
+org admin who reads a collection only through a viewer grant and of a platform admin, and
+the refusals of a window too wide, of another org's admin (as for an org nobody
 registered) and of a namespace's admin or viewer."""
 
 from __future__ import annotations
@@ -9,7 +11,9 @@ import hashlib
 import io
 import json
 import sys
+import uuid
 import zipfile
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,11 +27,30 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 from loom.compliance_verify import verify_pack  # noqa: E402
 
 from server.auth.jwt import mint_token  # noqa: E402
-from tests.integration._eventually import wait_until  # noqa: E402
+from server.insights.app.compliance_sections import project  # noqa: E402
+from tests.integration._eventually import acl_change_adopted, wait_until  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 ORG = unique_org("evidence")
 OTHER_ORG = unique_org("evidence-other")
+AUDIT_ORG = unique_org("evidence-audit")
+SHAPE_ORG = unique_org("evidence-shape")
+_RECEIPT_COLUMNS = [
+    "ts",
+    "org",
+    "namespace",
+    "kind",
+    "item_key",
+    "operation",
+    "request_id",
+    "actor",
+    "bot",
+    "person",
+    "audience",
+    "source_id",
+    "leg",
+    "credential_mode",
+]
 # How long the server's first audit key may take to sign: the credential upkeep worker
 # makes it on its first pass.
 KEY_WAIT_S = 90.0
@@ -73,6 +96,28 @@ def _plan(base_url: str, token: str, body: dict[str, Any]) -> httpx.Response:
         return None if waiting and "audit key" in str(detail.get("message")) else r
 
     return wait_until(answered, max_wait=KEY_WAIT_S, interval=2.0, description="an audit key")
+
+
+def _export(
+    base_url: str, token: str, body: dict[str, Any], tmp_path: Path
+) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """The pack the plan of `body` streams, verified offline: its manifest and its files."""
+    planned = _plan(base_url, token, body)
+    assert planned.status_code == 200, planned.text
+    stream = planned.json()["stream"]
+    pack = _post(base_url, token, stream["path"], stream["body"])
+    assert pack.status_code == 200, pack.text[:500]
+    path = tmp_path / "pack.zip"
+    path.write_bytes(pack.content)
+    result = verify_pack(str(path))
+    assert result.code == 0, result.message
+    with zipfile.ZipFile(path) as z:
+        files = {name: z.read(name) for name in z.namelist()}
+    return json.loads(files["manifest.json"]), files
+
+
+def _rows(raw: bytes) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in raw.splitlines()]
 
 
 def test_the_default_plan_names_three_sections_and_its_pack_verifies(
@@ -134,17 +179,126 @@ def test_a_platform_admins_pack_verifies(
     control_plane_url: str, tokens: dict[str, str], tmp_path: Path
 ) -> None:
     body = {"org": ORG, "sections": ["erasures"], **_window(1)}
-    planned = _plan(control_plane_url, tokens["platform"], body)
-    assert planned.status_code == 200, planned.text
-    plan = planned.json()
-    assert plan["role"] == "platform_admin"
-    pack = _post(
-        control_plane_url, tokens["platform"], plan["stream"]["path"], plan["stream"]["body"]
+    manifest, files = _export(control_plane_url, tokens["platform"], body, tmp_path)
+    assert manifest["role"] == "platform_admin"
+    assert list(files) == ["erasures.jsonl", "manifest.json", "manifest.sig"]
+
+
+def _at(row: dict[str, Any]) -> dict[str, Any]:
+    """`row` with its time parsed, so two spellings of one instant compare equal."""
+    ts = datetime.fromisoformat(row["ts"])
+    return {**row, "ts": ts if ts.tzinfo else ts.replace(tzinfo=UTC)}
+
+
+def test_the_audit_file_holds_the_audit_list_pages_of_the_window(
+    control_plane_url: str, ch_client: Any, tmp_path: Path
+) -> None:
+    """`audit.jsonl` is what `audit.list` pages answer the same caller over the pack's
+    window, in the same order, each row projected through the audit allowlist."""
+    token = _mint(AUDIT_ORG, ["*"], ["org_admin"], "audit-admin@example.com")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    columns = ["ts", "event_type", "org", "namespace", "actor", "subject", "request_id"]
+    seeded = [
+        [
+            now - timedelta(minutes=n + 1),
+            ("memory.set", "memory.delete")[n % 2],
+            AUDIT_ORG,
+            f"team-{'ab'[n % 2]}",
+            "writer@example.com",
+            json.dumps({"n": n}),
+            f"req-audit-{n}",
+        ]
+        for n in range(5)
+    ]
+    ch_client.insert("loom.audit_log", seeded, column_names=columns)
+    manifest, files = _export(
+        control_plane_url, token, {"org": AUDIT_ORG, "sections": ["audit"], **_window(1)}, tmp_path
     )
-    assert pack.status_code == 200, pack.text[:500]
-    path = tmp_path / "pack.zip"
-    path.write_bytes(pack.content)
-    assert verify_pack(str(path)).code == 0
+    listed: list[dict[str, Any]] = []
+    cursor = None
+    while True:
+        body = {"org": AUDIT_ORG, **manifest["window"], "limit": 2}
+        page = _post(control_plane_url, token, "/v1/audit.list", {**body, "cursor": cursor})
+        assert page.status_code == 200, page.text
+        listed += page.json()["rows"]
+        cursor = page.json().get("next_cursor")
+        if not cursor:
+            break
+    exported = _rows(files["audit.jsonl"])
+    assert [_at(r) for r in exported] == [_at(project("audit", r)) for r in listed]
+    assert {r["request_id"] for r in exported} >= {f"req-audit-{n}" for n in range(5)}
+
+
+def _receipt(namespace: str, n: int, **values: Any) -> list[Any]:
+    """Receipt `n` of `namespace`, `n + 1` minutes old, as its table's columns."""
+    row = {
+        "ts": datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(minutes=n + 1),
+        "org": SHAPE_ORG,
+        "namespace": namespace,
+        "kind": "memory",
+        "item_key": f"k{n}",
+        "operation": "memory.search",
+        "request_id": f"req-{namespace}-{n}",
+        "actor": "reader@example.com",
+        "bot": "",
+        "person": "",
+        "audience": [],
+        "source_id": "",
+        "leg": "indexed",
+        "credential_mode": "",
+        **values,
+    }
+    return [row[c] for c in _RECEIPT_COLUMNS]
+
+
+@pytest.fixture(scope="module")
+def org_shape(control_plane_url: str, ch_client: Any) -> dict[str, str]:
+    """An org whose admin holds only a viewer grant on collection c1, which another admin
+    made; c1 and an ordinary namespace each hold read receipts of the last minutes."""
+    tag = uuid.uuid4().hex[:6]
+    admin = f"shape-admin-{tag}"
+    shape = {
+        "c1": f"col-c1-{tag}",
+        "team": f"team-{tag}",
+        "org_admin": _mint(SHAPE_ORG, ["*"], ["org_admin"], admin),
+        "platform": _mint(SHAPE_ORG, ["*"], ["platform_admin"], f"shape-platform-{tag}"),
+    }
+    owner = _mint(SHAPE_ORG, ["*"], ["writer", "admin", "org_admin"], f"shape-owner-{tag}")
+    for op, body in (
+        ("collection.create", {"namespace": shape["c1"]}),
+        ("grants.create", {"namespace": shape["c1"], "subject": admin, "role": "viewer"}),
+    ):
+        made = _post(control_plane_url, owner, f"/v1/{op}", {"org": SHAPE_ORG, **body})
+        assert made.status_code == 200, (op, made.text)
+    acl_change_adopted()
+    receipts = [
+        _receipt(shape["team"], 0),
+        _receipt(shape["team"], 1),
+        _receipt(shape["team"], 2, operation="knowledge.get", person="cy@example.com"),
+        _receipt(shape["c1"], 3),
+        _receipt(shape["c1"], 4, leg="live"),
+    ]
+    ch_client.insert("loom.read_receipts", receipts, column_names=_RECEIPT_COLUMNS)
+    return shape
+
+
+@pytest.mark.parametrize("who", ["org_admin", "platform"])
+def test_the_read_files_hold_the_namespaces_the_callers_receipts_scope_holds(
+    control_plane_url: str, org_shape: dict[str, str], tmp_path: Path, who: str
+) -> None:
+    """For either admin, the summary and the receipts name the same namespaces and the
+    summary counts the receipts by day, namespace, operation, bot, leg and person. The org
+    admin reads c1 only through a viewer grant, so neither file holds a receipt of it."""
+    body = {"org": SHAPE_ORG, "sections": ["reads_summary"], "read_rows": True, **_window(1)}
+    _, files = _export(control_plane_url, org_shape[who], body, tmp_path)
+    summary, reads = _rows(files["reads_summary.jsonl"]), _rows(files["reads.jsonl"])
+    namespaces = {r["namespace"] for r in reads}
+    assert {g["namespace"] for g in summary} == namespaces
+    group = ("namespace", "operation", "bot", "leg", "person")
+    counted = Counter((r["ts"][:10], *(r[k] for k in group)) for r in reads)
+    assert {(g["day"], *(g[k] for k in group)): g["receipts"] for g in summary} == counted
+    assert org_shape["team"] in namespaces
+    assert (org_shape["c1"] in namespaces) is (who == "platform")
 
 
 def test_a_window_too_wide_is_refused_by_the_plan_and_the_route(
