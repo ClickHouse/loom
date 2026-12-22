@@ -940,6 +940,53 @@ class ProbeOut(BaseModel):
     )
 
 
+class KnowledgeSourceRevocation(BaseModel):
+    """The purge of a rolling source's copies after its credential was revoked
+    (docs/architecture/source-governance.md, Revocation of a rolling source)."""
+
+    state: Literal["pending", "done", "not_rolling", "cancelled"] = Field(
+        description="pending: the copies are being purged; done: every copy is purged or "
+        "deferred by a legal hold; not_rolling: the source was not rolling when the purge "
+        "ran, so its copies are retired as any revoked source's are; cancelled: the source "
+        "read its upstream again before the purge ran, so its copies are its own."
+    )
+    learned_at: str = Field(description="When Loom learned of the revocation, ISO UTC.")
+    due_by: str = Field(
+        description="When every copy is to be purged: `learned_at` plus "
+        "LOOM_ROLLING_REVOCATION_PURGE_S as it was then, ISO UTC."
+    )
+    done_at: str = Field(default="", description="When the purge finished, ISO UTC; '' before.")
+    removed: int = Field(
+        default=0,
+        description="Copies removed: purged and deferred, once the purge is done; 0 before, "
+        "and for a source whose copies are in a mirror to anyone but an admin of the namespace.",
+    )
+    purged: int = Field(
+        default=0,
+        description="Copies purged for good, once the purge is done; 0 before, and for a "
+        "source whose copies are in a mirror to anyone but an admin of the namespace.",
+    )
+    deferred: int = Field(
+        default=0,
+        description="Copies a legal hold keeps, each purged once its holds are released, "
+        "once the purge is done; 0 before, and for a source whose copies are in a mirror to "
+        "anyone but an admin of the namespace.",
+    )
+    hold_ids: list[str] | None = Field(
+        default=None,
+        description='The legal holds that defer copies ("H-7"), to an admin of the '
+        "namespace; null for anyone else.",
+    )
+
+
+class KnowledgeSourceRevoked(BaseModel):
+    """A source the list no longer shows whose copies are being purged after a revocation
+    of its credential."""
+
+    name: str = Field(description="The source's name.")
+    revocation: KnowledgeSourceRevocation
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -1181,6 +1228,11 @@ class KnowledgeSourceSync(BaseModel):
         description="Recording source read by scope: users the store answered not found for "
         "since the current full listing began; not asked again until the next one, and "
         "their copies stay. Null for every other source.",
+    )
+    revocation: KnowledgeSourceRevocation | None = Field(
+        default=None,
+        description="The purge that a revocation of the source's credential started "
+        "while the source was rolling; null when none was started.",
     )
     # Files the sync pass's listing returned (every file on a full listing, else those
     # changed since the last complete one).
@@ -1882,6 +1934,14 @@ class KnowledgeSourceListOutput(AudienceEcho):
     # (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here;
     # False otherwise. Whether the namespace is restricted is namespace.get's classification.
     slack_private_channels: bool = False
+    revoked_sources: list[KnowledgeSourceRevoked] = Field(
+        default_factory=list,
+        description="The sources `sources` no longer lists whose copies are being purged "
+        "after a revocation of their credential, such as a connected source whose account "
+        "was disconnected, by name, 100 at most: an assigned source's to every reader of "
+        "the namespace, any other's to a namespace admin. A purge that finished leaves "
+        "the list; its receipt is in the namespace's audit log.",
+    )
 
 
 _ITEMS_DESCRIPTION = (

@@ -463,6 +463,22 @@ async def _mirrored(
     return _Mirrored(stats, admitted, unread=unread, cut=read.cut, newest=read.newest)
 
 
+async def computed_rung(src: KnowledgeSource) -> modes.Rung:
+    """The rung the source's card computes, active or not, from its row, its sync state and
+    its card's contract columns as its index line reads them (`_source_lines`): what a
+    deleting path decides by without reading a card. Raises on a failed read."""
+    key = (src.namespace, src.name)
+    rows, states = await asyncio.gather(
+        catalog_store.read_shown_cards(src.org, src.namespace, [(src.name, src.source_id)]),
+        source_store.read_states_of(src.org, {key: src.source_id}),
+    )
+    state = states.get(key)
+    detail = json_object(state.get("detail", "")) if state else {}
+    stored = contract_choice.card_contract(rows.get((src.name, src.source_id)))
+    contract = contract_view.view(src, detail, stored, admin=False)
+    return contract_view.rung_of(contract_view.card_mode(contract).computed)
+
+
 def _tier(src: KnowledgeSource, mode: ModeView) -> modes.QualityTier | None:
     """The quality tier of the source's card at its card mode `mode`
     (`contract_view.card_mode`), on the card and on its index line alike; a source's

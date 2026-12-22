@@ -8614,6 +8614,13 @@
           "type": "number",
           "description": "Fraction of searches sent to an independent LLM judge, written back as a `retrieval_relevance` score (unlike loom's own confidence scores, it shares no state with retrieval). 0.0 = off: it costs money per search; a few percent (e.g. 0.05) suits production."
         },
+        "rolling_revocation_purge_s": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 1800,
+          "type": "integer",
+          "description": "Seconds from learning that a rolling source's credential was revoked until its copies are purged; the floor covers one governance interval, one pass and the purge's deletes."
+        },
         "router_directory_cache_s": {
           "default": 5.0,
           "minimum": 1.0,

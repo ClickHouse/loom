@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 
 from server.core import ch_params
-from server.core.ch import own_write_reads
+from server.core.ch import decision_reads, own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -278,8 +278,9 @@ async def state_counts(
     since: datetime,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """How many of the source's records of `cause` changed since `since` are in each state."""
-    with own_write_reads():
+    """How many of the source's records of `cause` changed since `since` are in each state:
+    a decision statement, as a purge that counts none `removed` is done."""
+    with own_write_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT state, count() AS n FROM {TABLE} FINAL WHERE {_NS}"
             " AND cause = {cause:String} AND source_name = {name:String}"
@@ -288,6 +289,64 @@ async def state_counts(
             {"org": org, "ns": namespace, "cause": cause, "name": source_name, "since": since},
         )
     return {str(r["state"]): int(r["n"]) for r in rows}
+
+
+async def deferring_holds(
+    org: str,
+    namespace: str,
+    *,
+    cause: str,
+    source_name: str,
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> tuple[int, ...]:
+    """The holds, lowest first, that keep the source's records of `cause` changed since
+    `since` deferred: the records `state_counts` counts `deferred`, in one row. A decision
+    statement, as `state_counts` is."""
+    with own_write_reads(), decision_reads():
+        row = await (ch or _default_client()).query_one(
+            "SELECT arraySort(groupUniqArrayArray(hold_ids)) AS holds"
+            f" FROM {TABLE} FINAL WHERE {_NS} AND state = 'deferred'"
+            " AND cause = {cause:String} AND source_name = {name:String}"
+            " AND changed_at >= {since:DateTime64(3, 'UTC')}",
+            {"org": org, "ns": namespace, "cause": cause, "name": source_name, "since": since},
+        )
+    return tuple(int(h) for h in (row or {}).get("holds") or ())
+
+
+async def source_addresses(
+    org: str,
+    namespace: str,
+    *,
+    cause: str,
+    source_name: str,
+    since: datetime,
+    after: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """One page of the addresses of the source's records of `cause` changed since `since`,
+    as (address hash, address) after the hash `after`, in hash order: the copies a
+    revocation purge reached, whose read receipts it deletes. A decision statement: an
+    address it misses keeps its receipts."""
+    with own_write_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT toString(address_sha256) AS hash, any(source_uri) AS uri"
+            f" FROM {TABLE} FINAL WHERE {_NS}"
+            " AND cause = {cause:String} AND source_name = {name:String}"
+            " AND changed_at >= {since:DateTime64(3, 'UTC')} AND address_sha256 > {after:String}"
+            " GROUP BY address_sha256 ORDER BY address_sha256 LIMIT {lim:UInt32}",
+            {
+                "org": org,
+                "ns": namespace,
+                "cause": cause,
+                "name": source_name,
+                "since": since,
+                "after": after,
+                "lim": limit,
+            },
+        )
+    return [(str(r["hash"]), str(r["uri"])) for r in rows]
 
 
 RETIREMENT_ROWS: Final = 128  # not a setting: (mechanism, cause) pairs one summary answers

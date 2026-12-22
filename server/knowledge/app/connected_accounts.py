@@ -324,6 +324,7 @@ async def _callback(
     grant = await provider.exchange(code, verifier=verifier or None, deadline=deadline)
     old: ConnectedAccount | None = None
     old_credential = ""
+    revoked = False
     async with account_lease(org, subject, kind):
         await _pending_standing(pending)
         current = await store.get(org, subject, kind)
@@ -336,7 +337,15 @@ async def _callback(
         # First fence the old registration, then all of its source ids, before replacing it.
         old = current
         old_credential = unseal(CREDENTIAL_PURPOSE, current.credential_enc, warn=False) or ""
-        ended = await _stop_locked(current, strict=True)
+        # Google's revoke ends the user's project grant, including a replacement for that
+        # same provider identity. Such a reconnect keeps its grant and drops the old
+        # secret; one under another identity revokes the old credential (below), so the
+        # stop queues its rolling sources' purge.
+        revoked = bool(old_credential) and (current.account_id, current.workspace_id) != (
+            grant.account_id,
+            grant.workspace_id or "",
+        )
+        ended = await _stop_locked(current, strict=True, revoked=revoked)
         account = ConnectedAccount(
             org,
             subject,
@@ -352,12 +361,7 @@ async def _callback(
         )
         await store.put(account)
         await _move_fence(ended.connection_id, account.connection_id)
-    # Google's revoke ends the user's project grant, including a replacement for that
-    # same provider identity. Such a reconnect keeps its grant and drops the old secret.
-    if old is not None and (old.account_id, old.workspace_id) != (
-        account.account_id,
-        account.workspace_id,
-    ):
+    if old is not None and revoked:
         await _revoke(old, credential=old_credential, deadline=deadline)
     await audit.emit(
         "connection.connected",
@@ -368,8 +372,14 @@ async def _callback(
     )
 
 
-async def _stop_locked(account: ConnectedAccount, *, strict: bool = False) -> ConnectedAccount:
-    from server.knowledge.app import source_push
+async def _stop_locked(
+    account: ConnectedAccount, *, strict: bool = False, revoked: bool = True
+) -> ConnectedAccount:
+    """Stop the account and its sources, each retired restorably, and with `revoked` (a
+    disconnect, a refused refresh, a principal's revocation, a reconnect under another
+    provider identity: not one under the same) a rolling source's copies queued for their
+    purge."""
+    from server.knowledge.app import revocation_purge, source_push
     from server.knowledge.app import sources as source_ops
 
     set_query_tag("knowledge.connected_accounts.stop")
@@ -414,6 +424,15 @@ async def _stop_locked(account: ConnectedAccount, *, strict: bool = False) -> Co
                 ):
                     continue
                 pending = await source_ops._queue_retirement(current)
+                # A rolling source's copies are purged for good within the bound. A row
+                # already stopped learned of its revocation when it stopped, and a
+                # connected source is never active again: a later stop queues nothing.
+                if revoked and current.active:
+                    await revocation_purge.queue(
+                        current,
+                        cause="credential_revoked",
+                        learned_at=ended.disconnected_at or datetime.now(UTC),
+                    )
                 await source_push.retire(current)
                 await source_store.insert_source(
                     dataclasses.replace(

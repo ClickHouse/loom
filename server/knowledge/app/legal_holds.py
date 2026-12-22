@@ -1042,7 +1042,9 @@ async def handle_knowledge_legal_hold_place(
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         draft = _draft(org, ns, 0, input.reason, targets)
-        return KnowledgeLegalHoldPlaceOutput(hold=await _answered(draft), placed=False)
+        return KnowledgeLegalHoldPlaceOutput(
+            hold=await _answered(draft), placed=False, warnings=await rolling_warnings(draft)
+        )
     async with _holds_lease(org, ns):
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
@@ -1050,7 +1052,9 @@ async def handle_knowledge_legal_hold_place(
         async with _directory_row(org, ns):
             await _refuse_table_ttl(org, ns)  # a namespace retention set since the first check
             await store.write(hold_row(hold))
-    return KnowledgeLegalHoldPlaceOutput(hold=await _answered(hold), placed=True)
+    return KnowledgeLegalHoldPlaceOutput(
+        hold=await _answered(hold), placed=True, warnings=await rolling_warnings(hold)
+    )
 
 
 async def _answered(hold: Hold) -> HoldOut:
@@ -1107,6 +1111,32 @@ async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> No
         return
     for hold, out in active:
         out.conflicts = found.get(_conflict_key(hold))
+
+
+async def rolling_warnings(hold: Hold) -> list[str]:
+    """One sentence per active source the hold names whose card computes `rolling`: its
+    copies stay past their window, and a revocation's purge waits for the release. A
+    source whose mode cannot be read gets none; a failed read of the sources answers
+    none and is noted in `degraded`, since the hold is written by then."""
+    # in-body: revocation_purge imports this module (held_set)
+    from server.knowledge.app import revocation_purge
+
+    named = {t.value for t in hold.targets if t.kind == "source"}
+    if not named:
+        return []
+    try:
+        found = await sources_store.list_sources(hold.org, hold.namespace)
+    except Exception as e:  # noqa: BLE001 — a hold's answer must not fail on its warning
+        log.warning("legal holds: rolling sources unread: %s", type(e).__name__)
+        degradations.partial("knowledge", "hold_warnings_unread", e)
+        return []
+    which = f"Hold {hold.label}" if hold.hold_no else "This hold"
+    return [
+        f"{which} covers rolling source {quoted_name(src.name)}. Its copies stay past the "
+        "terms bound, and a credential revocation's purge waits until the hold is released."
+        for src in sorted(found, key=lambda s: s.name)
+        if src.name in named and await revocation_purge.is_rolling(src)
+    ]
 
 
 def _conflict_key(hold: Hold) -> tuple[str, str]:
@@ -1338,6 +1368,7 @@ async def handle_knowledge_legal_hold_update(
             hold=await _answered(draft),
             would_run=wr.model_copy(update={"preview_sha256": digest}),
             changed=False,
+            warnings=await rolling_warnings(draft),
         )
     confirm = {
         "confirm": input.confirm,
@@ -1369,7 +1400,12 @@ async def handle_knowledge_legal_hold_update(
         # release leg records the stored row. The repeat of an update that changes nothing
         # records it at once; the repeat of a removal is refused, the removal being stored.
         await record([hold_row(hold)])
-    return KnowledgeLegalHoldUpdateOutput(hold=await _answered(hold), would_run=wr, changed=changed)
+    return KnowledgeLegalHoldUpdateOutput(
+        hold=await _answered(hold),
+        would_run=wr,
+        changed=changed,
+        warnings=await rolling_warnings(hold),
+    )
 
 
 def _released(hold: Hold) -> Hold:

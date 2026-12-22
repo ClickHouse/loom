@@ -105,6 +105,8 @@ RECORDING_ONLY = ("recording_links", "follow_store")
 COUNTED_AT_ZERO = "copies_withheld"
 # not a setting: the hex characters of a digest the retirements block prints
 DIGEST_SHOWN = 8
+# The object of `sync` printed in words: the purge a credential revocation started.
+REVOCATION = "revocation"
 
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
@@ -145,6 +147,8 @@ def _worded(value: Any, block: str, key: str) -> str:
     as JSON. Nothing for an empty text, list or object, null, 0 and any other list; in
     `sync` and for QUIET_WHEN_FALSE nothing for `false` either, and 0 for the withheld
     count."""
+    if block == SYNC and key == REVOCATION and isinstance(value, dict):
+        return _revocation(value)
     if value is True:
         return "yes"
     if value is False:
@@ -158,6 +162,25 @@ def _worded(value: Any, block: str, key: str) -> str:
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
         return ", ".join(_one_line(item) for item in value)
     return ""
+
+
+def _revocation(held: dict[str, Any]) -> str:
+    """A revocation purge in words: `purging, due <time>`, `purged <time>`, `cancelled`
+    or `not rolling`, then the copies a legal hold defers and, to an admin, the holds."""
+    state = held.get("state")
+    if state == "pending":
+        text = f"purging, due {_one_line(str(held.get('due_by') or ''))}"
+    elif state == "done":
+        text = f"purged {_one_line(str(held.get('done_at') or ''))}"
+    elif state == "cancelled":
+        text = "cancelled"
+    else:
+        text = "not rolling"
+    deferred = held.get("deferred")
+    if type(deferred) is int and deferred > 0:
+        holds = [_one_line(str(h)) for h in held.get("hold_ids") or ()]
+        text += f", {deferred} deferred" + (f" by {', '.join(holds)}" if holds else "")
+    return text
 
 
 def _pairs(held: dict[str, Any], block: str, unprinted: Collection[str]) -> list[str]:

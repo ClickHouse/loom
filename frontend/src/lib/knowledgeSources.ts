@@ -31,6 +31,28 @@ export interface HeldDocument {
   content_sha256: string;
 }
 
+/** The purge of a rolling source's copies after its credential was revoked. The counts are
+ *  the server's once the purge is done (0 before, and for a mirrored source to anyone but a
+ *  namespace admin). */
+export interface KnowledgeSourceRevocation {
+  state: "pending" | "done" | "not_rolling" | "cancelled";
+  learned_at: string;
+  due_by: string;
+  done_at?: string;
+  removed?: number;
+  purged?: number;
+  deferred?: number;
+  /** The holds that defer copies ("H-7"), to a namespace admin; null for anyone else. */
+  hold_ids?: string[] | null;
+}
+
+/** A source the list no longer shows (a connected source whose account was disconnected)
+ *  whose copies are being purged after a revocation of its credential. */
+export interface KnowledgeSourceRevoked {
+  name: string;
+  revocation: KnowledgeSourceRevocation;
+}
+
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
 export interface KnowledgeSourceSync {
   /** When `sync_now` asked for a pass the worker has not run yet; "" = none waiting. */
@@ -124,6 +146,9 @@ export interface KnowledgeSourceSync {
    *  at their window's end, a day before it, with none derived again, since the source
    *  began rolling. Absent from an older server. */
   purged_unrederived?: number;
+  /** The purge a revocation of a rolling source's credential started; null or absent when
+   *  none was started, and from an older server. */
+  revocation?: KnowledgeSourceRevocation | null;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -977,6 +1002,9 @@ export interface KnowledgeSourceList {
    *  within seven days, how many are silent and how many have withheld copies; absent
    *  from an older server. */
   copy_counts?: CopyCounts;
+  /** The purges of sources `sources` no longer lists, while they run; absent from an
+   *  older server. */
+  revoked_sources?: KnowledgeSourceRevoked[];
 }
 
 export interface CopyCounts {
@@ -1025,6 +1053,33 @@ export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Da
   const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
   const days = since ? Math.max(Math.floor((now.getTime() - since.getTime()) / 86_400_000), 1) : 1;
   return `Not verified for ${days} ${days === 1 ? "day" : "days"}`;
+}
+
+/** What a source's row says of the purge a credential revocation started: when it is
+ *  due while it runs, when it ended, and the copies a legal hold defers with the holds an
+ *  admin is shown. "" when none was started, for a source that was not rolling, whose
+ *  copies are retired as any revoked source's are, and for a purge cancelled because the
+ *  source read its upstream again. */
+export function revocationLine(sync: Pick<KnowledgeSourceSync, "revocation">): string {
+  const r = sync.revocation;
+  if (!r) return "";
+  if (r.state === "pending") return `Purging after revocation, due ${listTimeTitle(r.due_by)}`;
+  if (r.state !== "done") return "";
+  const purged = `Purged ${listTimeTitle(r.done_at)}`;
+  const deferred = r.deferred ?? 0;
+  if (deferred <= 0) return purged;
+  const ids = r.hold_ids ?? [];
+  const holds = ids.length ? `${ids.length === 1 ? "hold" : "holds"} ${ids.join(", ")}` : "legal holds";
+  return `${purged}; ${deferred} ${deferred === 1 ? "copy" : "copies"} deferred by ${holds}`;
+}
+
+/** What the list says of each source it no longer shows whose copies a revocation purges:
+ *  "<name>: Purging after revocation, due <time>"; [] for none and from an older server. */
+export function revokedSourceLines(revoked: KnowledgeSourceRevoked[] | null | undefined): string[] {
+  return (revoked ?? []).flatMap((r) => {
+    const line = revocationLine(r);
+    return line ? [`${r.name}: ${line}`] : [];
+  });
 }
 
 /** What an assigned source's access counts say to a namespace admin, as `loom knowledge

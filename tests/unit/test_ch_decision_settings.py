@@ -56,6 +56,7 @@ from server.knowledge.app import (
     access_explain,
     copy_freshness,
     item_links_write,
+    revocation_purge,
     source_access,
     source_search,
 )
@@ -66,11 +67,13 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.item_links import ItemRef, Writer
 from server.knowledge.store import (
     archive_imports,
+    document_removals,
     documents,
     held_items,
     ingestions,
     item_links,
     legal_holds,
+    revocation_queue,
     source_controls,
     source_governance,
     source_retirements,
@@ -512,6 +515,19 @@ async def _withheld_sources(client: _SettingsRecorder) -> None:
 
 
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
+_REVOCATION = revocation_queue.Revocation(
+    "acme",
+    "docs",
+    "notes",
+    "s1",
+    "gdrive",
+    ("docs",),
+    "source-id:s1",
+    "",
+    "credential_revoked",
+    datetime(2026, 4, 1, 9, 0, tzinfo=UTC),
+    datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+)
 _SPEC = "a" * 64
 _HANDLE = "lh_t5m2k0_" + "0" * 32
 _REDUCTION = live_reduce.resolve(
@@ -740,6 +756,57 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["kb/notes.md"],
         ch=c,
     ),
+    "revocation entries": lambda c: revocation_queue.of_sources(
+        "acme",
+        "docs",
+        ["s1"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "revocation pending page": lambda c: revocation_queue.pending_page(("", "", ""), ch=c),  # type: ignore[arg-type]
+    "revocation receipt lookup": lambda c: revocation_queue.receipt_filed(_REVOCATION, ch=c),  # type: ignore[arg-type]
+    # The walk that decides which copies a revocation purge removes, the residue counts
+    # that decide it is done, and the addresses whose read receipts its finish deletes.
+    "revocation copy walk": lambda c: source_store.sync_copies(
+        "acme",
+        "docs",
+        tag="source-id:s1",
+        since=datetime(1970, 1, 1, tzinfo=UTC),
+        live=True,
+        after="",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "removal state counts": lambda c: document_removals.state_counts(
+        "acme",
+        "docs",
+        cause="credential_revoked",
+        source_name="notes",
+        since=_REVOCATION.learned_at,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "deferring holds": lambda c: document_removals.deferring_holds(
+        "acme",
+        "docs",
+        cause="credential_revoked",
+        source_name="notes",
+        since=_REVOCATION.learned_at,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The heads that keep a namespace document's recalled receipts at a mirror copy's
+    # answered address.
+    "revocation registry heads": lambda c: revocation_purge._answered_alone(
+        "acme", "docs", ["drive/a#s1"]
+    ),
+    "revocation receipt addresses": lambda c: document_removals.source_addresses(
+        "acme",
+        "docs",
+        cause="credential_revoked",
+        source_name="notes",
+        since=_REVOCATION.learned_at,
+        after="",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
         "acme", ["docs", "wiki"], limit=5, ch=c
     ),
@@ -755,7 +822,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         page=500,
         ch=c,  # type: ignore[arg-type]
     ),
-    "restorable copy page": lambda c: source_store.deleted_copies(
+    "restorable copy page": lambda c: source_store.sync_copies(
         "acme",
         "docs",
         tag="source:notes",

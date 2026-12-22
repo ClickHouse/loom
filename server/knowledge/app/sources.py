@@ -110,6 +110,8 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceRemoveInput,
     KnowledgeSourceRemoveOutput,
     KnowledgeSourceRepository,
+    KnowledgeSourceRevocation,
+    KnowledgeSourceRevoked,
     KnowledgeSourceRotateInput,
     KnowledgeSourceRotateOutput,
     KnowledgeSourceSync,
@@ -166,6 +168,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
+from server.knowledge.domain.legal_holds import hold_label
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_source import (
     HINTED_AT,
@@ -186,7 +189,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import catalog as catalog_store
-from server.knowledge.store import discussion_turns, pg_source_lock
+from server.knowledge.store import discussion_turns, pg_source_lock, revocation_queue
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import held_items as held_store
 from server.knowledge.store import source_controls as controls_store
@@ -1139,6 +1142,80 @@ async def _count_withheld(
         sync.copies_withheld = counts.get(source_id, 0)
 
 
+async def _fill_revocations(
+    org: str,
+    namespace: str,
+    found: Sequence[KnowledgeSource],
+    blocks: Sequence[KnowledgeSourceSync],
+    details: Sequence[bool],
+    viewer: _WorkerViewer,
+    op: str,
+) -> None:
+    """Set `revocation` on the sync block of each source a revocation purge was queued
+    for, in one read, to whom the rest of its sync block is shown (an assigned source's
+    to every reader of the namespace, any other's to a caller shown its `details`) and to
+    a namespace admin, whose audit log holds the purge's receipt: the counts and the
+    deferring holds to the admin, and the counts to anyone else only for a source whose
+    copies are not in a mirror, which only each copy's readers may count. Left null,
+    noted in `degraded`, when the queue cannot be read."""
+    try:
+        queued = await revocation_queue.of_sources(org, namespace, [s.source_id for s in found])
+    except Exception as e:  # noqa: BLE001 — an unread queue leaves the blocks out
+        degradations.partial(op, "revocations_unread", e)
+        return
+    for s, sync, shown in zip(found, blocks, details, strict=True):
+        if (item := queued.get(s.source_id)) is None:
+            continue
+        admin = await viewer.admin(s)
+        if not (admin or shown or domain.is_assigned(s)):
+            continue
+        counted = admin or s.access != domain.MIRRORED_ACCESS
+        sync.revocation = _revocation_shown(item, admin=admin, counted=counted)
+
+
+async def _unlisted_revocations(
+    org: str, namespace: str, found: Sequence[KnowledgeSource], viewer: _WorkerViewer
+) -> list[KnowledgeSourceRevoked]:
+    """The pending revocation purges of the namespace's sources `found` does not hold,
+    such as a connected source whose account stopped, by name: an assigned source's
+    (one found by its address prefix) to every reader of the namespace, as its sync block
+    is, any other's to a namespace admin, since a stopped source's details are shown to
+    no one. Counts and holds as `_fill_revocations` answers them, to the admin alone. []
+    noted in `degraded` when the queue cannot be read."""
+    try:
+        unlisted = await revocation_queue.pending_in(
+            org, namespace, listed=[s.source_id for s in found]
+        )
+    except Exception as e:  # noqa: BLE001 — an unread queue leaves the purges out
+        degradations.partial("knowledge.source.list", "revocations_unread", e)
+        return []
+    admin = bool(unlisted) and await viewer.admin_in(org, namespace)
+    return [
+        KnowledgeSourceRevoked(
+            name=item.name, revocation=_revocation_shown(item, admin=admin, counted=admin)
+        )
+        for item in unlisted
+        if admin or item.prefix
+    ]
+
+
+def _revocation_shown(
+    item: revocation_queue.Revocation, *, admin: bool, counted: bool
+) -> KnowledgeSourceRevocation:
+    """A revocation entry as list and inspect answer it: the counts when `counted`, the
+    deferring holds to a namespace `admin`."""
+    return KnowledgeSourceRevocation(
+        state=item.state,
+        learned_at=_iso(item.learned_at),
+        due_by=_iso(item.due_by),
+        done_at=_iso(item.done_at),
+        removed=item.removed if counted else 0,
+        purged=item.purged if counted else 0,
+        deferred=item.deferred if counted else 0,
+        hold_ids=[hold_label(h) for h in item.hold_ids] if admin else None,
+    )
+
+
 async def _fill_access_counts(
     org: str,
     namespace: str,
@@ -1270,7 +1347,10 @@ class _WorkerViewer:
         return self._roles[key]
 
     async def admin(self, src: KnowledgeSource) -> bool:
-        return await self._role(src.org, src.namespace, Role.ADMIN)
+        return await self.admin_in(src.org, src.namespace)
+
+    async def admin_in(self, org: str, namespace: str) -> bool:
+        return await self._role(org, namespace, Role.ADMIN)
 
     async def owner(self, src: KnowledgeSource) -> bool:
         if await self._caller.owner() != (src.org, src.owner_subject):
@@ -1487,8 +1567,10 @@ async def handle_knowledge_source_list(
         op="knowledge.source.list",
     )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
+    shown_details: list[bool] = []  # per source, whether the caller is shown its details
     for s in found:
         owned, details = await _source_access(s, caller)
+        shown_details.append(details)
         if _rate_shown(s, details):
             rated.append(s)
         detail = sync_details[s.name]
@@ -1553,6 +1635,15 @@ async def handle_knowledge_source_list(
             entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
             entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
     await _count_withheld(input.org, input.namespace, found, entries)
+    await _fill_revocations(
+        input.org,
+        input.namespace,
+        found,
+        [e.sync for e in entries],
+        shown_details,
+        viewer,
+        "knowledge.source.list",
+    )
     await _fill_access_counts(
         input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
     )
@@ -1560,11 +1651,13 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
+    revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
     return KnowledgeSourceListOutput(
         accepts_sources=accepts,
         sources=entries,
+        revoked_sources=revoked,
         copy_counts=_copy_counts(found, entries, now),
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=self_service,
@@ -1805,6 +1898,15 @@ async def handle_knowledge_source_inspect(
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id
             )
+        await _fill_revocations(
+            src.org,
+            src.namespace,
+            [src],
+            [output.sync],
+            [details],
+            viewer,
+            "knowledge.source.inspect",
+        )
         await _fill_access_counts(
             src.org,
             src.namespace,
