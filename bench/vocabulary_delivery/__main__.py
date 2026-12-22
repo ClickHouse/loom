@@ -315,6 +315,8 @@ def main(argv: list[str] | None = None) -> int:
         parse_calibration(args.judge_calibration)
     except KeyError as e:
         p.error(f"--judge-calibration: {args.judge_calibration} has no {e} field")
+    except json.JSONDecodeError as e:
+        p.error(f"--judge-calibration: {args.judge_calibration} is not JSON: {e}")
     except (ValueError, TypeError, OSError) as e:
         p.error(f"--judge-calibration: {e}")
     fixture = load_fixture()

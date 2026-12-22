@@ -649,11 +649,14 @@ def test_a_calibration_the_gate_cannot_read_is_a_usage_error_naming_the_flag_onc
 ) -> None:
     no_tpr = tmp_path / "calibration.json"
     no_tpr.write_text('{"fpr": 0.1, "n_pos": 50, "n_neg": 50}', encoding="utf-8")
+    empty = tmp_path / "empty.json"
+    empty.write_text("", encoding="utf-8")
     for spec, why in (
         ("0.9,0.1", "'0.9,0.1' is neither a file nor tpr,fpr,n_pos,n_neg"),
         ("nope", "'nope' is neither a file nor tpr,fpr,n_pos,n_neg"),
         ("0.9,x,50,50", "could not convert string to float: 'x'"),
         (str(no_tpr), f"{no_tpr} has no 'tpr' field"),
+        (str(empty), f"{empty} is not JSON: Expecting value: line 1 column 1 (char 0)"),
         (str(tmp_path), f"Is a directory: '{tmp_path}'"),
     ):
         with pytest.raises(SystemExit) as e:
@@ -1251,7 +1254,6 @@ def test_a_paid_run_prints_the_verdict_it_exits_on_without_gate(
     code: int,
     few_clusters: str,
 ) -> None:
-    FakeComplete.calls = 0
     monkeypatch.setattr(agent, "ProviderComplete", FakeComplete)
     monkeypatch.setattr(cli, "live", cli.dry)
     out = tmp_path / "r.json"

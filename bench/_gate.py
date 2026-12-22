@@ -1053,7 +1053,10 @@ def gate_from_args(
     """`paired_gate` with the shared flags read off the parsed namespace."""
     band = float(getattr(args, f"{prefix}_band", DEFAULT_BAND_PP) or DEFAULT_BAND_PP)
     min_delta = float(getattr(args, f"{prefix}_min_delta", 0.0) or 0.0)
-    cal = parse_calibration(str(getattr(args, "judge_calibration", "") or ""))
+    try:
+        cal = parse_calibration(str(getattr(args, "judge_calibration", "") or ""))
+    except ValueError as e:
+        raise ValueError(f"--judge-calibration: {e}") from e
     return paired_gate(
         a,
         b,
