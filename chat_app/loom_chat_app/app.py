@@ -16,7 +16,9 @@ from loom_chat_app.scheduler import Scheduler
 
 async def main(cfg: ChatAppConfig) -> None:
     """Serve until a stop signal, then drain: no new event or turn is taken, the turns in
-    flight get `shutdown_grace_s` to end, and the rest go back to the store."""
+    flight get `shutdown_grace_s` to end, and the rest go back to the store. An error that
+    ends intake drains the same way and is then raised, so a crash is not taken for a
+    stop."""
     holder = uuid.uuid4().hex  # this process's leases
     adapter = adapters.load(cfg.platform.adapter)(cfg)
     if adapter.name != cfg.platform.adapter:
@@ -41,6 +43,7 @@ async def main(cfg: ChatAppConfig) -> None:
         await asyncio.wait({stopped, events}, return_when=asyncio.FIRST_COMPLETED)
         if events.done() and not events.cancelled() and (error := events.exception()):
             logs.error("intake_ended", error=type(error).__name__)
+            raise error
     finally:
         for task in (stopped, events):
             task.cancel()

@@ -42,8 +42,8 @@ The credential is exactly one of `loom.client_id` with `loom.key_file`, or
 `loom.token_file`, and it is the only one the app sends: no `LOOM_API_KEY`, `loom login`
 session or other credential of the host is read. Files the config names must exist when
 it loads, and are read when used, so a rotated secret is picked up. While the token file
-is empty or missing, the app keeps the token it last read, and asks nothing before the
-first one.
+is empty, not UTF-8 or missing, the app keeps the token it last read, and asks nothing
+before the first one.
 
 ```yaml
 loom:
@@ -66,8 +66,9 @@ chat-app [--config PATH] [--json] replay --list [--limit N]
 chat-app [--config PATH] [--json] forget --person ID [--workspace W]
 ```
 
-- `replay TURN_ID` sends a dead turn back to be answered, with its attempts reset. A turn
-  id that names no dead turn exits 1.
+- `replay TURN_ID` sends a dead turn back to be answered, with its attempts reset. The
+  turn first looks for an answer its last attempt posted, and settles from it without
+  asking Loom again. A turn id that names no dead turn exits 1.
 - `replay --list` lists dead turns, newest first (`--limit`, 1 to 1000, default 50), then
   how many it showed of how many there are.
 - `forget --person ID` deletes the person's turns and fallback feedback rows on the

@@ -22,6 +22,7 @@ from typing import Any, Literal, TypeVar, cast
 from loom_chat_app.store import migration_files
 from loom_chat_app.store.base import (
     POSTED_MAX,
+    REPLAYED,
     TURN_COLUMNS,
     NewTurn,
     State,
@@ -163,7 +164,7 @@ RETURNING state, {_ORDER_KEY}
 """
 
 _REPLAY = """
-UPDATE chat_turns SET state = 'stored', attempts = 0, reason = '', outcome = '',
+UPDATE chat_turns SET state = 'stored', attempts = 0, reason = :reason, outcome = '',
     next_attempt_at = :now, queued_since = :now, lease_holder = '', lease_until = NULL,
     updated_at = :now
 WHERE turn_id = :turn_id AND state = 'dead'
@@ -307,11 +308,13 @@ class EmbeddedStore:
             db.execute("BEGIN IMMEDIATE")
             try:
                 result = fn(db, self._clock())
+                db.execute("COMMIT")
             except BaseException:
+                # A failed COMMIT can leave the transaction open, and the next BEGIN
+                # would then fail.
                 if db.in_transaction:
                     db.execute("ROLLBACK")
                 raise
-            db.execute("COMMIT")
             return result
 
         return await self._call(transaction)
@@ -470,7 +473,7 @@ class EmbeddedStore:
         return await self._run(reap)
 
     async def replay(self, turn_id: str) -> bool:
-        return bool(await self._rows(_REPLAY, {"turn_id": turn_id}))
+        return bool(await self._rows(_REPLAY, {"turn_id": turn_id, "reason": REPLAYED}))
 
     async def dead(self, limit: int) -> list[Turn]:
         rows = await self._rows(

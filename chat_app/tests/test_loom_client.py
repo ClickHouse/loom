@@ -156,12 +156,14 @@ async def test_an_agent_the_sdk_refuses_to_build_fails_as_a_loom_failure(
     url = AnyHttpUrl("https://bot:pw@loom.example.com")
     client = LoomClient(cfg.model_copy(update={"url": url}))
     try:
-        with pytest.raises(LoomFailure) as refused:
-            await answer(client, "turn-1")
+        for key in ("turn-1", "turn-2"):  # each question, not only the first
+            with pytest.raises(LoomFailure) as refused:
+                await answer(client, key)
+            assert refused.value.retryable is False
+            cause = refused.value.__cause__
+            assert isinstance(cause, LoomError) and cause.category == "input"
     finally:
         await client.close()
-    cause = refused.value.__cause__
-    assert isinstance(cause, LoomError) and cause.category == "input"
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
 import yaml
+from loom.errors import LoomError
+from loom.transport import checked_base_url
 from pydantic import (
     AnyHttpUrl,
     BaseModel,
@@ -76,13 +78,15 @@ class LoomConfig(_Strict):
     @field_validator("url")
     @classmethod
     def _sendable(cls, url: AnyHttpUrl) -> AnyHttpUrl:
-        # The SDK sends nothing to an address that holds an `@`, as a `user:password@`
-        # does: refused here, it is a static error and not a failure of every turn.
-        if "@" in str(url):
+        # The SDK's own rule, on the address the client hands it: one the SDK sends
+        # nothing to is a static error here, not a failure of every turn.
+        try:
+            checked_base_url(str(url))
+        except LoomError:
             raise PydanticCustomError(
                 "invalid_value",
                 "must be an address without user:password@; an @ in its path is written %40",
-            )
+            ) from None
         return url
 
     @model_validator(mode="after")

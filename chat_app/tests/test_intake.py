@@ -1,7 +1,9 @@
-"""Which events start a turn, and that every turn carries the configured platform's name."""
+"""Which events start a turn, that every turn carries the configured platform's name, and
+that an intake error ends the replica with that error."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -9,6 +11,7 @@ from typing import Any
 import pytest
 from conftest import ask
 from loom_chat_app import adapters, app, intake
+from loom_chat_app.adapters.base import PlatformError, PlatformEvent
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.config import ChatAppConfig, ConfigError
 from loom_chat_app.store.base import Store, turn_id
@@ -63,3 +66,21 @@ async def test_a_replica_refuses_an_adapter_that_names_itself_otherwise(
     )
     with pytest.raises(ConfigError, match="unknown_adapter at platform.adapter"):
         await app.main(make_config())
+
+
+class AckRefused(MemoryPlatform):
+    async def ack(self, event: PlatformEvent) -> None:
+        raise PlatformError("ack_refused", retryable=False)
+
+
+async def test_an_intake_error_ends_the_replica_with_that_error(
+    make_config: Callable[..., ChatAppConfig],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    platform = AckRefused()
+    platform.emit(ask(platform, "m1"))
+    monkeypatch.setitem(adapters._FACTORIES, "testing", lambda cfg: platform)
+    with pytest.raises(PlatformError, match="ack_refused"):
+        await asyncio.wait_for(app.main(make_config()), timeout=10)
+    assert '"event": "intake_ended", "error": "PlatformError"' in capsys.readouterr().err

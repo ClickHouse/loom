@@ -170,10 +170,19 @@ class LoomClient:
 
     @contextlib.asynccontextmanager
     async def _agent_now(self, req: AskRequest) -> AsyncIterator[loom.Agent]:
-        """The agent on the current credential, rebuilt when the token file changed."""
+        """The agent on the current credential, rebuilt when the token file changed. An
+        agent the SDK refuses to build fails with the SDK's own retryable flag, and the
+        file is read, and refused, again at the next question."""
         bearer = self._token_changed()
         if bearer is not None:
-            retired, self._agent = self._agent, self._build_agent(bearer)
+            try:
+                built = self._build_agent(bearer)
+            except LoomError as e:
+                self._token_seen = None
+                raise LoomFailure(
+                    e.code, status=e.status, request_id=req.request_id, retryable=e.retryable
+                ) from e
+            retired, self._agent = self._agent, built
             if retired is not None and retired not in self._streams:
                 await retired.close()
         agent = self._agent
@@ -191,8 +200,9 @@ class LoomClient:
 
     async def answer(self, req: AskRequest) -> AsyncIterator[Final]:
         """The answer to `req`, once it ended. A cancelled caller closes the stream,
-        and Loom then releases the turn key. Every SDK error, building the agent
-        included, is raised as a `LoomFailure`."""
+        and Loom then releases the turn key. Every SDK error, building a token file's
+        agent included, is raised as a `LoomFailure`; the bot login's agent is built,
+        and refused, when the client is."""
         try:
             async with self._agent_now(req) as agent:
                 async for event in agent.assistant.stream(

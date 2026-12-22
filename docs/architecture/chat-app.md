@@ -76,7 +76,8 @@ retryable failure the next attempt waits the error's `retry_after_s`, else
 retryable when the error is marked retryable, when no answer came or the stream ended
 before its end, and while the token file has held no token (`NO_TOKEN`). A refusal of
 the app's own credential before any request is not retried: like a 401, it settles the
-turn `failed` at once.
+turn `failed` at once. An agent the SDK refuses to build on a new token fails with the
+SDK's own retryable flag.
 
 ## Order
 
@@ -123,12 +124,13 @@ Every post carries the metadata `{type: "loom_answer", run_id, turn_id, part}`, 
 `part` `answer` for the answer and `note` for any other sentence, and is recorded in the
 turn's `marks.posted`.
 
-A turn picked with more than one attempt, or handed back by a drain, first asks the
-platform for the answer posts of the turn at the answer target (`Adapter.find_post`,
-posts whose `part` is `answer` only). When one exists, an earlier attempt posted the
-answer before it could settle: the turn settles `posted` with the reason `found_post`,
-records the posts, and asks Loom nothing. This runs before the admission check, in
-either pass. A note is never taken for the answer.
+A turn picked with more than one attempt, handed back by a drain, or sent back by
+`chat-app replay` (reason `replayed`, its attempts reset) first asks the platform for the
+answer posts of the turn at the answer target (`Adapter.find_post`, posts whose `part` is
+`answer` only). When one exists, an earlier attempt posted the answer before it could
+settle: the turn settles `posted` with the reason `found_post`, records the posts, and
+asks Loom nothing. This runs before the admission check, in either pass. A note is never
+taken for the answer.
 
 Each question carries the turn id as its turn key (`loom.turn_key`; see
 [turn keys](assistant.md#turn-keys)), so Loom runs one answer per turn whichever replica

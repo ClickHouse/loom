@@ -1,9 +1,9 @@
 """One turn's pass: the admission pass checks it, the answering pass asks Loom and posts.
 
-A turn picked again after a lost lease or a drain first looks for the answer an earlier
-attempt posted, and settles from it instead of asking again. Every post goes through
-`Runner.post`, which fences the lease first: a replica whose lease another one took posts
-nothing.
+A turn picked again after a lost lease, a drain or `chat-app replay` first looks for the
+answer an earlier attempt posted, and settles from it instead of asking again. Every post
+goes through `Runner.post`, which fences the lease first: a replica whose lease another
+one took posts nothing.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from loom_chat_app.adapters.base import Adapter, MessageRef, PlatformError, Post
 from loom_chat_app.admission import Admission, Refuse
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.loom_client import Asker, AskRequest, Final, LoomClient, LoomFailure
-from loom_chat_app.store.base import Store, StoreUnavailable, Turn, posted_item
+from loom_chat_app.store.base import REPLAYED, Store, StoreUnavailable, Turn, posted_item
 
 Part = Literal["answer", "progress", "stopped", "note", "chart", "pointer"]
 
@@ -27,6 +27,9 @@ LOST_ANSWER = "I lost this answer while posting it; please ask again. Request {r
 # The reason a drain hands a turn back with. Its attempt is not counted, but it may have
 # posted the answer before the drain cancelled it.
 DRAINED = "drained"
+# The reasons a picked turn looks for its answer post with, whatever its attempts: a
+# drain does not count its attempt, and `chat-app replay` resets them.
+_RESUMED_REASONS = frozenset({DRAINED, REPLAYED})
 
 
 class LeaseLost(Exception):
@@ -92,7 +95,7 @@ class Runner:
     async def _attempt(self, turn: Turn) -> None:
         # An earlier attempt may have posted the answer: settle from it, in either pass,
         # before any check or note.
-        if (turn.attempts > 1 or turn.reason == DRAINED) and await self._resume(turn):
+        if (turn.attempts > 1 or turn.reason in _RESUMED_REASONS) and await self._resume(turn):
             return
         if turn.was == "stored":
             await self._admit(turn)

@@ -20,6 +20,8 @@ Delivery = Literal["thread", "asker"]
 
 # The most posts `marks.posted` keeps for one turn.
 POSTED_MAX = 32
+# The reason `replay` gives a dead turn: its last attempt may have posted the answer.
+REPLAYED = "replayed"
 
 
 def turn_id(platform: str, workspace: str, conversation: str, message_key: str) -> str:
@@ -157,7 +159,8 @@ class Store(Protocol):
         """Return lapsed leases to `stored`, or `dead` at `max_attempts`."""
 
     async def replay(self, turn_id: str) -> bool:
-        """A dead turn back to `stored` with no attempts; False when none is dead."""
+        """A dead turn back to `stored` with no attempts and the reason `REPLAYED`;
+        False when none is dead."""
 
     async def dead(self, limit: int) -> list[Turn]:
         """Dead turns, newest first."""

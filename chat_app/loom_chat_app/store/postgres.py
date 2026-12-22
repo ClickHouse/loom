@@ -18,6 +18,7 @@ import asyncpg
 from loom_chat_app.store import migration_files
 from loom_chat_app.store.base import (
     POSTED_MAX,
+    REPLAYED,
     TURN_COLUMNS,
     NewTurn,
     State,
@@ -172,7 +173,7 @@ RETURNING state, {_ORDER_KEY}
 """
 
 _REPLAY = """
-UPDATE chat_turns SET state = 'stored', attempts = 0, reason = '', outcome = '',
+UPDATE chat_turns SET state = 'stored', attempts = 0, reason = $2, outcome = '',
     next_attempt_at = now(), queued_since = now(), lease_holder = '', lease_until = NULL,
     updated_at = now()
 WHERE turn_id = $1 AND state = 'dead'
@@ -388,7 +389,7 @@ class PostgresStore:
 
     async def replay(self, turn_id: str) -> bool:
         async with self._conn() as conn:
-            return await conn.fetchval(_REPLAY, turn_id) is not None
+            return await conn.fetchval(_REPLAY, turn_id, REPLAYED) is not None
 
     async def dead(self, limit: int) -> list[Turn]:
         async with self._conn() as conn:

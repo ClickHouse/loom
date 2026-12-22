@@ -138,6 +138,38 @@ async def test_a_resumed_turn_settles_from_its_answer_post_before_any_check(
     assert fake_loom.requests == []
 
 
+async def test_a_replayed_turn_settles_from_the_answer_its_last_attempt_posted(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+) -> None:
+    runner = make_runner(max_attempts=1)
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    # The last attempt posts the answer, and its replica stops before it settles.
+    assert await store.pick("replica-gone", TTL) is not None
+    await platform.post(
+        Target("channel-1", "m1"),
+        "the answer the last attempt posted",
+        metadata={"type": "loom_answer", "run_id": "run-0", "turn_id": tid, "part": "answer"},
+    )
+    await backend.lapse_leases()
+    await runner.maintain()
+    assert (await turn(store, tid)).state == "dead"
+    assert await store.replay(tid)
+    replayed = await store.pick_stored(runner.holder, TTL)
+    assert replayed is not None and (replayed.attempts, replayed.reason) == (1, "replayed")
+    await runner.run_turn(replayed)
+    done = await turn(store, tid)
+    assert (done.state, done.reason) == ("posted", "found_post")
+    assert len(platform.posts) == 1
+    assert fake_loom.requests == []
+
+
 async def test_a_note_is_not_taken_for_the_answer(
     store: Store,
     backend: Backend,

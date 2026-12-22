@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import T0, Backend
@@ -252,7 +253,7 @@ async def test_replay_restarts_a_dead_turn(store: Store) -> None:
     assert [t.turn_id for t in await store.dead(10)] == [q.turn_id]
     assert await store.replay(q.turn_id)
     replayed = await row(store, q)
-    assert (replayed.state, replayed.attempts, replayed.reason) == ("stored", 0, "")
+    assert (replayed.state, replayed.attempts, replayed.reason) == ("stored", 0, "replayed")
     assert replayed.queued_since == replayed.updated_at
     assert not await store.replay(q.turn_id)
 
@@ -299,3 +300,40 @@ async def test_the_embedded_store_refuses_a_sqlite_without_strict_tables(
     with pytest.raises(StoreUnavailable, match="embedded_sqlite_too_old"):
         await EmbeddedStore(tmp_path / "turns.db").open()
     assert not (tmp_path / "turns.db").exists()
+
+
+class BusyCommit:
+    """A connection whose COMMIT fails busy and leaves the transaction open, as SQLite's
+    does."""
+
+    def __init__(self, db: sqlite3.Connection) -> None:
+        self.db = db
+
+    def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+        if sql == "COMMIT":
+            busy = sqlite3.OperationalError("database is locked")
+            busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            busy.sqlite_errorname = "SQLITE_BUSY"
+            raise busy
+        return self.db.execute(sql, *args)
+
+    @property
+    def in_transaction(self) -> bool:
+        return self.db.in_transaction
+
+
+async def test_a_failed_commit_is_rolled_back_and_the_next_call_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = EmbeddedStore(tmp_path / "turns.db")
+    await store.open()
+    try:
+        db = store._db
+        assert db is not None
+        monkeypatch.setattr(store, "_db", BusyCommit(db))
+        with pytest.raises(StoreUnavailable, match="SQLITE_BUSY"):
+            await store.put(new("m1"))
+        monkeypatch.setattr(store, "_db", db)
+        assert await store.put(new("m1"))  # the failed one left no row
+    finally:
+        await store.close()
