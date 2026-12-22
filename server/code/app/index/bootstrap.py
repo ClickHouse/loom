@@ -737,12 +737,17 @@ async def index_slice(
     start = int(cursor) if cursor.isdigit() else 0
     total = len(paths)
     model_name = get_embedder().model_name
-    embedder = bootstrap_embedder()
-    reuse_from = await reuse_source(cfg, repo, head, embedder=embedder, stop_after=stop_after)
+    slice_paths = paths[start : start + limit]
+    # An edge slice (no path left to index) embeds nothing: no embedder, no reuse source.
+    embedder = bootstrap_embedder() if slice_paths else None
+    reuse_from = (
+        await reuse_source(cfg, repo, head, embedder=embedder, stop_after=stop_after)
+        if slice_paths
+        else ""
+    )
     denylist = await load_denylist(cfg, head, gitrepo.show_file)
     sem = asyncio.Semaphore(4)
     counters = {"files": 0, "errors": 0, "embedded": 0, "embed_stubs": 0}
-    slice_paths = paths[start : start + limit]
 
     async def _source(path: str) -> tuple[str, bytes | None]:
         async with sem:

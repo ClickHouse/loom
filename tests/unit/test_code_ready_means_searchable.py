@@ -249,6 +249,23 @@ def test_the_edge_pass_runs_in_slices_before_the_watermark(
     assert repo.state[bs.CURSOR_KEY] == repo.state[edge_pass.EDGES_OWED_KEY] == ""
 
 
+def test_an_edge_slice_neither_picks_a_reuse_source_nor_an_embedder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The edge pass embeds nothing: its slices spend none of the budget on the search
+    for a sibling to reuse vectors from."""
+
+    async def reuse_source(*_a: Any, **_k: Any) -> str:
+        raise AssertionError("an edge slice looked for a reuse source")
+
+    _wire(monkeypatch, ["a.cpp"], _Real())
+    monkeypatch.setattr(bs, "reuse_source", reuse_source)
+    monkeypatch.setattr(bs, "bootstrap_embedder", lambda: pytest.fail("embedder picked"))
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "1"
+    assert asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))["stage"] == "ready"
+
+
 def test_an_edge_pass_past_the_budget_is_partial_and_starts_no_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
