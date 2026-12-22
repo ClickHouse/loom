@@ -3404,11 +3404,13 @@ pending one applies again later, and its delta ends the marks of the files it li
 batch gives the key up once it is recorded applied, and a pass's claim gives up a key that
 names a batch recorded applied. A Go pass ends the unbuilt marks of a module its run
 built only once its move lands, and drops each module it retried from
-`scip_commit_go_retry` only after that, so a pass that stops first leaves both: the
-module runs again from its base, or in full when the stopped pass wrote its rows (its
-delta applied, or a full run built it), as they then hold that pass's build, which a run
-from the base does not answer for (a later commit that puts the base's `go.mod` back
-changes nothing from it).
+`scip_commit_go_retry` only after that, so a pass that stops first leaves both, and the
+module runs again from its base. Before a run of the pass writes the rows of a module
+the key names from a commit (the module's delta, or any module in a full run), it names
+the module there from a full run's base instead: those rows then hold the pass's build,
+which a run from that commit does not answer for (a branch that puts back its `go.mod`
+changes nothing from it), so a pass that stops after that, in a later run's build,
+before its move or after it, leaves the module to run in full.
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still
