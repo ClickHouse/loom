@@ -148,15 +148,17 @@ _OPERATORS: Final = frozenset("-+*/%=<>!&|^~?.")
 _SIGNS: Final = frozenset("-+")
 # The operator characters after which a space before a sign is layout: `x = -1` prints
 # as `x=-1`. Every other character of `_OPERATORS` keeps that space (`- -1` is not `--1`).
-# Where a language does join one of these with a sign (PostgreSQL's `!=-` or `<->`, HCL's
-# `<<-EOT`), adding or removing that space reads unchanged.
+# So `!= -1` and `!=-1` read the same, though PostgreSQL reads the second as an operator
+# `!=-` it lacks, and so do PostgreSQL's `a <-> b` and `a < -> b`, and HCL's `<<-EOT` and
+# `<< -EOT`.
 _BEFORE_SIGN: Final = frozenset("=<>*/")
 # The layout pass. It runs before the text is folded, so a string ends at its line. It
 # matches a string, which `_kept` keeps as written, and whitespace with punctuation on
-# either side, which `_kept` drops unless it lies between two operator characters that can
-# join. Each whitespace alternative starts only at a run's first character (`(?<!\s)`
-# before a possessive `\s++`): one free to start inside a run would read the rest of the
-# run again from each of its characters, quadratic in the run's length.
+# either side, which `_kept` drops unless it lies between two operator characters (except
+# a space before a sign after a `_BEFORE_SIGN` character). Each whitespace alternative
+# starts only at a run's first character (a lookbehind that refuses `\s`, before a
+# possessive `\s++`): one free to start inside a run would read the rest of it again from
+# each of its characters, quadratic in a run between two words, which neither matches.
 _LAYOUT: Final = {
     language: re.compile(
         f"(?P<string>{_strings(COMMENT_SYNTAX[language])})"
