@@ -884,6 +884,7 @@ async def tombstone_file(
     path: str,
     embedding_model: str,
     file_tombstones: list[dict[str, Any]] | None = None,
+    strict: bool = False,
 ) -> FileIngestStats:
     """A file deleted at HEAD: tombstone its chunks, treesitter symbols, edges, declined
     sites, contract facts and the file row. Returns the names and ids it retired, so the
@@ -892,7 +893,8 @@ async def tombstone_file(
     `file_tombstones`: a caller that passes a list gets the file row's tombstones
     appended to it in place of the write, and writes them itself once the path's other
     rows have landed. The apply of a shipped index does (`paths_apply._retire_path`):
-    it finds the paths it has still to retire by their live file rows."""
+    it finds the paths it has still to retire by their live file rows. With `strict` a
+    failed caller guard or declined site fails the delete too."""
     stats = FileIngestStats(path=path)
     forget_header(org, ns, path)
     chunks = await repo.live_chunks_for_path(org, ns, path, embedding_model, with_embedding=True)
@@ -919,7 +921,9 @@ async def tombstone_file(
                 [CodeRepo.tombstone_of("code_caller_guards", r) for r in guards],
             )
             stats.guards_tombstoned = len(guards)
-    except Exception as guard_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
+    except Exception as guard_exc:  # a disclosure table must never fail a plain delete
+        if strict:
+            raise
         logger.warning("code ingest: call-guard tombstones failed for %s: %s", path, guard_exc)
     try:
         misses = await repo.live_call_misses_for_path(org, ns, path)
@@ -928,7 +932,9 @@ async def tombstone_file(
             [CodeRepo.tombstone_of("code_call_sites_unresolved", r) for r in misses],
         )
         stats.misses_tombstoned = len(misses)
-    except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
+    except Exception as miss_exc:  # a disclosure table must never fail a plain delete
+        if strict:
+            raise
         logger.warning("code ingest: declined-call tombstones failed for %s: %s", path, miss_exc)
     # Contract rows go with the file: one left live names a cross-repository caller at a
     # path that no longer exists. Not best effort like the two steps above: a failed read
@@ -979,19 +985,28 @@ async def retire_file(
     keep_file_row: bool = False,
 ) -> FileIngestStats:
     """Every live row of `path`, retired: `tombstone_file`'s and the test facets it leaves.
-    `keep_file_row` leaves the file row, which then says why nothing else is there."""
+    A row that cannot be retired raises, whatever its table. `keep_file_row` leaves the file
+    row, which then says why nothing else is there."""
     kept: dict[str, Any] = {"file_tombstones": []} if keep_file_row else {}
-    stats = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model, **kept)
+    stats = await tombstone_file(
+        repo, org, ns, path=path, embedding_model=embedding_model, strict=True, **kept
+    )
     await _reconcile_facets(
         repo, org, ns, path, [], commit_sha, table="code_test_facets", snapshot=True
     )
     return stats
 
 
+async def _retire_rows(repo: CodeRepo, table: str, rows: list[dict[str, Any]]) -> None:
+    if rows:
+        await repo.insert_rows(table, [CodeRepo.tombstone_of(table, r) for r in rows])
+
+
 async def replace_file(repo: CodeRepo, org: str, ns: str, **read: Any) -> FileIngestStats:
     """`ingest_file` for a settler, which vouches that no earlier row of the path is live:
     also retires the rows of a file no parser takes, those of one whose chunking failed but
-    for its file row, and the facets of a file that is not read for any now."""
+    for its file row, the facets of a file that is not read for any now, and the guards and
+    declined calls that could not be derived again."""
     stats = await ingest_file(repo, org, ns, **read)
     path, model, commit = stats.path, read["embedding_model"], read["commit_sha"]
     unparsed = stats.skipped and not stats.excluded
@@ -1012,4 +1027,10 @@ async def replace_file(repo: CodeRepo, org: str, ns: str, **read: Any) -> FileIn
             )
         if not stats.contracts_read and not stats.skipped:  # read by the head's language alone
             await _reconcile_facets(repo, org, ns, path, [], commit, table="code_contract_facets")
+        if stats.guards_failed:  # logged alone, so the earlier rows are still live
+            guards = await repo.live_call_guards_for_path(org, ns, path)
+            await _retire_rows(repo, "code_caller_guards", guards)
+        if stats.misses_failed:
+            misses = await repo.live_call_misses_for_path(org, ns, path)
+            await _retire_rows(repo, "code_call_sites_unresolved", misses)
     return stats

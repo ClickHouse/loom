@@ -16,7 +16,14 @@ from typing import Any
 import pytest
 
 from server.cli import code_backfill
-from server.code.app.index import gitrepo, ingest, ingest_pass, pass_commit, pass_stream
+from server.code.app.index import (
+    gitrepo,
+    ingest,
+    ingest_pass,
+    ingest_reconcile,
+    pass_commit,
+    pass_stream,
+)
 from server.code.app.index.ingest import ingest_file, read_capped, tombstone_file
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.app.index.round_reads import RoundReads
@@ -408,6 +415,36 @@ async def test_a_path_no_build_reads_does_not_hold_the_row(tmp_path: Path) -> No
     assert await _row(store) == ""
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settler", ["settle", "backfill"])
+@pytest.mark.parametrize("table", ["code_caller_guards", "code_call_sites_unresolved"])
+async def test_a_failed_retire_in_any_table_keeps_the_row(
+    tmp_path: Path, table: str, settler: str
+) -> None:
+    work = tmp_path / "work"
+    a = _commit(work, dict(A))
+    b = _commit(work, {"new.py": B["new.py"]})
+    git(work, "reset", "-q", "--hard", a)
+    store = _Store()
+    await _index(store, work, a, *sorted(A))
+    await _round_of(store, work, a, b)
+    await _abandon(store, a, f"{a}..{b}:1")
+    row = await _row(store)
+    store.fail_inserts_into = table
+    if settler == "settle":
+        await _settle(store, work, a)
+    else:
+        run = _backfill_run(store, work, a, abandoned=row)
+        counters = {"errors": 0}
+        await code_backfill._retire_gone(run, sorted(A), counters)
+        await code_backfill._clear_abandoned(run, code_backfill._unread(0, counters))
+    assert await _row(store) == row
+    store.fail_inserts_into = ""
+    await _settle(store, work, a)
+    assert _live(store) == await _fresh(work, a, A)
+    assert await _row(store) == ""
+
+
 def _long(text: str, comment: str = "#") -> str:
     """`text` padded past `_CAP`, to a file no ingest reads."""
     return text + f"{comment} {'pad ' * 250}\n"
@@ -608,6 +645,8 @@ async def test_a_failed_retire_of_an_oversize_file_keeps_its_file_row(
 _READS_LESS = {
     "no-parser": ({"tool": "not a script\n"}, {"tool": "#!/usr/bin/env python3\n" + B["x.py"]}),
     "chunker-raises": ({"x.py": A["x.py"]}, {"x.py": B["x.py"]}),
+    "guards-raise": ({"x.py": A["x.py"]}, {"x.py": B["x.py"]}),
+    "declined-calls-raise": ({"x.py": A["x.py"]}, {"x.py": B["x.py"]}),
     "language-changed": (
         {"tool": "#!/usr/bin/env bash\necho ok\n"},
         {"tool": "#!/usr/bin/env python3\n" + B["x.py"]},
@@ -633,6 +672,20 @@ def _chunker_that_raises(monkeypatch: pytest.MonkeyPatch, marker: bytes) -> None
     monkeypatch.setattr(ingest, "chunks_and_facets", raising)
 
 
+def _disclosure_that_raises(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """The guards or the declined calls of a's x.py, which defines `run`, cannot be derived."""
+    name = "_reconcile_call_guards" if case == "guards-raise" else "write_miss_diff"
+    write = getattr(ingest_reconcile, name)
+
+    async def raising(*args: Any, **kw: Any) -> Any:
+        records = next(a for a in args if isinstance(a, list))
+        if any(r.from_qualified_name.endswith("run") for r in records):
+            raise RecursionError("too deep")
+        return await write(*args, **kw)
+
+    monkeypatch.setattr(ingest_reconcile, name, raising)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("settler", ["settle", "backfill"])
 @pytest.mark.parametrize("case", list(_READS_LESS))
@@ -643,6 +696,8 @@ async def test_a_file_the_head_reads_less_of_keeps_no_row_of_the_commit(
     failed, and the test facets of one that carries none now. A settler does not."""
     if case == "chunker-raises":
         _chunker_that_raises(monkeypatch, b"v1/sum")
+    elif case.endswith("-raise"):
+        _disclosure_that_raises(monkeypatch, case)
     before, after = _READS_LESS[case]
     work = tmp_path / "work"
     a = _commit(work, {**_LIBS, **before})
