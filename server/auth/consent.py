@@ -117,7 +117,8 @@ class LinkInvalid(ValueError):
 
 
 class LinkSpent(ValueError):
-    """The consent link was approved or denied already."""
+    """The consent link was used already: approved, denied, or spent by an approval whose
+    consent may not have been recorded."""
 
 
 class LinkTooLong(ValueError):
@@ -150,14 +151,10 @@ class BotNotTold(BackendUnavailableError):
 
 
 class LinkSpentUnrecorded(BackendUnavailableError):
-    """503: the link was spent, but the consent could not be recorded. Not retryable: a
-    resend finds the link spent, so the person asks the bot for a new link."""
-
-
-def _final(err: BackendUnavailableError) -> BackendUnavailableError:
-    """`err` with no retry hint: resending cannot pass, so no `Retry-After` is sent."""
-    err.extra.pop("retry_after_s", None)
-    return err
+    """503: the link was spent, but the consent may not have been recorded: its write
+    failed or was cut off, and one cut off may still land. Not retryable: a resend finds
+    the link spent, so the person asks the bot for a new link, whose approval records or
+    renews the consent."""
 
 
 class NothingOffered(ValueError):
@@ -323,11 +320,19 @@ async def grant(
     days: int,
 ) -> Consent:
     """Record the person's consent for the bot on `roles`, each namespace at the role shown
-    on it, lasting `days`: a new version of their live consent, which keeps its id, or else
-    a new consent. The person approves it, so the row names no approver of its own. The
-    row, its widening record, then the audit row, whose actor is the person. The read and
-    the write hold the pair's claim, so two approvals at once write versions of one
-    consent."""
+    on it, lasting `days` (`_record`), then its audit row, whose actor is the person."""
+    consent, renewed = await _record(org, bot, person, roles=roles, days=days)
+    await _announce(consent, renewed=renewed)
+    return consent
+
+
+async def _record(
+    org: str, bot: str, person: str, *, roles: list[tuple[str, str]], days: int
+) -> tuple[Consent, bool]:
+    """The consent and whether it renews one: a new version of the person's live consent,
+    which keeps its id, or else a new consent. The person approves it, so the row names no
+    approver of its own. The row, then its widening record. The read and the write hold
+    the pair's claim, so two approvals at once write versions of one consent."""
     async with consent_change(org, bot, person):
         current = await live(org, bot, person)
         now = as_aware_utc(naive_utc_now_ms())  # what the DateTime64(3) column keeps
@@ -342,14 +347,17 @@ async def grant(
             revoked=False,
         )
         await _write(_row(consent), current)
+    return consent, current is not None
+
+
+async def _announce(consent: Consent, *, renewed: bool) -> None:
     await audit.emit(
         "auth.delegation_granted",
-        org=org,
+        org=consent.org,
         namespace="-",
-        actor=person,
-        subject=_audited(consent, renewed=current is not None),
+        actor=consent.person,
+        subject=_audited(consent, renewed=renewed),
     )
-    return consent
 
 
 async def revoke(org: str, key: ConsentKey, *, by: str, reason: str) -> None:
@@ -684,10 +692,12 @@ async def approve(
     empty). Then, under the bot's claim, which its save and its disable hold too: the bot
     read again (`returning_bot`), those namespaces cut to the ones it still holds a live
     role on (NothingOffered for none), the link's nonce spent once, the consent on exactly
-    those, each at the role shown, and the redirect to the bot with a code and its state.
-    Nothing is spent while no code can be signed. A store failure after the nonce is spent
-    is LinkSpentUnrecorded, and one after the consent is recorded is BotNotTold: neither is
-    retryable, since the link is spent."""
+    those, each at the role shown. Then, with the claim let go, the audit row and the
+    redirect to the bot with a code and its state.
+    Nothing is spent while no code can be signed. Once the nonce is spent, a store failure
+    or the claim's time bound (`grant_claims.CHANGE_S`) before the consent is recorded is
+    LinkSpentUnrecorded, a failure past it changes nothing the bot gets, and a code that
+    cannot be signed is BotNotTold: neither is retryable, since the link is spent."""
     now = datetime.now(UTC)
     m = await opened_by(
         state,
@@ -698,45 +708,53 @@ async def approve(
         now=now,
     )
     roles = await shown(m)
-    async with bot_change(state.bot):
-        m = await returning_bot(state)
-        with _unavailable("read the bot's namespaces"):
-            held = {ns for ns, _ in await machines.live_roles(m)}
-        roles = [(ns, role) for ns, role in roles if ns in held]
-        if not roles:
-            raise NothingOffered(
-                f"bot {state.bot!r} holds none of the namespaces you were shown any more"
-            )
-        keyring.signing_key()  # unread, stale or keyless: refused before anything is spent
-        if not await _spend(state):
-            raise LinkSpent("this approval link was used already")
-        try:
-            consent = await grant(
-                org, state.bot, person, roles=roles, days=settings.auth_delegation_max_days
-            )
-        except LoomServerError as e:  # the link is spent: a resend only finds it spent
-            if e.status_code < 500:
-                raise
-            log.warning("delegation consent: not recorded after the link was spent: %s", e.code)
-            raise _final(
-                LinkSpentUnrecorded(
-                    "Loom could not record your approval, and this link is used up; ask the "
-                    "bot for a new link",
-                    reason="not_recorded",
-                    retryable=False,
+    spent = False
+    made: list[tuple[Consent, bool]] = []
+    try:
+        async with bot_change(state.bot):
+            m = await returning_bot(state)
+            with _unavailable("read the bot's namespaces"):
+                held = {ns for ns, _ in await machines.live_roles(m)}
+            roles = [(ns, role) for ns, role in roles if ns in held]
+            if not roles:
+                raise NothingOffered(
+                    f"bot {state.bot!r} holds none of the namespaces you were shown any more"
                 )
+            keyring.signing_key()  # unread, stale or keyless: refused before anything is spent
+            if not await _spend(state):
+                raise LinkSpent("this approval link was used already")
+            spent = True
+            made.append(
+                await _record(
+                    org, state.bot, person, roles=roles, days=settings.auth_delegation_max_days
+                )
+            )
+    # The claim's bound raises at its block's end, past any handler inside it.
+    except LoomServerError as e:
+        if made:  # recorded: the claim's end changes nothing the bot gets
+            log.warning("delegation consent: the bot's claim ended badly: %s", e.code)
+        elif not spent or e.status_code < 500:
+            raise
+        else:  # a resend only finds the link spent
+            log.warning("delegation consent: not recorded after the link was spent: %s", e.code)
+            raise LinkSpentUnrecorded(
+                "Loom may not have recorded your approval, and this link is used up; ask the "
+                "bot for a new link",
+                reason="not_recorded",
+                retryable=False,
+                retry_after_s=None,
             ) from e
+    consent, renewed = made[0]  # the block records the consent or raises
+    await _announce(consent, renewed=renewed)
     try:
         code = _code(consent, state, now)
     except Exception as e:  # the consent is recorded: any failure answers BotNotTold
         log.warning("delegation consent: the bot's code was not signed: %s", type(e).__name__)
-        raise _final(
-            BotNotTold(
-                "your approval was recorded, but Loom could not tell the bot; ask it for a new "
-                "link",
-                reason="bot_not_told",
-                retryable=False,
-            )
+        raise BotNotTold(
+            "your approval was recorded, but Loom could not tell the bot; ask it for a new link",
+            reason="bot_not_told",
+            retryable=False,
+            retry_after_s=None,
         ) from e
     return consent, redirect(state, {"code": code})
 

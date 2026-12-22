@@ -389,15 +389,30 @@ def test_a_link_approved_once_is_refused_a_second_time(site: dict[str, Any], sto
 def test_a_consent_that_cannot_be_written_shows_the_page_that_asks_for_a_new_link(
     site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when a write that failed after the link was spent is told it recorded nothing:
+    one cut off may still land."""
     monkeypatch.setattr(store, "insert", AsyncMock(side_effect=RuntimeError("CH away")))
     client = _client()
     r = _decide(client, _ticket(_sign_in(client, _link())), "approve")
-    assert r.status_code == 503
-    assert "Loom could not record this now. Ask the bot for a new link and approve again." in (
-        r.text
-    )
+    assert r.status_code == 503 and "Your approval may not be recorded" in r.text
+    assert "this link is used up. Ask the bot for a new link and approve again." in r.text
     assert "req-2" in r.text and "try again" not in r.text.lower()
     assert store.rows == []
+
+
+def test_a_deny_that_fails_says_the_bot_was_not_told(
+    site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a Deny whose store fails is asked to approve again, which the person
+    never meant to do."""
+    client = _client()
+    ticket = _ticket(_sign_in(client, _link()))
+    unavailable = consent.ConsentUnavailable("Loom could not spend the link now")
+    monkeypatch.setattr(consent, "deny", AsyncMock(side_effect=unavailable))
+    r = _decide(client, ticket, "deny")
+    assert r.status_code == 503 and r.headers["content-type"].startswith("text/html")
+    assert "Your answer was not sent" in r.text and "denied it" in r.text
+    assert "approve again" not in r.text and "req-2" in r.text and store.rows == []
 
 
 def test_an_approval_whose_consent_another_change_holds_answers_the_page_not_json(

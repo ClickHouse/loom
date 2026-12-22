@@ -1274,11 +1274,11 @@ loom call delegation.grant state=<state>
 403 `AUTH_INSUFFICIENT`. An expired link answers 409 `PRECONDITION_FAILED` with `reason:
 link_expired`, one used already `reason: link_spent`, and a bot that reads nothing the
 person can read 422 with `reason: nothing_to_approve`. Once the link is spent, a consent
-that could not be recorded answers 503 with `reason: not_recorded`, and one recorded whose
-code could not be signed 503 with `reason: bot_not_told`; neither is retryable, so the
-person asks the bot for a new link. The person must be the one the link
-was made for: their verified email, an alias of theirs or their login name. A person whose
-sign-in Loom has revoked, outright or by a cutoff after the sign-in, gets 403 with
+that may not have been recorded answers 503 with `reason: not_recorded`, and one recorded
+whose code could not be signed 503 with `reason: bot_not_told`; neither is retryable, so
+the person asks the bot for a new link. The person must be the one the link was made for:
+their verified email, an alias of theirs or their login name. A person whose sign-in Loom
+has revoked, outright or by a cutoff after the sign-in, gets 403 with
 `reason: revoked`, and nothing is recorded. A link's state
 is at most 2048 characters, which a sign-in at an identity provider can carry, and the
 `platform_user_hint`, the return URL and the `client_state` share it:

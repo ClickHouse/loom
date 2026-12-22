@@ -17,6 +17,7 @@ from server.auth import (
     authz,
     consent,
     fail_closed,
+    grant_claims,
     machines,
     reader_identity,
     revocation,
@@ -916,6 +917,66 @@ async def test_an_approval_not_recorded_after_its_link_is_spent_is_not_retryable
         await consent.approve(link, signed_in_at=_iat(), **approval)
 
 
+async def test_an_approval_cut_off_by_the_bots_claim_after_the_spend_is_not_retryable(
+    store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the bot's claim, cut off at its time bound while the consent is written,
+    answers its retryable 503 past the approval's handler: the link is spent by then, so
+    the resend it invites can only find the link spent."""
+    from server.auth import oauth
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.1)
+    insert = store.insert
+
+    async def slow_insert(table: str, rows: list[dict[str, Any]], *a: Any, **k: Any) -> None:
+        await asyncio.sleep(1)
+        await insert(table, rows, *a, **k)
+
+    monkeypatch.setattr(store, "insert", slow_insert)
+    link = consent.read_link(_link(), now=_now())
+    shown = AsyncMock(return_value=[("support", "viewer")])
+    approval = {"person": "ada", "org": "acme", "verified_email": "", "shown": shown}
+    with pytest.raises(consent.LinkSpentUnrecorded) as raised:
+        await consent.approve(link, signed_in_at=_iat(), **approval)
+    detail = raised.value.to_detail()
+    assert detail["reason"] == "not_recorded" and detail["retryable"] is False
+    assert "retry_after_s" not in detail and raised.value.headers() is None
+    assert "may not have recorded" in str(raised.value) and store.rows == []
+    monkeypatch.setattr(store, "insert", insert)
+    with pytest.raises(consent.LinkSpent):
+        await consent.approve(link, signed_in_at=_iat(), **approval)
+
+
+async def test_an_approval_sends_the_code_however_long_its_audit_row_takes(
+    store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the audit row is written under the bot's claim: a slow one would run
+    the claim past its time bound and refuse an approval already recorded."""
+    from server.auth import oauth
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.1)
+    emit = consent.audit.emit
+
+    async def slow_emit(event: str, **kw: Any) -> str:
+        await asyncio.sleep(0.3)
+        return await emit(event, **kw)
+
+    monkeypatch.setattr(consent.audit, "emit", slow_emit)
+    link = consent.read_link(_link(), now=_now())
+    shown = AsyncMock(return_value=[("support", "viewer")])
+    c, url = await consent.approve(
+        link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), shown=shown
+    )
+    assert "code=" in url and len(store.rows) == 1
+    assert [e for e, _ in store.log if e == "auth.delegation_granted"] == [
+        "auth.delegation_granted"
+    ]
+
+
 async def test_an_approval_records_only_what_the_bot_still_holds(
     store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1078,6 +1139,45 @@ async def test_consent_link_names_the_fields_of_a_link_too_long_and_refuses_anot
         assert raised.value.message.startswith("return_url, client_state, platform_user_hint:")
         with pytest.raises(AuthInsufficientError, match="in its own org"):
             await delegation.handle_consent_link(asked.model_copy(update={"org": "other"}))
+
+
+@pytest.mark.parametrize(
+    ("subject", "fields"),
+    [
+        ("sa:helpdesk", {"creator": "sa:helpdesk"}),
+        ("sa:helpdesk", {"parents": ("tok-1",)}),
+        ("sa:helpdesk", {"impersonated_by": "sa:router"}),
+        ("sa:helpdesk:triage", {}),
+    ],
+    ids=["minted-child-creator", "minted-child-parents", "acting-for", "trust-agent"],
+)
+async def test_consent_link_answers_the_bots_own_root_token_alone(
+    subject: str, fields: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a token minted from the bot's, an agent of a workload trust, or a call
+    acting for someone gets a consent link: each would ask people to consent to a bot
+    that is not the caller."""
+    from server.identity.app import delegation
+
+    signed = Mock(wraps=consent.link)
+    monkeypatch.setattr(consent, "link", signed)
+    bot = AsyncMock(return_value=_bot())
+    monkeypatch.setattr(consent, "consented_bot", bot)
+    monkeypatch.setattr(machines, "require_fleet", AsyncMock())
+    monkeypatch.setattr(ch, "get_client", lambda: None)
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")
+    asked = DelegationConsentLinkInput(
+        platform_user_hint="ada@example.com", return_url=RETURN, code_challenge=CHALLENGE
+    )
+    with acting_as(principal(subject=subject, **fields)):
+        with pytest.raises(AuthInsufficientError) as raised:
+            await delegation.handle_consent_link(asked)
+    assert raised.value.status_code == 403 and "with its own token" in raised.value.message
+    assert not signed.called
+    bot.assert_not_awaited()
+    with acting_as(principal(subject="sa:helpdesk")):  # the bot's own token gets one
+        assert (await delegation.handle_consent_link(asked)).url
+    assert signed.call_count == 1
 
 
 async def test_consent_link_signs_no_link_until_every_replica_runs_the_migration(

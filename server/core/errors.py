@@ -1767,10 +1767,10 @@ class BackendUnavailableError(LoomServerError):
     was sealed under is not set on this server: an operator fixes the deployment's
     settings, and nothing was written.
     `delegation.grant` answers it with `retryable: false` and no retry hint once it has
-    spent the consent link: `reason: "not_recorded"` when the consent could not be
-    recorded, and `reason: "bot_not_told"` when it was recorded but no code could be signed
-    for the bot. A resend finds the link spent: ask the bot for a new link, whose approval
-    records or renews the consent.
+    spent the consent link: `reason: "not_recorded"` when the consent may not have been
+    recorded (a write cut off may still land), and `reason: "bot_not_told"` when it was
+    recorded but no code could be signed for the bot. A resend finds the link spent: ask
+    the bot for a new link, whose approval records or renews the consent.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of
@@ -1817,17 +1817,18 @@ class BackendUnavailableError(LoomServerError):
         *,
         operation: str = "",
         outcome_unknown: bool = False,
-        retry_after_s: int = 1,
+        retry_after_s: int | None = 1,
         reason: str = "",
         retryable: bool | None = None,
     ) -> None:
         # `retryable`: True for a refusal raised before the op ran, which a resend of an op
         # that is not idempotent may follow too; None leaves it to the code's class.
+        # `retry_after_s` None: no resend can pass, so no retry hint is sent.
         super().__init__(
             message,
             operation=operation,
             outcome_unknown=outcome_unknown,
-            retry_after_s=retry_after_s,
+            **({"retry_after_s": retry_after_s} if retry_after_s is not None else {}),
             **({"reason": reason} if reason else {}),
             **({"retryable": retryable} if retryable is not None else {}),
         )

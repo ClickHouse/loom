@@ -108,13 +108,34 @@ def _untold(request_id: str, shown: str) -> Response:
     )
 
 
-def _failed(e: LoomServerError, request_id: str, shown: str) -> Response:
+def _maybe_unrecorded(request_id: str, shown: str) -> Response:
+    return _page(
+        "<h2>Your approval may not be recorded</h2><p>Loom may not have recorded your "
+        "approval, and this link is used up. Ask the bot for a new link and approve again.</p>"
+        f"<p>Request id: <code>{html.escape(request_id)}</code></p>",
+        503,
+        shown=shown,
+    )
+
+
+def _not_sent(request_id: str, shown: str = "") -> Response:
+    return _page(
+        "<h2>Your answer was not sent</h2><p>Loom could not tell the bot that you denied it. "
+        "Nothing was approved through this link.</p>"
+        f"<p>Request id: <code>{html.escape(request_id)}</code></p>",
+        503,
+        shown=shown,
+    )
+
+
+def _failed(e: LoomServerError, request_id: str, shown: str, *, denying: bool = False) -> Response:
     """The page for a coded error a step past the checks raised: a store that failed,
     stayed busy or ran out of time (5xx) records nothing, and the browser is told so in a
-    page, never answered the error's JSON. Any other is raised."""
+    page, never answered the error's JSON; a Deny's page says the bot was not told. Any
+    other is raised."""
     if e.status_code < 500:
         raise e
-    return _unrecorded(request_id, shown)
+    return _not_sent(request_id, shown) if denying else _unrecorded(request_id, shown)
 
 
 def _used(shown: str) -> Response:
@@ -376,7 +397,7 @@ async def decide(request: Request) -> Response:
     try:
         ticket = await oauth.store.pending(tid)
     except claims.Busy:
-        return _unrecorded(rid)
+        return _unrecorded(rid) if f.get("decision") == "approve" else _not_sent(rid)
     if ticket is None or ticket.get("kind") != KIND:
         return expired
     identity = ticket["identity"]
@@ -392,7 +413,7 @@ async def decide(request: Request) -> Response:
         except consent.BotNotConsented:
             return _bot_gone(shown)
         except LoomServerError as e:
-            return _failed(e, rid, shown)
+            return _failed(e, rid, shown, denying=True)
         await _take(tid)
         metrics.record_delegation(outcome="denied")
         return RedirectResponse(denied, 303)
@@ -440,6 +461,9 @@ async def decide(request: Request) -> Response:
     except consent.BotNotTold:
         await _take(tid)
         return _untold(rid, shown)
+    except consent.LinkSpentUnrecorded:
+        await _take(tid)
+        return _maybe_unrecorded(rid, shown)
     except LoomServerError as e:
         return _failed(e, rid, shown)
     await _take(tid)
