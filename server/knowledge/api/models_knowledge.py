@@ -7,9 +7,9 @@ window.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
     AwareDatetime,
@@ -90,6 +90,7 @@ from server.knowledge.api.models_docset import (
     SourceName,
     WholeIdentifier,
     clean_uri_prefixes,
+    known_source_classes,
 )
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
@@ -146,8 +147,9 @@ from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 # ============================================================
 
 
-# The other namespaces a read names (`knowledge.search`, `knowledge.list`), each checked
-# by `readable_namespaces`.
+# The other namespaces a read names, each checked as a read of its own: refused when
+# unreadable by `knowledge.search` and `knowledge.list` (`readable_namespaces`), left out
+# and counted by `search.query` (`readable_named`).
 NamedNamespaces = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=256)]], Field(max_length=100)
 ]
@@ -817,6 +819,24 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
     # over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
+    # The options `search.query` does not take, each with why; the op reference lists them
+    # and `tests/unit/test_search_option_parity.py` keeps the list whole. Not a field.
+    parity_exceptions: ClassVar[Mapping[str, str]] = {
+        "cursor": (
+            "The date-order continuation; search.query continues a listing by the page in "
+            "its cut.next."
+        ),
+        "since_seconds": "The relative form of since; search.query takes the instant.",
+        "live_sources": (
+            "The connected-source search; search.query asks connected sources with live."
+        ),
+        "glossary": "A block of definitions after the hits, which a fused answer has no place for.",
+        "glossary_namespaces": "The namespaces the glossary compares.",
+        "include_hidden": "A person's HTTP-only option, refused to agents and over MCP.",
+        "rerank": "search.query reranks its documents by the deployment's default.",
+        "machine_authored": "search.query ranks passages bots or agents wrote after the rest.",
+    }
+
     @field_validator("live_sources")
     @classmethod
     def _named_once(cls, v: list[LiveSourceRef]) -> list[LiveSourceRef]:
@@ -834,12 +854,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
     @field_validator("source_classes")
     @classmethod
     def _known_classes(cls, v: list[str]) -> list[str]:
-        from server.memory.domain.provenance import SOURCE_CLASSES
-
-        unknown = sorted(set(v) - set(SOURCE_CLASSES))
-        if unknown:
-            raise ValueError(f"source_classes {unknown} are not among {sorted(SOURCE_CLASSES)}")
-        return list(dict.fromkeys(v))
+        return known_source_classes(v)
 
     @field_validator("uri_prefix")
     @classmethod

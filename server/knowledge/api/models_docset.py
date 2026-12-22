@@ -108,3 +108,14 @@ class DocSetSpec(ClosedModel):
     @classmethod
     def _clean_prefixes(cls, v: list[str]) -> list[str]:
         return clean_uri_prefixes(v)
+
+
+def known_source_classes(classes: list[str]) -> list[str]:
+    """`source_classes` as a search reads it: each named once, in order. A name outside
+    the provenance classes is refused."""
+    from server.memory.domain.provenance import SOURCE_CLASSES
+
+    unknown = sorted(set(classes) - set(SOURCE_CLASSES))
+    if unknown:
+        raise ValueError(f"source_classes {unknown} are not among {sorted(SOURCE_CLASSES)}")
+    return list(dict.fromkeys(classes))

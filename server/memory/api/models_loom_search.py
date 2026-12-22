@@ -9,8 +9,9 @@ and the SDKs the op returns the assembled sections as they are.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
     AwareDatetime,
@@ -54,7 +55,9 @@ from server.knowledge.api.models_docset import (
     SourceName,
     WholeIdentifier,
     clean_uri_prefixes,
+    known_source_classes,
 )
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.knowledge.domain.catalog_card import IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
@@ -134,11 +137,20 @@ class SearchInput(ReplyChars, PerItemInput):
     # namespace (for knowledge, a collection and the collections inside it the caller
     # reads), `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or
     # `this` with a time field. Tracker search independently reads authorized tracker
-    # namespaces.
+    # namespaces. Ignored when `namespaces` names the set.
     namespace_scope: Literal["this", "all_mine"] | None = None
-    # ISO time: answer from what was recorded by then.
+    # Search only these namespaces (at most 100; `@me` is the end user's personal
+    # collection), in every section, instead of `namespace_scope`'s; the addressed
+    # namespace only when listed. A name the caller cannot read, or that does not exist,
+    # is left out and counted in `namespaces_unread_count`, never named or refused. Not
+    # with `known_as_of` or `as_of`. Empty = `namespace_scope` decides.
+    namespaces: NamedNamespaces = Field(default_factory=list, json_schema_extra=MCP_HIDDEN)
+    # ISO time: answer from what was recorded by then, memory and the documents of the
+    # addressed namespace; profile, conversations, tracker and live sources are skipped
+    # (`coverage.legs[].reason` `not_at_record_time`).
     known_as_of: datetime | None = None
-    # ISO date: answer about what held on that date.
+    # ISO date: answer about what held on that date, from memory alone: documents have no
+    # such date.
     as_of: datetime | None = None
     # Keep only memory rows and documents dated at or after this time, ISO 8601 with an
     # offset: a row's valid_at (a meeting decision's said time), a document's date by
@@ -251,6 +263,87 @@ class SearchInput(ReplyChars, PerItemInput):
     # deployment allows it (`search_rewrite_enabled`); served off otherwise, and named in
     # `applied`. Default off.
     rewrite: Rewrite = Field(default="off", json_schema_extra=MCP_HIDDEN)
+    # The knowledge section's mode. hybrid: the vector leg, the BM25 lexical leg and the
+    # exact-key leg fused by reciprocal rank; semantic: vector only; lexical: BM25 only.
+    # When sent, the memory section ranks lexical or semantic alike, and the conversation
+    # section takes it unless the call asks for exact text. Default hybrid.
+    search_mode: Literal["hybrid", "semantic", "lexical"] = Field(
+        default="hybrid", json_schema_extra=MCP_HIDDEN
+    )
+    # Weight of the knowledge section's lexical leg in hybrid fusion, 0 to 1; default 1.
+    lexical_weight: float = Field(default=1.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
+    # Also return, per knowledge hit, the two-sentence window of the chunk nearest the
+    # query as `span`; default false.
+    narrow_spans: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Keep one knowledge hit per (document, section), the best-ranked chunk, which counts
+    # the others it folded; false returns raw chunks. Default true.
+    collapse_sections: bool = Field(default=True, json_schema_extra=MCP_HIDDEN)
+    # Only documents written in one of these sessions; the other sections are skipped
+    # (`filtered_out`). Not with `as_of`. Empty = every session.
+    session_ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=64, json_schema_extra=MCP_HIDDEN
+    )
+    # Only document chunks of these classes, e.g. ["asserted"]; the other sections are
+    # skipped (`filtered_out`). Not with `as_of`. Empty = every class.
+    source_classes: list[str] = Field(
+        default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN
+    )
+    # Only documents in these formats (`sql`, `markdown`, ..., or '' for a document with
+    # none); the other sections are skipped (`filtered_out`). Not with `as_of`. Empty =
+    # every format.
+    formats: list[Annotated[str, Field(max_length=32)]] = Field(
+        default_factory=list, max_length=16, json_schema_extra=MCP_HIDDEN
+    )
+    # Only document chunks of these block types (`heading`, `paragraph`, `code`, ...); the
+    # other sections are skipped (`filtered_out`). Not with `as_of`. Empty = every type.
+    block_types: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(
+        default_factory=list, max_length=16, json_schema_extra=MCP_HIDDEN
+    )
+    # Rank the documents by brute force even where a namespace's index is on: slower,
+    # highest recall. Default false.
+    brute_force: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+    # The options knowledge.search does not take, each with why, and those both take that
+    # this op reads otherwise, each with how; the op reference lists both and
+    # `tests/unit/test_search_option_parity.py` keeps them whole. Not fields.
+    parity_exceptions: ClassVar[Mapping[str, str]] = {
+        "agent": "The reading agent of the memory section.",
+        "as_of": "A memory validity time, which documents have none of.",
+        "bodies": "What each memory hit carries.",
+        "explain": (
+            "Shows why each memory hit ranked and every section a leading answer holds back; "
+            "knowledge.search has neither."
+        ),
+        "include_scoped": "A memory option: rows kept for one session, branch or person.",
+        "kinds_first": "A memory option: rows of these kinds first.",
+        "live": "Asks the connected sources; knowledge.search reads stored documents.",
+        "live_deadline_ms": "Bounds the connected sources that live asks.",
+        "min_similarity": (
+            "The similarity floor of the knowledge section, which knowledge.search does not apply."
+        ),
+        "recipe": "A memory search preset.",
+        "reviewed_only": "A memory filter: rows a person other than their writer attested.",
+        "sections": "Picks the corpora; knowledge.search reads documents alone.",
+    }
+    parity_differences: ClassVar[Mapping[str, str]] = {
+        "namespaces": (
+            "A name the caller cannot read, or that does not exist, is left out and counted "
+            "in namespaces_unread_count, where knowledge.search refuses the call."
+        ),
+        "namespace_scope": (
+            "Unset reads all_mine, or this with a time field; knowledge.search defaults to "
+            "all_mine."
+        ),
+        "query": (
+            "A query with no word lists newest first under a filter; knowledge.search keeps "
+            "relevance order unless order is recent."
+        ),
+        "order": (
+            "Unset follows the query, relevance with a word and recent without; "
+            "knowledge.search defaults to relevance."
+        ),
+        "dedupe": "Copies of one passage fold by default; knowledge.search folds none by default.",
+    }
 
     @field_validator("contains")
     @classmethod
@@ -261,6 +354,11 @@ class SearchInput(ReplyChars, PerItemInput):
     @classmethod
     def _clean_prefixes(cls, v: list[str]) -> list[str]:
         return clean_uri_prefixes(v)
+
+    @field_validator("source_classes")
+    @classmethod
+    def _known_classes(cls, v: list[str]) -> list[str]:
+        return known_source_classes(v)
 
     @field_validator("sections")
     @classmethod
@@ -418,6 +516,9 @@ class SearchOutput(BaseModel):
     # section ("" for none): a cut parks it, and its pages read those documents' refs
     # as that leg searched them (`parked.park`). Private, never on the wire.
     _repo_namespace: str = PrivateAttr(default="")
+    # The readable names of the request's `namespaces` (None when it names none): a cut
+    # parks them in place of the names sent (`parked.park`). Private, never on the wire.
+    _named: tuple[str, ...] | None = PrivateAttr(default=None)
     # Under `order: "recent"`, where the listing continues: a cut parks the hits it left
     # out with it (`parked.parker`). Private, never on the wire.
     _recent: RecentNote | None = PrivateAttr(default=None)
@@ -425,7 +526,7 @@ class SearchOutput(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for key in ("tracker", "live", "catalog", "set_changed"):
+        for key in ("tracker", "live", "catalog", "set_changed", "namespaces_unread_count"):
             if data.get(key) is None:
                 data.pop(key, None)
         if not data.get("applied"):
@@ -437,10 +538,16 @@ class SearchOutput(BaseModel):
     # What the answer covers: each section's leg (searched, partly searched past a
     # namespace limit, cut off by the deadline, unavailable, or skipped by the request),
     # the hits held back behind a leading answer, and one sentence. An answer for another
-    # time carries the past-time block instead: only memory of the addressed namespace is
-    # searched then. Set on every answer; the null default lets a client of this build
-    # decode a previous build's answer, which has a block only for another time.
+    # time adds the past-time fields: memory and, at a record time, the documents of the
+    # addressed namespace are searched then, and the other legs are skipped
+    # (`not_at_record_time`). Set on every answer; the null default lets a client of
+    # this build decode a previous build's answer, which has a block only for another
+    # time.
     coverage: Coverage | None = None
+    # How many names of the request's `namespaces` were not searched because the caller
+    # cannot read them or they do not exist, counted alike and never named. Absent when
+    # the request names no namespaces.
+    namespaces_unread_count: int | None = Field(default=None, ge=0)
     # Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit
     # names, or a scoped defect report's duplicate-check verdict even with no matches;
     # absent for empty general search or an unavailable, failed or timed-out leg. A match
