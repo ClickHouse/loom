@@ -128,6 +128,7 @@ default is `off`) are not listed here.
 | `LOOM_ASSISTANT_PROVIDER_COMPACTION` | Let the anthropic provider clear old tool results once a request's input tokens pass an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts. |
 | `LOOM_AUTH_DELEGATION_ENABLED` | Lets bots registered with delegation consented ask people for consent to read as them, records each approval and issues the tokens it allows. |
 | `LOOM_AUTH_DELEGATION_ENABLED` | Lets bots registered with delegation consented ask people for consent to read as them, and records each approval. |
+| `LOOM_AUTH_DELEGATION_ENABLED` | Lets bots registered with delegation consented ask people for consent to read as them, records each approval and issues the tokens it allows. |
 | `LOOM_CH_LOG_COMMENT_SEQ_SITE` | Append `seq@<module.function>` to the `log_comment` of a sequentially consistent read: the code that asked for it, which entered its innermost sequential scope or set the setting on the statement. |
 | `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST` | Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment` ("&lt;op> &lt;request_id>"), so query_log rows group by shape. |
 | `LOOM_CODE_CALIBRATION_ENABLED` | Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change), or holds one recorded as taken from the fixed corpus that its… |
