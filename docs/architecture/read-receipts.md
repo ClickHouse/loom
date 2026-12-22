@@ -709,8 +709,10 @@ The `catalog` section of `search.query` reads the table for its usage prior
 statement counts the caller's `catalog_card` receipts of the last 30 days in the org it
 searches, for at most 20 `(namespace, item_key)` pairs: the cards the section ranked and
 showed the caller, never a card it cannot read. It matches `actor`, the token's subject,
-and counts only a receipt filed for no end user (`user_id` `-`) that names no `person`,
-`audience` or `bot`, so a read a trusted caller made for a person it named is not counted.
+and the `person` and `bot` the caller's own receipt names (its person, empty for a
+service account, and its bot, empty for a person), and counts only a receipt filed for no
+end user (`user_id` `-`) and no `audience`, so a read a trusted caller made for a person
+it named is not counted.
 A card read leaves its receipt, and the statement runs, only for a request that reads as
 that subject alone: a delegated call, one that reads as an end user (its token pins one, or
 it names one other than the subject) or under a read scope, and one that names a person

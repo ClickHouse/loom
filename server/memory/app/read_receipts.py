@@ -714,12 +714,23 @@ async def card_reads(
 ) -> dict[tuple[str, str], int]:
     """How often the caller read each of `cards`, `(namespace, receipt key)`, from its
     start in `org` in the last `days` days: its receipts of kind `catalog_card` under its
-    own token subject, filed for no end user, person, audience or bot. When
-    `card_reads_readable` is false nothing is read and every count is 0 ({}). A failed
-    read raises."""
+    own token subject, filed for no end user or audience and naming the person and the bot
+    its own receipt names (`receipt_reader`). When `card_reads_readable` is false nothing
+    is read and every count is 0 ({}). A failed read raises."""
+    from server.auth import agents, reach
+
     if not cards or not card_reads_readable():
         return {}
-    return await store.card_reads(org, cards, kind=CATALOG_CARD, actor=_caller_subject(), days=days)
+    auth = auth_context.current_auth()
+    return await store.card_reads(
+        org,
+        cards,
+        kind=CATALOG_CARD,
+        actor=_caller_subject(),
+        person=_person(auth, reach.current()),
+        bot=agents.bot_of(auth),
+        days=days,
+    )
 
 
 # ------------------------------------------------------------- catch-up positions

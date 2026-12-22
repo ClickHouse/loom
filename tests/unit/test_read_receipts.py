@@ -3063,7 +3063,13 @@ def test_the_card_reads_are_the_subjects_own_receipts_of_cards(
     cards = [("n", "source:chat"), ("n", "source:mail")]
     assert rr.card_reads_readable()
     assert asyncio.run(rr.card_reads("o", cards, days=30)) == {("n", "source:chat"): 2}
-    assert card_reads == [("o", cards, {"kind": CATALOG_CARD, "actor": "alice", "days": 30})]
+    assert card_reads == [
+        (
+            "o",
+            cards,
+            {"kind": CATALOG_CARD, "actor": "alice", "person": "alice", "bot": "", "days": 30},
+        )
+    ]
 
 
 # The token claims of a request another party makes for the subject, or one that reads as
@@ -3163,19 +3169,20 @@ def test_a_request_that_names_an_end_user_reads_no_card_reads_and_leaves_no_card
 
 
 def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> None:
-    """The statement reads the asked cards' receipts of one kind, actor and window, filed
-    for no end user, a prefix of the sort key each, one row per card at most; none is sent
-    for no card."""
+    """The statement reads the asked cards' receipts of one kind, actor, person, bot and
+    window, filed for no end user or audience, a prefix of the sort key each, one row per
+    card at most; none is sent for no card."""
     ch = _Statements()
     cards = [("n", "source:chat"), ("m", "source:chat"), ("n", "source:chat")]
-    asyncio.run(store.card_reads("o", cards, kind=CATALOG_CARD, actor="alice", days=30, ch=ch))
+    asked = {"kind": CATALOG_CARD, "actor": "alice", "person": "alice", "bot": "", "days": 30}
+    asyncio.run(store.card_reads("o", cards, **asked, ch=ch))
     [(sql, params)] = ch.sent
     for predicate in (
         "FROM loom.read_receipts WHERE",
         "org = {org:String} AND kind = {kind:String}",
         "(namespace, item_key) IN {cards:Array(Tuple(String, String))}",
         "actor = {actor:String} AND user_id = {no_user:String}",
-        "person = '' AND empty(audience) AND bot = ''",
+        "person = {person:String} AND bot = {bot:String} AND empty(audience)",
         "ts >= now() - toIntervalDay({days:UInt16})",
         "GROUP BY namespace, item_key LIMIT {n:UInt32}",
     ):
@@ -3185,11 +3192,13 @@ def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> Non
         "kind": CATALOG_CARD,
         "cards": [("n", "source:chat"), ("m", "source:chat")],
         "actor": "alice",
+        "person": "alice",
+        "bot": "",
         "no_user": "-",
         "days": 30,
         "n": 2,
     }
-    empty = store.card_reads("o", [], kind=CATALOG_CARD, actor="alice", days=30, ch=ch)
+    empty = store.card_reads("o", [], **asked, ch=ch)
     assert asyncio.run(empty) == {}
     assert len(ch.sent) == 1
 
@@ -3197,8 +3206,8 @@ def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> Non
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
     """Run against the table: a card's reads are the receipts of the kind, org,
-    namespace and actor asked for, from the window, filed for no end user and made for no
-    person, audience or bot; a card with none is left out."""
+    namespace, actor, person and bot asked for, from the window, filed for no end user or
+    audience; a card with none is left out."""
 
     def receipt(key: str, **other: Any) -> str:
         row = {
@@ -3209,6 +3218,7 @@ def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
             "item_key": f"'{key}'",
             "operation": "'knowledge.get'",
             "actor": "'alice'",
+            "person": "'alice'",
             **other,
         }
         return (
@@ -3225,16 +3235,18 @@ def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
         receipt("source:mail", namespace="'n2'"),
         receipt("source:mail", kind=f"'{DOCUMENT}'"),
         receipt("source:mail", ts="now() - INTERVAL 31 DAY"),
-        # Reads the actor made for another party: an end user, a person it named, an
-        # audience, a bot.
+        # Reads made for another party under the actor: an end user, a person it named,
+        # an audience, a bot.
         receipt("source:mail", user_id="'u-1'"),
         receipt("source:mail", person="'unmapped:U0ACME42'"),
         receipt("source:mail", audience="['group:acme']"),
-        receipt("source:mail", bot="'bot:helper'"),
+        receipt("source:mail", bot="'helper'"),
     )
     cards = [("n", "source:chat"), ("n", "source:mail"), ("n", "source:none")]
     found = asyncio.run(
-        store.card_reads("o", cards, kind=CATALOG_CARD, actor="alice", days=30, ch=ch)
+        store.card_reads(
+            "o", cards, kind=CATALOG_CARD, actor="alice", person="alice", bot="", days=30, ch=ch
+        )
     )
     assert found == {("n", "source:chat"): 2, ("n", "source:mail"): 1}
 
@@ -3262,28 +3274,44 @@ def test_a_receipt_names_the_audience_the_answer_was_addressed_to() -> None:
 
 
 @pytest.mark.usefixtures("chat_card")
-def test_a_service_accounts_own_card_read_counts_toward_its_card_reads(
-    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+def test_a_callers_own_card_read_counts_toward_its_card_reads(
+    card_reads: list[tuple[Any, ...]],
+    written: list[list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a service account's card read for itself names a bot or an audience:
-    `card_reads` counts only receipts that name neither, so its usage prior would stop
-    counting the read."""
+    """Fails when a caller's own card read names a person, a bot or an audience its card
+    reads do not ask for, so its usage prior would stop counting the read: a person's read
+    names the person, a service account's its bot."""
     from server.auth import context as auth_context
     from server.auth import reach
 
-    sa = _auth(subject="sa:helper", is_service_account=True)
-    monkeypatch.setattr(auth_context, "current_auth", lambda: sa)
-    with reach.bound(reach.Reach(org="o", bot="helper")):
-        assert rr.card_reads_readable()
-        _get_card("chat")
-    [[row]] = written
-    assert (row["kind"], row["actor"], row["bot"], row["person"], list(row["audience"])) == (
-        CATALOG_CARD,
-        "sa:helper",
-        "",
-        "",
-        [],
-    )
+    for token, read_for, bot in [
+        (_auth(), "alice", ""),
+        (_auth(subject="sa:helper", is_service_account=True), "", "helper"),
+    ]:
+        monkeypatch.setattr(auth_context, "current_auth", lambda token=token: token)
+        written.clear()
+        card_reads.clear()
+        with reach.bound(reach.for_token(token, "o")):
+            assert rr.card_reads_readable()
+            _get_card("chat")
+            asyncio.run(rr.card_reads("o", [("n", "source:chat")], days=30))
+        [[row]] = written
+        assert (row["kind"], row["actor"], row["person"], row["bot"], row["audience"]) == (
+            CATALOG_CARD,
+            token.subject,
+            read_for,
+            bot,
+            [],
+        )
+        [(_, _, asked)] = card_reads
+        assert asked == {
+            "kind": CATALOG_CARD,
+            "actor": token.subject,
+            "person": read_for,
+            "bot": bot,
+            "days": 30,
+        }
 
 
 # ------------------------------------------------------------------- under a reply budget
