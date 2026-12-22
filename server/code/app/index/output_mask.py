@@ -14,7 +14,7 @@ from __future__ import annotations
 import base64
 import bisect
 import os
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import NoReturn
 from urllib.parse import quote, quote_plus
 
@@ -176,18 +176,20 @@ class Unmasked:
             text = tier_health.without_module_failures(text)
         return tier_health.classify(tier_health.redact(head + text[-chars:]))
 
-    def module_failures(self) -> tuple[list[str], list[str]]:
+    def module_failures(self, *, built: Collection[str] = ()) -> tuple[list[str], list[str]]:
         """The Go harness's module lines without `skip `, split as `split_module_failures`
         splits them (the modules that fail the tier, and those whose dependency cannot
         be fetched from here), each picked and split by the line as printed and given
-        masked: a mask that spans the line's edge is given whole."""
+        masked: a mask that spans the line's edge is given whole. A line whose dir, as
+        printed, is one of `built` is none: the worker read that module's delta, which the
+        harness writes for no module whose step failed."""
         broken: list[str] = []
         unreachable: list[str] = []
         end = 0
         for line in self.__printed.splitlines(keepends=True):
             begin, end = end, end + len(line)
             text = line.decode("utf-8", "replace").rstrip("\r\n")
-            if tier_health.is_module_line(text):
+            if tier_health.is_module_line(text) and tier_health.failed_dir(text[5:]) not in built:
                 shown = self.__shown(begin + 5, begin + len(line.rstrip(b"\r\n")))
                 split = unreachable if tier_health.dependency_unavailable(text[5:]) else broken
                 split.append(shown)

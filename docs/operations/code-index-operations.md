@@ -3075,9 +3075,9 @@ once the pass read its delta, or the harness's marker that it had nothing to bui
 the harness's output accounts for neither way, as when a long run's output kept only its
 last MiB, fails the tier and runs again as a failed one does; a failure the harness marked
 fails as the step it names (a dependency this host cannot fetch then fails the tier too).
-One the output names failed whose delta the pass applied all the same, as a line that a
-file path the output prints can spell, fails the tier and runs again in full, since its
-rows hold that build.
+One whose delta the pass applied is built, whatever line of the output names it failed:
+the harness writes no delta of a module whose step failed, and a file path the output
+prints can spell such a line.
 A module whose directory is not UTF-8 is none: no tier holds rows under it. The watermark
 moves past the changes of a module the pass did not build (failed, unreachable, held, or
 not accounted for), so each

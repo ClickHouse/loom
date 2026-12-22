@@ -44,7 +44,8 @@ in full once a window removed a module that leaves it a file that base's run wou
 (`_rebuilt_whole`), or once a pass wrote its rows and stopped before it dropped the
 module from the key: those rows hold that pass's build, so the pass owes it from a full
 run's base in the key before the first apply of its run (`_owe_whole`), and every later
-pass keeps that until the module builds (`_absorb`). A module noted `unavailable` runs
+pass keeps that until the module builds (`_absorb`). A module whose delta applied is
+built, whatever line of the output names it failed. A module noted `unavailable` runs
 again when a window changes it, or with a module that failed or was held beside it. A
 module failure that no retry key names clears the watermark, so every module runs until
 a run gets as far as naming the modules that failed; the commit it clears is kept first
@@ -1213,8 +1214,8 @@ async def _build(
     the module failure lines (masked, or the failure a module's marker names when the
     output lost its line) that fail the tier, those whose dependency cannot be fetched
     here, a line per module of a held run (`refusal_held`), the modules to run again with
-    the base each ran from (their dirs as printed), a full run's for one whose delta
-    applied all the same, the number of deltas applied,
+    the base each ran from (their dirs as printed), a module whose delta applied counting
+    as built whatever line names it, the number of deltas applied,
     each run's base with the modules it built, whose unbuilt marks from that base
     `_run_repo` ends once its move lands (`_end_unbuilt`), and the map the key holds then."""
     failed: list[str] = []
@@ -1241,13 +1242,6 @@ async def _build(
             log = await _run_harness(
                 checkout, base or "--full", target, out_dir, sorted(modules), cfg
             )
-            # The lines are shown masked, and the kind and the dir come from the output as
-            # printed: a value it carries can spell part of a line, or withhold it.
-            shown_broken, shown_unreachable = log.module_failures()
-            failed.extend(shown_broken)
-            unreachable_lines.extend(shown_unreachable)
-            # A dependency this host cannot fetch is noted; it is retried only beside a
-            # module that failed (below).
             # One delta per module the harness ran over (a full run: every go.mod it lists)
             expected = modules or dirs
             # The retry map keys the next pass's builds: only a module this run selected
@@ -1255,7 +1249,6 @@ async def _build(
             selected = {d or "." for d in expected}
             broken_dirs, unreachable_dirs = log.module_dirs()
             skipped_dirs = {*broken_dirs, *unreachable_dirs}
-            not_built = skipped_dirs & selected
             if foreign := len(skipped_dirs - selected):
                 logger.warning(
                     "code_scip_go_delta: %s: %d module names in the harness output are not "
@@ -1285,11 +1278,19 @@ async def _build(
             )
             built |= delta_of
             applied += len(paths)
-            # A module the output names failed whose delta applied, as a line that a file
-            # path in the output can spell, is owed in full: its rows hold this build.
-            again = {m: "" if m in delta_of else base for m in selected}
-            still_failing.update((m, again[m]) for m in broken_dirs if m in selected)
-            unfetched.update((m, again[m]) for m in unreachable_dirs if m in selected)
+            # A module whose delta applied is built, whatever line of the output names it:
+            # the harness writes no delta of a module whose step failed, and a file path the
+            # output prints can spell such a line. The lines are shown masked, and the kind
+            # and the dir come from the output as printed: a value it carries can spell part
+            # of a line, or withhold it. A dependency this host cannot fetch is noted; it is
+            # retried only beside a module that failed (below).
+            shown_broken, shown_unreachable = log.module_failures(built=delta_of)
+            failed.extend(shown_broken)
+            unreachable_lines.extend(shown_unreachable)
+            owed = selected - delta_of
+            still_failing.update((m, base) for m in broken_dirs if m in owed)
+            unfetched.update((m, base) for m in unreachable_dirs if m in owed)
+            not_built = skipped_dirs & owed
             # The harness runs each module of the run, named or its own listing's, or fails:
             # one the output accounts for neither way failed, and is owed from this base.
             # One whose line the output lost names the step its marker does.

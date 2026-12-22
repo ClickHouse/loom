@@ -4059,13 +4059,13 @@ async def test_a_pass_another_pass_superseded_while_it_built_writes_no_retry_key
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("retried", [False, True])
-async def test_a_module_the_output_names_failed_whose_delta_applied_is_owed_in_full(
+async def test_a_module_whose_delta_applied_is_built_whatever_line_names_it_failed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, retried: bool
 ) -> None:
     """The harness's output names `svc` failed though its delta applied, as a line a path
     the converter prints can spell (`skip svc: scip-go failed: ...` after a line break in
-    a document's path). The rows hold this build, which a run from the window's base, or
-    the retry's, does not answer for: `svc` is owed from a full run's base."""
+    a document's path). The harness writes no delta of a module whose step failed, so
+    `svc` is built: it is owed nothing and fails nothing."""
     from server.code.domain.index import tier_health
 
     a, b, c = "a" * 40, "b" * 40, "c" * 40
@@ -4080,9 +4080,10 @@ async def test_a_module_the_output_names_failed_whose_delta_applied_is_owed_in_f
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["svc/a.go"]))
     p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
     with p1, p2:
-        await w.run_pass()
-    assert tier_health.parse("go", state["tier_health:go"]).failing  # the line still fails it
-    assert json.loads(state[w.RETRY]) == {"svc": ""} and state[w.WATERMARK] == c
+        res = await w.run_pass()
+    assert not res.modules_skipped and not res.errors
+    assert tier_health.parse("go", state["tier_health:go"]).state == "ok"
+    assert not state.get(w.RETRY) and state[w.WATERMARK] == c
 
 
 @pytest.mark.asyncio
