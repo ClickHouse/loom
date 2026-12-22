@@ -232,7 +232,8 @@ export function SourceProfileSection({
       <SectionHeading id={headingId} label="Link profile" level={4} />
       <p className="text-sm text-text-muted">
         How this source's items link to each other and to people. A dry run previews a change on a sample of the items;
-        an apply writes it, and the next sync derives the links.
+        an apply writes it. Each item takes it when it is derived again: at its next write or, for a source whose sync
+        compares its stored copies, at the next sync.
       </p>
       {SWITCHES.map((s) =>
         s.key in loaded ? (

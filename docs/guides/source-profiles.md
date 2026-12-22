@@ -2,9 +2,9 @@
 
 A source's link profile says which of its items' metadata fields name other items,
 people or entities, whether the URLs in their text are links, and which of those links
-are strong. Each sync derives the links from the items' stored copies, so agents can
-follow an issue to the change that fixed it, or a page to the pages it cites, without
-reading the text again. This guide edits a profile on the dashboard, the server CLI and
+are strong. Each item's links are derived from its stored copy, so agents can follow an
+issue to the change that fixed it, or a page to the pages it cites, without reading the
+text again. This guide edits a profile on the dashboard, the server CLI and
 HTTP, previews each change before it is written and applies it.
 
 A profile belongs to a source that the server syncs. A source assigned to a worker takes
@@ -59,13 +59,14 @@ person by the principal the field holds.
 
 With `link_edges` on, each absolute `http` or `https` URL in an item's prose is a
 `references` link from the item to that address: fenced code and the frontmatter are not
-read, a closing punctuation mark is not part of the URL, and an item states at most 500.
-Each address is linked once, whichever of its forms the text holds (a document's edit and
-view links, with or without a closing `/`), and an item never links to itself. Two URLs
-that differ in their query name two items. A URL that holds a contact, such as an email
-address in its path or query, plain or percent-encoded (`%40`), is counted under the
-item, never written. The contact rule is deliberately broad, so a path that pins a
-version after an `@` (`/npm/pkg@1.2.3/`) reads as one and is dropped too.
+read, a closing punctuation mark is not part of the URL, and an item states at most 500,
+each address past them counted under the item. Each address is linked once, whichever of
+its forms the text holds (a document's edit and view links, with or without a closing
+`/`), and an item never links to itself. Two URLs that differ in their query name two
+items. A URL that holds a contact, such as an email address in its path or query, plain
+or percent-encoded (`%40`), is counted under the item, never written. The contact rule
+is deliberately broad, so a path that pins a version after an `@` (`/npm/pkg@1.2.3/`)
+reads as one and is dropped too.
 
 ## Trust
 
@@ -97,9 +98,11 @@ refused rule names its place, such as `profile.links[1].relation`.
 
 Apply writes the profile and records the change in the audit log. A profile equal to the
 stored one writes nothing. Items take the change when they are derived again: at their
-next write, and, for a Google Drive, Notion or recording source, at the sync turns that
+next write, and, for a Google Drive, Notion or recording source that is not
+[mirrored](../features/knowledge.md#who-reads-a-sources-copies), at the sync turns that
 compare its stored copies, which derive unchanged copies again from their stored text, up
-to 2,000 a turn.
+to 2,000 a turn. An unchanged item of any other source, such as a Slack or a mirrored
+source, keeps its links until it is written again.
 
 A profile is written once every replica runs the link writers. Before that, an apply,
 and an add that stores a profile, are refused with `rollout_incomplete` (503,
@@ -133,8 +136,9 @@ answer as JSON. The file is sent alone: an update that also changes items, tags 
 another setting is refused before any call. `loom knowledge source add --profile-file`
 stores a profile with a new source; a refused profile stores no source. When the source
 is stored but its profile then fails to be (the rollout check reads closed again, the
-sources lease is busy, or a write fails), the add answers the source without `profile`, `degraded` names
-`profile_not_stored`, and the command exits 1 with the update that sets it.
+sources lease is busy, or a write fails), the add answers the source without `profile`,
+`degraded` names `profile_not_stored`, and the command exits 1 with the update that sets
+it.
 
 ## Over HTTP
 

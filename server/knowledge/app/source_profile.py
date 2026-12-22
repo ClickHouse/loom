@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from itertools import batched
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import utc_now
@@ -32,7 +32,7 @@ from server.knowledge.api.models_sources import (
     ProfileAnswer,
     ProfilePreview,
 )
-from server.knowledge.app import copy_freshness, item_links_write
+from server.knowledge.app import copy_freshness
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.addresses import strip_mirror
@@ -45,6 +45,9 @@ from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
+
+if TYPE_CHECKING:
+    from server.knowledge.app.item_links_write import Owned
 
 log = logging.getLogger("loom.knowledge.source_profile")
 
@@ -255,12 +258,11 @@ async def validate_all(org: str, namespace: str, p: SourceProfile) -> None:
 async def require_open() -> None:
     """Profile rows are link writes: refused until every live replica runs the link
     writers (503 `rollout_incomplete`)."""
+    # Imported here: the link writer imports this module.
+    from server.knowledge.app import item_links_write
+
     if not await item_links_write.links_open():
         raise item_links_write.not_ready()
-
-
-def _answer(stored: StoredProfile, p: SourceProfile, changed: bool) -> ProfileAnswer:
-    return ProfileAnswer(profile_version=stored.version, digest=profiles.digest(p), changed=changed)
 
 
 async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
@@ -271,8 +273,9 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
     rule's text), then the rows of the kinds this build runs at one version, the trust
     rows dropped from the policy and the rows another source of the name left written
     removed (`_rows`). A merged profile equal to the stored one writes nothing, and a
-    stored row this build cannot read refuses it (`_stored`). Each item's links follow at
-    the next sync pass, from its stored text."""
+    stored row this build cannot read refuses it (`_stored`). Each item takes it when it
+    is derived again: at its next write, or at a sync turn that compares its stored copy
+    (`item_links_write.behind`)."""
     # Imported here: the sources handlers import this module.
     from server.knowledge.app import sources as source_ops
 
@@ -286,8 +289,9 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
             rows, before = await _stored(src)
             p = profiles.merge(before.profile, sent)
             await validate_all(src.org, src.namespace, p)
-            if profiles.digest(p) == profiles.digest(before.profile):
-                return _answer(before, p, changed=False)
+            digest = profiles.digest(p)
+            if digest == profiles.digest(before.profile):
+                return ProfileAnswer(profile_version=before.version, digest=digest, changed=False)
             version = before.version + 1
             actor = writer_actor()
             await audit.emit_strict(
@@ -308,9 +312,9 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
         "source profile applied: source=%s version=%d digest=%s",
         src.source_id,
         version,
-        profiles.digest(p)[:16],
+        digest[:16],
     )
-    return ProfileAnswer(profile_version=version, digest=profiles.digest(p), changed=True)
+    return ProfileAnswer(profile_version=version, digest=digest, changed=True)
 
 
 def _rows(
@@ -364,6 +368,9 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     counted, and a stored row this build cannot read refuses the preview (`_stored`).
     The update op's gate admits a writer of the namespace: a writer previews what an
     admin applies."""
+    # Imported here: the link writer imports this module.
+    from server.knowledge.app import item_links_write
+
     with query_tag("knowledge.source.profile"):
         _, before = await _stored(src)
         candidate = profiles.merge(before.profile, sent)
@@ -442,7 +449,7 @@ class _Sample:
         self.totals: Counter[str] = Counter()
         self.truncated = False
 
-    def add(self, uri: str, title: str, o: item_links_write.Owned) -> None:
+    def add(self, uri: str, title: str, o: Owned) -> None:
         self.sampled += 1
         reasons = o.counts.reasons
         added: list[PreviewLink] = []

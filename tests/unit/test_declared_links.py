@@ -83,10 +83,10 @@ def test_fenced_code_and_frontmatter_urls_are_not_links() -> None:
     assert _ends(stated(_input(text)).links) == [("references", OWNER, f"{CHANGE}/3")]
 
 
-def test_stated_links_stop_at_their_bound() -> None:
-    text = " ".join(f"https://wiki.example.com/p/{i}" for i in range(STATED_URLS_MAX + 2))
-    got = stated(_input(text))
-    assert len(got.links) == STATED_URLS_MAX and got.counts == {"urls_cut": 1}
+def test_stated_links_stop_at_their_bound_and_count_each_address_past_it() -> None:
+    urls = [f"https://wiki.example.com/p/{i}" for i in range(STATED_URLS_MAX + 2)]
+    got = stated(_input(" ".join([*urls, urls[-1], f"{urls[-1]}/"])))
+    assert len(got.links) == STATED_URLS_MAX and got.counts == {"urls_cut": 2}
 
 
 def test_link_edges_off_writes_no_link() -> None:
@@ -211,11 +211,12 @@ def test_contact_check_is_linear_over_long_urls() -> None:
     """Every URL at the address bound, each with an `@` that names no contact: a contact
     search that backtracks over a URL's leading run reads each one quadratically."""
     url = "https://example.com/{:04d}/" + "a" * 2_000 + "@"
-    text = " ".join(url.format(i) for i in range(SIZE // len(url)))
+    n = SIZE // len(url)
+    text = " ".join(url.format(i) for i in range(n))
     started = time.monotonic()
     got = stated(_input(text))
     assert time.monotonic() - started < 1.0
-    assert len(got.links) == STATED_URLS_MAX and got.counts == {"urls_cut": 1}
+    assert len(got.links) == STATED_URLS_MAX and got.counts == {"urls_cut": n - STATED_URLS_MAX}
 
 
 @pytest.mark.parametrize("name", sorted(inputs()))

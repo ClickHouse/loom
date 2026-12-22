@@ -2788,7 +2788,7 @@ A source's link profile says which metadata fields of its items name other items
 or entities (`links`, field rules), whether the absolute URLs in their prose are
 `references` links (`link_edges`, on by default), whether a field rule may name people
 (`person_edges`, off by default), and which origins make a link strong (`trust`; any
-other link is a lead). Each sync derives the links from the stored copies, and
+other link is a lead). Each item's links are derived from its stored copy, and
 `knowledge.get` and a search's `expand.links` read them.
 
 `profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a

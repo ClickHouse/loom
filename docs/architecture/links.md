@@ -718,10 +718,10 @@ other way). A value that is not text or an integer, names no valid address or ho
 contact, alone or in the rule's template, is counted (`field_value`, `address_invalid`,
 `contact_dropped`), never asserted, whatever the rule's `to`. `declared_links.stated`
 asserts one `references` link under `stated:text` to each absolute URL of the item's
-prose (fenced code and frontmatter skipped), at most 500 (the rest counted
-`urls_cut`): each address once over the stored forms a person may paste of the same
-document (`document_addresses`), none to the item's own address, and none to a URL that
-holds a contact in its user, path or query, which is counted (`contact_dropped`). Both
+prose (fenced code and frontmatter skipped), at most 500 (each address past them
+counted `urls_cut`): each address once over the stored forms a person may paste of the
+same document (`document_addresses`), none to the item's own address, and none to a URL
+that holds a contact in its user, path or query, which is counted (`contact_dropped`). Both
 test a field value or URL as it stands and percent-decoded once, since a query keeps
 its bytes and an email in a query value is most often encoded (`ada%40example.com`).
 The contact rule is broad on purpose, so a path that pins a version after an `@`

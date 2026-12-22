@@ -149,10 +149,10 @@ def _urls(text: str) -> Iterable[str]:
 
 def stated(inp: DeriveInput) -> Contribution:
     """One `references` link from `inp` to each address its text states a URL of, at most
-    STATED_URLS_MAX: each form of an address (an edit and a view link, with and without a
-    closing `/`) once, and none to the item itself. A URL that holds a contact, plain or
-    percent-encoded, in its user, path or query, is counted (`contact_dropped`), never
-    asserted, as a field value's is."""
+    STATED_URLS_MAX, and each address past them counted (`urls_cut`): each form of an
+    address (an edit and a view link, with and without a closing `/`) once, and none to
+    the item itself. A URL that holds a contact, plain or percent-encoded, in its user,
+    path or query, is counted (`contact_dropped`), never asserted, as a field value's is."""
     p = inp.profile.profile
     if not p.link_edges:
         return Contribution()
@@ -168,15 +168,17 @@ def stated(inp: DeriveInput) -> Contribution:
             continue
         forms = _forms(target)
         if forms & seen:
-            continue  # a form already linked, or the item itself
+            continue  # a form already linked or cut, or the item itself
         if _holds_contact(target):
             # its forms stay unseen, so a later URL of the document without one still links
             counts["contact_dropped"] += 1
             continue
-        if len(links) == STATED_URLS_MAX:
-            counts["urls_cut"] += 1
-            break
         seen |= forms
+        if len(links) == STATED_URLS_MAX:
+            # once per address, as a field's values past their bound are; the scan stays
+            # linear in the text, as one that repeats an address already reads it whole
+            counts["urls_cut"] += 1
+            continue
         links.append(
             LinkAssertion(
                 relation=STATED_RELATION,
