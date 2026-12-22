@@ -605,16 +605,27 @@ _PATHS: dict[str, PathRule] = {
             "loom.entity_triple_memories",
             "loom.entity_edges",
             "loom.entity_triples",
+            # A row derived from a decision a provider's terms purge, and its copies.
+            "loom.shared",
+            "loom.shared_versions",
+            "loom.memory_chunk_sources",
+            "loom.memory_user_corrections",
+            "loom.memory_suggestions",
+            "loom.memory_suggestion_rejections",
+            "loom.procedure_runs",
+            "loom.learnings_queue",
             "pg:loom.records",
             "pg:loom.memory_journal",
             "pg:loom.memory_redactions",
             "pg:loom.memory_vector_stage",
             "pg:loom.memory_unconfirmed",
+            "pg:loom.shared_current",
         },
         "worker",
         reason=(
             "removes the decisions mined from a document a recorded removal or erasure took "
-            "out, as that removal's cascade"
+            "out, and for a provider's terms the rows derived from them, as that removal's "
+            "cascade"
         ),
     ),
     "erasure.fence": PathRule(

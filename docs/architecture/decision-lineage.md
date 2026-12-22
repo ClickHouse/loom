@@ -399,7 +399,8 @@ decisions retire like any deleted document's.
   vector copies left to the purge window, due 22 hours after the privacy record (or
   after the phase-1 tombstone for an erasure's mark). While `mutations_behind()` says a
   table holds two unfinished mutations, phase 2 waits for a later pass; the stamped
-  cause keeps the key selected.
+  cause keeps the key selected. For a provider's terms phase 2 first purges the rows
+  derived from the decision ([terms causes](#terms-causes)).
 
 Every edge write passes the edges as read, versions included, and lands only over that
 version; a short answer leaves the key for the next pass. Each action writes one audit
@@ -411,6 +412,43 @@ request (`knowledge.restore`) writes it under the caller.
 A revive goes through `memory.restore`, so a row whose text a person refused since (a
 deletion's content refusal or a blacklist pattern) or redacted since stays tombstoned
 with its edges `retired`, and is tried again only while the restore window lasts.
+
+### Terms causes
+
+A provider's terms (`removals.TERMS_CAUSES`: `rolling_expired`) bound everything the
+source's text produced, not only the extractor's decisions. So before phase 2 purges a
+decision deleted for such a cause, `decision_cascade_acts.purge_derived_of` purges the
+rows any writer derived from it, one hop. This is an exception to the rule that Loom
+deletes only what its writer asked to delete, and it holds for these causes alone: every
+other privacy cause purges the extractor's decisions only.
+
+- **Which edges.** The live edges into the decision's key (`operator_edges.edges_into`)
+  are read, and each counted `derived_from` edge is followed (`upstream.counted`: not
+  tombstoned and not a run's reflection), unless its `from_key` is a key of the batch,
+  which the cascade decides itself. A `depends_on` edge is not followed, nor an edge
+  into a derived row: what was derived from a derived row is its own writer's business.
+- **Only this decision's.** A decision key is logical, so an edge declared before the
+  decision's head was created (compared in whole seconds, an edge's write time) was
+  derived from an earlier decision at the key and is not followed. A key whose head the
+  batch did not read follows no edge: either its purge deleted the head, which it starts
+  only once the derived rows are gone (a retry), or another removal took the head first
+  and left what was derived from it.
+- **Which rows.** Every identity holding a row at a followed `from_key`: the rows of
+  `loom.memory`, a tombstone or an older version included, the namespace's promoted row
+  at the key, and under Postgres the authority's memory and shared heads. Each live one
+  first leaves every read: a memory head by the cascade's tombstone, a promoted row by a
+  demote under the cascade's actor. `decision_purge.purge_derived` then removes them
+  ([the decision purge](#the-decision-purge)).
+- **Order.** The decision is purged only once every row derived from it is confirmed
+  gone; a row left keeps the decision for the next pass, which reads its edges again.
+  Each confirmed row gets its own audit subject: its `memory_id` (for a promoted row,
+  the id it was promoted from), action `deleted`, reason `derived_from:<cause>`, and the
+  hash of the decision's first gone document.
+- **Rolling upgrades.** The step writes no new shape, so it needs no fleet gate and runs
+  from the build that ships it. A build without it purges a terms decision's own rows
+  only, and nothing looks for the rows derived from a decision purged that way: the
+  `deleted` edges it leaves name no writer, and a later decision can be mined at the
+  same key.
 
 ### Sweeping
 
@@ -447,7 +485,9 @@ count the cascade's edges by state.
 
 ### Metrics
 
-`loom.decision.cascade` counts decisions acted on by action. `loom.decision.cascade.lag_s`
+`loom.decision.cascade` counts decisions acted on by action, and under
+`derived_deleted` the rows derived from them that a provider's terms purged
+([terms causes](#terms-causes)). `loom.decision.cascade.lag_s`
 is the oldest of: a gone document a served decision still answers for, a namespace left
 with work, a namespace no pass reached since its last visit. `loom.decision.purge.lag_s`
 is the longest wait of a decision removed for privacy for its purge. M1, the served
@@ -720,6 +760,20 @@ key whose rows all read clean; a key with rows left is answered unconfirmed and 
 calls again. The purge records no content refusal: a purged decision is not refused.
 `decision_purge.mutations_behind` tells a caller to defer while a table holds two
 unfinished mutations.
+
+`decision_purge.purge_derived` removes the rows derived from a decision a provider's
+terms delete ([terms causes](#terms-causes)) by the same steps, one identity's keys a
+group, over `DERIVED_PURGE_TABLES`. Every statement binds the group's agent, user and
+session; its records are of any schema, and under Postgres its record heads are the
+identity's. The group of a promoted row (identity `_shared`, `-`, `-`) also takes the
+authority's shared head by its own id, `loom.shared` and its history; any other group
+its chunk sources and corrections, and the key's procedure runs and learning
+candidates. Both take every version of a suggestion naming the row, or naming its key at
+either end or as the target, and that suggestion's rejections, by fingerprint. It
+writes no lineage edge, and under Postgres rewrites no key partition: the decision purge
+that follows rewrites it before any edge reads `deleted`. Its residue check alone
+confirms a row.
+`DERIVED_NOT_PURGED` names the tables it leaves and why.
 
 ### Restore
 

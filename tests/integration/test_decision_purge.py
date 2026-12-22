@@ -1,6 +1,8 @@
 """The decision purge on the real schema: a mined decision loses every version and copy,
 under every `memory_id` its key held, its edges are written `deleted` only once nothing
-of it reads, and the other decision of the document stays.
+of it reads, and the other decision of the document stays. The rows derived from a
+decision a provider's terms purge leave every table under each writer's identity, the
+promoted row included, and another row of the namespace stays.
 
 A defect these fail on: a statement of `DECISION_PURGE_TABLES` the table refuses, an id
 of an earlier incarnation left in a table, an edge written `deleted` while a row of its
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -365,3 +368,111 @@ async def _pg_left(org: str, ids: list[str], marked: Sequence[int] = ()) -> dict
             ),
         }
     return {k: int(v) for k, v in out.items() if v}
+
+
+DERIVED_KEYS = ["note:p", "note:x", "note:s"]
+
+
+async def _write_derived(org: str, ns: str) -> None:
+    """A person's row, an agent's row promoted to a third key, and another agent row."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.api.models_lifecycle import MemoryPromoteInput
+    from server.memory.app.promote import handle_memory_promote
+    from server.memory.app.write import handle_memory_set
+
+    agent = {"org": org, "namespace": ns, "agent": "agent-x"}
+    with lineage.as_person(org, [ns], "ana@example.com", user_id="u1"):
+        await handle_memory_set(
+            MemorySetInput(
+                **agent,
+                user_id="u1",
+                session_id="s1",
+                memory_key="note:p",
+                value="Readers fetch two pages of rows at a time.",
+            )
+        )
+    with lineage.as_person(org, [ns], "ana@example.com"):
+        for key, value in (
+            ("note:x", "A page holds fifty rows."),
+            ("note:kept", "Writers batch their rows by key."),
+        ):
+            await handle_memory_set(MemorySetInput(**agent, memory_key=key, value=value))
+        await handle_memory_promote(
+            MemoryPromoteInput(**agent, memory_key="note:x", target_key="note:s")
+        )
+    await lineage.projected(org, ns)
+
+
+async def _derived_left(org: str, ns: str, keys: list[str]) -> dict[str, int]:
+    """Rows at `keys` in every ClickHouse table of `DERIVED_PURGE_TABLES` keyed by
+    `memory_key`, and under the Postgres authority the memory and shared heads."""
+    from server.memory.store.decision_purge import DERIVED_PURGE_TABLES
+
+    keyed = {
+        str(r["table"])
+        for r in await get_client().query_all(
+            "SELECT table FROM system.columns WHERE database = 'loom' AND name = 'memory_key'"
+        )
+    }
+    out: dict[str, int] = {}
+    for table in sorted(DERIVED_PURGE_TABLES):
+        name = table.removeprefix("loom.")
+        if table.startswith("pg:") or name not in keyed:
+            continue
+        n = await _count(
+            table,
+            "org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)}",
+            {"org": org, "ns": ns, "keys": keys},
+        )
+        if n:
+            out[table] = n
+    if pg.enabled():
+        for table in ("memory_current", "shared_current"):
+            n = await pg.fetchval(
+                f"SELECT count(*) FROM loom.{table} WHERE org = $1 AND namespace = $2"
+                " AND memory_key = ANY($3::text[])",
+                org,
+                ns,
+                keys,
+            )
+            if n:
+                out[f"pg:loom.{table}"] = int(n)
+    return out
+
+
+async def test_the_rows_derived_from_a_decision_leave_every_table(org: str) -> None:
+    """Every identity at the derived keys is found, the promoted row's included, and
+    purged until each reads clean; nothing of them is left, under either authority, and
+    the namespace's other row keeps its head."""
+    from server.memory.domain.search_types import SHARED_AGENT
+
+    ns = "derived"
+    await _write_derived(org, ns)
+    if pg.enabled():
+        # The cascade reaches a derived row a pass after its promotion: the publish job that
+        # carried its ids ended longer ago than a send of it can land, so the purge has no
+        # lease of it to wait out inside the fence.
+        await pg.execute(
+            "UPDATE loom.jobs SET lease_until = now() - interval '1 hour',"
+            " finished_at = now() - interval '1 hour' WHERE org = $1 AND state = 'done'",
+            org,
+        )
+    found = await decision_purge.derived_identities(org, ns, DERIVED_KEYS)
+    assert set(found) == {
+        (org, ns, "agent-x", "u1", "s1", "note:p"),
+        (org, ns, "agent-x", "-", "-", "note:x"),
+        (org, ns, SHARED_AGENT, "-", "-", "note:s"),
+    }
+    assert await _derived_left(org, ns, DERIVED_KEYS)
+    left = set(found)
+    for _ in range(60):
+        left -= await decision_purge.purge_derived(
+            org, sorted(left), cause="rolling_expired", pass_id="p_dd", due_by=datetime.now(UTC)
+        )
+        if not left:
+            break
+        await asyncio.sleep(0.5)
+    assert not left
+    assert await _derived_left(org, ns, DERIVED_KEYS) == {}
+    assert await decision_purge.derived_identities(org, ns, DERIVED_KEYS) == []
+    assert await _derived_left(org, ns, ["note:kept"])

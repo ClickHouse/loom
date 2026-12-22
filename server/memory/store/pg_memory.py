@@ -5221,18 +5221,36 @@ def _pairs_where(alias: str) -> str:
     )
 
 
+async def identities_at_keys(
+    org: str, namespace: str, keys: Sequence[str]
+) -> list[tuple[str, str, str, str]]:
+    """(agent, user_id, session_id, memory_key) of every head at `keys` in `namespace`, a
+    deleted one too; one statement on `memory_current_by_key`."""
+    named = sorted({k for k in keys if not pg.unstorable_key([org, namespace, k])})
+    if not named:
+        return []
+    rows = await pg.fetch(
+        "SELECT agent, user_id, session_id, memory_key FROM loom.memory_current "
+        "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[])",
+        org,
+        namespace,
+        named,
+    )
+    return [(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows]
+
+
 async def delete_pg_memory_keys(
     org: str, pairs: Sequence[tuple[str, str]], *, rows: Sequence[Mapping[str, Any]]
 ) -> int:
     """Heads, the deliveries and unconfirmed markers of every revision, followers, usage
-    counters and content keys of these (namespace, memory_id) pairs, and their content in
-    the jobs that carry it, in one transaction, each id kept as evidence
-    (`loom.erased_memories`); then the wait for the removed deliveries' publishers and the
-    scrubbed jobs' runs. The statements and lock order of an erasure page
-    (`steps_pg._erase_page`), whose content-key delete goes with a memory's last row.
-    `rows` are the keys' identities, for the scope's refusal locks: `refusals.RefusalLocked`
-    while an erasure holds the scope. Called inside `purge_decisions`' fence; takes none of
-    its own. Answers the rows removed."""
+    counters and content keys of these (namespace, memory_id) pairs, a shared head of a
+    pair's id with its sources, and their content in the jobs that carry it, in one
+    transaction, each memory id kept as evidence (`loom.erased_memories`); then the wait
+    for the removed deliveries' publishers and the scrubbed jobs' runs. The statements and
+    lock order of an erasure page (`steps_pg._erase_page`), whose content-key delete goes
+    with a memory's last row. `rows` are the keys' identities, for the scope's refusal
+    locks: `refusals.RefusalLocked` while an erasure holds the scope. Called inside the
+    decision purge's fence; takes none of its own. Answers the rows removed."""
     from server.memory.store import refusals
 
     wanted = [(ns, UUID(i)) for ns, i in sorted({(str(ns), str(i)) for ns, i in pairs})]
@@ -5288,6 +5306,13 @@ async def delete_pg_memory_keys(
             "count(*) FILTER (WHERE tombstoned_at IS NULL) AS live FROM gone",
             *args,
         )
+        # A promoted row's head, its sources with it (ON DELETE CASCADE), before the content
+        # keys, which a shared head keeps; as an erasure page takes it after the heads.
+        shared = await conn.fetchval(
+            f"WITH gone AS (DELETE FROM loom.shared_current WHERE {where_c} RETURNING 1) "
+            "SELECT count(*) FROM gone",
+            *args,
+        )
         deleted = await conn.execute(DELETE_CONTENT_KEYS_SQL, *args)
         # A transfer job's payload carrying a memory's content loses it, as at a redaction.
         job_leases = await jobs.scrub_memories(conn, org, wanted)
@@ -5296,4 +5321,4 @@ async def delete_pg_memory_keys(
             # Last, so the partition's row is held only to the commit.
             await key_rewrite.count_delete(conn, org)
     await pg.wait_out([*(float(x) for x in removed["left_s"]), *job_leases])
-    return int(heads["n"]) + int(follow or 0)
+    return int(heads["n"]) + int(shared or 0) + int(follow or 0)

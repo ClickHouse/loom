@@ -718,6 +718,22 @@ async def head_rows(
     }
 
 
+async def head_ids(org: str, namespace: str, keys: Sequence[str]) -> dict[str, str]:
+    """The memory id of each of `keys`' heads in `namespace`, a tombstone included, by key;
+    a key with no head is left out."""
+    named = sorted({k for k in keys if not pg.unstorable_key([org, namespace, k])})
+    if not named:
+        return {}
+    found = await pg.fetch(
+        "SELECT memory_key, memory_id::text AS memory_id FROM loom.shared_current "
+        "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[])",
+        org,
+        namespace,
+        named,
+    )
+    return {str(r["memory_key"]): str(r["memory_id"]) for r in found}
+
+
 async def live_keys(org: str, namespace: str, keys: Sequence[str]) -> set[str]:
     """Those of `keys` whose head in `namespace` holds a live row."""
     named = sorted({k for k in keys if not pg.unstorable_key([org, namespace, k])})

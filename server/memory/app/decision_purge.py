@@ -14,6 +14,11 @@ key whose rows are still readable (a running mutation, a fence that was busy, a 
 that landed during the deletes) keeps its edges and is answered unconfirmed, for the
 caller's next call, as is the group while a content send of its namespace may still land. No
 content refusal is recorded: a purged decision is not refused.
+
+`purge_derived` runs the same group steps over the rows any writer derived from a decision
+a provider's terms purge (`removals.TERMS_CAUSES`), each group one identity's keys, with
+records of any schema and the tables only a derived row fills (`DERIVED_PURGE_TABLES`); it
+writes no edge, and its residue check alone confirms a row.
 """
 
 from __future__ import annotations
@@ -36,7 +41,8 @@ from server.core import (
 )
 from server.core.ch import write_limit_s
 from server.memory.app import webhooks
-from server.memory.domain.lineage import ERASURE_CAUSE, EXTRACTOR_AGENT, MemoryKey
+from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.lineage import ERASURE_CAUSE, MemoryKey
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import decision_purge as store
 from server.memory.store import (
@@ -45,6 +51,7 @@ from server.memory.store import (
     memory_rows_by_identity_keys,
     pg_memory,
     pg_records,
+    pg_shared,
     refusals,
 )
 from server.memory.store.lifecycle import downgrade_consolidated_dependents
@@ -71,10 +78,20 @@ def _groups(keys: Sequence[MemoryKey]) -> dict[str, list[str]]:
     """The keys by namespace; ValueError for a key of another identity."""
     out: dict[str, set[str]] = defaultdict(set)
     for ns, agent, user_id, session_id, key in keys:
-        if (agent, user_id, session_id) != (EXTRACTOR_AGENT, "-", "-"):
+        if (agent, user_id, session_id) != store.EXTRACTOR:
             raise ValueError("purge_decisions takes the extractor's decisions only")
         out[ns].add(key)
     return {ns: sorted(ks) for ns, ks in sorted(out.items())}
+
+
+def _by_identity(
+    identities: Sequence[IdentityKey],
+) -> dict[tuple[str, store.Identity], list[str]]:
+    """The keys by namespace and identity, in that order."""
+    out: dict[tuple[str, store.Identity], set[str]] = defaultdict(set)
+    for _org, ns, agent, user_id, session_id, key in identities:
+        out[(ns, (agent, user_id, session_id))].add(key)
+    return {group: sorted(ks) for group, ks in sorted(out.items())}
 
 
 def _widths(
@@ -113,9 +130,11 @@ async def purge_decisions(
         for start in range(0, len(names), store.GROUP_KEYS):
             group = names[start : start + store.GROUP_KEYS]
             with governance_journal.not_journalled("decision.purge"):
-                ready = await _purge_group(org, namespace, group, vectors=vectors, due_by=due_by)
+                ready = await _purge_group(
+                    org, namespace, store.EXTRACTOR, group, vectors=vectors, due_by=due_by
+                )
             if ready:
-                clean.append((namespace, ready))
+                clean.append((namespace, [(namespace, *store.EXTRACTOR, k) for k in ready]))
     if clean and pg.enabled():
         # The keys' content keys went with their rows, in this call, an earlier one or an
         # erasure page: no edge reads `deleted` before a rewrite of their partition has
@@ -124,44 +143,109 @@ async def purge_decisions(
         # delete in the partition.
         await key_rewrite.rewrite(org)
     confirmed = 0
-    for namespace, ready in clean:
+    for namespace, read_clean in clean:
         with governance_journal.not_journalled("decision.purge"):
-            done = await _confirm(org, ready, cause=cause, pass_id=pass_id)
+            done = await _confirm(org, read_clean, cause=cause, pass_id=pass_id)
             if done:
                 await _focus_resting(org, namespace, done)
         confirmed += len(done)
     return confirmed
 
 
+async def purge_derived(
+    org: str,
+    identities: Sequence[IdentityKey],
+    *,
+    cause: str,
+    pass_id: str,
+    due_by: datetime,
+) -> set[IdentityKey]:
+    """Remove these rows of any writer, with every version, under every `memory_id` each
+    ever held, and every copy, by the steps of `purge_decisions`' groups, one identity's
+    keys a group: the ids and records read first; inside the forget fence, the Postgres
+    authority's rows, the wait for the namespace's content sends, then every table of
+    `DERIVED_PURGE_TABLES`; then the residue check. Vectors join the memory index's purge
+    window, closed no later than `due_by`. Answers the identities with nothing left. No
+    content refusal is recorded, and no edge is written. Under Postgres the content keys
+    the rows took leave the key partition's file at the rewrite of the decision purge that
+    follows: no decision's edge reads `deleted` before it."""
+    confirmed: set[IdentityKey] = set()
+    for (namespace, identity), names in _by_identity(identities).items():
+        for start in range(0, len(names), store.GROUP_KEYS):
+            group = names[start : start + store.GROUP_KEYS]
+            with governance_journal.not_journalled("decision.purge"):
+                ready = await _purge_group(
+                    org, namespace, identity, group, derived=True, vectors="window", due_by=due_by
+                )
+            confirmed.update((org, namespace, *identity, k) for k in ready)
+    log.info(
+        "decision purge: %d of %d derived rows purged for %s (pass %s)",
+        len(confirmed),
+        len(identities),
+        cause,
+        pass_id,
+    )
+    return confirmed
+
+
+async def derived_identities(org: str, namespace: str, keys: Sequence[str]) -> list[IdentityKey]:
+    """Every identity holding a row at `keys`: ClickHouse's (`store.identities_at`, the
+    promoted rows included), and under Postgres the authority's memory and shared heads,
+    which a send may not have landed yet."""
+    found = set(await store.identities_at(org, namespace, keys))
+    if pg.enabled():
+        found.update(
+            (org, namespace, *held)
+            for held in await pg_memory.identities_at_keys(org, namespace, keys)
+        )
+        found.update(
+            (org, namespace, *store.SHARED, k)
+            for k in await pg_shared.head_ids(org, namespace, keys)
+        )
+    return sorted(found)
+
+
 async def _purge_group(
     org: str,
     namespace: str,
+    identity: store.Identity,
     group: list[str],
     *,
+    derived: bool = False,
     vectors: Literal["now", "window"],
     due_by: datetime | None,
-) -> list[MemoryKey]:
-    """The group's deletes, then its residue check: the keys with nothing left, whose
-    edges the caller writes."""
-    identities = [(org, namespace, EXTRACTOR_AGENT, "-", "-", k) for k in group]
+) -> list[str]:
+    """The group's deletes, then its residue check: the keys with nothing left. The
+    extractor's decision records, or with `derived` the identity's records of any schema
+    and the tables only a derived row fills."""
+    identities = [(org, namespace, *identity, k) for k in group]
+    schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
     heads = await memory_rows_by_identity_keys(identities, sequential=True, include_tombstoned=True)
-    ids = await store.incarnations(org, namespace, group)
+    ids = await store.incarnations(org, namespace, group, identity=identity)
     for ident, row in heads.items():
         ids.setdefault(ident[5], set()).add(str(row.memory_id))
-    records = await store.record_ids(org, namespace, group)
+    if pg.enabled() and identity == store.SHARED:
+        # A promoted row's head has its own id, which no memory row holds.
+        for key, held_id in (await pg_shared.head_ids(org, namespace, group)).items():
+            ids.setdefault(key, set()).add(held_id)
+    records = await store.record_ids(org, namespace, group, identity=identity, derived=derived)
     if pg.enabled():
         # A record whose send is pending is in no ClickHouse table yet.
-        for key, held in (await pg_records.decision_record_ids(org, namespace, group)).items():
+        pending = await pg_records.record_ids_of(
+            org, namespace, group, writer=identity, schemas=schemas
+        )
+        for key, held in pending.items():
             records.setdefault(key, set()).update(held)
-    shared = await store.shared_keys(org, namespace, group)
+    shared = await store.shared_keys(org, namespace, group, identity=identity)
+    agent, user_id, session_id = identity
     rows = [
         {
             "org": org,
             "namespace": namespace,
-            "agent": EXTRACTOR_AGENT,
-            "user_id": "-",
-            "session_id": "-",
+            "agent": agent,
+            "user_id": user_id,
+            "session_id": session_id,
             "memory_key": k,
         }
         for k in group
@@ -179,14 +263,27 @@ async def _purge_group(
                 pairs = [(namespace, i) for k in group for i in ids.get(k, ())]
                 await pg_memory.delete_pg_memory_keys(org, pairs, rows=rows)
                 every = {r for held in records.values() for r in held}
-                gone = await pg_records.purge_decision_heads(org, namespace, group, every)
+                gone = await pg_records.purge_writer_heads(
+                    org, namespace, group, every, writer=identity, schemas=schemas
+                )
                 # A head a write committed since the reads names a record they missed.
                 for key, held in gone.items():
                     records.setdefault(key, set()).update(held)
                 parts = list(ch_params.chunks_multi(group, widths=_widths(ids, records)))
                 sends = await _content_sends_left(org, namespace)
             uncertain(True)
-            await _delete(org, namespace, parts, ids, records, shared, vectors, due_by)
+            await _delete(
+                org,
+                namespace,
+                identity,
+                parts,
+                ids,
+                records,
+                shared,
+                vectors=vectors,
+                due_by=due_by,
+                derived=derived,
+            )
             uncertain(False)
     except lease_writes.FenceUnavailableError as e:
         log.warning(
@@ -217,7 +314,7 @@ async def _purge_group(
             org,
         )
         return []
-    return await _clean(org, namespace, parts, ids, identities)
+    return await _clean(org, namespace, identity, parts, ids, identities, schemas=schemas)
 
 
 async def _focus_resting(org: str, namespace: str, keys: list[str]) -> None:
@@ -256,27 +353,36 @@ def _ids_of(part: Sequence[str], ids: Mapping[str, Collection[str]]) -> dict[str
 async def _delete(
     org: str,
     namespace: str,
+    identity: store.Identity,
     parts: Sequence[list[str]],
     ids: Mapping[str, Collection[str]],
     records: Mapping[str, Collection[str]],
     shared: set[str],
+    *,
     vectors: Literal["now", "window"],
     due_by: datetime | None,
+    derived: bool,
 ) -> None:
     """Step 4 inside the fence, a part of the group at a time: every ClickHouse copy, the
     history and the heads last."""
     for part in parts:
         part_ids = _ids_of(part, ids)
         part_records = sorted({r for k in part for r in records.get(k, ())})
-        await store.delete_embeddings(org, namespace, part, vectors=vectors, due_by=due_by)
-        await store.delete_rows(org, namespace, part, part_ids, part_records)
+        await store.delete_embeddings(
+            org, namespace, part, vectors=vectors, due_by=due_by, identity=identity
+        )
+        await store.delete_rows(
+            org, namespace, part, part_ids, part_records, identity=identity, derived=derived
+        )
         await store.delete_entity_rows(org, namespace, part_ids)
         unshared = [k for k in part if k not in shared]
         for pair in store.GRAPH_PAIRS:
             owned = await store.graph_owned_only(pair, org, namespace, unshared)
             await store.delete_graph(pair, org, namespace, owned)
         await store.delete_links(org, namespace, unshared)
-        await store.delete_after_graph(org, namespace, part, part_ids)
+        await store.delete_after_graph(org, namespace, part, part_ids, identity=identity)
+        if derived:
+            await store.delete_derived(org, namespace, part, identity=identity)
         # A purged decision's review records go with it (they hold who confirmed it and
         # their reason and note), under every id the key ever held.
         await decision_reviews.delete_by_memory_ids(
@@ -285,36 +391,48 @@ async def _delete(
         # The history names every id until its mutation finishes: sent once no entity
         # table holds a row of them, and none of its own runs.
         entity_rows = [
-            await store.holds_rows(t, org, namespace, part, part_ids)
+            await store.holds_rows(t, org, namespace, part, part_ids, identity=identity)
             for t in store.MUTATION_TABLES[1:]
         ]
         if not any(entity_rows):
             running = await store.unfinished_mutations(tables=("memory_versions",))
-            if not running and await store.holds_rows("memory_versions", org, namespace, part, {}):
-                await store.delete_versions(org, namespace, part)
-        await store.delete_heads(org, namespace, part)
+            if not running and await store.holds_rows(
+                "memory_versions", org, namespace, part, {}, identity=identity
+            ):
+                await store.delete_versions(org, namespace, part, identity=identity)
+        await store.delete_heads(org, namespace, part, identity=identity)
 
 
 async def _clean(
     org: str,
     namespace: str,
+    identity: store.Identity,
     parts: Sequence[list[str]],
     ids: Mapping[str, Collection[str]],
     identities: Sequence[IdentityKey],
-) -> list[MemoryKey]:
+    *,
+    schemas: Sequence[str] | None,
+) -> list[str]:
     """The residue check, a part at a time as the deletes bound them: the keys with
-    nothing left. Under Postgres a memory or record head the authority still holds counts
-    too."""
+    nothing left. Under Postgres a memory, shared or record head the authority still
+    holds counts too."""
     left: set[str] = set()
     for part in parts:
-        left.update(await store.residue(org, namespace, part, _ids_of(part, ids)))
+        left.update(
+            await store.residue(org, namespace, part, _ids_of(part, ids), identity=identity)
+        )
     if pg.enabled():
+        every = [k for p in parts for k in p]
         heads = await pg_memory.heads_by_keys(identities, include_tombstoned=True)
         left.update(ident[5] for ident in heads)
-        left.update(await pg_records.decision_heads(org, namespace, [k for p in parts for k in p]))
-    return [
-        (namespace, EXTRACTOR_AGENT, "-", "-", k) for part in parts for k in part if k not in left
-    ]
+        if identity == store.SHARED:
+            left.update(await pg_shared.head_ids(org, namespace, every))
+        left.update(
+            await pg_records.writer_head_keys(
+                org, namespace, every, writer=identity, schemas=schemas
+            )
+        )
+    return [k for part in parts for k in part if k not in left]
 
 
 async def _confirm(org: str, clean: list[MemoryKey], *, cause: str, pass_id: str) -> list[str]:
