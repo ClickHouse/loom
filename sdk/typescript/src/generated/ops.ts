@@ -11823,6 +11823,7 @@ export interface KnowledgeSourceInspectOutput {
   uri_prefix?: string;
   mine_decisions?: boolean;
   discover_org_wide?: boolean;
+  reads_as?: Record<string, string[]> | null;
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -12560,6 +12561,8 @@ export interface KnowledgeSourceUpdateInput {
   exclude_authors?: string[] | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
   discover_org_wide?: boolean | null;
+  /** Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name */
+  reads_as?: Record<string, string[]> | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -12596,6 +12599,10 @@ export interface KnowledgeSourceUpdateOutput {
   card?: SourceCardSummary | null;
   /** The source's contract after the call; null when the call set no contract field. */
   contract?: ContractView | null;
+  /** The source's reads_as mapping as stored after a call that sent it; null for any other call. */
+  reads_as?: Record<string, string[]> | null;
+  /** The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. */
+  labels_without_bot?: string[] | null;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
@@ -26130,7 +26137,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"qualify": "", "profile_digest": ""} },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },

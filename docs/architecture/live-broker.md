@@ -551,8 +551,11 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
   verified identity, the list's owner and the source's group evidence within
-  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A caller with no
-  verified identity passes only a list open to anyone. A connected source's list also
+  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A bot reading on
+  its own token passes as the principals the source's `reads_as` mapping names for its
+  labels, as a mirror read admits it
+  ([who may read](document-sources.md#who-may-read)). Any other caller with no verified
+  identity passes only a list open to anyone. A connected source's list also
   admits its owner, whose own account read it, even when the store withholds the share
   list; any other withheld list, and evidence that cannot be read, admit nobody.
   Otherwise the answer is `no_access` with every other field empty. A mirrored or

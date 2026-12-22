@@ -100,6 +100,11 @@ and no `creator` reads as its own subject. A delegated token reads as its creato
 with the signed Boolean `reads_as_creator` claim. Missing means false; a non-Boolean
 claim refuses the token. An on-behalf request, an end-user identity and auth-off mode
 name nobody. A subject spelling proves neither a verified email nor a hosted domain.
+A registered bot's own token reads as no person, but through the `reads_as` mappings of
+the labels its row declares (`bot_name`); of the tokens made from another, only an
+assistant answer token whose creator is its own subject and that carries the signed
+Boolean `reads_as_bot` claim does, which the assistant sets only when it answers the
+bot's own token.
 
 `POST /v1/me/personal_tokens.create` sets this claim only from a person's primary
 first-party sign-in session. It rejects service accounts, delegated tokens,

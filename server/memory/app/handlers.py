@@ -1356,22 +1356,31 @@ async def rerun_delete_check(
         # History can lose the checked state to a same-version collision. The
         # committed tombstone carries the content this deletion actually removed.
         removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
-    if removed is None:
-        await _close_check(check)
-        return None
-    if committed is None:
-        recovered = await _recover_missing_tombstone(removed, check, tombstone, owes_job=owes_job)
-        if isinstance(recovered, MemoryDeleteVersionOutput):
-            return recovered
-        tombstone = recovered
-        if tombstone != int(check["tombstone"]):
-            committed = await _version_row(removed, tombstone)
-            if committed.tombstoned_at is None or committed.source_trace != delete_version_trace(
-                checked
-            ):
-                raise BackendUnavailableError("the recovered tombstone no longer matches its check")
-            removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
-    return await finish_delete_check(removed, check, tombstone=tombstone, deadline=deadline)
+    # A retry and the worker run the check outside the delete's own block, whose removal its
+    # first call recorded: the tombstone the check writes again, the copy it writes back,
+    # what it retires and its done row go on that removal's path, as quorum writes.
+    with governance_journal.journalled_by("memory.delete_version"):
+        if removed is None:
+            await _close_check(check)
+            return None
+        if committed is None:
+            recovered = await _recover_missing_tombstone(
+                removed, check, tombstone, owes_job=owes_job
+            )
+            if isinstance(recovered, MemoryDeleteVersionOutput):
+                return recovered
+            tombstone = recovered
+            if tombstone != int(check["tombstone"]):
+                committed = await _version_row(removed, tombstone)
+                if (
+                    committed.tombstoned_at is None
+                    or committed.source_trace != delete_version_trace(checked)
+                ):
+                    raise BackendUnavailableError(
+                        "the recovered tombstone no longer matches its check"
+                    )
+                removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
+        return await finish_delete_check(removed, check, tombstone=tombstone, deadline=deadline)
 
 
 async def _close_check(check: dict[str, Any]) -> None:

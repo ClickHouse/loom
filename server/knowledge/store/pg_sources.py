@@ -671,16 +671,19 @@ _DISCOVERS = (
 )
 
 
-async def mirrored_registrations(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
+async def mirrored_registrations(
+    org: str, namespaces: Sequence[str], *, mappings: bool = False
+) -> list[dict[str, Any]]:
     """The active mirrored rows of `namespaces`: the native ones and every worker row, with
     its config, worker subject and `discover_org_wide`, which the caller filters
-    (`source_access`)."""
+    (`source_access`), and with `mappings` its stored options."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
     found = await pg.fetch(
         "SELECT namespace, name, credential_mode, source_id::text AS source_id, owner_subject, "
-        f"worker_subject, config_json, {_DISCOVERS} FROM {TABLE} WHERE org = $1 "
+        f"worker_subject, config_json, {'options_json, ' if mappings else ''}{_DISCOVERS} "
+        f"FROM {TABLE} WHERE org = $1 "
         "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,

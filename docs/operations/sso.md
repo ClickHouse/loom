@@ -562,7 +562,9 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   enforces it (`bot_flags: enforced` in `ops.capabilities`); before, the
   registration is refused. A replace that would drop a flag the bot carries is
   refused unless it names the flag again or passes `--clear-flags`. What each flag
-  allows is in [bot flags](../guides/tokens-and-grants.md#bot-flags).
+  allows is in [bot flags](../guides/tokens-and-grants.md#bot-flags). `--reads-as LABEL`
+  (repeatable; `reads_as`) declares an identity label a namespace admin may map, on a
+  mirrored source, to principals its lists name; the label alone grants nothing.
 
 - **How long a token lives.** Unasked, a token lives an hour, or the bot's
   maximum when that is shorter. A bot registered with
