@@ -18,7 +18,7 @@ from starlette.background import BackgroundTask
 from starlette.responses import PlainTextResponse
 
 from server.core import diagnostics, request_work
-from server.observability import otel, otel_exporters, otel_langfuse
+from server.observability import metrics, otel, otel_exporters, otel_langfuse
 from server.observability.otel_privacy import asgi_meter_provider, public_span_processor
 from server.transport.request_scope import HTTPApplication
 from tests.unit.insert_encoding import OtelEncodingClient
@@ -143,6 +143,22 @@ def test_operation_metrics_keep_ordinary_values_and_drop_marked(monkeypatch, tra
                 "loom.status_class": "server",
             },
         )
+
+
+def test_search_fold_counts_drop_private_work_and_marked_requests(monkeypatch):
+    # A search that read mirrored items folds copies that each have their own access list.
+    counter = Mock()
+    monkeypatch.setattr(metrics, "_search_collapsed", counter)
+    folded = {"same_text": 2, "document": 1}
+    with diagnostics.private_work():
+        metrics.record_search_collapsed(folded)
+    with request_work.http_owner({}):
+        mark()
+        metrics.record_search_collapsed(folded)
+    counter.add.assert_not_called()
+    metrics.record_search_collapsed(folded)
+    assert counter.add.call_count == 2
+    counter.add.assert_any_call(2, attributes={"reason": "same_text"})
 
 
 def test_root_log_handler_flushes_only_public_records_on_shutdown(monkeypatch):

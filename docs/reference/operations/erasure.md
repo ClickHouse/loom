@@ -22,6 +22,7 @@ Export the rows about a user, a namespace or a list of namespaces, each section 
 | `requester` | `str` | required | email or service account requesting the export |
 | `include_tombstoned` | `bool` | `True` | Include tombstoned memory and conversation rows. |
 | `section_limit` | `int` | `10000` | Per-section caps. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -115,6 +116,7 @@ Preview one person's words and items across the sources of one or more namespace
 | `selection` | `dict[str, dict[str, list[str]]]` | *(computed)* | Names to erase per namespace and address (at most 2,000) of an earlier answer; [] leaves a document out, an address not named erases all its names. |
 | `earlier` | `dict[str, dict[str, list[str]]]` | *(computed)* | Per namespace and address of an earlier answer, its turn_sha256s, which the answer's changes compare with. |
 | `earlier_revisions` | `dict[str, dict[str, int]]` | *(computed)* | Per namespace and address of an earlier answer, its revision; a document still at it is not reported as changed. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -175,6 +177,16 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `found_after_preview` | `int \| None` |  |
 | `name_only_not_erased` | `int \| None` |  |
 | `deleted_documents_purged` | `int \| None` |  |
+| `copies_purged` | `int \| None` | More counts of a `speaker` erasure: listed documents whose head no longer held the person while an older version or a deleted head did (every version purged), listed documents no copy held the person's words in any more, listed documents… |
+| `already_removed` | `int \| None` |  |
+| `left_out` | `int \| None` |  |
+| `code_rows_stripped` | `int \| None` |  |
+| `matched_ids` | `list[SpeakerReceiptId] \| None` | The upstream ids the preview matched, each as its hash, never in clear. |
+| `mirror_lines` | `list[SpeakerReceiptMirror] \| None` | One line per mirror the request named, included or left. |
+| `upstream_holders` | `list[str] \| None` | The kinds of the sources the erasure covered, whose upstream system keeps its own original of what Loom erased. |
+| `held_outside` | `list[str] \| None` | The copies of the person's words Loom keeps no record of, which no erasure reaches: a table source owner's raw copy, a chat app's posted answers, conversations a browser assistant keeps, results a caller kept. |
+| `unattributed` | `str \| None` | What the erasure leaves inside a message, comment or block credited to another author; the same words on every receipt. |
+| `scope_sentence` | `str \| None` | What the erasure covered, worded for the kind of view its requester confirmed it from; the same words on every receipt of that kind. |
 
 ## `erasure.suppressions_list`
 

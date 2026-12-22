@@ -17,6 +17,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import Coverage, CoverageView
 from server.core.tag_sql import BlankFreeTags
+from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
@@ -31,6 +32,7 @@ from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import ChunkRef
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
@@ -205,8 +207,8 @@ class MemorySearchFields(BaseModel):
     # from the ranked pool BEFORE the window is assembled, so the window fills
     # from the next-best candidates instead of returning a shorter list. An
     # agent loop re-reads many of the same keys within minutes; keeping what
-    # it saw lets it stop paying for them. Empty = unchanged.
-    exclude_keys: list[str] = Field(default_factory=list, max_length=200)
+    # it saw lets it stop paying for them. At most 2,000 keys; empty = unchanged.
+    exclude_keys: list[str] = Field(default_factory=list, max_length=EXCLUDE_WIRE_MAX)
     # The first page's rows whose `kind:<name>` tag names one of these come first, around
     # the rows that keep their places (rows placed by something other than rank, rows the
     # stale-code move placed), each group in rank order; empty = rank order.
@@ -563,7 +565,7 @@ class MemorySearchFields(BaseModel):
         return self
 
 
-class MemorySearchInput(MemorySearchFields, ReplyChars):
+class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput):
     """Search the namespace's memories.
 
     Only `semantic`, `procedural`, and `preference` memories are embedded
@@ -1221,7 +1223,7 @@ class MemorySearchOutput(BaseModel):
 # lands typed records; free-text rows are silently excluded (JSONExtract → 0).
 
 
-class MemoryAggregateInput(_Identity, ReplyChars):
+class MemoryAggregateInput(_Identity, ReplyChars, PerItemInput):
     """Templated SQL aggregation over typed records in loom.memory.
 
     A high row is never counted, grouped or matched: its value is readable by key only.
@@ -1262,7 +1264,7 @@ class MemoryAggregateOutput(BaseModel):
 # ============================================================
 
 
-class MemorySearchTraceInput(MemorySearchFields, ReplyChars):
+class MemorySearchTraceInput(MemorySearchFields, ReplyChars, PerItemInput):
     """Same shape as memory.search, less `coverage`; returns the vector leg's
     per-candidate scoring breakdown (no fusion, assembly or reranker).
     Why a served row ranked where it did: memory.search with explain=true."""
@@ -1314,7 +1316,7 @@ class MemorySearchTraceOutput(BaseModel):
 # ============================================================
 
 
-class SearchTraceLogInput(ReplyChars):
+class SearchTraceLogInput(ReplyChars, PerItemInput):
     """Read loom.search_trace_log for a namespace (requires the telemetry
     flag). Optional agent / run_id filters; time window in hours."""
 

@@ -221,6 +221,59 @@ func TestAssistantStreamReadsDeltasWithoutCompletionObject(t *testing.T) {
 	}
 }
 
+func TestAssistantStreamSkipsUnknownLoomEvents(t *testing.T) {
+	unknown := "data: {\"object\":\"loom.future\",\"id\":\"x\",\"choices\":[{\"delta\":{\"content\":\"not text\"}}],\"usage\":{\"prompt_tokens\":999}}\n\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeAssistantEvent(w, unknown, assistantDelta, unknown, assistantFinal, unknown, assistantDone)
+	}))
+	defer server.Close()
+	stream, err := assistantTestClient(server).Assistant.Stream(context.Background(), "Question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if !stream.Next() || stream.Event() != (AssistantEvent{Text: "hello "}) {
+		t.Fatalf("first event = %+v, err = %v", stream.Event(), stream.Err())
+	}
+	if !stream.Next() || stream.Event().Answer == nil {
+		t.Fatalf("missing final answer: %v", stream.Err())
+	}
+	if answer := stream.Event().Answer; answer.Text != "hello " || answer.RunID != "answer-1" || answer.Usage != nil {
+		t.Fatalf("answer = %+v", answer)
+	}
+	if stream.Next() || stream.Err() != nil {
+		t.Fatalf("unexpected event after final answer: %+v, %v", stream.Event(), stream.Err())
+	}
+}
+
+// The server's last event before [DONE] is loom.done, which this reader skips. It carries
+// no choices, so a reader that takes any event with choices for text reads past it too.
+func TestAssistantStreamReadsTheCompletionAfterTheCitations(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeAssistantEvent(w,
+			assistantDelta,
+			assistantFinal,
+			"data: {\"object\":\"loom.done\",\"id\":\"answer-1\",\"completion\":{\"cost_usd\":0.01,\"cost_status\":\"reported\"}}\n\n",
+			assistantDone,
+		)
+	}))
+	defer server.Close()
+	stream, err := assistantTestClient(server).Assistant.Stream(context.Background(), "Question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if !stream.Next() || stream.Event() != (AssistantEvent{Text: "hello "}) {
+		t.Fatalf("wanted the text, got %+v, %v", stream.Event(), stream.Err())
+	}
+	if !stream.Next() || stream.Event().Answer == nil || stream.Event().Answer.Text != "hello " {
+		t.Fatalf("missing final answer: %+v, %v", stream.Event(), stream.Err())
+	}
+	if stream.Next() || stream.Err() != nil {
+		t.Fatalf("unexpected event after final answer: %+v, %v", stream.Event(), stream.Err())
+	}
+}
+
 func TestAssistantStreamDefaultsUnknownSupport(t *testing.T) {
 	for _, test := range []struct{ name, field string }{
 		{"missing", ""}, {"unrecognized", `,"support":"future"`}, {"not a string", `,"support":42`},

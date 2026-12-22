@@ -84,6 +84,7 @@ List recorded projection failures: derived rows (embeddings, graph edges, summar
 | `projection` | `str` | `''` | Only failures of this projection (the derived table, such as `memory_chunks` or `entity_edges`); empty lists every projection. |
 | `status` | `Literal['active', 'resolved', 'abandoned', '']` | `'active'` | `active` lists open failures, `resolved` repaired ones, `abandoned` those the repair gave up on (the reason is in `error_message`), empty all of them. |
 | `limit` | `int` | `100` | At most this many failures, newest first; 1 to 1000. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

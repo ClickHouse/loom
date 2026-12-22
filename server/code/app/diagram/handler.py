@@ -22,7 +22,7 @@ from typing import Any
 from pydantic import ValidationError as PydanticValidationError
 
 from server.code.api.models_diagram import CodeDiagramInput, CodeDiagramOutput, DiagramNode
-from server.code.app import groups
+from server.code.app import groups, shipments
 from server.code.app.common import (
     answer_args,
     new_trace_run_id,
@@ -41,7 +41,7 @@ from server.code.app.spans import (
     set_code_span_attributes,
     start_stage_wall,
 )
-from server.code.app.stable_head import at_stable_head
+from server.code.app.stable_head import at_stable_head, indexed_state
 from server.code.domain.diagram import (
     CALLS_DEPTH,
     CALLS_DEPTH_TOP,
@@ -63,10 +63,11 @@ from server.code.domain.mermaid import (
 )
 from server.code.domain.units import estimate_tokens, reply_chars, reply_max_chars, utf16_len
 from server.code.store.index import CodeRepo
-from server.core.errors import LoomServerError, NotFoundError, ValidationError
+from server.core.errors import LoomServerError, NotFoundError, OverloadedError, ValidationError
 from server.memory.app.provenance import label_actor
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
+from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +88,7 @@ async def handle_code_diagram(input: CodeDiagramInput) -> CodeDiagramOutput:
     if input.kind == "service":
         return await _service(input, org, ns, args, started=started)
     repo = CodeRepo()
-    state = await repo.all_state(org, ns)
+    state = await indexed_state(repo, org, ns)
     head = str((state.get("git_head") or {}).get("value") or "")
     if not head:
         raise NotFoundError(f"namespace {ns!r} has no indexed commit; code.index_status says why")
@@ -117,7 +118,7 @@ async def handle_code_diagram(input: CodeDiagramInput) -> CodeDiagramOutput:
             )
         else:
             graph = await build_calls(repo, org, ns, args, input=input)
-        return graph, graph_stamp(await repo.all_state(org, ns))
+        return graph, graph_stamp(await indexed_state(repo, org, ns))
 
     (graph, stamp), at, keepable = await at_stable_head(
         repo, org, ns, build, what="drawing", head=head
@@ -155,30 +156,41 @@ async def _service(
     """The service diagram of `args["repo_group"]`: the group authorized on every call,
     before its cache is read, the member `groups.lead_of` picks highlighted, and the
     reply kept only when nothing degraded the build and no member's graph stamp moved
-    during it."""
+    during it. It is drawn again when a shipment was applied during the build to a
+    member another Loom instance indexes: its rows may be of two commits."""
     group = str(args["repo_group"])
     members = await groups.authorize(org, group, op="code.diagram")
     lead = groups.lead_of(org, group, members, input.named_namespace, op="code.diagram")
     repo = CodeRepo()
-    stamps = await service.member_stamps(repo, org, members)
-    key = (org, group, lead, tuple(sorted(stamps.items())), input.max_nodes, input.max_edges)
-    if (hit := SERVICE_CACHE.get(key)) is not None:
-        return _served(input, org, ns, args, hit, cached=True, started=started)
-    with degradations.unit():
-        graph = await service.build_service(
-            org,
-            members,
-            group=group,
-            lead=lead,
-            max_nodes=input.max_nodes,
-            max_edges=input.max_edges,
-        )
-        keepable = degradations.keepable()
-    as_of = service.members_as_of(stamps)
-    out = await _drawn(graph, "service", as_of=as_of, comment=f"code.diagram service of {group}")
-    if keepable and await service.member_stamps(repo, org, members) == stamps:
-        SERVICE_CACHE.put(key, out)
-    return _served(input, org, ns, args, out, cached=False, started=started)
+    shipped = [m for m in members if shipments.external(org, m)]
+    for _ in range(settings.code_map_render_attempts):
+        stamps = await service.member_stamps(repo, org, members)
+        key = (org, group, lead, tuple(sorted(stamps.items())), input.max_nodes, input.max_edges)
+        if (hit := SERVICE_CACHE.get(key)) is not None:
+            return _served(input, org, ns, args, hit, cached=True, started=started)
+        with degradations.scoped() as noted:
+            graph = await service.build_service(
+                org,
+                members,
+                group=group,
+                lead=lead,
+                max_nodes=input.max_nodes,
+                max_edges=input.max_edges,
+            )
+            keepable = degradations.keepable()
+        later: dict[str, tuple[str, str]] = {}
+        if keepable or shipped:
+            later = await service.member_stamps(repo, org, members, after=True)
+        if any(later[m] != stamps[m] for m in shipped):
+            continue
+        degradations.restore(noted)
+        as_of = service.members_as_of(stamps)
+        comment = f"code.diagram service of {group}"
+        out = await _drawn(graph, "service", as_of=as_of, comment=comment)
+        if keepable and later == stamps:
+            SERVICE_CACHE.put(key, out)
+        return _served(input, org, ns, args, out, cached=False, started=started)
+    raise OverloadedError("Repository index changed while drawing; retry shortly.")
 
 
 async def _drawn(graph: DiagramGraph, kind: str, *, as_of: str, comment: str) -> CodeDiagramOutput:

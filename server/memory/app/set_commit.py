@@ -263,6 +263,9 @@ class _SetWrite:
     head: Any = None
     writer_actor: str = ""
     source_class: str = ""
+    # The evidence class the row stores: the caller's once every live process stores it,
+    # else ''.
+    evidence_class: str = ""
     memory_row: dict[str, Any] = field(default_factory=dict)
     embedder: Any = None
     excerpt: str = ""

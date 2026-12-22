@@ -74,7 +74,7 @@ async def test_factory_failure_reads_the_canonical_lexical_partition(
     monkeypatch.setattr(handler, "resolve_code_identity", lambda *a: ("test-org", "test-code"))
     monkeypatch.setattr(handler, "CodeRepo", lambda: repo)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
-    monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "record_code_ask_cache", lambda **k: None)
     monkeypatch.setattr(handler, "set_code_span_attributes", lambda **k: None)
     monkeypatch.setattr(

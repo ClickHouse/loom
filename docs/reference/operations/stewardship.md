@@ -23,6 +23,7 @@ Name who answers for a shared memory or a document and how often it is reviewed,
 | `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for a document or the namespace, each of which is one row whatever agent the call carries. |
 | `steward` | `str \| None` | `None` | A Loom account that holds a writer or admin grant on the namespace, or `group:<id>` of a live group. '' names nobody. |
 | `review_every_days` | `int \| None` | `None` | Days between reviews: 30 to 730, or 0 to end stewardship of the item. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -43,6 +44,7 @@ One target's assignment, state and newest reviews.
 | `target_kind` | `Literal['memory', 'document', 'namespace']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
 | `target_key` | `str` | `''` | The memory key, or the document's `source_uri`; leave it empty for the namespace. |
 | `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for a document or the namespace, each of which is one row whatever agent the call carries. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -66,6 +68,7 @@ The namespace's items under stewardship: who maintains what, and what needs atte
 | `mine` | `bool` | `False` | Only items the caller is responsible for. |
 | `limit` | `int` | `100` | The most items to return after the filters, 1 to 500; default 100. |
 | `fields` | `list[str] \| None` | `None` | Item fields to return; unset or empty returns every field. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -90,6 +93,7 @@ Record a person's review of the content they read: that it is still right, that 
 | `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for a document or the namespace, each of which is one row whatever agent the call carries. |
 | `result` | `Literal['confirmed', 'correction_requested', 'needs_evidence']` | required | 'confirmed' also attests a memory, as memory.verify does. |
 | `if_match_sha256` | `str` | required | The `content_sha256` served with the text that was read: memory.get's for a memory, knowledge.get's for a document. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

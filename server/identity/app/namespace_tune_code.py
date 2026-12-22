@@ -58,8 +58,9 @@ class _Kept:
 
 async def code_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TuneProposal]:
     """The entity types drafted from code, when `sources` names "code": at most
-    `max_code_proposals`, the most used first, none of a name the namespace or an earlier
-    draft of this read holds (the drafts share the memory drafter's ids)."""
+    `max_code_proposals`, the best ranked first (`domain.group`), none of a name the
+    namespace or an earlier draft of this read holds (the drafts share the memory
+    drafter's ids)."""
     i = run.inp
     if "code" not in i.sources or i.max_code_proposals == 0:
         return []

@@ -64,7 +64,8 @@ class RefsResult:
     repositories: int = 0
     rechecked: int = 0
     baselined: int = 0
-    baselined_at_head: int = 0  # baselines taken at the head: their commit left the mirror
+    # baselines taken at the head: their commit left the mirror or holds no such definition
+    baselined_at_head: int = 0
     rehashed: int = 0
     quiet: int = 0  # changes that moved the baseline and flagged nothing
     flagged: int = 0  # refs that became renamed, changed or missing

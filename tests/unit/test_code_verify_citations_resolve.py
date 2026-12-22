@@ -204,7 +204,7 @@ def _run(repo: _Repo, text: str, **kw: Any) -> Any:
     async def go() -> Any:
         with (
             patch.object(h, "CodeRepo", return_value=repo),
-            patch.object(h, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
             patch("server.code.domain.index.repos.repo_for_namespace", return_value=None),
             patch("server.code.domain.index.repos.configured_repos", return_value=[]),
@@ -434,7 +434,7 @@ def _run_git(
     async def go() -> Any:
         with (
             patch.object(h, "CodeRepo", return_value=repo),
-            patch.object(h, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
             patch("server.code.domain.index.repos.repo_for_namespace", return_value=_entry()),
             patch("server.code.domain.index.repos.configured_repos", return_value=[]),
@@ -476,7 +476,7 @@ def test_a_namespace_no_entry_indexes_reads_no_mirror(
     async def go(org: str, ns: str) -> Any:
         with (
             patch.object(h, "CodeRepo", return_value=_repo()),
-            patch.object(h, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
             patch("server.code.domain.index.repos.configured_repos", return_value=[scalar]),
             patch.object(h.gitrepo, "resolve_commit", new=_git),

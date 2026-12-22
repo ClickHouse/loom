@@ -27,6 +27,7 @@ Record that two names are the same entity, that they are not, or that a name is 
 | `dry_run` | `bool` | `True` | Preview what the decision changes and write nothing (default); send false to record it. |
 | `allow_identifier_mismatch` | `bool` | `False` | Record a `same` on two names that look like different identifiers (digit runs, file paths, URLs, error names), which `identifier_mismatch` refuses without it. |
 | `allow_unknown` | `bool` | `False` | Decide on a name no write has stored yet (a directory sync). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -68,6 +69,7 @@ A name's cluster, the decisions people made and the automatic joins: by name (`e
 | `only` | `Literal['decisions', 'automatic_joins', 'upgrade_separated', 'matches'] \| None` | `None` | Answer that one list, not with `entity`: `decisions`, `automatic_joins` (not with `prefix`), `upgrade_separated`, or `matches` (needs `prefix`, takes no `decided_by`). |
 | `limit` | `int` | `50` | At most this many entries per list. |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page, sent with the same filters. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

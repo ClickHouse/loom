@@ -103,7 +103,9 @@ def test_builtin_lookalike_is_refused() -> None:
 
 @pytest.mark.asyncio
 async def test_a_configured_name_posts_to_the_operator_url(recorder: type[_Recorder]) -> None:
-    out = await R.rerank(endpoint="acme", prompt_template="", query="q", candidates=_cands())
+    out = await R.rerank(
+        endpoint="acme", prompt_template="", query="q", candidates=_cands(), org="o"
+    )
     assert recorder.posts == ["https://rerank.internal/v1"]
     assert [c.memory_key for c in out] == ["b", "a"]
 
@@ -136,7 +138,7 @@ async def test_an_operator_ranking_keeps_every_row_of_a_repeated_key(
 
     monkeypatch.setattr(_Recorder, "post", _post)
     cands = [_cand("a", "s1"), _cand("b", "s1"), _cand("a", "s3")]
-    out = await R.rerank(endpoint="acme", prompt_template="", query="q", candidates=cands)
+    out = await R.rerank(endpoint="acme", prompt_template="", query="q", candidates=cands, org="o")
     assert [c.content_excerpt for c in out] == ["a s1", "a s3", "b s1"]
 
 
@@ -146,7 +148,9 @@ async def test_an_unconfigured_endpoint_posts_nothing(
     recorder: type[_Recorder], endpoint: str
 ) -> None:
     cands = _cands()
-    out = await R.rerank(endpoint=endpoint, prompt_template="", query="q", candidates=cands)
+    out = await R.rerank(
+        endpoint=endpoint, prompt_template="", query="q", candidates=cands, org="o"
+    )
     assert out is cands
     assert recorder.posts == []
 

@@ -1968,6 +1968,20 @@ async def row_reach(org: str, namespace: str, required_role: Role = Role.VIEWER)
     return True
 
 
+async def readable_among(org: str, namespaces: Iterable[str], *, unverified: str) -> list[str]:
+    """The namespaces among `namespaces` the bound caller may read (`row_reach`, viewer),
+    by name: a gate over namespaces Loom adds on its own, so a refused one is left out.
+    One whose grant could not be verified is left out too and noted as
+    `identity: <unverified>`, naming no namespace."""
+    from server.observability import degradations
+
+    names = sorted(set(namespaces))
+    allowed = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for ns in names))
+    if None in allowed:
+        degradations.partial("identity", unverified)
+    return [ns for ns, ok in zip(names, allowed, strict=True) if ok]
+
+
 _check_claims = marks_unverified(_check_authorized_claims)
 
 
@@ -2006,6 +2020,7 @@ __all__ = [
     "own_reach",
     "platform_reach",
     "read_grant_role",
+    "readable_among",
     "restricted_allows",
     "restricted_refusal",
     "restricted_verdict",

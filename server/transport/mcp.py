@@ -44,7 +44,7 @@ from fastapi import APIRouter, FastAPI, Request, Response
 
 from server.auth import bot_flags
 from server.auth.context import caller_org
-from server.core import admission, ratelimit, request_tail, request_work
+from server.core import admission, per_item_scope, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
 from server.core.errors import LoomServerError, RateLimitedError, classified
 from server.core.listed_names import quoted_name, shown_name
@@ -370,7 +370,7 @@ async def _dispatch_request(
         return _ok(req_id, await _list_result(method, toolset, schema_profile))
 
     if method == "tools/call":
-        from server.transport.lean_results import single_channel
+        from server.transport.lean_results import fence_structured, single_channel
 
         called = await _call_tool(
             req_id,
@@ -383,9 +383,9 @@ async def _dispatch_request(
         )
         # A `loom_op` call names its op's own tool by now (`mcp_op.route`).
         op = TOOLS_BY_NAME.get(str(params.get("name") or ""))
-        return single_channel(
-            classify_tool_errors(_with_op_detail(called, op)), _client_name_to_agent(client_name)
-        )
+        agent = _client_name_to_agent(client_name)
+        answer = classify_tool_errors(_with_op_detail(called, op))
+        return single_channel(fence_structured(answer, agent), agent)
 
     if method in ("prompts/get", "resources/read") and auth and bot_flags.refuses(auth):
         return _grants_only_err(req_id)
@@ -547,6 +547,8 @@ async def _dispatch_batch(
                 responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
             request_work.begin()
+            # A prompt or resource read after a tool call reads under no per-item scope.
+            per_item_scope.clear()
             method = (shown_name(req.get("method")) or "") if isinstance(req, dict) else ""
             with request_tail.publication_group() as publication:
                 with otel.traced("mcp.batch.entry", rpc_method=method, batch_index=i):

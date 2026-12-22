@@ -1151,8 +1151,10 @@ def test_exclude_keys_is_bounded() -> None:
     import pytest as _pytest
     from pydantic import ValidationError
 
+    from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
+
     with _pytest.raises(ValidationError):
-        _input(exclude_keys=[f"k{i}" for i in range(201)])
+        _input(exclude_keys=[f"k{i}" for i in range(EXCLUDE_WIRE_MAX + 1)])
     assert _input().exclude_keys == []
 
 

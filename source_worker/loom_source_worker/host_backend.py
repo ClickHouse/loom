@@ -130,6 +130,14 @@ class HostBackend:
     async def still_bound(self, binding: SyncBinding) -> bool:
         return self._allowed(binding.ref)
 
+    def declared_contract(self, binding: SyncBinding) -> dict[str, Any] | None:
+        """The contract the bound mapping's `conformance` block declares; None for none."""
+        mapping = self._mappings.get(binding.profile_digest)
+        conformance = mapping.conformance if mapping is not None else None
+        if conformance is None or conformance.contract is None:
+            return None
+        return conformance.contract.wire()
+
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         """The bound mapping as the conformance harness qualifies it: over a recorded
         epoch, a reader of the mapping and its live operations, which call the

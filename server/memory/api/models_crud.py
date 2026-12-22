@@ -21,6 +21,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
+from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL, present
 from server.core.read_envelope import Coverage
 from server.knowledge.api.models_citations import Citation
@@ -64,13 +65,14 @@ from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
 from server.operations.reply_shape import ReplyChars
 
 
-class MemoryGetInput(_Identity, ReplyChars):
+class MemoryGetInput(_Identity, ReplyChars, PerItemInput):
     # The agent whose row is tried first; none named ('-') tries the row written under no agent.
     agent: str = SENTINEL
     # The key to read: tried under this identity, then the same user's row under any
@@ -186,6 +188,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
             data.pop("events", None)
         if not self.next:
             data.pop("next", None)
+        # A row whose writer stated no evidence class pays no tokens for it.
+        if not self.evidence_class:
+            data.pop("evidence_class", None)
         # A row whose upstream did not change, and every bulk_get entry, pays nothing either.
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
@@ -270,6 +275,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # How the content entered memory: asserted | extracted | observed | derived |
     # imported | external; '' when not found.
     source_class: str = ""
+    # How the writer knows the fact: firsthand | reported | inferred; left out when the
+    # writer stated none.
+    evidence_class: str = ""
     # The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none.
     # A read-then-write sends it back to keep it on the new version, unless it starts
     # with a prefix `source_trace` refuses.
@@ -489,7 +497,7 @@ Fact = tuple[_FactSubject, _FactRelation, _FactObject]
 MAX_PROPOSAL_CITATIONS = 10  # not a setting: the wire contract's bound
 
 
-class MemorySetInput(_Identity):
+class MemorySetInput(_Identity, PerItemInput):
     namespace: str = Field(description="The namespace to write to; MCP fills your default one.")
     # The key to write; a write to a key that already holds a row adds a new version.
     memory_key: str
@@ -530,6 +538,10 @@ class MemorySetInput(_Identity):
     # document): `external`, or `imported`. The server decides every other
     # class from the token and the operation; a body may only downgrade.
     source_class: str | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by
+    # someone else) or `inferred` (concluded from other facts); '' states none. Not in the
+    # MCP listing.
+    evidence_class: EvidenceClass = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Provenance pointer to the primary source this fact was cited from — a file
     # path, document id, or URL. Stored on the embedding row (bloom-indexed), so
     # it's filterable and surfaces in memory.provenance.
@@ -840,7 +852,7 @@ class MemoryStatusesOutput(BaseModel):
     rows: list[MemoryStatus] = Field(default_factory=list)
 
 
-class MemoryAutoRetirementsInput(ReplyChars):
+class MemoryAutoRetirementsInput(ReplyChars, PerItemInput):
     """The memories Loom retired on its own (the conflict resolver, `newest_wins`),
     newest record first, inside the request's read scope."""
 
@@ -985,7 +997,7 @@ class MemoryTouchOutput(BaseModel):
     touched_count: int = 0
 
 
-class MemoryListInput(_Identity, ReplyChars):
+class MemoryListInput(_Identity, ReplyChars, PerItemInput):
     """List memory keys under this identity, optionally filtered.
 
     Capped at 1000 entries per call and paged by `offset`. `sort_by`:
@@ -1267,7 +1279,7 @@ class MemoryListOutput(BaseModel):
 MEMORY_KEYS_MAX = 100_000  # not a setting: a wire bound the request schema and SDKs publish
 
 
-class MemoryKeysInput(ReplyChars):
+class MemoryKeysInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # The most keys to answer; `truncated` says when the namespace holds more.
@@ -1291,7 +1303,7 @@ class MemoryKeysOutput(BaseModel):
     truncated: bool = False
 
 
-class MemoryGetByIdInput(ReplyChars):
+class MemoryGetByIdInput(ReplyChars, PerItemInput):
     org: str
     memory_id: str  # UUID returned by memory.set
     # Record time and world time, as on memory.get: the answer comes from the version
@@ -1457,6 +1469,9 @@ class MemoryUpdateByIdInput(BaseModel):
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
+    # How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the
+    # row's. Not in the MCP listing.
+    evidence_class: EvidenceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
 
 class MemoryUpdateByIdOutput(BaseModel):

@@ -13,7 +13,7 @@ import re
 
 from clickhouse_connect.driver.exceptions import DatabaseError, DataError, OperationalError
 
-from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError, OverloadedError
 from server.settings import settings
 
 # Transient connection failures worth a reconnect-retry. NOT ClickHouseError:
@@ -146,6 +146,15 @@ def no_answer(e: BaseException) -> bool:
         or is_transient_network_error(e)
         or error_code(e) in _NO_ANSWER_CODES
     )
+
+
+def retry_may_pass(e: BaseException) -> bool:
+    """Whether a retry of what raised `e` may pass, the store being unable to answer now:
+    ClickHouse down, busy or past the statement's deadline (`BACKEND_NOT_NOW`), a socket
+    error, no answer from a server (`no_answer`), or a state of ClickHouse's own that
+    clears by itself (`is_passing_state`). Any other error, such as a statement ClickHouse
+    refuses or a program's own, raises again on a retry."""
+    return isinstance(e, (*BACKEND_NOT_NOW, OSError)) or is_passing_state(e) or no_answer(e)
 
 
 async def clickhouse_answers() -> bool:

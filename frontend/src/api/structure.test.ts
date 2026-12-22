@@ -110,13 +110,15 @@ describe("structure client", () => {
     ]);
   });
 
-  // Fails if a server that ignores `names` (which answers every term) is read as names held.
-  it("checks names with the server's fold and refuses an answer that ignored the names", async () => {
+  // Fails if a server that ignores `names` (which answers every term) is read as names held,
+  // or if the check asks for the seed relations, which a register never compares a new name
+  // with: Add term would then refuse `Block` beside the seed `blocks`.
+  it("checks names against the stored terms with the server's fold, and refuses an answer that ignored the names", async () => {
     post.mockResolvedValueOnce({ entries: [{ kind: "entity_type", name: "Customer", status: "accepted" }] });
     expect((await listOntologyNames(id, ["customers"])).map((e) => e.name)).toEqual(["Customer"]);
     expect(post).toHaveBeenCalledWith(
       "/v1/namespace.list_ontology",
-      { ...id, status: null, names: ["customers"] },
+      { ...id, status: null, origin: "namespace", names: ["customers"] },
       undefined,
     );
     post.mockResolvedValueOnce({ entries: [], ignored_args: ["names"] });
@@ -205,8 +207,21 @@ describe("structure client", () => {
     expect(await refSymbols("acme", "code-ns", "src/a.py")).toEqual(["Billing.run", "Billing.total"]);
     expect(post.mock.calls.map((c) => [c[0], c[1]])).toEqual([
       ["/v1/code.files", { org: "acme", namespace: "code-ns", path_prefix: "src/", limit: 20 }],
-      ["/v1/code.outline", { org: "acme", namespace: "code-ns", path: "src/a.py" }],
+      ["/v1/code.outline", { org: "acme", namespace: "code-ns", path: "src/a.py", kinds: expect.any(Array) }],
     ]);
+  });
+
+  // Fails if the symbol step leaves the kinds to code.outline's default, which lists no
+  // interface, enum, type alias, trait or record: the types a term most often names. Fails
+  // too if it drops the data-access code a term names, such as a sqlc named query.
+  it("asks the outline for the type kinds a code ref names, within the op's 16", async () => {
+    post.mockResolvedValueOnce({ entries: [] });
+    await refSymbols("acme", "code-ns", "src/billing.ts");
+    const kinds: string[] = post.mock.calls[0][1].kinds;
+    expect(kinds).toEqual(expect.arrayContaining(["class", "struct", "interface", "enum", "type", "trait", "record"]));
+    expect(kinds).toEqual(expect.arrayContaining(["function", "method", "table", "view", "query", "model"]));
+    expect(kinds.length).toBeLessThanOrEqual(16);
+    expect(new Set(kinds).size).toBe(kinds.length);
   });
 
   it("lists proposed schemas and bounds the record reads", async () => {

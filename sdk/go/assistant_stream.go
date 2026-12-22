@@ -308,8 +308,9 @@ func (s *AssistantStream) fold(data []byte) (terminal bool, err error) {
 	if raw := fields["object"]; raw != nil && json.Unmarshal(raw, &object) != nil {
 		return false, s.protocolError(errors.New("invalid Assistant event kind"))
 	}
-	// A delta or usage chunk can arrive without a completion object label.
-	chunk := object == "chat.completion.chunk" || object != "loom.step" && (fields["choices"] != nil || fields["usage"] != nil)
+	// A delta or usage chunk can arrive without a completion object label. A loom.*
+	// event this reader does not know, such as one a newer server sends, is skipped.
+	chunk := object == "chat.completion.chunk" || !strings.HasPrefix(object, "loom.") && (fields["choices"] != nil || fields["usage"] != nil)
 	if s.hasCitations && (object == "loom.citations" || chunk) {
 		return false, s.protocolError(errors.New("Assistant event followed final citations"))
 	}

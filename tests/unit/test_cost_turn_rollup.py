@@ -24,6 +24,7 @@ from server.insights.api.models_cost import (
 )
 from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
+from server.observability.cost_accumulator import _Accumulator
 from server.operations.registry import ALL_OPERATIONS
 from tests.fixtures.ledger_rows import event_row, insert_sql, n1_event_row
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -384,6 +385,23 @@ def test_rows_with_no_id_and_an_older_builds_rows_form_one_undeclared_group(
     # A cap drops the declared groups that started first, never the undeclared one.
     monkeypatch.setattr(cost_store, "SUMMARY_LIMIT", 2)
     assert [r.prompt_id for r in _local_summary(monkeypatch, ch).rows] == ["", "t-2"]
+
+
+@real_sql
+def test_a_run_sums_the_prompt_cache_tokens_of_its_calls_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    acc = _Accumulator()
+    acc.add_llm("gpt-4.1", 1000, 100, cache_read=4000, cache_write_5m=300)
+    acc.add_llm("gpt-4.1-mini", 500, 50, cache_read=1000, cache_write_1h=200)
+    ch = _local(
+        _call(100, 10, run_id="r-1", operation="assistant.ask", cost_by_model=acc.breakdown()),
+        _call(200, 10, run_id="r-1", operation="memory.search"),
+        _call(300, 10, run_id="r-2", operation="assistant.ask", cost_by_model=acc.breakdown()),
+    )
+    runs = {r.run_id: r for r in _local_summary(monkeypatch, ch, dim="run_id").rows}
+    assert (runs["r-1"].cache_read_tokens, runs["r-1"].cache_write_tokens) == (5000, 500)
+    assert (runs["r-2"].cache_read_tokens, runs["r-2"].cache_write_tokens) == (5000, 500)
 
 
 @real_sql

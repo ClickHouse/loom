@@ -19,10 +19,11 @@ from server.code.domain.symbol_prints import Prints, clean, clean_lines, direct_
 
 # The constant print of a file ref: a file ref follows its file's place, never its text.
 FILE_REF_PRINT: Final = "file"
-# The index's kinds of a data definition: a SQL table or view, a Prisma or dbt model, a
-# type alias. A proto message, a Thrift struct and a GraphQL type are indexed as
-# `struct`, a container (declaration.CONTAINER_KINDS).
-DATA_LEAF_KINDS: Final = frozenset({"table", "view", "model", "type"})
+# The index's kinds of a leaf whose text is what a term says of it: a data definition (a
+# SQL table or view, a Prisma or dbt model, a type alias) and a Markdown section, which
+# spans its subsections. A proto message, a Thrift struct and a GraphQL type are indexed
+# as `struct`, a container (declaration.CONTAINER_KINDS).
+TEXT_LEAF_KINDS: Final = frozenset({"table", "view", "model", "type", "section"})
 # The display states that flag an entry as possibly stale, worst first.
 STALE_SHOWN: Final = ("missing", "changed", "renamed")
 # not a setting: what a reviewer reads of a container's members or a table's columns. A
@@ -45,21 +46,21 @@ def material_change(symbol_kind: str, def_kind: str, base: Prints, now: Prints) 
     entry's text wrong. A change of docstrings or comments alone is never material. A
     container changed when its head, its own statements or its direct members' names and
     heads did, not when only a member's body did; a data leaf (a table's columns, a
-    model's fields) changed with its text; any other leaf only with its head. A file ref
-    never changes: its print is constant."""
+    model's fields) and a Markdown section changed with their text; any other leaf only
+    with its head. A file ref never changes: its print is constant."""
     if def_kind == "file" or base.doc_blind == now.doc_blind:
         return False
     if def_kind == "container":
         return base.sig != now.sig or base.own != now.own or base.members_sig != now.members_sig
-    if symbol_kind in DATA_LEAF_KINDS:
+    if symbol_kind in TEXT_LEAF_KINDS:
         return True
     return base.sig != now.sig
 
 
 def change_kind(symbol_kind: str, base: Prints, now: Prints) -> str:
     """The kind of a material change: its head, else a table's or view's columns, else a
-    container's members or a data leaf's fields. A method body edit is never material,
-    so no "body" is answered."""
+    container's members, a data leaf's fields or a section's lines. A method body edit is
+    never material, so no "body" is answered."""
     if base.sig != now.sig:
         return "signature"
     return "columns" if symbol_kind in ("table", "view") else "members"

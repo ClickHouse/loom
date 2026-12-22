@@ -150,14 +150,18 @@ RELEASED_TEXT = (
 
 
 async def _queue_media(
-    input: KnowledgeIngestInput, upload: dict[str, Any], author: dict[str, str], fmt: str
+    input: KnowledgeIngestInput,
+    upload: dict[str, Any],
+    author: dict[str, str],
+    fmt: str,
+    author_kind: str,
 ) -> KnowledgeIngestOutput:
-    """The job of an audio or video upload, for the transcribe worker, once every live
-    replica transcribes (503 `rollout_incomplete` before: no job is written). An upload a
-    job of which has ended is refused (409), as an expired one is: that end released its
-    file. One no transcriber of the deployment takes, or past knowledge_stt_max_media_bytes,
-    is written already failed, so its status says why at once; one whose transcriber cannot
-    be read now waits for it."""
+    """The job of an audio or video upload by `author`, whose text is of `author_kind`, for
+    the transcribe worker, once every live replica transcribes (503 `rollout_incomplete`
+    before: no job is written). An upload a job of which has ended is refused (409), as an
+    expired one is: that end released its file. One no transcriber of the deployment
+    takes, or past knowledge_stt_max_media_bytes, is written already failed, so its status
+    says why at once; one whose transcriber cannot be read now waits for it."""
     await machines.require_fleet(get_client(), media.MEDIA_MIGRATION)
     transcription = input.transcription or KnowledgeIngestTranscription()
     try:
@@ -194,6 +198,7 @@ async def _queue_media(
     }
     row = ingestions.ingestion_row(
         **author,
+        author_kind=author_kind,
         org=input.org,
         namespace=input.namespace,
         ingestion_id=str(uuid.uuid4()),
@@ -223,7 +228,7 @@ async def _queue_media(
 async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeIngestOutput:
     # not served: a write's prior row; the write serves no text
     from server.core.ch import own_write_reads
-    from server.knowledge.app.writes import authorship, folded_metadata
+    from server.knowledge.app.writes import authorship, folded_metadata, writer_author_kind
     from server.knowledge.store import documents as documents_repo
 
     if bool(input.upload_id) == input.recheck_hidden:
@@ -282,8 +287,11 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
         raise PreconditionFailedError("the upload expired; upload the file again")
     # '' for a name refused by name when the job runs (`unsupported_format`).
     fmt = read_format(upload["filename"], upload["content_type"], input.options.format)
+    # Decided here, where the uploader's token is read: the worker that publishes the job
+    # holds no request.
+    author_kind = await writer_author_kind(author) or ""
     if fmt in MEDIA_FORMATS:
-        return await _queue_media(input, upload, author, fmt)
+        return await _queue_media(input, upload, author, fmt, author_kind)
     ignored = ["transcription"] if input.transcription is not None else []
     # A file the server converts has its format named in the job's options, so an older
     # worker, which converts none, fails the job `unsupported_format` instead of storing
@@ -298,6 +306,7 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
     )
     row = ingestions.ingestion_row(
         **author,
+        author_kind=author_kind,
         org=input.org,
         namespace=input.namespace,
         ingestion_id=str(uuid.uuid4()),
