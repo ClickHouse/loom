@@ -17,7 +17,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from server.core import patch_parts
+from server.core import patch_parts, replicas
 from server.core.backup_groups import FOLD_AGE
 from server.core.ch import get_client
 from server.core.replicas import CLOCK_MARGIN_S
@@ -31,6 +31,7 @@ from server.workers.status import record_pass
 log = logging.getLogger(__name__)
 
 WORKER: Final = "patch_fold"
+PASS_S: Final = 60  # the registry's interval: the gauges read as current for three passes
 PARTITIONS_PER_PASS: Final = 50  # not a setting: one pass's submissions, oldest first
 
 # Every table this process has seen a patch row of: once folded it reads 0, so its series
@@ -45,7 +46,7 @@ async def run_pass() -> dict[str, int]:
 
 
 async def fold_pass(ch: Any) -> dict[str, int]:
-    rows = await patch_parts.unfolded(ch)
+    rows = await patch_parts.unfolded(cluster=await replicas.cluster(ch), ch=ch)
     now = await recalc_store.server_now(ch=ch)
     full = set()
     for table in sorted({r.table for r in rows}):
@@ -92,7 +93,10 @@ def _publish(rows: list[patch_parts.Unfolded], now: datetime) -> None:
         return (("table", table),)
 
     retention_state.publish(
-        WORKER, "patch_rows_unfolded", {key(t): float(unfolded.get(t, 0)) for t in tables}
+        WORKER,
+        "patch_rows_unfolded",
+        {key(t): float(unfolded.get(t, 0)) for t in tables},
+        period_s=PASS_S,
     )
     retention_state.publish(
         WORKER,
@@ -101,4 +105,5 @@ def _publish(rows: list[patch_parts.Unfolded], now: datetime) -> None:
             key(t): max(0.0, (now - oldest[t]).total_seconds()) if t in oldest else 0.0
             for t in tables
         },
+        period_s=PASS_S,
     )

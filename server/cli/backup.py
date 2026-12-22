@@ -51,10 +51,11 @@ from server.core.backup_groups import (
     tables_of,
     truncate_statement,
 )
-from server.core.backup_points import Attempt, PointRow
-from server.core.ch import set_query_tag
-from server.core.ch_errors import error_code
+from server.core.backup_points import Attempt, PointRow, PointStatus
+from server.core.ch import query_tag, set_query_tag
+from server.core.ch_errors import UNKNOWN_DATABASE_CODE, error_code
 from server.core.ch_names import database
+from server.core.datetimes import iso_utc_ms
 from server.core.patch_parts import Mutation
 from server.core.retention_stamps import EPOCH, read_time
 from server.settings import settings
@@ -69,7 +70,7 @@ FOLD_ROUNDS: Final = 3
 BACKUP_ENDS: Final = frozenset({"BACKUP_CREATED", "BACKUP_FAILED"})
 RESTORE_ENDS: Final = frozenset({"RESTORED", "RESTORE_FAILED"})
 NO_DESTINATION: Final = (
-    "loom backup: LOOM_BACKUP_DESTINATION is not set: name a named collection on a bucket "
+    "LOOM_BACKUP_DESTINATION is not set: name a named collection on a bucket "
     "(s3:<collection>) or a backup disk (disk:<disk>)"
 )
 SCHEDULE: Final = (
@@ -154,10 +155,6 @@ class _Failed(Exception):
         self.code = code
 
 
-def _iso(t: datetime) -> str:
-    return t.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-
-
 def _digest(path: str) -> str:
     """What `destination_digest` holds: the destination and path without naming either."""
     m = DESTINATION_RE.fullmatch(settings.backup_destination)
@@ -175,7 +172,8 @@ async def _server_now(ch: Any) -> datetime:
 
 
 async def _destination_missing(ch: Any) -> str:
-    """Why `backup_destination` names nothing on the connected server, or ''."""
+    """Why `backup_destination` names nothing on the connected server, or ''; the caller
+    names its command."""
     m = DESTINATION_RE.fullmatch(settings.backup_destination)
     if m is None:
         return NO_DESTINATION
@@ -191,7 +189,7 @@ async def _destination_missing(ch: Any) -> str:
             "SELECT count() AS n FROM system.disks WHERE name = {d:String}", {"d": name}
         )
         missing = f"backup disk {name} is not configured"
-    return "" if int((row or {}).get("n") or 0) else f"loom backup: {missing}"
+    return "" if int((row or {}).get("n") or 0) else missing
 
 
 async def _existing_tables(ch: Any) -> dict[str, str]:
@@ -204,21 +202,20 @@ async def _existing_tables(ch: Any) -> dict[str, str]:
     return {f"loom.{r['name']}": str(r["engine"]) for r in rows}
 
 
-async def _fold_and_probe(tables: Sequence[str], ch: Any) -> list[tuple[str, str]]:
-    """Fold every partition of `tables` that holds an unfolded patch, then probe each table
-    with patched partitions; again while a part differs, at most FOLD_ROUNDS times. The
-    (table, partition) pairs folded."""
+async def _fold_and_probe(tables: Sequence[str], cluster: str, ch: Any) -> list[tuple[str, str]]:
+    """Fold every partition of `tables` that holds an unfolded patch on a replica of
+    `cluster`, then probe each table with patched partitions; again while a part differs,
+    at most FOLD_ROUNDS times. The (table, partition) pairs folded."""
     wanted = set(tables)
     folded: list[tuple[str, str]] = []
     differing: dict[str, tuple[int, list[str]]] = {}
     for _ in range(FOLD_ROUNDS):
-        due = {
-            (u.table, u.partition_id) for u in await patch_parts.unfolded(ch) if u.table in wanted
-        }
+        unfolded = await patch_parts.unfolded(cluster=cluster, ch=ch)
+        due = {(u.table, u.partition_id) for u in unfolded if u.table in wanted}
         # A part that still differs is folded whatever the mutation log says of it.
         due |= {(t, p) for t, (_, parts) in differing.items() for p in parts}
         if due:
-            await _fold(sorted(due), tables, ch)
+            await _fold(sorted(due), tables, cluster, ch)
             folded += sorted(due)
         differing = {}
         for table, partitions in (await patch_parts.patched_partitions(tables, ch=ch)).items():
@@ -230,18 +227,18 @@ async def _fold_and_probe(tables: Sequence[str], ch: Any) -> list[tuple[str, str
     raise _Failed(f"{table}: {n} parts still differ after {FOLD_ROUNDS} folds")
 
 
-async def _fold(due: list[tuple[str, str]], tables: Sequence[str], ch: Any) -> None:
+async def _fold(due: list[tuple[str, str]], tables: Sequence[str], cluster: str, ch: Any) -> None:
     """Fold each (table, partition) of `due`, then wait up to WAIT_S until no fold of them
-    is unfinished. A fold runs on a part only after every older mutation of it, so one that
-    would wait behind another mutation, such as an erasure's, fails the attempt at once and
-    names it, as does a fold ClickHouse reports failing."""
-    _refuse_held_back(due, await patch_parts.pending_mutations(tables, ch=ch))
+    is unfinished on a replica of `cluster`. A fold runs on a part only after every older
+    mutation of it, so one that would wait behind another mutation, such as an erasure's,
+    fails the attempt at once and names it, as does a fold ClickHouse reports failing."""
+    _refuse_held_back(due, await patch_parts.pending_mutations(tables, cluster=cluster, ch=ch))
     for table, partition_id in due:
         await patch_parts.fold(table, partition_id, wait=False, ch=ch)
     wanted = set(due)
     deadline = time.monotonic() + WAIT_S
     while True:
-        pending = await patch_parts.pending_mutations(tables, ch=ch)
+        pending = await patch_parts.pending_mutations(tables, cluster=cluster, ch=ch)
         folds = [m for m in pending if m.fold is not None and (m.table, m.fold) in wanted]
         if not folds:
             return
@@ -275,7 +272,7 @@ def _refuse_held_back(
             ):
                 raise _Failed(
                     f"{table}: the fold of partition {partition_id} waits behind mutation "
-                    f"{m.mutation_id}, created {_iso(m.created)}: run the backup again once "
+                    f"{m.mutation_id}, created {iso_utc_ms(m.created)}: run the backup again once "
                     "it ends"
                 )
 
@@ -286,19 +283,20 @@ def _refuse_held_back(
 def _cmd_prepare(args: argparse.Namespace) -> int:
     groups: list[Group] = list(dict.fromkeys(args.groups))
     if not settings.backup_destination:
-        print(NO_DESTINATION, file=sys.stderr)
+        print(f"loom backup: {NO_DESTINATION}", file=sys.stderr)
         return 2
 
     async def _go(ch: Any) -> int:
         set_query_tag("backup.prepare")
         if missing := await _destination_missing(ch):
-            print(missing, file=sys.stderr)
+            print(f"loom backup: {missing}", file=sys.stderr)
             return 1
         existing = await _existing_tables(ch)
+        cluster = await replicas.cluster(ch)
         for group in groups:
             tables = tables_of(group, existing)
             try:
-                folded = await _fold_and_probe(tables, ch)
+                folded = await _fold_and_probe(tables, cluster, ch)
             except _Failed as e:
                 print(f"loom backup: {e}", file=sys.stderr)
                 return e.code
@@ -328,7 +326,7 @@ class Outcome:
     def json(self) -> dict[str, Any]:
         return {
             "group": self.group,
-            "point": _iso(self.point) if self.point else None,
+            "point": iso_utc_ms(self.point) if self.point else None,
             "status": self.status,
             "path": self.path,
             "seconds": self.seconds,
@@ -342,12 +340,13 @@ class _Run:
     group: Group
     tables: list[str]
     engines: dict[str, str]
+    cluster: str  # the replicas the run's reads ask (`replicas.cluster`)
     retake: bool
     point: datetime = EPOCH
     started: float = 0.0  # time.monotonic() at the point
     detail: dict[str, Any] = field(default_factory=dict)
 
-    def row(self, status: backup_points.Status, finished: datetime, **extra: Any) -> PointRow:
+    def row(self, status: PointStatus, finished: datetime, **extra: Any) -> PointRow:
         return PointRow(
             table_group=self.group,
             point=self.point,
@@ -363,12 +362,13 @@ class _Run:
 def _cmd_run(args: argparse.Namespace) -> int:
     groups: list[Group] = list(dict.fromkeys(args.groups))
     if not settings.backup_destination:
-        print(NO_DESTINATION, file=sys.stderr)
+        print(f"loom backup: {NO_DESTINATION}", file=sys.stderr)
         return 2
 
     async def _go(ch: Any) -> int:
+        set_query_tag("backup.run")
         if missing := await _destination_missing(ch):
-            print(missing, file=sys.stderr)
+            print(f"loom backup: {missing}", file=sys.stderr)
             return 1
         outcomes = []
         for group in groups:
@@ -379,7 +379,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 print(json.dumps(outcome.json()), flush=True)
         set_query_tag("")
         if all(o.status == "completed" for o in outcomes):
-            await _retire_keys(ch, quiet=args.json)
+            with query_tag("backup.run.retire_keys"):
+                await _retire_keys(ch, quiet=args.json)
         return max(o.code for o in outcomes)
 
     return run_connected(_go, org_free=writes("records the deployment's native backups"))
@@ -393,16 +394,18 @@ async def run_group(group: Group, *, full: bool, quiet: bool, ch: Any) -> Outcom
         if running.table_group != group:
             continue
         if running.point >= now - RUNNING_STALE:
+            started_at = iso_utc_ms(running.point)
             print(
-                f"loom backup: a backup of {group} started at {_iso(running.point)} is running",
+                f"loom backup: a backup of {group} started at {started_at} is running",
                 file=sys.stderr,
             )
             return Outcome(group, "refused", 2, seconds=round(time.monotonic() - started, 3))
         await _record_end(running, "stale: no end recorded", now, ch)
     engines = await _existing_tables(ch)
     tables = tables_of(group, engines)
+    cluster = await replicas.cluster(ch)
     for retake in (False, True):
-        run = _Run(group, tables, engines, retake)
+        run = _Run(group, tables, engines, cluster, retake)
         outcome = await _attempt(run, full=full, quiet=quiet, ch=ch)
         if outcome is not None:
             outcome.seconds = round(time.monotonic() - started, 3)
@@ -464,22 +467,26 @@ def _first_line(error: str) -> str:
 
 
 async def _take(run: _Run, head: int, *, full: bool, quiet: bool, ch: Any) -> Outcome | None:
-    group, tables = run.group, run.tables
+    group, tables, cluster = run.group, run.tables, run.cluster
     step = time.monotonic()
-    await _fold_and_probe(tables, ch)
+    await _fold_and_probe(tables, cluster, ch)
     log.info("backup %s: folded and probed in %.1f s", group, time.monotonic() - step)
-    if busy := await _wait(lambda: patch_parts.updates_running(tables, ch=ch)):
+    if busy := await _wait(lambda: patch_parts.updates_running(tables, cluster=cluster, ch=ch)):
         raise _Failed(f"a lightweight update is running on {busy[0]}")
     # A fold changes no value a read returns, so it is no mutation in flight.
-    in_flight = [m for m in await patch_parts.pending_mutations(tables, ch=ch) if m.fold is None]
+    pending = await patch_parts.pending_mutations(tables, cluster=cluster, ch=ch)
+    in_flight = [m for m in pending if m.fold is None]
     since = min((m.created for m in in_flight), default=None)
     run.detail["mutations_in_flight"] = [
-        {"table": m.table, "mutation_id": m.mutation_id, "create_time": _iso(m.created)}
+        {"table": m.table, "mutation_id": m.mutation_id, "create_time": iso_utc_ms(m.created)}
         for m in in_flight
     ]
-    run.detail["in_flight_since"] = _iso(since) if since else None
-    if await _wait(lambda: _other_backups(ch)):
+    run.detail["in_flight_since"] = iso_utc_ms(since) if since else None
+    if await _wait(lambda: _other_backups(cluster, ch)):
         raise _Failed("another backup or restore is running")
+    # The sync waits only for the parts this replica has still to fetch, so a replica down
+    # holds it back only when it alone has a part, which the backup would then lack: the
+    # sync fails after `receive_timeout`, and the run with it.
     for table in tables:
         if "Replicated" in run.engines[table] or run.engines[table].startswith("Shared"):
             await ch.execute(f"SYSTEM SYNC REPLICA {table} LIGHTWEIGHT")
@@ -494,13 +501,13 @@ async def _take(run: _Run, head: int, *, full: bool, quiet: bool, ch: Any) -> Ou
     # A run ends within RUNNING_STALE of its point, so no later run reads its `running` row
     # as stale while it goes on; a BACKUP still in progress then goes on in the server.
     limit = RUNNING_STALE.total_seconds() - (time.monotonic() - run.started)
-    status, error, size = await _poll(backup_id, BACKUP_ENDS, ch, limit_s=limit)
+    status, error, size = await _poll(backup_id, BACKUP_ENDS, cluster, ch, limit_s=limit)
     if status != "BACKUP_CREATED":
         raise _Failed(error or status)
     log.info("backup %s: BACKUP took %.1f s", group, time.monotonic() - step)
     run.detail["bytes"] = size
-    await patch_parts.flush_part_log(ch)
-    written = await patch_parts.patches_written_since(tables, run.point, ch=ch)
+    await patch_parts.flush_part_log(cluster=cluster, ch=ch)
+    written = await patch_parts.patches_written_since(tables, run.point, cluster=cluster, ch=ch)
     if written:
         table, part = written[0]
         reason = f"patch part {part} on {table} written during the backup"
@@ -519,10 +526,10 @@ async def _take(run: _Run, head: int, *, full: bool, quiet: bool, ch: Any) -> Ou
         ch=ch,
     )
     if not quiet:
-        kind = f"incremental on {_iso(base.point)}" if base else "full"
-        print(f"{group}: point {_iso(run.point)}, {size} bytes to {path} ({kind})")
+        kind = f"incremental on {iso_utc_ms(base.point)}" if base else "full"
+        print(f"{group}: point {iso_utc_ms(run.point)}, {size} bytes to {path} ({kind})")
         if since:
-            print(f"  mutations in flight since {_iso(since)}")
+            print(f"  mutations in flight since {iso_utc_ms(since)}")
         print(f"  restore: loom backup restore --from {group}={path}")
     return Outcome(group, "completed", 0, point=run.point, path=path)
 
@@ -537,9 +544,9 @@ async def _wait[T](busy: Callable[[], Awaitable[T]]) -> T:
         await asyncio.sleep(POLL_S)
 
 
-async def _other_backups(ch: Any) -> bool:
-    """Whether a backup or restore runs on any replica of a server that takes one at a
-    time: each lists only its own, and the statement may reach any of them."""
+async def _other_backups(cluster: str, ch: Any) -> bool:
+    """Whether a backup or restore runs on any replica of `cluster`, on a server that takes
+    one at a time: each lists only its own, and the statement may reach any of them."""
     row = await ch.query_one(
         "SELECT count() AS n, any(value) AS v FROM system.server_settings"
         " WHERE name = 'allow_concurrent_backups'"
@@ -548,7 +555,7 @@ async def _other_backups(ch: Any) -> bool:
         return False
     row = await ch.query_one(
         *replicas.read(
-            await replicas.cluster(ch),
+            cluster,
             "SELECT count() AS n FROM {backups} WHERE status IN ('CREATING_BACKUP', 'RESTORING')",
             {},
             skip_unavailable=True,
@@ -574,15 +581,15 @@ async def _base(group: Group, point: datetime, ch: Any) -> Attempt | None:
 
 
 async def _poll(
-    op_id: str, ends: frozenset[str], ch: Any, *, limit_s: float | None = None
+    op_id: str, ends: frozenset[str], cluster: str, ch: Any, *, limit_s: float | None = None
 ) -> tuple[str, str, int]:
     """(status, error, bytes) of a BACKUP or RESTORE sent ASYNC, once it ended, or once
     `limit_s` seconds passed. A restore, which an operator runs and watches, has no limit.
-    Read on every replica: only the one the statement reached lists it, and a poll may
-    reach another."""
+    Read on every replica of `cluster`: only the one the statement reached lists it, and a
+    poll may reach another."""
     deadline = None if limit_s is None else time.monotonic() + limit_s
     sql, params = replicas.read(
-        await replicas.cluster(ch),
+        cluster,
         "SELECT status, error, total_size FROM {backups} WHERE id = {{id:String}}",
         {"id": op_id},
         skip_unavailable=True,
@@ -706,7 +713,7 @@ def _next_steps(parsed: dict[Group, BackupPath]) -> list[str]:
     for each path taken while mutations were in flight."""
     from server.core import pg
 
-    start = _iso(min(p.replay_from for p in parsed.values()))
+    start = iso_utc_ms(min(p.replay_from for p in parsed.values()))
     if pg.enabled():
         lines = [f"next: loom reconcile --restored clickhouse --point {start}"]
     else:
@@ -717,7 +724,7 @@ def _next_steps(parsed: dict[Group, BackupPath]) -> list[str]:
     for group, p in parsed.items():
         if p.in_flight_since is not None:
             lines.append(
-                f"  {group}: mutations were in flight from {_iso(p.in_flight_since)}; the "
+                f"  {group}: mutations were in flight from {iso_utc_ms(p.in_flight_since)}; the "
                 "replay starts there"
             )
     return lines
@@ -736,7 +743,7 @@ def restore_groups(
         raise RuntimeError("restore_groups runs with no event loop running")
     steps = timings if timings is not None else []
     if not DESTINATION_RE.fullmatch(settings.backup_destination):
-        print(NO_DESTINATION.replace("loom backup:", "loom backup restore:"), file=sys.stderr)
+        print(f"loom backup restore: {NO_DESTINATION}", file=sys.stderr)
         return 2
     parsed, refused = _refusal(pairs)
     if refused:
@@ -746,7 +753,7 @@ def restore_groups(
     if not apply:
         _print_plan(parsed, head)
         return 0
-    code = _run_step(_fresh_target)
+    code = _run_step(_target_refusal)
     if code:
         return code
     with timed(steps, "migrate"):
@@ -776,7 +783,7 @@ def restore_groups(
 
 
 def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
-    """What `--apply` runs and sends after its fresh-target check. The tables are the ones
+    """What `--apply` runs and sends after its checks of the target. The tables are the ones
     this build's migrations create through `head`, which the migrated target holds; the
     statement that stops a view depends on the database engine the migrate creates, so
     both forms are named."""
@@ -838,6 +845,20 @@ def _run_step(step: Callable[[Any], Awaitable[int]]) -> int:
     return run_interruptible(_go())
 
 
+async def _target_refusal(ch: Any) -> int:
+    """What `--apply` checks before its first migrate: the server holds the destination
+    the backups were written to, and the database is fresh. A refusal leaves the server
+    as it was."""
+    if missing := await _destination_missing(ch):
+        print(
+            f"loom backup restore: {missing}: define it here as on the server the backups "
+            "were taken on, then run the restore again",
+            file=sys.stderr,
+        )
+        return 2
+    return await _fresh_target(ch)
+
+
 async def _fresh_target(ch: Any) -> int:
     db = database()
     try:
@@ -846,7 +867,7 @@ async def _fresh_target(ch: Any) -> int:
         )
     except Exception as e:
         # An absent database is a fresh target.
-        if error_code(e) != 81:  # UNKNOWN_DATABASE
+        if error_code(e) != UNKNOWN_DATABASE_CODE:
             raise
         return 0
     n = int((row or {}).get("n") or 0)
@@ -918,6 +939,7 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
             return 1
         await asyncio.sleep(POLL_S)
     existing = await _existing_tables(ch)
+    cluster = await replicas.cluster(ch)
     # A coded vector table restores only with the codec settings the migrate created it
     # under (`vector_codec_ddl`): each one this user may turn on.
     codec = CodecSettings.from_rows(await ch.query_all(CODEC_SETTINGS_SQL))
@@ -931,7 +953,7 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
             tables = tables_of(group, existing)
             for table in tables:
                 await _truncate(ch, table)
-            code = await _restore_group(ch, group, p, tables, coded)
+            code = await _restore_group(ch, cluster, group, p, tables, coded)
             if code:
                 return code
             if group == "governance":
@@ -948,15 +970,16 @@ async def _truncate(ch: Any, table: str) -> None:
 
 
 async def _restore_group(
-    ch: Any, group: Group, p: BackupPath, tables: list[str], coded: dict[str, int]
+    ch: Any, cluster: str, group: Group, p: BackupPath, tables: list[str], coded: dict[str, int]
 ) -> int:
-    """`RESTORE` one group's tables and wait for it. A coded vector table restores only
-    with the codec settings the target allows, `coded`, which go with the statement."""
+    """`RESTORE` one group's tables and wait for it on the replicas of `cluster`. A coded
+    vector table restores only with the codec settings the target allows, `coded`, which
+    go with the statement."""
     dest = destination(settings.backup_destination, p.path)
     restore_id = f"loom-restore-{group}-{uuid.uuid4().hex[:12]}"
     step = time.monotonic()
     await ch.execute(restore_statement(tables, dest, restore_id=restore_id), settings=coded)
-    status, error, _ = await _poll(restore_id, RESTORE_ENDS, ch)
+    status, error, _ = await _poll(restore_id, RESTORE_ENDS, cluster, ch)
     if status == "RESTORED":
         log.info("restore %s: RESTORE took %.1f s", group, time.monotonic() - step)
         return 0

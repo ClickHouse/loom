@@ -12,9 +12,76 @@ import pytest
 from server.core import backup_groups as bg
 from server.core.backup_groups import HeadRow
 from server.core.governance_fields import GOVERNED_FIELDS
+from server.core.paths import MIGRATIONS_DIR
+from server.core.schema.journal import live_tables, migration_number, through_target
 from tests.unit.schema_ddl import ddl, schema_text, tables, views
 
 NOW = datetime(2026, 5, 3, 12, 0)
+
+# The lists as native backups first took them, at the migration that created
+# loom.backup_points: a backup taken since holds each of these tables under this group.
+FIRST_GOVERNANCE: frozenset[str] = frozenset(
+    {
+        "loom.audit_checkpoints",
+        "loom.audit_keys",
+        "loom.audit_log",
+        "loom.backup_points",
+        "loom.blacklist",
+        "loom.blacklist_version",
+        "loom.code_repo_groups",
+        "loom.code_repos",
+        "loom.collections",
+        "loom.delegation_consents",
+        "loom.deployment_config",
+        "loom.document_rules",
+        "loom.erasure_hold_waits",
+        "loom.erasure_requests",
+        "loom.erasure_reversals",
+        "loom.extraction_policies",
+        "loom.governance_outbox",
+        "loom.knowledge_group_members",
+        "loom.knowledge_source_controls",
+        "loom.knowledge_source_rules",
+        "loom.knowledge_sources",
+        "loom.legal_holds",
+        "loom.machine_identities",
+        "loom.namespace_grants",
+        "loom.namespace_invites",
+        "loom.namespace_policies",
+        "loom.namespaces",
+        "loom.org_admins",
+        "loom.org_deletions",
+        "loom.org_directory",
+        "loom.org_retention",
+        "loom.principal_groups",
+        "loom.revoked_tokens",
+        "loom.runtime_overrides",
+        "loom.scim_users",
+        "loom.service_accounts",
+        "loom.signing_keys",
+        "loom.speaker_suppressions",
+        "loom.sql_access",
+        "loom.sso_links",
+        "loom.storage_authority",
+    }
+)
+FIRST_MEMORY: frozenset[str] = frozenset(
+    {
+        "loom.corrections",
+        "loom.entity_decisions",
+        "loom.memory",
+        "loom.memory_record_fields",
+        "loom.memory_record_versions",
+        "loom.memory_records",
+        "loom.memory_refusals",
+        "loom.memory_user_corrections",
+        "loom.memory_versions",
+        "loom.read_receipts",
+        "loom.shared",
+        "loom.shared_versions",
+        "loom.working_memory",
+    }
+)
 
 
 def _schema_tables() -> set[str]:
@@ -24,6 +91,32 @@ def _schema_tables() -> set[str]:
 def test_the_lists_are_disjoint_and_name_tables_of_the_schema() -> None:
     assert not bg.GOVERNANCE_TABLES & bg.MEMORY_TABLES
     assert sorted((bg.GOVERNANCE_TABLES | bg.MEMORY_TABLES) - _schema_tables()) == []
+
+
+def test_a_table_joins_a_group_when_it_lands_and_never_moves() -> None:
+    """A restore takes each group's tables from the lists of the build that runs it. A
+    table that left the group an older backup holds it under would be named in the RESTORE
+    of a group whose backup lacks it, which fails (`Table ... not found in backup`), and
+    the backup of its old group would restore it nowhere."""
+    (created,) = MIGRATIONS_DIR.glob("*_backup_points.sql")
+    first = migration_number(created.name)
+    assert first is not None
+    at_first = {
+        f"loom.{t}" for t in live_tables(through_target(MIGRATIONS_DIR.glob("*.sql"), first))
+    }
+    for group, listed, first_listed in (
+        ("governance", bg.GOVERNANCE_TABLES, FIRST_GOVERNANCE),
+        ("memory", bg.MEMORY_TABLES, FIRST_MEMORY),
+    ):
+        left = sorted(first_listed - listed)
+        assert left == [], f"{left} left {group}: no restore of an older {group} backup holds them"
+    joined = (bg.GOVERNANCE_TABLES | bg.MEMORY_TABLES) - FIRST_GOVERNANCE - FIRST_MEMORY
+    moved = sorted(joined & at_first)
+    assert moved == [], (
+        f"{moved} were content tables when native backups began: a restore of an older backup "
+        "would name them in a group whose backup lacks them. A table joins a group in the "
+        "change that creates it"
+    )
 
 
 def test_every_governed_table_is_backed_up_every_30_minutes() -> None:

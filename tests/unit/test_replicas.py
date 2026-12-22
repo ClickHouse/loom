@@ -1,7 +1,7 @@
 """The reads that must see every replica (`server/core/replicas.py`): which cluster they go
 through, how a statement names it, and that the patch part reads the fold worker and
 `loom backup` share ask the cluster a Replicated database is named after, whatever
-LOOM_CH_CLUSTER names."""
+LOOM_CH_CLUSTER names, and flush the part log without waiting for a replica that is down."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ class _Database:
     def __init__(self, *, replicated: bool, n: int) -> None:
         self.row = {"replicated": int(replicated), "n": n}
         self.sent: list[tuple[str, dict[str, Any]]] = []
-        self.executed: list[str] = []
+        self.executed: list[tuple[str, dict[str, Any] | None]] = []
 
     async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
         self.sent.append((" ".join(sql.split()), params))
@@ -34,8 +34,8 @@ class _Database:
         self.sent.append((" ".join(sql.split()), params))
         return []
 
-    async def execute(self, sql: str) -> None:
-        self.executed.append(sql)
+    async def execute(self, sql: str, settings: dict[str, Any] | None = None) -> None:
+        self.executed.append((sql, settings))
 
 
 @pytest.mark.parametrize(
@@ -98,22 +98,29 @@ def test_the_patch_part_reads_ask_the_replicated_databases_own_cluster(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On a Replicated database set up as the deployment guide says, LOOM_CH_CLUSTER keeps
-    its default: the reads of the fold worker and of `loom backup` still reach every
-    replica of the database, each with the clock margin between replicas."""
+    its default: the reads of the fold worker and of `loom backup`, on the cluster resolved
+    once, still reach every replica of the database, each with the clock margin between
+    replicas. A replica down fails none of them: each read answers for the replicas that
+    do, and the flush waits for no replica that is down and at most FLUSH_TIMEOUT_S for one
+    that does not answer, where the default output mode would fail it after
+    `distributed_ddl_task_timeout`."""
     monkeypatch.setattr(settings, "storage", "clickhouse")
     monkeypatch.setattr(settings, "ch_cluster", "default")
-    ch = _Database(replicated=True, n=1)
+    ch: Any = _Database(replicated=True, n=1)
 
     async def reads() -> None:
-        await patch_parts.unfolded(ch)  # type: ignore[arg-type]
-        await patch_parts.pending_mutations(["loom.memory"], ch=ch)  # type: ignore[arg-type]
-        await patch_parts.patches_written_since(["loom.memory"], datetime(2026, 6, 1), ch=ch)  # type: ignore[arg-type]
-        await patch_parts.updates_running(["loom.memory"], ch=ch)  # type: ignore[arg-type]
-        await patch_parts.flush_part_log(ch)  # type: ignore[arg-type]
+        on = await replicas.cluster(ch)
+        await patch_parts.unfolded(cluster=on, ch=ch)
+        await patch_parts.pending_mutations(["loom.memory"], cluster=on, ch=ch)
+        await patch_parts.patches_written_since(
+            ["loom.memory"], datetime(2026, 6, 1), cluster=on, ch=ch
+        )
+        await patch_parts.updates_running(["loom.memory"], cluster=on, ch=ch)
+        await patch_parts.flush_part_log(cluster=on, ch=ch)
 
     asyncio.run(reads())
-    clusters, statements = ch.sent[0::2], ch.sent[1::2]
-    assert [params["c"] for _, params in clusters] == ["default"] * 5
+    (_, resolved), *statements = ch.sent
+    assert resolved["c"] == "default"
     for table, (sql, params) in zip(
         ("parts", "mutations", "part_log", "processes"), statements, strict=True
     ):
@@ -122,4 +129,18 @@ def test_the_patch_part_reads_ask_the_replicated_databases_own_cluster(
         assert params["c"] == "loom"
     unfolded, _, written, _ = (params for _, params in statements)
     assert unfolded["margin"] == written["margin"] == replicas.CLOCK_MARGIN_S
-    assert ch.executed == ["SYSTEM FLUSH LOGS ON CLUSTER 'loom' part_log"]
+    assert ch.executed == [
+        (
+            "SYSTEM FLUSH LOGS ON CLUSTER 'loom' part_log",
+            {
+                "distributed_ddl_output_mode": "null_status_on_timeout_only_active",
+                "distributed_ddl_task_timeout": patch_parts.FLUSH_TIMEOUT_S,
+            },
+        )
+    ]
+
+
+def test_one_server_flushes_its_own_part_log() -> None:
+    ch: Any = _Database(replicated=False, n=1)
+    asyncio.run(patch_parts.flush_part_log(cluster="", ch=ch))
+    assert ch.executed == [("SYSTEM FLUSH LOGS part_log", None)]

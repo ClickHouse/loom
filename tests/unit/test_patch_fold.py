@@ -5,11 +5,12 @@ how a fold already done or failing is read, and the gauges it publishes."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.core import patch_parts
+from server.core import patch_parts, replicas
 from server.core.patch_parts import Unfolded
 from server.core.replicas import CLOCK_MARGIN_S
 from server.erasure.store import patch_fold as store
@@ -17,7 +18,9 @@ from server.erasure.store import retention_recalc as recalc_store
 from server.erasure.store import retention_restamp as rr_store
 from server.erasure.store.mutations import MutationFailed
 from server.erasure.workers import patch_fold as worker
+from server.settings import settings
 from server.storage import retention_state
+from server.workers import registry
 
 NOW = datetime(2026, 6, 1, 12, 0)
 LIMIT = 1_000_000
@@ -34,6 +37,8 @@ class _Table:
         self.bytes: dict[str, int] = {}
         self.folds: list[tuple[str, str, datetime]] = []
         self.failing: set[str] = set()
+        self.clusters: list[str] = []
+        monkeypatch.setattr(replicas, "cluster", self.cluster)
         monkeypatch.setattr(patch_parts, "unfolded", self.unfolded)
         monkeypatch.setattr(recalc_store, "server_now", self.server_now)
         monkeypatch.setattr(rr_store, "patch_bytes", self.patch_bytes)
@@ -41,7 +46,11 @@ class _Table:
         monkeypatch.setattr(store, "check_or_submit_fold", self.check_or_submit_fold)
         monkeypatch.setattr(worker, "_seen", set())
 
-    async def unfolded(self, ch: Any = None) -> list[Unfolded]:
+    async def cluster(self, ch: Any) -> str:
+        return "loom"
+
+    async def unfolded(self, *, cluster: str, ch: Any = None) -> list[Unfolded]:
+        self.clusters.append(cluster)
         return list(self.rows)
 
     async def server_now(self, ch: Any = None) -> datetime:
@@ -85,6 +94,7 @@ async def test_a_partition_is_folded_by_age_or_when_its_table_passes_half_the_li
         ("loom.chunks", "202606", NOW - timedelta(minutes=1) + PAST_MARGIN),
     ]
     assert out == {"partitions_unfolded": 3, "due": 2, "folds_waiting": 2, "folds_failed": 0}
+    assert world.clusters == ["loom"]
 
 
 @pytest.mark.asyncio
@@ -126,6 +136,25 @@ async def test_the_gauges_read_each_table_and_fall_to_zero_once_folded(
     await worker.fold_pass(None)
     assert retention_state.readings("patch_rows_unfolded")[key] == 0.0
     assert retention_state.readings("patch_oldest_unfolded_age_seconds")[key] == 0.0
+
+
+def test_the_gauges_stay_current_for_three_of_the_workers_own_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fold worker passes every PASS_S, the registry's interval, whatever interval the
+    retention workers that publish beside it run at: a short one does not drop its gauges
+    between passes."""
+    assert registry.worker_spec(worker.WORKER).interval_seconds == worker.PASS_S
+    monkeypatch.setattr(settings, "retention_reconcile_interval_seconds", 5)
+    clock = [1000.0]
+    monkeypatch.setattr(retention_state, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(worker, "_seen", set())
+    worker._publish([_row("loom.memory", "a", 40, rows=5)], NOW)
+    key = (("table", "loom.memory"),)
+    clock[0] += 3 * worker.PASS_S - 1
+    assert retention_state.readings("patch_rows_unfolded") == {key: 5.0}
+    clock[0] += 1
+    assert retention_state.readings("patch_rows_unfolded") == {}
 
 
 class _Mutations:

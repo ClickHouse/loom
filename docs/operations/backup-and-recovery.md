@@ -109,13 +109,16 @@ the order given. For each group it:
 5. on a server that runs one backup at a time, waits up to 10 minutes for another backup or
    restore;
 6. syncs each replicated table from its replicas (`SYSTEM SYNC REPLICA … LIGHTWEIGHT`) and
-   backs up from the connected replica, so a backup runs with one replica down;
+   backs up from the connected replica, so a backup runs with one replica down. The sync
+   waits only for the parts the connected replica has still to fetch: when a replica that
+   is down alone holds one, the backup would lack it, and the sync fails the run after
+   `receive_timeout`;
 7. sends `BACKUP … ASYNC` and polls `system.backups` until it ends. One still in progress
    12 hours after the point fails the run, so no later run reads its `running` row as
    stale while it goes on; the server goes on with the backup;
-8. flushes the part log on every replica and looks for a patch part written since the
-   point. One found records the backup as failed and takes it once more with `-r1`; a
-   second fails the run;
+8. flushes the part log on every replica that answers within 30 seconds, skipping one
+   that is down, and looks for a patch part written since the point. One found records
+   the backup as failed and takes it once more with `-r1`; a second fails the run;
 9. records the `completed` row and prints the path and the `loom backup restore` command.
 
 It exits 0 only when every named group completed; `--json` prints one object per group
@@ -213,11 +216,13 @@ is a fresh database, either on another ClickHouse whose Keeper or `keeper_map_pa
 is its own, or on the same server after `RENAME DATABASE <db> TO <db>_damaged` (where the
 database engine allows it) and a `DROP TABLE` of each KeeperMap table of the renamed copy,
 whose Keeper paths the restored database takes. Keep the damaged copy until the reconcile
-and the census pass.
+and the census pass. The target server needs the named collection or backup disk that
+`backup_destination` names, defined as on the server the backups were taken on.
 
 With `--apply` it:
 
-1. refuses a database that already holds a table;
+1. refuses a server without the named collection or backup disk `backup_destination`
+   names, and a database that already holds a table;
 2. runs `loom migrate --target <head>`;
 3. refuses while a worker reported a recent pass or `loom.instances` holds a live
    heartbeat;
@@ -697,7 +702,7 @@ says; then:
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
    A native ClickHouse backup that did not fold its patch parts first
-   ([native backups](#patch-parts)) restores the retention stamps from before each
+   ([patch parts](#patch-parts)) restores the retention stamps from before each
    restamp whose patch parts it lacks, and neither `loom reconcile` nor the restamp worker
    writes them again.
    A ClickHouse server that lacks the SQL surface's named collection refuses to restore its

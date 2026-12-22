@@ -8,6 +8,11 @@ so a new one is backed up the day it lands) once a day. A restore takes one path
 all of one migration head (`restorable_set`). KeeperMap tables and the migration runner's
 `_` tables hold coordination state no restore brings back (`NOT_BACKED_UP`).
 
+A table joins a group in the change that creates it and never moves to another. A restore
+takes each group's tables from the lists of the build that runs it, so a table that moved
+would be named in the `RESTORE` of a group whose older backups lack it, and the backups of
+its old group would restore it nowhere (`tests/unit/test_backup_groups.py` pins the lists).
+
 Pure: nothing here talks to ClickHouse.
 """
 
@@ -21,7 +26,7 @@ from typing import Final, Literal, get_args
 
 Group = Literal["governance", "memory", "content"]
 GROUPS: Final[tuple[Group, ...]] = get_args(Group)
-Status = Literal["ok", "warn", "fail"]
+CheckStatus = Literal["ok", "warn", "fail"]
 
 # How old a group's newest restorable backup may be: the data a restore loses at most.
 RECOVERY_POINT: Final[Mapping[Group, timedelta]] = {
@@ -325,7 +330,7 @@ def _span(t: timedelta) -> str:
     return f"{seconds // 3600}h" if seconds < 48 * 3600 else f"{seconds // 86400}d"
 
 
-def backups_check(reading: RestorableSet, now: datetime) -> tuple[Status, str, str]:
+def backups_check(reading: RestorableSet, now: datetime) -> tuple[CheckStatus, str, str]:
     """(status, detail, repair) of the `backups` line of `loom doctor` and `ops.health`,
     from `points` only: ok when every group has a restorable backup within its recovery
     point, fail naming each group that has none or one past it, warn with no backup row."""

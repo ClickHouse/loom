@@ -354,26 +354,36 @@ def rewrite_path(table: str, lightweight: frozenset[str]) -> bool:
     return table not in lightweight or table in REWRITE_TABLES
 
 
-# Readings of the retention workers, for the state gauges: {name: {table: value}},
-# with when the worker last published them (monotonic). A process that stops running
-# the workers, or loses the lease, stops reporting after three passes.
+# Readings of the retention and patch fold workers, for the state gauges:
+# {name: {table: value}}, and the time (monotonic) until which each worker's readings are
+# current: three of its own passes. A process that stops running the workers, or loses the
+# lease, stops reporting after three passes.
 _readings: dict[str, dict[tuple[tuple[str, str], ...], float]] = {}
-_published_at: dict[str, float] = {}
+_current_until: dict[str, float] = {}
 
 
-def publish(worker: str, name: str, values: dict[tuple[tuple[str, str], ...], float]) -> None:
-    """Replace one gauge's readings; each key is its attribute pairs."""
+def publish(
+    worker: str,
+    name: str,
+    values: dict[tuple[tuple[str, str], ...], float],
+    *,
+    period_s: float | None = None,
+) -> None:
+    """Replace one gauge's readings; each key is its attribute pairs. `period_s` is the
+    seconds between the worker's passes: `retention_reconcile_interval_seconds`, the
+    retention workers' own, unless the worker runs on another."""
+    period = settings.retention_reconcile_interval_seconds if period_s is None else period_s
     _readings[f"{worker}:{name}"] = dict(values)
-    _published_at[worker] = time.monotonic()
+    _current_until[worker] = time.monotonic() + 3 * max(1, period)
 
 
 def readings(name: str) -> dict[tuple[tuple[str, str], ...], float]:
     """The current readings of gauge `name`, from every worker that publishes it."""
-    stale = 3 * max(1, settings.retention_reconcile_interval_seconds)
+    now = time.monotonic()
     out: dict[tuple[tuple[str, str], ...], float] = {}
     for key, values in _readings.items():
         worker, _, gauge = key.partition(":")
-        if gauge == name and time.monotonic() - _published_at.get(worker, 0.0) < stale:
+        if gauge == name and now < _current_until.get(worker, 0.0):
             out.update(values)
     return out
 

@@ -24,11 +24,20 @@ import pytest
 
 from server.cli import backup, doctor
 from server.core import backup_groups as bg
-from server.core import backup_points, governance_journal_keys, instances, patch_parts, pg
+from server.core import (
+    backup_points,
+    governance_journal_keys,
+    instances,
+    patch_parts,
+    pg,
+    replicas,
+)
 from server.core import governance_journal_store as journal_store
 from server.core.backup_groups import backup_path, parse_path
 from server.core.backup_points import Attempt, PointRow
+from server.core.ch import current_query_tag
 from server.core.ch_names import database
+from server.core.datetimes import iso_utc_ms
 from server.core.governance_journal_keys import retirable, retire_data_keys
 from server.core.governance_journal_store import DataKeyDestroyed, Pending
 from server.core.patch_parts import Mutation, Unfolded
@@ -57,6 +66,7 @@ ENGINES = {
     "loom.documents": "MergeTree",
 }
 PATCH = ("loom.memory", "patch-1f2e-202606_1_1_0")
+_REAL_FLUSH = patch_parts.flush_part_log
 
 
 class _CH:
@@ -75,10 +85,25 @@ class _CH:
         self.views: list[str] = []
         self.codec: list[dict[str, Any]] = []  # the codec settings system.settings lists
         self.settings: dict[str, Any] = {}  # statement -> the settings it went with
+        self.replicated = False  # a Replicated database, whose cluster the reads ask
+        self.destination = True  # the server defines backup_destination's disk
+        self.replica_down = False  # a replica of the cluster does not answer
 
     async def execute(self, sql: str, params: Any = None, settings: Any = None) -> None:
         self.sent.append(sql)
         self.settings[sql] = settings
+        if sql.startswith("SYSTEM FLUSH LOGS ON CLUSTER") and self.replica_down:
+            # As ClickHouse answers: a replica that is down is not waited for in an
+            # `_only_active` mode, and fails the statement after the timeout in `throw`.
+            mode = (settings or {}).get("distributed_ddl_output_mode", "throw")
+            if not mode.endswith("_only_active") and mode not in (
+                "null_status_on_timeout",
+                "never_throw",
+            ):
+                raise RuntimeError(
+                    "Code: 159. DB::Exception: Distributed DDL task is not finished on 1 of 2 "
+                    "hosts. (TIMEOUT_EXCEEDED)"
+                )
         if m := re.search(r"SETTINGS id = '([^']+)'", sql):
             self.ops[m[1]] = self.ends[sql.split()[0]]
 
@@ -96,15 +121,18 @@ class _CH:
             return {"n": int(self.concurrent is not None), "v": self.concurrent or ""}
         if "'CREATING_BACKUP', 'RESTORING'" in sql:
             return {"n": self.busy}
-        if "FROM system.backups WHERE id" in sql:
+        if re.search(r"system\.backups\)? WHERE id", sql):
             status, error = self.ops[params["id"]]
             return {"status": status, "error": error, "total_size": 4096}
+        if "FROM system.named_collections" in sql or "FROM system.disks" in sql:
+            return {"n": int(self.destination)}
         if "FROM system.tables" in sql:
             if self.tables is None:
                 raise RuntimeError("Code: 81. DB::Exception: Database loom does not exist")
             return {"n": self.tables}
         if "FROM system.databases" in sql:
-            return {"engine": "Atomic"}
+            engine = "Replicated" if self.replicated else "Atomic"
+            return {"engine": engine, "replicated": int(self.replicated), "n": 1}
         if "status = 'Running'" in sql:
             return {"n": 0}
         return None
@@ -126,6 +154,7 @@ class _World:
         self.folding: list[list[Mutation]] = []  # and per read once a fold was sent, then none
         self.updating: list[list[str]] = []  # tables updating per read, then none
         self.written: list[list[tuple[str, str]]] = []  # patch parts per read, then none
+        self.clusters: list[str] = []  # the cluster each replica read asked
         self.clock = NOW
         monkeypatch.setattr(settings, "backup_destination", "disk:backups")
         monkeypatch.setattr(backup, "POLL_S", 0.0)
@@ -165,7 +194,8 @@ class _World:
     async def migration_head(self, ch: Any = None) -> int:
         return HEAD
 
-    async def read_unfolded(self, ch: Any = None) -> list[Unfolded]:
+    async def read_unfolded(self, *, cluster: str, ch: Any = None) -> list[Unfolded]:
+        self.clusters.append(cluster)
         return self.unfolded.pop(0) if self.unfolded else []
 
     async def patched_partitions(self, tables: Any, *, ch: Any = None) -> dict[str, list[str]]:
@@ -179,19 +209,25 @@ class _World:
         assert not wait
         self.folds.append((table, partition_id))
 
-    async def pending_mutations(self, tables: Any, *, ch: Any = None) -> list[Mutation]:
+    async def pending_mutations(
+        self, tables: Any, *, cluster: str, ch: Any = None
+    ) -> list[Mutation]:
+        self.clusters.append(cluster)
         listed = self.pending + (self.folding.pop(0) if self.folds and self.folding else [])
         return [m for m in listed if m.table in tables]
 
-    async def updates_running(self, tables: Any, *, ch: Any = None) -> list[str]:
+    async def updates_running(self, tables: Any, *, cluster: str, ch: Any = None) -> list[str]:
+        self.clusters.append(cluster)
         return self.updating.pop(0) if self.updating else []
 
-    async def flush_part_log(self, ch: Any = None) -> None:
+    async def flush_part_log(self, *, cluster: str, ch: Any = None) -> None:
+        self.clusters.append(cluster)
         self.ch.sent.append("flush part_log")
 
     async def patches_written_since(
-        self, tables: Any, since: datetime, *, ch: Any = None
+        self, tables: Any, since: datetime, *, cluster: str, ch: Any = None
     ) -> list[tuple[str, str]]:
+        self.clusters.append(cluster)
         return self.written.pop(0) if self.written else []
 
     def run(self, group: str = "memory", *, full: bool = False) -> backup.Outcome:
@@ -251,7 +287,7 @@ def test_a_completed_backup_records_its_point_base_digest_and_detail(
     assert syncs == ["SYSTEM SYNC REPLICA loom.memory LIGHTWEIGHT"]
     assert world.ch.sent.index(syncs[0]) < world.ch.sent.index(statement)
     printed = capsys.readouterr().out
-    assert f"incremental on {backup._iso(base.point)}" in printed
+    assert f"incremental on {iso_utc_ms(base.point)}" in printed
     assert f"restore: loom backup restore --from memory={out.path}" in printed
 
 
@@ -475,6 +511,45 @@ def test_a_patch_part_written_during_the_backup_takes_it_once_more(world: _World
     assert _errors(world)[-1] == reason
 
 
+def test_a_run_resolves_the_replicas_once_and_every_read_asks_them(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cluster cannot change within a run: it is read once per group, not at each poll,
+    and every read of the run, the retake's included, asks every replica of it."""
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    world.ch.replicated = True
+    world.ch.concurrent = "0"  # each poll for another backup reads every replica
+    world.unfolded = [[Unfolded("loom.memory", "202606", 10, NOW)]]
+    world.written = [[PATCH], []]
+    assert world.run().status == "completed"
+    resolved = [sql for sql in world.ch.reads if "engine = 'Replicated' AS replicated" in sql]
+    assert len(resolved) == 1
+    assert world.clusters and set(world.clusters) == {database()}
+    backups = [sql for sql in world.ch.reads if "system.backups" in sql]
+    assert backups and all("clusterAllReplicas({c:String}, system.backups)" in s for s in backups)
+
+
+def test_a_replica_that_does_not_answer_the_flush_leaves_the_run_completed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replica down holds up neither the part log's flush nor its read: the flush waits
+    for no replica that is down, and at most FLUSH_TIMEOUT_S for one that does not answer,
+    so the backup taken from the connected replica is recorded completed."""
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(patch_parts, "flush_part_log", _REAL_FLUSH)
+    world.ch.replicated = True
+    world.ch.replica_down = True
+    out = world.run()
+    assert (out.status, out.code) == ("completed", 0)
+    assert [r.status for r in world.rows] == ["running", "completed"]
+    flush = f"SYSTEM FLUSH LOGS ON CLUSTER '{database()}' part_log"
+    assert flush in world.ch.sent
+    assert world.ch.settings[flush] == {
+        "distributed_ddl_output_mode": "null_status_on_timeout_only_active",
+        "distributed_ddl_task_timeout": patch_parts.FLUSH_TIMEOUT_S,
+    }
+
+
 def test_a_failed_backup_and_an_unexpected_error_each_record_the_end(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -489,7 +564,7 @@ def test_a_failed_backup_and_an_unexpected_error_each_record_the_end(
         "Code: 243. DB::Exception: Cannot reserve 1.00 MiB, not enough space. (NOT_ENOUGH_SPACE)"
     ]
 
-    async def down(ch: Any = None) -> list[Unfolded]:
+    async def down(**_: Any) -> list[Unfolded]:
         raise ConnectionError("Code: 210. Connection refused")
 
     world.rows.clear()
@@ -506,6 +581,7 @@ def test_the_run_exits_nonzero_and_keeps_the_keys_unless_every_group_completed(
     retired: list[bool] = []
 
     async def retire(ch: Any, *, quiet: bool) -> None:
+        assert current_query_tag() == "backup.run.retire_keys"
         retired.append(quiet)
 
     async def present(ch: Any) -> str:
@@ -835,6 +911,18 @@ def test_a_restore_refuses_a_database_that_holds_a_table(
     assert offline.ch.sent == []
 
 
+def test_a_restore_refuses_a_server_without_the_destination_before_migrating(
+    offline: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    offline.ch.destination = False
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 2
+    assert (
+        "loom backup restore: backup disk backups is not configured: define it here as on the "
+        "server the backups were taken on, then run the restore again"
+    ) in capsys.readouterr().err
+    assert offline.ch.sent == []
+
+
 def test_a_backup_from_another_database_names_the_setting_to_change(
     offline: _World, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -924,9 +1012,10 @@ def test_the_backup_reads_ask_every_replica_of_a_replicated_database(
     than the BACKUP did: a backup is missing only once no replica lists it."""
     monkeypatch.setattr(settings, "storage", "clickhouse")
     ch = _Replicated()
-    status, error, _ = asyncio.run(backup._poll("loom-memory-x", backup.BACKUP_ENDS, ch))
+    cluster = asyncio.run(replicas.cluster(ch))
+    status, error, _ = asyncio.run(backup._poll("loom-memory-x", backup.BACKUP_ENDS, cluster, ch))
     assert (status, error) == ("MISSING", "loom-memory-x is not in system.backups of any replica")
-    assert asyncio.run(backup._other_backups(ch))
+    assert asyncio.run(backup._other_backups(cluster, ch))
     reads = [(sql, params) for sql, params in ch.sent if "system.backups" in sql]
     assert [params for _, params in reads] == [{"id": "loom-memory-x", "c": "loom"}, {"c": "loom"}]
     for sql, _ in reads:

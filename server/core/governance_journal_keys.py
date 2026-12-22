@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from server.core import backup_points
+from server.core.datetimes import to_naive_utc
 from server.core.governance_journal_store import ANCHOR_SLACK, JournalStore
 from server.core.repo_base import _CHClient
 from server.settings import settings
@@ -47,8 +48,7 @@ async def retire_data_keys(
     )
     if oldest is None:
         return []
-    now = now.astimezone(UTC).replace(tzinfo=None) if now.tzinfo else now
-    periods = retirable(await store.data_key_periods(), min(oldest, now), margin)
+    periods = retirable(await store.data_key_periods(), min(oldest, to_naive_utc(now)), margin)
     for period in periods:
         await store.destroy_data_key(period)
         log.info("governance journal: destroyed the data key of %s", period)

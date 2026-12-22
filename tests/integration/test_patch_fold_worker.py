@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from server.core import patch_parts
+from server.core import patch_parts, replicas
 from server.core.datetimes import naive_utc_now
 from server.erasure.domain.retention_restamp import Entry, Statement
 from server.erasure.store.retention_restamp import lightweight_update, restamp_sql
@@ -34,6 +34,11 @@ async def _restamp(ch: Any, days: int) -> None:
     statement = Statement((Entry(ORG, "eng", naive_utc_now(), days),))
     set_clause, where, params = restamp_sql(statement, retention=True, warm=False)
     await lightweight_update(TABLE, set_clause, where, params, ch=ch)
+
+
+async def _unfolded_tables(ch: Any) -> set[str]:
+    on = await replicas.cluster(ch)
+    return {u.table for u in await patch_parts.unfolded(cluster=on, ch=ch)}
 
 
 async def _folded(ch: Any) -> bool:
@@ -65,14 +70,14 @@ async def test_the_worker_folds_a_due_partition_and_again_after_a_later_patch(
     assert out["due"] >= 1 and out["folds_failed"] == 0
     assert retention_state.readings("patch_rows_unfolded")[KEY] == 5.0
     await eventually(lambda: _folded(ch), max_wait=120, interval=1, description="the fold")
-    assert TABLE not in {u.table for u in await patch_parts.unfolded(ch)}
+    assert TABLE not in await _unfolded_tables(ch)
     assert retention_state.readings("patch_oldest_unfolded_age_seconds")[KEY] == 0.0
 
     # A patch part written after the fold was created, in its second or the next, is one
     # the fold may have left: the worker folds it again rather than read the done fold as
     # covering it.
     await _restamp(ch, 120)
-    assert TABLE in {u.table for u in await patch_parts.unfolded(ch)}
+    assert TABLE in await _unfolded_tables(ch)
     await eventually(lambda: _folded(ch), max_wait=120, interval=1, description="the second fold")
     rows = await ch.query_all(
         f"SELECT DISTINCT retention_days AS d FROM {TABLE} WHERE org = {{org:String}}",

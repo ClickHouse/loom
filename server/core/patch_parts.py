@@ -11,7 +11,8 @@ checksum read with and without its patches. A fold is a mutation, which ClickHou
 a part only after every older mutation of that part: `pending_mutations` names what a fold
 would wait behind.
 
-The reads that must see every replica go through `replicas.read`.
+The reads that must see every replica go through `replicas.read`, on the cluster the caller
+resolved once for its pass or run (`replicas.cluster`).
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from datetime import datetime
 from typing import Final
 
 from server.core.ch_names import database, split_table
-from server.core.replicas import CLOCK_MARGIN_S, cluster, read
+from server.core.replicas import CLOCK_MARGIN_S, read
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import read_time
 
@@ -80,13 +81,13 @@ GROUP BY p.table, p.partition_id
 """
 
 
-async def unfolded(ch: _CHClient | None = None) -> list[Unfolded]:
-    """Every partition holding a patch part that no finished fold covers, on any replica.
-    A replica down leaves its parts unread; the fold of the parts it holds runs when it is
-    back."""
+async def unfolded(*, cluster: str, ch: _CHClient | None = None) -> list[Unfolded]:
+    """Every partition holding a patch part that no finished fold covers, on any replica of
+    `cluster`. A replica down leaves its parts unread; the fold of the parts it holds runs
+    when it is back."""
     ch = ch or _default_client()
     params = {"db": database(), "margin": CLOCK_MARGIN_S}
-    sql, params = read(await cluster(ch), UNFOLDED_SQL, params, skip_unavailable=True)
+    sql, params = read(cluster, UNFOLDED_SQL, params, skip_unavailable=True)
     # With no fold, `folded_at` reads the epoch.
     rows = await ch.query_all(sql, params=params, settings={"join_use_nulls": 0})
     return [
@@ -141,12 +142,13 @@ _FOLD_RE: Final = re.compile(r"APPLY PATCHES IN PARTITION ID '([^']*)'")
 
 
 async def pending_mutations(
-    tables: Iterable[str], *, ch: _CHClient | None = None
+    tables: Iterable[str], *, cluster: str, ch: _CHClient | None = None
 ) -> list[Mutation]:
-    """The mutations of `tables` some replica has not finished, the oldest first."""
+    """The mutations of `tables` some replica of `cluster` has not finished, the oldest
+    first."""
     ch = ch or _default_client()
     params = {"db": database(), "tables": _names(tables)}
-    rows = await ch.query_all(*read(await cluster(ch), PENDING_SQL, params, skip_unavailable=True))
+    rows = await ch.query_all(*read(cluster, PENDING_SQL, params, skip_unavailable=True))
     return [
         Mutation(
             table=f"loom.{r['table']}",
@@ -196,13 +198,25 @@ async def probe(table: str, partition_ids: list[str], *, ch: _CHClient | None = 
     return sum(1 for part, h in without.items() if patched.get(part, h) != h)
 
 
-async def flush_part_log(ch: _CHClient | None = None) -> None:
-    """Write out the part log on every replica, so a patch part written a moment ago is in
-    it."""
+# How long the flush waits for a replica that is registered active but does not answer.
+FLUSH_TIMEOUT_S: Final = 30  # not a setting: a flush on a live replica takes under a second
+# A replica that is down is not waited for, and one that does not answer in time reads
+# NULL instead of failing the statement; one that answers with an error still fails it.
+_FLUSH_SETTINGS: Final = {
+    "distributed_ddl_output_mode": "null_status_on_timeout_only_active",
+    "distributed_ddl_task_timeout": FLUSH_TIMEOUT_S,
+}
+
+
+async def flush_part_log(*, cluster: str, ch: _CHClient | None = None) -> None:
+    """Write out the part log on every replica of `cluster` that answers, so a patch part
+    written a moment ago is in it. A replica down is skipped: the part log reads skip it
+    too, and the flush runs there once it is back."""
     ch = ch or _default_client()
-    on = await cluster(ch)
-    where = f"ON CLUSTER '{on}' " if on else ""
-    await ch.execute(f"SYSTEM FLUSH LOGS {where}part_log")
+    if not cluster:
+        await ch.execute("SYSTEM FLUSH LOGS part_log")
+        return
+    await ch.execute(f"SYSTEM FLUSH LOGS ON CLUSTER '{cluster}' part_log", settings=_FLUSH_SETTINGS)
 
 
 PATCHES_WRITTEN_SQL: Final = """
@@ -214,11 +228,11 @@ WHERE database = {{db:String}} AND table IN {{tables:Array(String)}}
 
 
 async def patches_written_since(
-    tables: Iterable[str], since: datetime, *, ch: _CHClient | None = None
+    tables: Iterable[str], since: datetime, *, cluster: str, ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
     """(table, part) of each patch part of `tables` created at or after `since` less the
-    clock margin between replicas, on any replica: each replica logs only the parts it
-    wrote, by its own clock."""
+    clock margin between replicas, on any replica of `cluster` that answers: each replica
+    logs only the parts it wrote, by its own clock."""
     ch = ch or _default_client()
     params = {
         "db": database(),
@@ -226,7 +240,7 @@ async def patches_written_since(
         "since": since.replace(microsecond=0),
         "margin": CLOCK_MARGIN_S,
     }
-    sql, params = read(await cluster(ch), PATCHES_WRITTEN_SQL, params, skip_unavailable=True)
+    sql, params = read(cluster, PATCHES_WRITTEN_SQL, params, skip_unavailable=True)
     rows = await ch.query_all(sql, params=params)
     return [(f"loom.{r['table']}", str(r["part_name"])) for r in rows]
 
@@ -242,12 +256,14 @@ _PROCESSES_SQL: Final = (
 )
 
 
-async def updates_running(tables: Iterable[str], *, ch: _CHClient | None = None) -> list[str]:
-    """The tables of `tables` a lightweight `UPDATE` runs on now, on any replica: each one
-    writes a patch part when it ends."""
+async def updates_running(
+    tables: Iterable[str], *, cluster: str, ch: _CHClient | None = None
+) -> list[str]:
+    """The tables of `tables` a lightweight `UPDATE` runs on now, on any replica of
+    `cluster`: each one writes a patch part when it ends."""
     ch = ch or _default_client()
     wanted = {split_table(t): t for t in tables}
-    rows = await ch.query_all(*read(await cluster(ch), _PROCESSES_SQL, {}, skip_unavailable=True))
+    rows = await ch.query_all(*read(cluster, _PROCESSES_SQL, {}, skip_unavailable=True))
     found: set[str] = set()
     for r in rows:
         m = _UPDATE_RE.match(str(r["query"]))

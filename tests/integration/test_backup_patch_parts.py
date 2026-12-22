@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from server.cli import backup
-from server.core import backup_points, patch_parts
+from server.core import backup_points, patch_parts, replicas
 from server.core.backup_groups import parse_path
 from server.core.datetimes import naive_utc_now
 from server.erasure.domain.retention_restamp import Entry, Statement
@@ -92,7 +92,8 @@ async def test_a_restore_holds_the_restamped_stamps_and_no_deleted_or_later_row(
     await ch.execute(f"SYSTEM STOP MERGES {TABLE}")
     try:
         await _restamp(ch, 90)
-        assert TABLE in {u.table for u in await patch_parts.unfolded(ch)}
+        unfolded = await patch_parts.unfolded(cluster=await replicas.cluster(ch), ch=ch)
+        assert TABLE in {u.table for u in unfolded}
         assert await _differing(ch) > 0
     finally:
         await ch.execute(f"SYSTEM START MERGES {TABLE}")
@@ -118,7 +119,7 @@ async def test_a_restamp_while_a_run_is_open_writes_no_patch_part(
     passes: list[dict[str, int]] = []
     other_backups = backup._other_backups
 
-    async def a_restamp_pass_then(c: Any) -> bool:
+    async def a_restamp_pass_then(cluster: str, c: Any) -> bool:
         # Between the fold and the BACKUP: the run's `running` row is recorded.
         now = naive_utc_now()
         statements = [_statement(120)]
@@ -126,7 +127,7 @@ async def test_a_restamp_while_a_run_is_open_writes_no_patch_part(
         passes.append(
             await retention_restamp._run_lightweight(c, TABLE, statements, retention, now)
         )
-        return await other_backups(c)
+        return await other_backups(cluster, c)
 
     monkeypatch.setattr(backup, "_other_backups", a_restamp_pass_then)
     out = await backup.run_group("content", full=True, quiet=True, ch=ch)

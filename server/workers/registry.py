@@ -356,7 +356,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "retention_reconcile_enabled",
         "retention_reconcile_interval_seconds",
     ),
-    # Always on: a native backup copies no patch part, whatever wrote it.
+    # Always on: a native backup copies no patch part, whatever wrote it. Its gauges stay
+    # current for three of these passes (`patch_fold.PASS_S`).
     _Worker(
         "patch_fold",
         "server.erasure.workers.patch_fold",

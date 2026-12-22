@@ -34,7 +34,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import backup_points, patch_parts
+from server.core import backup_points, patch_parts, replicas
 from server.core.ch import get_client, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now
@@ -327,6 +327,7 @@ async def _run_lightweight(
     )
     if not patches.fits(0):
         return {"waiting_for_fold": 1}
+    cluster = await replicas.cluster(ch)
     sent = 0
     started = time.monotonic()
     for statement in statements:
@@ -334,7 +335,7 @@ async def _run_lightweight(
             return {"restamped": sent, "left_for_next_pass": len(statements) - sent}
         if await backup_points.backup_running(ch):
             return {"restamped": sent, "paused_for_backup": 1}
-        if await _mutation_unfinished(ch, table):
+        if await _mutation_unfinished(ch, table, cluster):
             return {"restamped": sent, "waiting_for_mutation": 1}
         outcome = await _send(ch, table, statement, columns, patches, now)
         if outcome == "fold":
@@ -345,10 +346,11 @@ async def _run_lightweight(
     return {"restamped": sent}
 
 
-async def _mutation_unfinished(ch: Any, table: str) -> bool:
-    """Whether a mutation other than a fold is unfinished on `table`: a fold of a patch
-    written now would run only after it."""
-    return any(m.fold is None for m in await patch_parts.pending_mutations([table], ch=ch))
+async def _mutation_unfinished(ch: Any, table: str, cluster: str) -> bool:
+    """Whether a mutation other than a fold is unfinished on `table` on a replica of
+    `cluster`: a fold of a patch written now would run only after it."""
+    pending = await patch_parts.pending_mutations([table], cluster=cluster, ch=ch)
+    return any(m.fold is None for m in pending)
 
 
 async def _send(
@@ -361,9 +363,9 @@ async def _send(
 ) -> str:
     """Send one statement: 'sent', 'fold' when the guard or ClickHouse refused it for
     patch size until the table's patches are folded, or 'submitted' when it went out as a
-    mutation. A statement that times
-    out is sent again as two halves; one entry alone that still times out, or one
-    partition too large for the guard even with no patches, takes the mutation path."""
+    mutation. A statement that times out is sent again as two halves; one entry alone that
+    still times out, or one partition too large for the guard even with no patches, takes
+    the mutation path."""
     set_clause, where, params = store.restamp_sql(
         statement, retention=RETENTION in columns, warm=WARM in columns
     )

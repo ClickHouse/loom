@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.core import backup_points, patch_parts
+from server.core import backup_points, patch_parts, replicas
 from server.core.errors import BackendTimeoutError
 from server.core.patch_parts import Mutation
 from server.core.retention_stamps import EPOCH, STATEMENT_BYTES
@@ -366,6 +366,7 @@ class _World:
             (store, "patch_bytes"),
             (store, "patch_limit"),
             (backup_points, "backup_running"),
+            (replicas, "cluster"),
             (patch_parts, "pending_mutations"),
             (ledger, "record"),
             (ledger, "check_or_submit_recalculation"),
@@ -399,7 +400,11 @@ class _World:
     async def backup_running(self, ch: Any = None) -> bool:
         return self.backup
 
-    async def pending_mutations(self, tables: Any, **_: Any) -> list[Mutation]:
+    async def cluster(self, ch: Any) -> str:
+        return "loom"
+
+    async def pending_mutations(self, tables: Any, *, cluster: str, **_: Any) -> list[Mutation]:
+        assert cluster == "loom"
         return list(self.pending)
 
     async def record(self, table: str, rows: list[Entry], **_: Any) -> None:

@@ -27,6 +27,7 @@ from server.cli import backup
 from server.core import backup_points, governance_journal
 from server.core.backup_groups import GROUPS, parse_path, tables_of
 from server.core.ch_names import database
+from server.core.datetimes import iso_utc_ms
 from server.core.retention_stamps import read_time
 from server.storage import retention_state
 from tests.integration._backup_database import OwnDatabase, own_database  # noqa: F401 — a fixture
@@ -208,7 +209,7 @@ async def test_a_mutation_in_flight_starts_the_replay_and_a_fold_behind_it_fails
     await asyncio.to_thread(own.lose)
     restored = await asyncio.to_thread(own.restore, paths)
     assert (
-        f"memory: mutations were in flight from {backup._iso(created)}; the replay starts there"
+        f"memory: mutations were in flight from {iso_utc_ms(created)}; the replay starts there"
     ) in restored.stdout
     # The backup holds the row the mutation deletes: the replay from its start removes it.
     assert await _memory_keys(ch) == ["k1", "k2"]

@@ -12,6 +12,7 @@ from typing import Any, Final, Literal, NamedTuple
 
 from server.core import backup_points, object_store, pg, readiness
 from server.core import governance_journal_store as journal_store
+from server.core.datetimes import to_naive_utc
 from server.settings import settings
 from server.workers import status, status_store
 from server.workers.governance_journal_drainer import WORKER
@@ -162,9 +163,7 @@ async def _first_covered_point(start: datetime | None, ch: Any) -> datetime | No
     if start is None:
         return None
     try:
-        point = await backup_points.first_completed(
-            "governance", after=start.astimezone(UTC).replace(tzinfo=None), ch=ch
-        )
+        point = await backup_points.first_completed("governance", after=to_naive_utc(start), ch=ch)
     except Exception:  # noqa: BLE001 — an unread backup record reads as no covered point
         return None
     return point.replace(tzinfo=UTC) if point else None

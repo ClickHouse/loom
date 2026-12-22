@@ -28,7 +28,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import EPOCH, read_time
 
 TABLE: Final = "loom.backup_points"
-Status = Literal["completed", "failed", "running"]
+PointStatus = Literal["completed", "failed", "running"]
 
 # One (table_group, point) per row with its last status and detail.
 _LAST: Final = """
@@ -79,7 +79,7 @@ class PointRow:
     point: datetime
     started_at: datetime
     finished_at: datetime
-    status: Status
+    status: PointStatus
     base_point: datetime = EPOCH
     destination_digest: str = ""
     probe_differing: int = 0
@@ -107,7 +107,7 @@ class Attempt:
 
     table_group: Group
     point: datetime
-    status: Status
+    status: PointStatus
     base_point: datetime
     destination_digest: str
     detail: Mapping[str, Any]
@@ -165,7 +165,9 @@ def _attempt(r: Mapping[str, Any]) -> Attempt:
     )
 
 
-async def attempts(group: Group, status: Status, *, ch: _CHClient | None = None) -> list[Attempt]:
+async def attempts(
+    group: Group, status: PointStatus, *, ch: _CHClient | None = None
+) -> list[Attempt]:
     """The group's attempts whose last status is `status`, newest point first."""
     ch = ch or _default_client()
     rows = await ch.query_all(
