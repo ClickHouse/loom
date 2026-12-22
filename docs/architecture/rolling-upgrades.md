@@ -13691,7 +13691,7 @@ in ClickHouse as before.
      either build issued without them reads on the other. The mixed-version gate does
      not check this rule.
 
-618. **A person's consent to a bot reading as them** (`334_delegation_consents.sql`;
+619. **A person's consent to a bot reading as them** (`334_delegation_consents.sql`;
      `consent.DELEGATION_CONSENTS_MIGRATION`): the migration adds
      `loom.delegation_consents`, which no earlier build reads or writes. N answers
      `delegation.consent_link` and `delegation.grant` with 503 `OVERLOADED`
