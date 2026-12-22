@@ -164,7 +164,7 @@ async def fetch_manifest_rows(
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     # The episodic rows under the request's label condition (after FINAL); the digests,
     # which hold no label column, by the namespace's names alone.
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     where = ["org = {org:String}"]
     if agent and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
@@ -212,7 +212,7 @@ async def fetch_manifest_rows(
             SELECT org, namespace, agent, user_id, session_id, summary_text, key_facts,
                    derived_from, version, length(derived_from) AS derived_n
             FROM loom.session_summaries FINAL
-            WHERE {keyed} AND {scope}
+            WHERE {key} AND {scope}
               AND session_id IN {{sids:Array(String)}}
               AND tombstoned_at IS NULL
             LIMIT 1 BY session_id

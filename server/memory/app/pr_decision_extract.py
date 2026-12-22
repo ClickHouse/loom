@@ -137,7 +137,7 @@ async def _run_decisions(org: str, trunk: str, pr: PrText) -> tuple[str, ...]:
         return ()
     found = await records.decision_keys_for_runs(org, trunk, run_ids, per_run=RUN_DECISIONS_MAX)
     keys = list(dict.fromkeys(k for _run, k in found))
-    history = await records.decision_record_history(org, trunk, keys) if keys else {}
+    history = await records.held_decision_record_history(org, trunk, keys) if keys else {}
     team = [
         h
         for k in keys

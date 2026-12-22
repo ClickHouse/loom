@@ -86,7 +86,7 @@ _BULK_FETCH_WHOLE_SQL = (
     _MEMORY_FINAL_PROJECTION.replace("FROM loom.memory FINAL", "FROM loom.memory")
     + """
         WHERE org = {org:String}
-          AND /*names*/
+          AND /*key*/
           AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
         LIMIT 1 BY memory_id, version"""
 )
@@ -96,7 +96,7 @@ def _fetch_sql(sql: str, label: LabelScope, params: dict[str, Any]) -> str:
     """`sql`, a fetch of located versions by their exact (memory_id, version), with the
     namespace names alone bound in `params`: the versions passed the whole condition when
     they were located, and a fetch without FINAL holds no resolved version to test."""
-    return sql.replace("/*names*/", label_scope.key_sql(label, params))
+    return label_scope.fill(sql, label, params)
 
 
 def _reads_a_miss_again() -> bool:
@@ -245,8 +245,8 @@ async def get_by_key(
 
 # Each id's newest version, without FINAL: memory_id is found by its bloom-filter skip
 # index, which FINAL re-expands to every granule of the key range. The namespace names
-# (`/*names*/`) prune before the versions are resolved; the label condition
-# (`/*label*/`) is tested on the newest version's label columns.
+# (`/*key*/`) prune before the versions are resolved; the label condition
+# (`/*names*/`) is tested on the newest version's label columns.
 _STATUSES_SQL = f"""
         SELECT toString(memory_id) AS id,
                argMax(status, version) AS status,
@@ -255,10 +255,10 @@ _STATUSES_SQL = f"""
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
                {label_scope.NEWEST_LABEL}
         FROM loom.memory
-        PREWHERE org = {{org:String}} AND /*names*/
+        PREWHERE org = {{org:String}} AND /*key*/
         WHERE memory_id IN {{ids:Array(UUID)}}/*scope*/
         GROUP BY namespace, memory_id
-        HAVING /*label*/
+        HAVING /*names*/
         SETTINGS select_sequential_consistency = 1
         """
 
@@ -268,11 +268,7 @@ def _newest_by_ids_sql(
 ) -> str:
     """`sql`, a read of each id's newest version, with its namespace names, read scope and
     label condition bound in `params`."""
-    return (
-        sql.replace("/*names*/", label_scope.key_sql(label, params))
-        .replace("/*scope*/", scope_and(scope, params))
-        .replace("/*label*/", label_scope.namespaces_sql(label, params))
-    )
+    return label_scope.fill(sql.replace("/*scope*/", scope_and(scope, params)), label, params)
 
 
 async def statuses_by_ids(
@@ -307,10 +303,10 @@ _LIVE_VERSIONS_SQL = f"""
                argMax(sensitivity = 'high' AND ifNull(expires_at <= now(), 0), version) AS lapsed,
                {label_scope.NEWEST_LABEL}
         FROM loom.memory
-        PREWHERE org = {{org:String}} AND /*names*/
+        PREWHERE org = {{org:String}} AND /*key*/
         WHERE memory_id IN {{ids:Array(UUID)}}/*scope*/
         GROUP BY namespace, memory_id
-        HAVING /*label*/
+        HAVING /*names*/
         SETTINGS select_sequential_consistency = 1
         """
 
@@ -428,7 +424,7 @@ _LIVE_HEADS_SQL = f"""
         WHERE org = {{org:String}}
           AND (namespace, agent, user_id, session_id, memory_key) IN (
               SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory
-              WHERE org = {{org:String}} AND memory_id IN {{ids:Array(UUID)}}/*names*/)
+              WHERE org = {{org:String}} AND memory_id IN {{ids:Array(UUID)}}/*within*/)
         GROUP BY namespace, agent, user_id, session_id, memory_key
         HAVING argMax(memory_id, version) IN {{ids:Array(UUID)}}
         ORDER BY namespace, id
@@ -469,13 +465,13 @@ async def live_heads(
     sql = _LIVE_HEADS_SQL + (_SEQUENTIAL if sequential else "")
     params: dict[str, Any] = {"org": org, "ids": sorted(wanted)}
     if namespaces is None:
-        rows = await ch.query_all(sql.replace("/*names*/", ""), params=params)
+        rows = await ch.query_all(sql.replace("/*within*/", ""), params=params)
     else:
         # The names of the namespaces and of their readable shadows, sorted, so the slices'
         # rows join in the statement's own order.
         label = await label_scope.scope(org, sorted(set(namespaces)))
-        names = label_scope.key_sql(label, params)
-        rows = await query_all_sliced(ch, sql.replace("/*names*/", f" AND {names}"), params, "lk_n")
+        key = label_scope.key_sql(label, params)
+        rows = await query_all_sliced(ch, sql.replace("/*within*/", f" AND {key}"), params, "lk_n")
     heads = [
         IdHead(
             namespace=str(r["namespace"]),
@@ -1098,7 +1094,7 @@ SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
        memory_type, tags, actor, created_at, version, toString(sensitivity) AS sensitivity,
        substringUTF8(value, 1, {chars:UInt32}) AS head_value
 FROM loom.memory FINAL
-WHERE org = {org:String} AND /*label*/
+WHERE org = {org:String} AND /*names*/
   AND memory_key IN {keys:Array(String)}
   AND tombstoned_at IS NULL
   AND status IN {statuses:Array(String)}/*current*//*scope*/
@@ -1194,7 +1190,7 @@ async def kind_heads(
             **({"first": first} if first else {}),
         }
         sql = (
-            _KIND_HEADS_SQL.replace("/*label*/", label_scope.namespaces_sql(label, params))
+            label_scope.fill(_KIND_HEADS_SQL, label, params)
             .replace("/*current*/", "" if held else _CURRENT_SQL)
             .replace("/*scope*/", scope_and(scope, params))
             .replace("/*first*/", _FIRST_SQL if first else "")
@@ -1231,7 +1227,12 @@ async def experiment_keys_of_user(
 
 
 async def rows_at_keys(
-    org: str, namespace: str, memory_keys: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    memory_keys: Sequence[str],
+    *,
+    label: LabelScope,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """What the namespace holds at each of `memory_keys`, in at most two rows a key: the
     namespace's own row (no agent, user or session) first, then rows of other
@@ -1241,26 +1242,28 @@ async def rows_at_keys(
     authority: under the Postgres authority the caller reads inside the barrier
     (`pg_validation.published_reads`), which reads sequentially when a write is recent.
     Two rows tell whether the key is free, whatever number of agents, users and sessions
-    hold it, so the answer never exceeds twice the keys."""
+    hold it, so the answer never exceeds twice the keys. Only rows `label` admits: a
+    write that asks whether a key is free passes the plain scope of the namespace, which
+    leaves no row out, and a read that serves a key passes the request's."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
     sequential = read_your_writes_enabled() and not pg.enabled()
-    rows = await (ch or _default_client()).query_all(
-        f"""
+    params: dict[str, Any] = {"org": org, "keys": keys}
+    sql = f"""
         SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
                tombstoned_at, content_sha256, cross_promoted_from_memory_id,
                cross_promoted_from_namespace
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND /*names*/
           AND memory_key IN {{keys:Array(String)}}
         ORDER BY memory_key, (agent, user_id, session_id) = ('-', '-', '-') DESC,
                  tombstoned_at IS NULL DESC
         LIMIT 2 BY memory_key
         {_SEQUENTIAL if sequential else ""}
-        """,
-        params={"org": org, "ns": namespace, "keys": keys},
-    )
+        """
+    sql = label_scope.fill(sql, label, params)
+    rows = await (ch or _default_client()).query_all(sql, params=params)
     for r in rows:
         r["content_sha256"] = hash_text(r.get("content_sha256"))
     return rows
@@ -1730,7 +1733,7 @@ _BULK_FETCH_SQL = """
             lock_mode, lock_reason, lock_until, locked_by, locked_at
         FROM loom.memory
         WHERE org = {org:String}
-          AND /*names*/
+          AND /*key*/
           AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
         LIMIT 1 BY memory_id, version
     """
@@ -1743,21 +1746,26 @@ async def high_keys(
     memory id (a key deleted and written again gets a new one): the raw chunks and digests
     behind such a row may hold its text. memory_key follows the identity columns in
     loom.memory_versions' sort key, so this reads the namespace's memory_key and
-    sensitivity columns."""
+    sensitivity columns. A guard: every version of the namespace's names counts, one the
+    request may not read too."""
     if not keys:
         return set()
     ch = ch or _default_client()
-    rows = await ch.query_all(
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
+    sql = await label_scope.filled(
         """
         SELECT DISTINCT memory_key
         FROM loom.memory_versions
         WHERE org = {org:String}
-          AND namespace = {ns:String}
+          AND /*key*/
           AND memory_key IN {keys:Array(String)}
           AND sensitivity = 'high'
         """,
-        params={"org": org, "ns": namespace, "keys": sorted(set(keys))},
+        params,
+        org=org,
+        targets=[namespace],
     )
+    rows = await ch.query_all(sql, params=params)
     return {str(r["memory_key"]) for r in rows}
 
 
@@ -1772,22 +1780,27 @@ async def high_memory_ids(
     """The ids among `memory_ids` of rows of `memory_key` with any version labelled 'high'.
     The id filter is on the UUID column itself, so the memory_id_skip index applies; the
     output is aliased `mid`, since `AS memory_id` would compare the String alias against
-    the UUIDs and match nothing."""
+    the UUIDs and match nothing. A guard: every version of the namespace's names counts,
+    one the request may not read too."""
     if not memory_ids:
         return set()
     ch = ch or _default_client()
-    rows = await ch.query_all(
+    params: dict[str, Any] = {"org": org, "key": memory_key, "ids": sorted(set(memory_ids))}
+    sql = await label_scope.filled(
         """
         SELECT DISTINCT toString(memory_id) AS mid
         FROM loom.memory_versions
         WHERE org = {org:String}
-          AND namespace = {ns:String}
+          AND /*key*/
           AND memory_key = {key:String}
           AND memory_id IN {ids:Array(UUID)}
           AND sensitivity = 'high'
         """,
-        params={"org": org, "ns": namespace, "key": memory_key, "ids": sorted(set(memory_ids))},
+        params,
+        org=org,
+        targets=[namespace],
     )
+    rows = await ch.query_all(sql, params=params)
     return {str(r["mid"]) for r in rows}
 
 

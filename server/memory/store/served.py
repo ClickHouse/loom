@@ -4,7 +4,9 @@ One row per key an agent read op returned, on the newest live row of the key ins
 the reader's scope (`usage.newest_key_ids`); the SummingMergeTree folds them into one
 row per (memory, agent, day). Apart from `loom.memory_usage_events`, whose recall credits
 rank: no retrieval ranks on this table and the usage fold never reads it. The namespace
-worklist orders the rows that wait for a decision by it (`BY_KEY_SQL`).
+worklist orders the rows that wait for a decision by it (`BY_KEY_SQL`). A read of the
+table counts the rows of the memory heads the request's label condition admits, after
+FINAL, at `/*names*/` (`label_scope.fill`).
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient
@@ -70,7 +73,7 @@ _BY_AGENT_SQL = """
       AND namespace = {ns:String}
       AND memory_id IN (
           SELECT memory_id FROM loom.memory FINAL
-          WHERE org = {org:String} AND namespace = {ns:String}
+          WHERE org = {org:String} AND /*names*/
             AND memory_key = {key:String} AND tombstoned_at IS NULL{scope}
       )
     GROUP BY agent
@@ -94,6 +97,7 @@ async def served_by_agent(
     since = naive_utc_now().date() - timedelta(days=30)
     params: dict[str, Any] = {"org": org, "ns": namespace, "key": memory_key, "since": since}
     sql = _BY_AGENT_SQL.replace("{scope}", scope_and(scope, params))
+    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
     return await ch.query_all(sql, params=params)
 
 
@@ -107,7 +111,7 @@ BY_KEY_SQL = """
     FROM loom.memory_served_daily AS d
     INNER JOIN (
         SELECT memory_id, memory_key FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL{scope}
+        WHERE org = {org:String} AND /*names*/ AND tombstoned_at IS NULL{scope}
           AND memory_id IN (
               SELECT memory_id FROM loom.memory_served_daily
               WHERE org = {org:String} AND namespace = {ns:String} AND day > {since:Date}

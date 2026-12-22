@@ -16,20 +16,6 @@ from server.memory.domain import fact_scope, memory_stage
 PEER_LIMIT = 10
 
 
-def with_label(sql: str, label: LabelScope, params: dict[str, Any]) -> str:
-    """`sql`, a statement of this module, with `label`'s namespace condition in its places,
-    each value bound in `params`: the whole condition where versions are resolved
-    (`/*label*/` after FINAL, `/*label:m*/` over the alias `m`), and the names alone in a
-    PREWHERE (`/*names*/`), which runs before them."""
-    if "/*label*/" in sql:
-        sql = sql.replace("/*label*/", label_scope.namespaces_sql(label, params))
-    if "/*label:m*/" in sql:
-        sql = sql.replace("/*label:m*/", label_scope.namespaces_sql(label, params, alias="m"))
-    if "/*names*/" in sql:
-        sql = sql.replace("/*names*/", label_scope.key_sql(label, params))
-    return sql
-
-
 def not_renamed_key(params: Mapping[str, Any], alias: str = "") -> str:
     """The clause that widens a peer statement's own-key exclusion to the key a move
     renames (`renamed_key` in `params`): the destination write stands for the row under
@@ -56,14 +42,14 @@ async def peer_candidates(
     `exact` reads full precision, and `codes_first` reads the codes first where they
     apply; `hnsw` and `ivf` read as `codes_first`."""
     sql = _peer_candidates_sql(k, in_scope, quantized=False if method == "exact" else None)
-    sql = with_label(sql, label, params)
+    sql = label_scope.fill(sql, label, params)
     rows: list[dict[str, Any]] = await ch.query_all(sql, params={**params, "k": k})
     return rows
 
 
 def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | None = None) -> str:
     """Stage A: the namespace's nearest vectors, nothing else read, its namespace
-    condition left for `with_label`; `in_scope` is the read-scope clause (`scope_and`),
+    condition left for `label_scope.fill`; `in_scope` is the read-scope clause (`scope_and`),
     with a move's `not_renamed_key`. Only private
     vectors: a promoted copy's (`scope = 'shared'`) has no `loom.memory` row, so stage B
     never keeps it and it would only take a place. No type filter: the memory row's type
@@ -80,7 +66,7 @@ def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | No
         + """ AS dist
         FROM loom.memory_embeddings FINAL
         WHERE org = {org:String}
-          AND /*label*/
+          AND /*names*/
           AND scope = 'private'
           AND memory_key != {self_key:String}
           AND tombstoned_at IS NULL
@@ -98,7 +84,7 @@ def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | No
 # Stage B: the candidates' rows, by sort key, with the row filters, whether each reads
 # undecided (`memory_stage`): a decided write disputes no undecided peer, and the tags its
 # scope key reads (`fact_scope.peers_for` keeps the write's own). Sent through
-# `with_label`.
+# `label_scope.fill`.
 _PEER_ROWS_SQL = (
     """
         SELECT memory_id, memory_key, value, pinned,
@@ -111,10 +97,10 @@ _PEER_ROWS_SQL = (
     + """ AS scope_tags
         FROM loom.memory FINAL
         PREWHERE org = {org:String}
-          AND /*names*/
+          AND /*key*/
           AND (agent, user_id, session_id, memory_key)
               IN {ids:Array(Tuple(String, String, String, String))}
-        WHERE /*label*/
+        WHERE /*names*/
           AND memory_type = {mt:String}
           AND tombstoned_at IS NULL
           AND status IN ('active', 'conflicted')
@@ -134,7 +120,7 @@ _PEER_ROWS_SQL = (
 # keeps every granule that holds a newer version of a kept row, so an unpinned head
 # still hides its older pinned version.
 _PINNED_ROW_FILTER = """m.org = {org:String}
-          AND /*label:m*/
+          AND /*names:m*/
           AND m.memory_type = {mt:String}
           AND m.memory_key != {self_key:String}
           AND m.pinned = 1
@@ -144,7 +130,7 @@ _PINNED_ROW_FILTER = """m.org = {org:String}
 
 
 def pinned_peers_sql(row_clause: str = "") -> str:
-    """The pinned peers within reach, nearest first, sent through `with_label`; `row_clause`
+    """The pinned peers within reach, nearest first, sent through `label_scope.fill`; `row_clause`
     is appended to the memory row's filter (alias `m`): a move's `not_renamed_key`, and the
     read scope's `scope_and` when only the writer's own pinned rows are read."""
     row_filter = _PINNED_ROW_FILTER + row_clause
@@ -160,7 +146,7 @@ def pinned_peers_sql(row_clause: str = "") -> str:
                    cosineDistance(embedding, {{emb:Array(Float32)}}) AS dist
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
-              AND /*label*/
+              AND /*names*/
               AND (agent, user_id, session_id, memory_key) IN (
                   SELECT m.agent, m.user_id, m.session_id, m.memory_key
                   FROM loom.memory m FINAL

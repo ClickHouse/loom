@@ -18,4 +18,5 @@ def test_the_breakdown_statement_filters_by_the_sort_key() -> None:
     assert "FROM loom.memory_served_daily" in outer
     assert outer.index("org = {org:String}") < outer.index("namespace = {ns:String}")
     inner = sql[sql.index("memory_id IN (") :]
-    assert "org = {org:String} AND namespace = {ns:String}" in inner
+    # The memory rows take the request's whole label condition after FINAL.
+    assert "org = {org:String} AND /*names*/" in inner

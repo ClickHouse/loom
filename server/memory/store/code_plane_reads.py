@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import DECISION_TAG, PR_SOURCE_TAG, SCHEMA_NAME
@@ -42,6 +43,13 @@ async def served_excerpts(
     again."""
     if not memories or not namespaces:
         return []
+    params: dict[str, Any] = {
+        "org": org,
+        "memories": sorted(set(memories)),
+        "changed": sorted(set(changed)),
+        "limit": limit,
+    }
+    names = await label_scope.where(params, org=org, targets=namespaces)
     return await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -53,7 +61,7 @@ async def served_excerpts(
                verified_by, verified_sha256, verified_at, content_sha256, created_at,
                {PROCEDURE_GUIDANCE_FIELDS}
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+        WHERE org = {{org:String}} AND {names}
           AND (namespace, agent, user_id, session_id, memory_key, memory_id)
               IN {{memories:Array(Tuple(String, String, String, String, String, UUID))}}
           AND ({FILE_LISTING_VISIBLE}) AND status IN ('active', 'conflicted')
@@ -63,13 +71,7 @@ async def served_excerpts(
         ORDER BY memory_id IN {{changed:Array(UUID)}}, pinned DESC, confidence DESC
         LIMIT {{limit:UInt32}}
         """,
-        {
-            "org": org,
-            "nss": sorted(set(namespaces)),
-            "memories": sorted(set(memories)),
-            "changed": sorted(set(changed)),
-            "limit": limit,
-        },
+        params,
         "memories",
     )
 
@@ -84,21 +86,18 @@ async def user_file_paths(
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The distinct files the user's live memories in `namespaces` and inside `scope`
-    name, sorted, at most `limit`. `namespaces=None` reads every namespace of the org
-    (no caller to bound it)."""
+    name, sorted, at most `limit`, of the rows the request's label scope admits.
+    `namespaces=None` reads every namespace of the org (no caller to bound it)."""
     if namespaces is not None and not namespaces:
         return []
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "uid": user_id, "lim": int(limit)}
-    in_namespaces = ""
-    if namespaces is not None:
-        in_namespaces = "AND namespace IN {nss:Array(String)}"
-        params["nss"] = list(namespaces)
+    names = await label_scope.where(params, org=org, targets=namespaces)
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT arrayJoin(files) AS f FROM loom.memory FINAL
-        WHERE org = {{org:String}} {in_namespaces}
+        WHERE org = {{org:String}} AND {names}
           AND user_id = {{uid:String}} AND notEmpty(files)
           AND tombstoned_at IS NULL{in_scope}
         ORDER BY f LIMIT {{lim:UInt32}}
@@ -115,10 +114,12 @@ _DECISION_ROW = f"(memory_type = '{SCHEMA_NAME}' OR has(tags, '{DECISION_TAG}'))
 # (`record_kinds.NOT_CURRENT_SQL`), and that name a file of a draft's scope: in `files`, the
 # scope's path, a path under it or an absolute path ending in either; or by a code link
 # of the trunk. A bare file name names none of a module's files for sure, so it is not
-# read. Every filter sits after FINAL, so it judges each key's merged row.
+# read. Every filter sits after FINAL, so it judges each key's merged row, the request's
+# label condition (`/*names*/`) among them; the code links hold no label column and are
+# read by the trunk's name (`/*key*/`).
 _IN_SCOPE = f"""
 FROM loom.memory FINAL
-WHERE org = {{org:String}} AND namespace = {{ns:String}}
+WHERE org = {{org:String}} AND /*names*/
   AND ({FILE_LISTING_VISIBLE})
   AND status IN ('active', 'conflicted')
   AND {_DECISION_ROW}
@@ -133,7 +134,7 @@ WHERE org = {{org:String}} AND namespace = {{ns:String}}
            SELECT memory_id FROM loom.memory_code_links FINAL
            WHERE org = {{org:String}} AND code_namespace = {{ns:String}}
              AND (path = {{path:String}} OR startsWith(path, {{prefix:String}}))
-             AND namespace = {{ns:String}} AND tombstoned_at IS NULL))
+             AND /*key*/ AND tombstoned_at IS NULL))
 """
 _SCOPE_DECIDED_SQL = f"""
 SELECT memory_key, memory_id, namespace, agent, user_id, session_id, version,
@@ -151,8 +152,19 @@ SELECT uniqExact(memory_key) AS n
 """
 
 
-def _scope_params(org: str, trunk: str, path: str, exact: str, prefix: str) -> dict[str, Any]:
-    return {"org": org, "ns": trunk, "path": path, "exact": exact, "prefix": prefix}
+async def _in_scope(
+    sql: str, org: str, trunk: str, path: str, exact: str, prefix: str
+) -> tuple[str, dict[str, Any]]:
+    """`sql`, a read of `_IN_SCOPE`, with the trunk's label condition, and its parameters:
+    `ns` names the trunk as the links' code namespace."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": trunk,
+        "path": path,
+        "exact": exact,
+        "prefix": prefix,
+    }
+    return await label_scope.filled(sql, params, org=org, targets=[trunk]), params
 
 
 async def scope_decided(
@@ -167,8 +179,8 @@ async def scope_decided(
 ) -> list[dict[str, Any]]:
     """The decided decision rows of the trunk `_IN_SCOPE` reads for a draft's scope
     (`draft_doc.Scope`'s `path`, `exact` and `prefix`), newest first, at most `limit`."""
-    params = {**_scope_params(org, trunk, path, exact, prefix), "lim": int(limit)}
-    return await (ch or _default_client()).query_all(_SCOPE_DECIDED_SQL, params)
+    sql, params = await _in_scope(_SCOPE_DECIDED_SQL, org, trunk, path, exact, prefix)
+    return await (ch or _default_client()).query_all(sql, {**params, "lim": int(limit)})
 
 
 async def scope_undecided_count(
@@ -182,9 +194,8 @@ async def scope_undecided_count(
 ) -> int:
     """How many keys hold an undecided decision row `_IN_SCOPE` reads; no limit, and one
     key written under two identities counts once."""
-    rows = await (ch or _default_client()).query_all(
-        _SCOPE_UNDECIDED_SQL, _scope_params(org, trunk, path, exact, prefix)
-    )
+    sql, params = await _in_scope(_SCOPE_UNDECIDED_SQL, org, trunk, path, exact, prefix)
+    rows = await (ch or _default_client()).query_all(sql, params)
     return int(rows[0]["n"]) if rows else 0
 
 

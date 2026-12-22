@@ -4,8 +4,9 @@ decision, each under its kind, most served key first.
 One statement per call. It reads `loom.memory` under FINAL without the value column,
 tags each row with the kinds whose predicate it meets, joins the key's served reads over
 the window (`served.BY_KEY_SQL`) and keeps `lim` rows of each kind after the order, with
-the kind's whole count beside every row. The rows of the changed-evidence kind are
-those the caller names by id.
+the kind's whole count beside every row. Both reads of `loom.memory` take the request's
+whole label condition after FINAL. The rows of the changed-evidence kind are those the
+caller names by id.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -56,7 +58,7 @@ _RANKED_SQL = """
                memory_type, source_class, sensitivity, updated_at, verified_by, verified_at,
                arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
         FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+        WHERE org = {org:String} AND /*names*/ AND tombstoned_at IS NULL
           AND ({waiting}){scope}
     ) AS w
     LEFT JOIN ({served}) AS s ON s.memory_key = w.memory_key
@@ -115,8 +117,7 @@ async def ranked(
     for n, ids in enumerate(chunks(list(evidence_ids or ()))):
         evidence.append(f"evidence_ids_{n}")
         params[evidence[-1]] = ids
-    rows = await (ch or _default_client()).query_all(
-        _statement(scope_and(scope, params), evidence, own_captures=visible_to is not None),
-        params=params,
-    )
+    sql = _statement(scope_and(scope, params), evidence, own_captures=visible_to is not None)
+    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    rows = await (ch or _default_client()).query_all(sql, params=params)
     return [{**r, "org": org, "namespace": namespace} for r in rows]

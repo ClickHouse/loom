@@ -411,7 +411,13 @@ async def test_an_entitys_type_is_the_one_the_most_rows_gave_it() -> None:
     )
     assert got == {"billing api": "service", "maria": "team"}
     (read,) = ch.statements("FROM loom.entity_type_rows")
-    assert read.params == {"org": "o", "ns": "n", "entities": ["billing api", "maria"]}
+    # The vote counts the rows of the memory rows the request's label scope admits.
+    assert read.params == {
+        "org": "o",
+        "ns": "n",
+        "entities": ["billing api", "maria"],
+        "ls_t0": "n",
+    }
 
 
 @pytest.mark.asyncio

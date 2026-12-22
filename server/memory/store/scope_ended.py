@@ -3,7 +3,8 @@ namespace's session and branch rows, the runs of their sessions, and the caller'
 session and branch rows. Each reads one (org, namespace) prefix of its table, is
 bounded by its `LIMIT` and carries the request's read scope: under a narrowed one the
 runs read counts only the runs of the scope's user, and under `own_session` only those
-in its session. Whether a branch merged is read through the code plane
+in its session. The memory rows take the request's whole label condition after FINAL
+(`label_scope`). Whether a branch merged is read through the code plane
 (`memory_links.branch_states`)."""
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from datetime import datetime
 from itertools import batched
 from typing import Any, Final
 
+from server.core import label_scope
 from server.core.datetimes import parse_iso_dt
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -37,7 +39,7 @@ _SCOPED_LINES_SQL = f"""
            arrayFirst(t -> startsWith(t, 'branch:'), tags) AS branch_tag,
            has(tags, 'scope:session') AS is_session
     FROM loom.memory FINAL
-    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_LIVE_SCOPED}{{scope}}
+    WHERE org = {{org:String}} AND /*names*/ AND {_LIVE_SCOPED}{{scope}}
     GROUP BY lineage, session_id, repo_tag, branch_tag, is_session
     ORDER BY max(created_at) DESC
     LIMIT {SCOPED_LINES_LIMIT}
@@ -67,7 +69,7 @@ _SESSION_RUNS_SQL = f"""
 _OWN_SCOPED_SQL = f"""
     SELECT memory_key, session_id, {lineage_sql()} AS lineage, tags, created_at
     FROM loom.memory FINAL
-    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND actor IN {{actors:Array(String)}}
+    WHERE org = {{org:String}} AND /*names*/ AND actor IN {{actors:Array(String)}}
       AND {_LIVE_SCOPED}{{scope}}
       AND ({{repo_tag:String}} = 'repo:' OR has(tags, {{repo_tag:String}}))
     ORDER BY created_at DESC
@@ -121,8 +123,9 @@ async def scoped_lines(
 ) -> list[ScopedLine]:
     """The lineages and branches of the namespace's live session and branch rows inside
     `scope`, those of its newest rows first, at most `SCOPED_LINES_LIMIT`."""
-    params: dict[str, Any] = {"org": org, "ns": ns}
+    params: dict[str, Any] = {"org": org}
     sql = _SCOPED_LINES_SQL.replace("{scope}", scope_and(scope, params))
+    sql = await label_scope.filled(sql, params, org=org, targets=[ns])
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         ScopedLine(
@@ -176,13 +179,9 @@ async def own_scoped_rows(
 ) -> list[OwnScopedRow]:
     """The newest 200 live session and branch rows `actors` wrote inside `scope`, of the
     repository `repo` (10 hex digits; '' = any)."""
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": ns,
-        "actors": list(actors),
-        "repo_tag": f"repo:{repo}",
-    }
+    params: dict[str, Any] = {"org": org, "actors": list(actors), "repo_tag": f"repo:{repo}"}
     sql = _OWN_SCOPED_SQL.replace("{scope}", scope_and(scope, params))
+    sql = await label_scope.filled(sql, params, org=org, targets=[ns])
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         OwnScopedRow(

@@ -846,7 +846,7 @@ def test_the_correction_statement_reads_the_raw_memory_id() -> None:
     assert "action = 'correct'" in sql
     assert (
         "AND (namespace, memory_id) IN ( SELECT namespace, memory_id FROM loom.memory_versions"
-        " WHERE org = {org:String} AND agent = {agent:String} AND user_id = '-'"
+        " WHERE org = {org:String} AND /*key*/ AND agent = {agent:String} AND user_id = '-'"
         " AND session_id = '-' AND (namespace, memory_key) IN"
         " {keys:Array(Tuple(String, String))} GROUP BY namespace, memory_id"
         " HAVING argMin(actor, version) IN {extractors:Array(String)})"
@@ -863,7 +863,7 @@ def test_the_correction_read_binds_uuid_pairs_and_answers_ids_as_named() -> None
 
     class _CH:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            seen.update(params)
+            seen.update(params, sql=sql)
             return [{"mid": DECISION_ID}]
 
     upper = DECISION_ID.upper()
@@ -878,4 +878,7 @@ def test_the_correction_read_binds_uuid_pairs_and_answers_ids_as_named() -> None
     assert (seen["keys"], seen["agent"]) == ([(HOME, "fixed")], EXTRACTOR_AGENT)
     assert seen["extractors"] == sorted(EXTRACTOR_ACTORS)
     assert seen["n"] == 1
+    # the first version is read by the candidates' namespace names alone
+    assert "namespace IN {lk_n:Array(String)}" in seen["sql"]
+    assert seen["lk_n"] == [HOME]
     assert asyncio.run(decision_reviews.corrected_in_review("o", [], ch=_CH())) == set()

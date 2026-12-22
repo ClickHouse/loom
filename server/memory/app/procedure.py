@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.errors import NotFoundError, ValidationError
@@ -142,26 +143,31 @@ async def _load_key_embeddings(
 ) -> dict[tuple[str, str], list[float]]:
     """Key-axis vectors of the candidate procedure rows (memory.set writes
     them). One read, bounded by top_k; rows whose key
-    vector is absent are simply missing from the result."""
+    vector is absent are simply missing from the result. The candidates are rows the
+    match already read under the label condition, and a key's vector is read by the
+    namespaces' names."""
     from server.core.ch import get_client
 
-    namespaces = sorted(keys_by_ns)
     keys = sorted({k for ks in keys_by_ns.values() for k in ks})
-    rows = await get_client().query_all(
+    params: dict[str, Any] = {"org": org, "keys": keys}
+    sql = await label_scope.filled(
         """
         SELECT namespace, memory_key,
                argMax(memory_key_embedding, version)     AS key_embedding,
                argMax(memory_key_embedding_dim, version) AS key_dim
         FROM loom.memory_embeddings
         WHERE org = {org:String}
-          AND namespace IN {nss:Array(String)}
+          AND /*key*/
           AND memory_key IN {keys:Array(String)}
           AND memory_type = 'procedural'
           AND tombstoned_at IS NULL
         GROUP BY namespace, memory_key
         """,
-        {"org": org, "nss": namespaces, "keys": keys},
+        params,
+        org=org,
+        targets=keys_by_ns,
     )
+    rows = await get_client().query_all(sql, params)
     out: dict[tuple[str, str], list[float]] = {}
     for r in rows:
         emb = list(r.get("key_embedding") or [])

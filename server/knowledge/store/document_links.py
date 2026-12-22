@@ -574,11 +574,11 @@ async def gone_sources(
     }
     # The documents under the request's label scope; the edges, which hold no label
     # column, by the namespace's names alone.
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, edge_id, state FROM {TABLE} FINAL
-        WHERE org = {{org:String}} AND {keyed} AND kind = 'derived_from'
+        WHERE org = {{org:String}} AND {key} AND kind = 'derived_from'
           AND (state IN ('deleted', 'gone') OR target_key = 0) AND tombstoned_at IS NULL
           AND source_uri IN (SELECT source_uri FROM loom.documents FINAL
                              WHERE org = {{org:String}} AND {names}{one}

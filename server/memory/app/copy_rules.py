@@ -54,6 +54,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import request_id_var
 from server.identity.app.namespace import refuse_unwritable_name
@@ -767,7 +768,9 @@ async def _evaluate(
         rows = await _served(org, source, conditions, rows, now=now, ch=ch)
         excluded = [source_exclusion(row, now=now) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
-        held = await memory_repo.rows_at_keys(org, namespace, keys, ch=ch)
+        held = await memory_repo.rows_at_keys(
+            org, namespace, keys, label=LabelScope(targets=(namespace,)), ch=ch
+        )
         mine = await repo.copies(
             org,
             namespace,

@@ -27,10 +27,10 @@ COUNTS_MAX = 200_000
 class _Label(NamedTuple):
     """The chunks a statement compares, under the request's label scope of the namespace
     (`scope`: chunks are append-only, so the condition applies to each row), and the
-    namespace's names alone (`keyed`), for the reads beside them."""
+    namespace's names alone (`key`), for the reads beside them."""
 
     scope: str
-    keyed: str
+    key: str
 
 
 async def _label(org: str, namespace: str, params: dict[str, Any]) -> _Label:
@@ -46,15 +46,15 @@ async def _label(org: str, namespace: str, params: dict[str, Any]) -> _Label:
     return _Label(scope, label_scope.key_sql(label, params))
 
 
-def _checked_out(keyed: str) -> str:
+def _checked_out(key: str) -> str:
     """A document a person or an agent kept out of the content checks, by its own switch
-    or by `loom-check: false` frontmatter, of the namespace `keyed` names."""
+    or by `loom-check: false` frontmatter, of the namespace `key` names."""
     return f"""
     SELECT source_uri FROM loom.documents FINAL
-    WHERE org = {{org:String}} AND {keyed} AND check_off = 1
+    WHERE org = {{org:String}} AND {key} AND check_off = 1
     UNION ALL
     SELECT source_uri FROM loom.document_parses FINAL
-    WHERE org = {{org:String}} AND {keyed} AND tombstoned_at IS NULL
+    WHERE org = {{org:String}} AND {key} AND tombstoned_at IS NULL
       AND fm_check = 0"""
 
 
@@ -89,7 +89,7 @@ async def section_counts(
                max(chunk_idx) + 1 AS idx_end, max(embedding_dim) AS dim
         FROM loom.chunks
         WHERE {label.scope} AND embedding_dim > 0
-          AND source_uri NOT IN ({_checked_out(label.keyed)})
+          AND source_uri NOT IN ({_checked_out(label.key)})
         GROUP BY source_uri
         ORDER BY source_uri
         LIMIT {{n:UInt32}}

@@ -62,12 +62,12 @@ def _live(bound: str) -> str:
 # label scope (`label_scope.terms`): the whole condition on `loom.conversations` rows, and
 # the names alone on the projection's, which hold no label column. Each bound below is its
 # constant above with the namespace so named.
-def _thread_bound(keyed: str) -> str:
-    return f"org = {{org:String}} AND {keyed} AND thread_id = {{tid:String}}"
+def _thread_bound(key: str) -> str:
+    return f"org = {{org:String}} AND {key} AND thread_id = {{tid:String}}"
 
 
-def _threads_bound(keyed: str) -> str:
-    return f"org = {{org:String}} AND {keyed} AND thread_id IN {{tids:Array(String)}}"
+def _threads_bound(key: str) -> str:
+    return f"org = {{org:String}} AND {key} AND thread_id IN {{tids:Array(String)}}"
 
 
 @asynccontextmanager
@@ -794,13 +794,13 @@ async def list_saved_messages(
         "lim": int(limit),
         "listed": int(listed),
     }
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     where = ["org = {org:String}", names]
     saved_at, joined = "c.saved_at", ""
     if pg.enabled():
-        bound = _thread_bound(keyed)
+        bound = _thread_bound(key)
         if not conversation_id:
-            bound = turn_saves.claimed_bound(f"org = {{org:String}} AND {keyed}", "{uid:String}")
+            bound = turn_saves.claimed_bound(f"org = {{org:String}} AND {key}", "{uid:String}")
         # A saved key's latest version holds no tombstone: a tombstone is terminal.
         where += [turn_liveness.stamp_sql(), turn_saves.saved_by_sql("{uid:String}", bound)]
         saved_at = f"states.{turn_saves.SAVED_AT}"
@@ -875,7 +875,7 @@ async def saved_message_ids(
         "mids": list(msg_ids),
         "uid": user_id,
     }
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     where = [
         "org = {org:String}",
         names,
@@ -883,7 +883,7 @@ async def saved_message_ids(
         "msg_id IN {mids:Array(String)}",
     ]
     if pg.enabled():
-        bound = _thread_bound(keyed) + " AND msg_id IN {mids:Array(String)}"
+        bound = _thread_bound(key) + " AND msg_id IN {mids:Array(String)}"
         where += [turn_liveness.stamp_sql(), turn_saves.saved_by_sql("{uid:String}", bound)]
     else:
         where += ["is_saved", "tombstoned_at IS NULL", "user_id = {uid:String}"]
@@ -1167,12 +1167,12 @@ async def list_thread(
         "tid": thread_id,
         "limit": int(limit),
     }
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     where = [
         "org = {org:String}",
         names,
         "thread_id = {tid:String}",
-        _live(_thread_bound(keyed)),
+        _live(_thread_bound(key)),
         reach_sql(reach, params),
     ]
     if agent is not None:
@@ -1228,7 +1228,7 @@ async def list_thread(
         # Each message shows its saver as its user, as a save's rewrite shows it
         # ClickHouse-only (`turn_saves`).
         user = turn_saves.user_column("c")
-        joined = turn_saves.state_join(_thread_bound(keyed))
+        joined = turn_saves.state_join(_thread_bound(key))
         sql = (
             f"SELECT c.* REPLACE ({user} AS user_id) FROM ({sql}) AS c{joined} ORDER BY {order_by}"
         )
@@ -1255,7 +1255,7 @@ async def count_thread_msgs(
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "tid": thread_id}
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     agent_clause = ""
     if agent is not None:
@@ -1269,7 +1269,7 @@ async def count_thread_msgs(
         WHERE org = {{org:String}}
           AND {names}
           AND thread_id = {{tid:String}}
-          AND {_live(_thread_bound(keyed))}
+          AND {_live(_thread_bound(key))}
           AND {reach_clause}
           {agent_clause}
         """,
@@ -1307,7 +1307,7 @@ async def recent_threads(
         "lim": limit,
         "off": offset,
     }
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     # Both statements: a thread with no turn in reach is not listed, and the count and the
     # last turn of a listed one are read from the turns in reach.
     reach_clause = reach_sql(reach, params)
@@ -1316,7 +1316,7 @@ async def recent_threads(
         agent_clause = " AND agent = {agent:String}"
         params["agent"] = agent
     if pg.enabled():
-        rows = await _recent_live_threads(ch, params, names, keyed, reach_clause + agent_clause)
+        rows = await _recent_live_threads(ch, params, names, key, reach_clause + agent_clause)
     else:
         rows = await _recent_unstamped_threads(ch, params, names, reach_clause, agent_clause)
     blank = {"last_agent": "", "last_role": "", "last_content": ""}
@@ -1343,7 +1343,7 @@ async def recent_threads(
         WHERE org = {{org:String}}
           AND {names}
           AND thread_id IN {{tids:Array(String)}}
-          AND {_live(_threads_bound(keyed))}
+          AND {_live(_threads_bound(key))}
           AND {reach_clause}
           {agent_clause}
         GROUP BY thread_id
@@ -1405,12 +1405,12 @@ _RECENT_WIDEN = 4
 
 
 async def _recent_live_threads(
-    ch: _CHClient, params: dict[str, Any], names: str, keyed: str, terms: str
+    ch: _CHClient, params: dict[str, Any], names: str, key: str, terms: str
 ) -> list[dict[str, Any]]:
     """`recent_threads`' page under the Postgres authority, where a removed turn's rows
     carry no stamp. Candidate threads come from their unstamped rows that `names` admits,
     and the page from their live turns in the window: the candidates widen until the page's
-    last thread sorts before every thread they leave out. `keyed` names the namespace in
+    last thread sorts before every thread they leave out. `key` names the namespace in
     the projection's bound."""
     limit, offset = int(params["lim"]), int(params["off"])
     end = offset + limit
@@ -1438,7 +1438,7 @@ async def _recent_live_threads(
                 FROM loom.conversations
                 WHERE org = {{org:String}} AND {names}
                   AND thread_id IN {{tids:Array(String)}} AND {recent}
-                  AND {_live(_threads_bound(keyed))} AND {terms}
+                  AND {_live(_threads_bound(key))} AND {terms}
                 GROUP BY thread_id
                 """,
                 params={**params, "tids": part},
@@ -1502,13 +1502,13 @@ async def live_threads(
         return set()
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "tids": thread_ids, "n": len(thread_ids)}
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT thread_id FROM loom.conversations
         WHERE org = {{org:String}} AND {names}
-          AND thread_id IN {{tids:Array(String)}} AND {_live(_threads_bound(keyed))}
+          AND thread_id IN {{tids:Array(String)}} AND {_live(_threads_bound(key))}
           AND {reach_clause}
         LIMIT {{n:UInt32}}
         """,
@@ -1538,7 +1538,7 @@ async def live_turns(
         "mids": msg_ids,
         "n": len(thread_ids),
     }
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
         f"""
@@ -1546,7 +1546,7 @@ async def live_turns(
                groupUniqArrayIf(msg_id, msg_id IN {{mids:Array(String)}}) AS live_msgs
         FROM loom.conversations
         WHERE org = {{org:String}} AND {names}
-          AND thread_id IN {{tids:Array(String)}} AND {_live(_threads_bound(keyed))}
+          AND thread_id IN {{tids:Array(String)}} AND {_live(_threads_bound(key))}
           AND {reach_clause}
         GROUP BY thread_id
         LIMIT {{n:UInt32}}
@@ -1569,32 +1569,38 @@ async def live_messages(
     was written over). loom.conversations is a plain MergeTree: FINAL is illegal there
     (code 181), and conversation.append's existence check keeps msg_ids unique.
 
+    Every live turn is read, so a compaction numbers and retires the thread's turns as
+    stored; `admitted` says whether the request's label scope admits the turn, and a
+    turn it hides is never summarized (`_compaction_candidates`), so its text reaches no
+    row without its label.
+
     Under the Postgres authority the read is sequential: a compaction that missed an
     earlier one's tombstones on a lagging replica would restate those turns again."""
     ch = ch or _default_client()
-    bound = _THREAD_BOUND + " AND agent = {agent:String}"
+    bound = _thread_bound("/*key*/") + " AND agent = {agent:String}"
     user, saved, joined = "user_id", "is_saved", ""
     if pg.enabled():
         # Each turn's saved state and user are its key's latest version (`turn_saves`).
         user = f"{turn_saves.user_column()} AS user_id"
         saved = f"states.{turn_saves.SAVED} AS is_saved"
         joined = turn_saves.state_join(bound)
-    with sequential_reads() if pg.enabled() else contextlib.nullcontext():
-        return await ch.query_all(
-            f"""
-        SELECT msg_id, role, content, ts, metadata, {user}, run_id, {saved}, writer
+    params: dict[str, Any] = {"org": org, "agent": agent, "tid": thread_id}
+    sql = f"""
+        SELECT msg_id, role, content, ts, metadata, {user}, run_id, {saved}, writer,
+               /*names*/ AS admitted
         FROM loom.conversations{joined}
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND /*key*/
           AND agent = {{agent:String}}
           AND thread_id = {{tid:String}}
           AND {_live(bound)}
         ORDER BY ts ASC,
           NOT (role = 'system' AND notEmpty(JSONExtractArrayRaw(metadata, 'compacted_from'))),
           msg_id ASC
-        """,
-            params={"org": org, "ns": namespace, "agent": agent, "tid": thread_id},
-        )
+        """
+    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    with sequential_reads() if pg.enabled() else contextlib.nullcontext():
+        return await ch.query_all(sql, params=params)
 
 
 async def removed_msg_ids(

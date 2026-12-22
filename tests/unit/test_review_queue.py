@@ -27,6 +27,7 @@ import pytest
 from server.auth.context import set_current_auth
 from server.core.errors import CursorFiltersChangedError, OverloadedError, ValidationError
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import LabelScope
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.knowledge.domain.discussion import TurnMap
@@ -397,8 +398,23 @@ def _cte(sql: str, name: str, following: str) -> str:
 # ---- S-Q1 and S-Q2 ----
 
 
+def _page_sql(f: Any, *, after: bool) -> str:
+    return store.queue_keys_sql(f, after=after, label=LabelScope(targets=(NS,)), params={})
+
+
+def test_the_page_statement_reads_decision_rows_under_the_label_condition() -> None:
+    """The decision rows take the whole label condition after FINAL."""
+    params: dict[str, Any] = {}
+    sql = store.queue_keys_sql(
+        _filters(), after=False, label=LabelScope(targets=(NS,)), params=params
+    )
+    m = _cte(sql, "m", "mine")
+    assert "FROM loom.memory FINAL" in m and "(namespace = {ls_t0:String})" in m
+    assert params["ls_t0"] == NS
+
+
 def test_the_page_statement_reads_narrow_rows_one_per_decision() -> None:
-    sql = store.queue_keys_sql(_filters(), after=False)
+    sql = _page_sql(_filters(), after=False)
     assert sql.count("LIMIT 1 BY memory_key") == 1
     assert len(re.findall(r"\bFROM e\b", sql)) == 1
     assert "FROM n" in _cte(sql, "m", "mine") and "FROM n" in _cte(sql, "mine", "k")
@@ -441,16 +457,16 @@ def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
 )
 def test_each_filter_binds_its_condition(over: dict[str, Any], fragment: str, times: int) -> None:
     f = _filters(**over)
-    sql = store.queue_keys_sql(f, after=False)
+    sql = _page_sql(f, after=False)
     assert sql.count(fragment) == times, sql
-    assert fragment not in store.queue_keys_sql(_filters(), after=False)
+    assert fragment not in _page_sql(_filters(), after=False)
     params = store.queue_keys_params("o", NS, f, aliases=(), after=None, limit=20)
     for name in ("source_uri", "memory_key", "source"):
         assert (name in params) == bool(over.get(name)), name
 
 
 def test_a_later_page_reads_after_its_position() -> None:
-    sql = store.queue_keys_sql(_filters(), after=True)
+    sql = _page_sql(_filters(), after=True)
     assert "item_time < {ct:DateTime64(3, 'UTC')}" in sql and "memory_key > {ck:String}" in sql
     at = NOW - timedelta(days=2)
     params = store.queue_keys_params(

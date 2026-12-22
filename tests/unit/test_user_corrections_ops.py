@@ -16,6 +16,7 @@ from fastapi import HTTPException
 
 from server.core.errors import PreconditionFailedError
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import LabelScope
 from server.memory.api.models_crud import MemorySetOutput
 from server.memory.api.models_user_corrections import (
     UserCorrectionsAcceptInput,
@@ -435,7 +436,11 @@ class _Writes:
     async def get_by_id(self, memory_id: str, **kw: Any) -> MemoryRow | None:
         return self.row if self.row is not None and self.row.memory_id == memory_id else None
 
-    async def rows_at_keys(self, org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
+    async def rows_at_keys(
+        self, org: str, namespace: str, keys: list[str], *, label: LabelScope
+    ) -> list[dict[str, Any]]:
+        # A write reads every row of the key: the plain filter of its namespace.
+        assert label == LabelScope(targets=(namespace,))
         return self.held
 
     async def pin(self, input: Any) -> MemorySetOutput:
@@ -647,7 +652,9 @@ async def test_the_team_key_is_read_inside_the_barrier(
         yield
         events.append("barrier ends")
 
-    async def rows_at_keys(org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
+    async def rows_at_keys(
+        org: str, namespace: str, keys: list[str], *, label: LabelScope
+    ) -> list[dict[str, Any]]:
         events.append(f"read {keys}")
         return writes.held
 

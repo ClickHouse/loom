@@ -335,11 +335,14 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     ch = _get_client()
     base = {"o": input.org, "n": input.namespace, "k": input.memory_key}
     lim = int(input.limit)
+    # Each version is judged by its own label columns, as `memory.history` judges them.
+    chain: dict[str, Any] = {**base, "lim": lim}
+    names = await label_scope.where(chain, org=input.org, targets=[input.namespace])
     versions = await ch.query_all(
         "SELECT version, status, toString(created_at) AS created_at FROM loom.memory_versions "
-        "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
+        f"WHERE org = {{o:String}} AND {names} AND memory_key = {{k:String}} "
         "ORDER BY version DESC LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
+        chain,
     )
     digests = await ch.query_all(
         "SELECT session_id, toString(coalesce(valid_at, created_at)) AS d "

@@ -63,9 +63,11 @@ def test_the_ladder_takes_only_identities_from_the_projection() -> None:
     assert "FROM loom.memory_versions FINAL" in outer
     names, rest = inner.split(" FROM loom.memory_versions WHERE ", 1)
     assert names == "agent, user_id, session_id, memory_key"
-    assert rest.startswith("org = {org:String} AND namespace = {ns:String} AND memory_key IN")
-    # Both reads are bounded to the caller's read scope.
+    assert rest.startswith("org = {org:String} AND /*key*/ AND memory_key IN")
+    # Both reads are bounded to the caller's read scope, and each version the outer read
+    # serves is judged by its own label columns.
     assert sql.count(store._SCOPE) == 2
+    assert "WHERE /*names*/ ORDER BY memory_key, version DESC" in rest
 
 
 def test_no_restamp_reaches_the_table(monkeypatch: pytest.MonkeyPatch) -> None:

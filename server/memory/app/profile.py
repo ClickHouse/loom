@@ -12,6 +12,7 @@ import logging
 from html import escape
 from typing import Any
 
+from server.core import label_scope
 from server.core.errors import caller_text
 from server.memory.api.models_common import _Identity
 from server.memory.api.models_crud import MemoryGetInput, MemorySetInput
@@ -359,7 +360,10 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
         auth=current_auth(),
     )
     user_clause, params = profile_user_clause(rf.scope, rf.user_id, rf.session_id)
-    params.update({"org": input.org, "ns": input.namespace})
+    params["org"] = input.org
+    # The heads take the whole label condition after FINAL; the keys holding a profile
+    # version are found by the namespace's names alone.
+    names, key = await label_scope.terms(params, org=input.org, targets=[input.namespace])
     agent_clause = ""
     if input.scope != "namespace":
         agent_clause = "AND agent = {agent:String}"
@@ -373,7 +377,7 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
             SELECT memory_key, agent, value, char_limit, updated_at
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
+              AND {names}
               {agent_clause}
               {user_clause}
               -- FINAL collapses only the keys holding a profile version, found without
@@ -383,7 +387,7 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
                   SELECT agent, user_id, session_id, memory_key
                   FROM loom.memory
                   WHERE org = {{org:String}}
-                    AND namespace = {{ns:String}}
+                    AND {key}
                     {agent_clause}
                     {user_clause}
                     AND memory_type = 'profile'

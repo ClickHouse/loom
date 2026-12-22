@@ -192,11 +192,9 @@ def test_every_peer_statement_carries_the_condition_where_versions_are_resolved(
     """Fails when a conflict check's statement keeps a namespace term of its own, or tests
     a removal in a PREWHERE."""
     params: dict[str, Any] = {}
-    stage_a = conflict_candidates.with_label(
-        conflict_candidates._peer_candidates_sql(32), HIDING, params
-    )
-    stage_b = conflict_candidates.with_label(conflict_candidates._PEER_ROWS_SQL, HIDING, params)
-    pinned = conflict_candidates.with_label(conflict_candidates.pinned_peers_sql(), HIDING, params)
+    stage_a = label_scope.fill(conflict_candidates._peer_candidates_sql(32), HIDING, params)
+    stage_b = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, HIDING, params)
+    pinned = label_scope.fill(conflict_candidates.pinned_peers_sql(), HIDING, params)
     for sql in (stage_a, stage_b, pinned):
         assert "/*" not in sql and "{ns:String}" not in sql
     assert TESTS in stage_a

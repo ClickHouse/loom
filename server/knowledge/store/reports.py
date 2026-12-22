@@ -129,9 +129,9 @@ async def reporters(
     return {(str(r["namespace"]), str(r["report_id"])): str(r["reporter"]) for r in rows}
 
 
-def _filters(
+async def _filters(
     org: str,
-    names: str,
+    namespace: str,
     *,
     states: list[str],
     kinds: list[str],
@@ -146,10 +146,10 @@ def _filters(
     fold, so the two never match different reports. An empty filter matches every
     report; `reporter` and `assignee` compare exactly; `target_version` None is no
     filter and 0 is revision 0. With `copies`, a document report matches only when its
-    copy is one of them. `names` is the namespace's label condition, bound in the params
-    the caller passes on."""
-    where = ["org = {org:String}", names]
+    copy is one of them. The namespace's condition is the request's label condition,
+    after FINAL."""
     params: dict[str, Any] = {"org": org}
+    where = ["org = {org:String}", await label_scope.where(params, org=org, targets=[namespace])]
     if states:
         where.append("state IN {states:Array(String)}")
         params["states"] = states
@@ -213,11 +213,9 @@ async def list_reports(
             copies=copies,
             oldest_first=oldest_first,
         )
-    label: dict[str, Any] = {}
-    names = await label_scope.where(label, org=org, targets=[namespace])
-    where, params = _filters(
+    where, params = await _filters(
         org,
-        names,
+        namespace,
         states=states,
         kinds=kinds,
         target_kind=target_kind,
@@ -231,7 +229,7 @@ async def list_reports(
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_LIST_SELECT} FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
         f" ORDER BY {order} LIMIT {{limit:UInt32}}" + _SEQUENTIAL,
-        params={**params, **label, "limit": limit},
+        params={**params, "limit": limit},
     )
     return ReportPage([dict(r) for r in rows])
 
@@ -275,11 +273,9 @@ async def fold_by_target(
             target_version=target_version,
             copies=copies,
         )
-    label: dict[str, Any] = {}
-    names = await label_scope.where(label, org=org, targets=[namespace])
-    where, params = _filters(
+    where, params = await _filters(
         org,
-        names,
+        namespace,
         states=states,
         kinds=kinds,
         target_kind=target_kind,
@@ -306,7 +302,7 @@ async def fold_by_target(
         " ORDER BY last_reported_at DESC, target_kind, target_key, target_copy,"
         " target_version, at_agent, at_user, at_session"
         " LIMIT {n:UInt32}" + _SEQUENTIAL,
-        params={**params, **label, "n": int(limit)},
+        params={**params, "n": int(limit)},
     )
     return ReportPage([dict(r) for r in rows])
 
