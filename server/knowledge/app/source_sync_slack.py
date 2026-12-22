@@ -71,7 +71,6 @@ from __future__ import annotations
 
 import bisect
 import functools
-import hashlib
 import itertools
 import json
 import logging
@@ -243,17 +242,6 @@ _DIRECTORIES: TtlCache[str, _Directory] = TtlCache(
 class ParticipantsUnreadable(Exception):
     """A name a rule compares, or a thread's replies a rule needs, could not be read: the
     item waits, never judged on part of its participants."""
-
-
-def lane_of(src: KnowledgeSource) -> str:
-    """The token lane a source's turns run in (`source_sync._slack_block`): its token's
-    digest, as the client's pacing keys it; a credential that does not open is a lane of
-    its own (its turn ends `credential_invalid` at once)."""
-    try:
-        token = slack.parse_credential(source_ops.credential_of(src, warn=False))
-    except slack.VendorError:
-        return "src:" + sync._cursor_of(src)
-    return hashlib.sha256(token.encode()).hexdigest()[:16]
 
 
 class _Users:
@@ -1685,6 +1673,7 @@ def _begin_walk(t: _Turn, cid: str, top: str) -> None:
     t.entries[cid].update(
         before=top, walk_top=top, walk_started_at=slack_domain.iso_second(t.now), walk_oldest=""
     )
+    t.result.walk_began = True
     sync.grant_retries(
         t.result, lambda file_id, reason: file_id.startswith(f"{cid}/") and reason != "too_large"
     )
@@ -3647,7 +3636,6 @@ __all__ = [
     "RETURNS_ROUND_S",
     "SLACK_TURN_SHARE",
     "ParticipantsUnreadable",
-    "lane_of",
     "stored_of",
     "thread_behind",
     "thread_removed",
