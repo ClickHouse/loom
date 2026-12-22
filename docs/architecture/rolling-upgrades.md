@@ -13701,10 +13701,17 @@ in ClickHouse as before.
      (`[2001:db8::1]:8443/owner/name`), for a registry row and for an operator's
      entry whose remote is such a URL, and N-1 writes it without them. Each build
      compares the keys it derives itself, in the duplicate check of an add and where
-     it groups the branches of one repository, so a replica agrees with itself. One
-     key is compared with a text another process wrote: the shape `code.paths_status`
-     answers, and `code.paths_ingest` holds a header to (`shape.repo`), is the key of
-     the build that serves the call. So for an `external` entry whose remote names
+     it groups the branches of one repository, so a replica agrees with itself. Two
+     texts that hold the key pass between processes. One is the name of the claim an
+     add holds on the repository and branch (the rule
+     "A custom name for a repository's namespace"): N-1 names it by the key it
+     derives, so while both builds serve, a `code.repo.add_branch` on N-1 and an add
+     on N of one branch of a repository on such a host do not wait on each other, and
+     where the two give the branch two namespaces both can register it. Add the
+     branches of such a repository one call at a time until every replica runs N, and
+     again during a rollback. The other is the shape `code.paths_status` answers, and
+     `code.paths_ingest` holds a header to (`shape.repo`): it is the key of the build
+     that serves the call. So for an `external` entry whose remote names
      its host in brackets, an operator's or one a replica of N added with
      `code.repo.add`, a header built to the other build's key is refused (422
      `INDEXER_MISMATCH`) until the indexer instance and every replica run N. A
