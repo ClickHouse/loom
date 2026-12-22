@@ -550,8 +550,9 @@ carries `recheck_due: true` and `use_guidance.next_step` `recheck_source` with t
 which tells the two apart; a dispute or a retired row still decides first. `memory.for_file`
 marks the row's line `(recheck due)`, `context.pack` marks it `recheck_due=true`, and
 `memory.ask` names the due keys it cited under `recheck_due_keys`, the id of a passage of a
-long value's chunks among them when the fact it was cut from is due. The row is listed under
-the kind `recheck_due` in [the worklist](../namespaces-and-sharing.md#the-worklist).
+long value's chunks among them when a row of its key that the caller may read is due: the
+writers of a key share its chunks. The row is listed under the kind `recheck_due` in
+[the worklist](../namespaces-and-sharing.md#the-worklist).
 
 The agent or a person checks the limit at its source. If it still holds, they confirm it:
 

@@ -526,8 +526,33 @@ async def test_a_postgres_passage_read_takes_the_fields_of_the_heads_alone(
     (head,) = await reads.key_recheck_heads("o", "ns", ["incident"], scope=scope, agent="a")
     assert head["recheck_at"] == _NOW and recheck.read_fields(head, _NOW)["recheck_due"]
     ((sql, args),) = sent
-    assert "c.row" not in sql and "row," not in sql and "LIMIT" in sql
-    assert args == ("o", "ns", ["incident"], "a", "u", reads.RECHECK_HEADS_READ)
+    assert "c.row" not in sql and "row," not in sql and "PARTITION BY memory_key" in sql
+    assert args == ("o", "ns", ["incident"], "a", "u", reads.RECHECK_HEADS_LIMIT)
+
+
+@pytest.mark.asyncio
+async def test_a_passage_read_bounds_each_key_on_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bound is per key, those with a recheck time first: a window of many passages
+    cuts no key's heads for another key's."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class _Client:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append((sql, params))
+            return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(reads, "_default_client", lambda: _Client())
+    await reads.key_recheck_heads("o", "ns", ["b", "a"], scope=WHOLE_NAMESPACE)
+    ((sql, params),) = sent
+    assert "ORDER BY memory_key, recheck_at IS NULL, recheck_at" in sql
+    assert "LIMIT {lim:UInt32} BY memory_key" in sql
+    assert params["keys"] == ["a", "b"] and params["lim"] == reads.RECHECK_HEADS_LIMIT
 
 
 def test_the_rust_fixture_holds_the_guidance_a_due_hit_is_served_with() -> None:
@@ -1433,6 +1458,8 @@ async def test_an_ask_marks_a_memory_set_passage_by_the_heads_of_its_parent_key(
 
     async def parents(org: str, namespace: str, keys: list[str], **kw: Any) -> list[Any]:
         asked.append((org, namespace, keys, kw["agent"], kw["user_id"]))
+        if namespace != "ns":  # another namespace's `incident`, with no recheck time
+            return [{"memory_key": "incident", "status": "active", "recheck_at": None}]
         return [
             {"memory_key": "incident", "status": "active", "recheck_at": passed},
             {"memory_key": "incident", "status": "active", "recheck_at": None},
@@ -1444,10 +1471,17 @@ async def test_an_ask_marks_a_memory_set_passage_by_the_heads_of_its_parent_key(
     due = _hit(memory_key="chunk:memory.set:incident:2", source="chunk")
     ahead = _hit(memory_key="chunk:memory.set:runbook:0", source="chunk")
     turn = _hit(memory_key="chunk:s:1", source="chunk")  # a conversation's: no fact
+    # The same key's passage from a namespace the ask also reads is that namespace's.
+    elsewhere = _hit(memory_key="chunk:memory.set:incident:2", source="chunk", namespace="b")
     search = SimpleNamespace(org="o", namespace="ns", scope="private", agent="a", user_id=None)
-    run = SimpleNamespace(search_input=search, ranked=[due, ahead, turn])
+    run = SimpleNamespace(search_input=search, ranked=[due, ahead, turn, elsewhere])
     await pool._mark_recheck(run)
-    assert asked == [("o", "ns", ["incident", "runbook"], "a", None)]
+    assert sorted(asked) == [
+        ("o", "b", ["incident"], "a", None),
+        ("o", "ns", ["incident", "runbook"], "a", None),
+    ]
+    assert not elsewhere.recheck_due and elsewhere._recheck_read
+    assert elsewhere._recheck_at is None and not _has_recheck_time(elsewhere)
     assert due.recheck_due and due._recheck_at == passed and _has_recheck_time(due)
     assert not ahead.recheck_due and _has_recheck_time(ahead)
     assert not turn.recheck_due and not _has_recheck_time(turn)

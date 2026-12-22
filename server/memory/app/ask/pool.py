@@ -860,8 +860,8 @@ async def _mark_recheck(run: _AskRun) -> None:
     statement, as the search reads it for its own hits, so the due list, the reader's
     label and the precedent check see them. A passage of a key's memory.set chunks is its
     parent fact's: the writers of the key share the chunks, so it is due when a head of the
-    key the ask may read is, and has a recheck time when one of them has. Fail-open: a
-    failed read leaves them unmarked."""
+    key in the passage's namespace that the ask may read is, and has a recheck time when
+    one of them has. Fail-open: a failed read leaves them unmarked."""
     from server.core.datetimes import naive_utc_now
     from server.identity.app.request_scope import request_scope
     from server.memory.app.handlers import chunk_parent_key
@@ -871,14 +871,14 @@ async def _mark_recheck(run: _AskRun) -> None:
     from server.memory.store.rows import IdentityKey
 
     unread: dict[IdentityKey, list[_MemorySearchHit]] = {}
-    passages: dict[str, list[_MemorySearchHit]] = {}
+    passages: dict[tuple[str, str], list[_MemorySearchHit]] = {}
     search = run.search_input
     org, home = str(search.org), str(search.namespace)
     for h in run.ranked:
         if not isinstance(h, _MemorySearchHit) or h._recheck_read:
             continue
         if h.source == "chunk" and (parent := chunk_parent_key(h.memory_key)):
-            passages.setdefault(parent, []).append(h)
+            passages.setdefault((h.namespace or home, parent), []).append(h)
             continue
         if (
             h._row_identity is None
@@ -892,21 +892,35 @@ async def _mark_recheck(run: _AskRun) -> None:
     if not unread and not passages:
         return
 
-    async def parent_heads() -> list[dict[str, Any]]:
+    async def parent_heads() -> dict[tuple[str, str], list[dict[str, Any]]]:
         if not passages:
-            return []
+            return {}
         # The writers the chunk legs read: the agent of a private, agent-bound read, and
         # the user named.
         agent = getattr(search, "agent", "*")
         bound = getattr(search, "scope", "private") == "private" and agent not in ("*", "-")
-        return await key_recheck_heads(
-            org,
-            home,
-            list(passages),
-            scope=request_scope(),
-            agent=agent if bound else None,
-            user_id=getattr(search, "user_id", None),
+        keys_of: dict[str, list[str]] = {}
+        for namespace, parent in passages:
+            keys_of.setdefault(namespace, []).append(parent)
+        scope = request_scope()
+        read = await asyncio.gather(
+            *(
+                key_recheck_heads(
+                    org,
+                    namespace,
+                    keys,
+                    scope=scope,
+                    agent=agent if bound else None,
+                    user_id=getattr(search, "user_id", None),
+                )
+                for namespace, keys in keys_of.items()
+            )
         )
+        of_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for namespace, heads_read in zip(keys_of, read, strict=True):
+            for head in heads_read:
+                of_key.setdefault((namespace, str(head["memory_key"])), []).append(head)
+        return of_key
 
     try:
         # Bounded as the search's own head read is: the state is advisory.
@@ -924,11 +938,8 @@ async def _mark_recheck(run: _AskRun) -> None:
         for h in hits:
             h._recheck_at, h._recheck_read = head.get("recheck_at"), True
             h.recheck_due = recheck.read_fields(head, now)["recheck_due"]
-    of_key: dict[str, list[dict[str, Any]]] = {}
-    for head in parents:
-        of_key.setdefault(str(head["memory_key"]), []).append(head)
-    for parent, hits in passages.items():
-        held = of_key.get(parent, [])
+    for place, hits in passages.items():
+        held = parents.get(place, [])
         times = [t for head in held if (t := head.get("recheck_at")) is not None]
         due = any(recheck.read_fields(head, now)["recheck_due"] for head in held)
         for h in hits:

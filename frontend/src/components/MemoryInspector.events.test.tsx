@@ -1271,6 +1271,36 @@ describe("MemoryInspector recheck due", () => {
     );
     expect(api.setMemory).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Memory value")).toHaveValue("PR #4127 merged; the release is unblocked");
+    // The refusal read the row again and shows the edited one: the next save writes it.
+    await waitFor(() => expect(screen.getByText("release")).toBeVisible());
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.setMemory).mock.calls[0][0]).toMatchObject({ agent: "claude-code" });
+  });
+
+  it("verifies another writer's row the drawer shows after its own save with that row's text", async () => {
+    const plain: MemoryDetail = { ...MARKED, events: [], verification: "none", tags: ["release"] };
+    await openDrawer(plain);
+    const row = serve(plain);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    const land = row.holdWrite(); // the save
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    land();
+    // Another writer sets the old text on a row of its own, the key's newest: the read after
+    // the save shows it.
+    row.change({ memory_id: "m-2", agent: "codex", value: plain.value, content_sha256: "abc" });
+    await waitFor(() => expect(screen.getByText(plain.value as string)).toBeVisible());
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(
+      within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Verify" }),
+    );
+    await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.verifyMemory).mock.calls[0][2]).toMatchObject({ ifMatchSha256: "abc" });
+    await waitFor(() => expect(row.stored().verification).toBe("human"));
   });
 
   it("saves the type and size bound of the row its read finds, not the ones shown", async () => {

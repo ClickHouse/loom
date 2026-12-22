@@ -470,7 +470,13 @@ export function MemoryInspector({
   // The text this drawer's last save wrote over the text it held, by hash, with the memory
   // it showed (`shownAs`) and the form it came from: a write in turn after it restates the
   // saved text (`keptRecheck`).
-  const savedOver = useRef<{ of: string; session: number; from?: string; to: string } | null>(null);
+  const savedOver = useRef<{
+    of: string;
+    session: number;
+    row: Pick<EditedRow, "id" | "writer">;
+    from?: string;
+    to: string;
+  } | null>(null);
   const [draft, setDraft] = useState("");
   // "Keep it undecided" on the edit of an undecided row: the save rewords the idea and
   // leaves it undecided. Unticked whenever the form opens.
@@ -1561,6 +1567,24 @@ export function MemoryInspector({
     // onStartEdit reads the row this render holds.
   }, [editAsked, detail]);
 
+  // Whether the drawer's own last save (`savedOver`) wrote the row `d` is.
+  const savedOn = (d: MemoryDetail | null) => {
+    const saved = savedOver.current;
+    return (
+      !!saved &&
+      !!d &&
+      saved.of === shownAs(identity, memoryKey) &&
+      saved.row.id === d.memory_id &&
+      sameWriter(d, saved.row.writer)
+    );
+  };
+  // The hash a write in turn holds `d`'s row to: the text this drawer's own save wrote over
+  // the text `d` shows on that row, once one did (`savedOver`), else that text.
+  const heldSha = (d: MemoryDetail) => {
+    const saved = savedOver.current;
+    return saved && savedOn(d) && saved.from === d.content_sha256 ? saved.to : d.content_sha256;
+  };
+
   // A tag or expiry change restates the value, which would confirm a recheck time nobody
   // checked: it sends the row's own time back, which keeps it where it is. The row is read
   // again first, so a time set, confirmed or cleared since the drawer read it stands; a read
@@ -1571,12 +1595,6 @@ export function MemoryInspector({
   // text its editor opened on, counts the drawer's own saved text only from its own form, and
   // fails with its read. Answers the fields the write keeps, and the row and tags the read
   // found.
-  // The hash a write in turn holds `d`'s row to: the text this drawer's own save wrote over
-  // the text `d` shows, once one did (`savedOver`), else that text.
-  const heldSha = (d: MemoryDetail) => {
-    const saved = savedOver.current;
-    return saved?.of === shownAs(identity, memoryKey) && saved.from === d.content_sha256 ? saved.to : d.content_sha256;
-  };
   const keptRecheck = async (d: MemoryDetail, save?: { held: EditedRow; session: number }) => {
     const sha = save ? save.held.sha : d.content_sha256;
     const id = save ? save.held.id : d.memory_id;
@@ -1588,7 +1606,7 @@ export function MemoryInspector({
     const saved = savedOver.current;
     const own =
       !!saved &&
-      saved.of === shownAs(identity, memoryKey) &&
+      savedOn(now) &&
       saved.from === sha &&
       saved.to === now?.content_sha256 &&
       (!save || saved.session === save.session);
@@ -1773,6 +1791,7 @@ export function MemoryInspector({
     // reads of the row (its kept tags, whether it holds an object) is not the edited row's.
     if (detail.memory_id !== held.id || !sameWriter(detail, held.writer)) {
       toast(CHANGED_SINCE, "info");
+      await reread();
       return;
     }
     const from = held.sha;
@@ -1821,6 +1840,7 @@ export function MemoryInspector({
           savedOver.current = {
             of: shownAs(identity, memoryKey),
             session,
+            row: { id: now.memory_id, writer: held.writer },
             from: now.content_sha256,
             to: r.content_sha256,
           };

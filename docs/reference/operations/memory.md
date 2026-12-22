@@ -269,7 +269,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `abstain` | `bool` | True when retrieval abstained and no record answered: `answer` is empty. |
 | `abstain_reason` | `str` | Carries the retrieval abstain reason, or "budget_capped" when synthesis was skipped because the namespace is over its cost cap. |
 | `memory_keys` | `list[str]` | Citations: the memory_keys the answer drew on (all recalled keys in retrieval_only mode). |
-| `recheck_due_keys` | `list[str]` | Of `memory_keys`, those past the recheck time their writer set, and the passages of such a fact's chunks: the answer rests on a fact that may be out of date, so check it at its source. |
+| `recheck_due_keys` | `list[str]` | Of `memory_keys`, those past the recheck time their writer set, and the passages of a long value's chunks whose key holds such a row: the answer rests on a fact that may be out of date, so check it at its source. |
 | `memory_key_versions` | `list[str]` | The version of each key of `memory_keys`, in the same order, as decimal text: the version this answer's read receipt records for the row, which can differ from the `version` its hit in `results` prints. "0" when the answer holds no row… |
 | `upstream_changed_keys` | `list[str]` | The keys of `memory_keys` whose memory rests on another that changed after it was written or last confirmed (its hit in `results` has `upstream_changed`); the synthesis read them as such. |
 | `results` | `list[_MemorySearchHit]` | The raw retrieved memories, so callers still see the sources. |

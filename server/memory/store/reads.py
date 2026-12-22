@@ -801,9 +801,11 @@ _RECHECK_HEAD_COLUMNS = (
 )
 
 
-# The heads `key_recheck_heads` reads at most: a passage is due when one of them is, so
-# a key held by more writers than this is read in part.
-RECHECK_HEADS_READ = 64
+# The heads of one key `key_recheck_heads` reads at most, those with a recheck time
+# first, the earliest first: a passage is due when one of them is.
+# not a setting: it bounds an advisory read, and a key held by more writers with a time
+# than this is read in part whatever the number
+RECHECK_HEADS_LIMIT = 64
 
 
 async def key_recheck_heads(
@@ -816,9 +818,9 @@ async def key_recheck_heads(
     user_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """The live head of each of `memory_keys` under every identity of the namespace that
-    `scope` may read, of `agent` and `user_id` where given, at most `RECHECK_HEADS_READ`,
-    those with a recheck time first: its key and the columns its recheck state is read
-    from. What a passage of a key's memory.set chunks, which every writer of the key
+    `scope` may read, of `agent` and `user_id` where given, at most `RECHECK_HEADS_LIMIT`
+    of each key, those with a recheck time first: its key and the columns its recheck
+    state is read from. What a passage of a key's memory.set chunks, which every writer of the key
     shares, is due by. Under Postgres, the authority's heads."""
     if not memory_keys:
         return []
@@ -830,13 +832,13 @@ async def key_recheck_heads(
             scope=scope,
             agent=agent,
             user_id=user_id,
-            limit=RECHECK_HEADS_READ,
+            limit=RECHECK_HEADS_LIMIT,
         )
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "keys": sorted(set(memory_keys)),
-        "lim": RECHECK_HEADS_READ,
+        "lim": RECHECK_HEADS_LIMIT,
     }
     writer = ""
     if agent is not None:
@@ -852,8 +854,8 @@ async def key_recheck_heads(
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
              AND memory_key IN {{keys:Array(String)}}{writer}
         WHERE tombstoned_at IS NULL{scope_and(scope, params)}
-        ORDER BY recheck_at IS NULL, recheck_at
-        LIMIT {{lim:UInt32}}
+        ORDER BY memory_key, recheck_at IS NULL, recheck_at
+        LIMIT {{lim:UInt32}} BY memory_key
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
         params=params,
