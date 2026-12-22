@@ -90,6 +90,23 @@
           "title": "History",
           "type": "array"
         },
+        "include_per_item": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "const": "own",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Include Per Item",
+          "x-mcp-hidden": true
+        },
         "namespace": {
           "title": "Namespace",
           "type": "string"
