@@ -749,6 +749,87 @@ they chose and belongs to them: revoking the person ends it. One a third-party
 MCP client's session creates ends with that session. Long-running bots use one
 of the above, so they do not stop with someone's offboarding.
 
+### Bots that read as a person
+
+A bot registered with `--delegation consented` may ask people for consent to read as
+them. It needs a key and at least one `--redirect-uri`, each an https URL of at most 512
+characters with no fragment, no user name and no white space, at most 10; a platform-admin
+bot is refused:
+
+```bash
+loom bot create --name helpdesk --org acme --namespace-role support=viewer \
+  --generate-key helpdesk.pem --delegation consented \
+  --redirect-uri https://helpdesk.example.com/loom/callback
+```
+
+The bot calls `delegation.consent_link` with its own token, naming the person's address on
+its platform, one of its redirect URIs exactly, its PKCE challenge and its own state. The
+link carries the address, the URI and the bot's state in one state of at most 2048
+characters, so keep the three short: a link that would be longer answers 422 with
+`reason: link_too_long`. The 512-character cap on a redirect URI leaves a link room for a
+short address and state beside it. The answer is a link to the authorization page
+(`/oauth/delegate`) that lasts `LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s by default). The
+link starts with the server's own address, so a server that sets neither
+`LOOM_PUBLIC_BASE_URL` nor `LOOM_OAUTH_ISSUER` answers 409 with `reason: no_public_address`.
+The person opens it and signs in through the org's identity provider (or the deployment's,
+under `oauth_login_provider: oidc`), or with a password otherwise. The page names the bot
+and its org, the namespaces it asks for with a role on each and the expiry
+(`LOOM_AUTH_DELEGATION_MAX_DAYS`, 90 days by default), and says who is signed in. It asks to
+let the bot read as the person when every role it lists is viewer, and to act as them
+otherwise. Approve records the consent in `loom.delegation_consents` and sends the browser
+back to the redirect URI with a single-use code, which lasts 60 s, and the bot's state; Deny
+records nothing and sends `error=access_denied`. Either answer spends the link, so a second
+answer from it is refused. A link whose redirect URI the bot no longer registers sends
+nothing there: the page refuses it, Approve and Deny alike. An Approve after a sign-in
+through the org's identity provider records nothing once the org's connection is disabled or
+changed since the sign-in started, and asks the person to open the bot's link again. Nothing
+is spent while no code can be signed. Once the link is spent, a consent that may not have
+been recorded gets a page that says so and asks for a new link, and `delegation.grant`
+answers 503 with `reason: not_recorded`, and `outcome_unknown: true` once the consent's
+write was sent; a code that cannot be signed once the consent is recorded gets a page that
+says the approval was recorded but the bot was not told, and `delegation.grant` answers 503
+with `reason: bot_not_told`. Neither is retryable. A Deny whose store fails gets a page that
+says the bot was not told. No endpoint exchanges the code for a token: Loom records the
+consent, and the bot reads with its own roles.
+
+The page shows only what the person reads themself, through their own grants and their
+sign-in's claims: a namespace of the bot's the person cannot read, a restricted one or a
+collection among them, is left out with no name or count, and each role shown is the lower
+of the bot's and the person's. An org admin's or platform admin's reach past their grants
+counts for nothing here. Approve records each namespace shown that the bot still holds a
+role on, at the role shown, and records nothing when it holds none of them any more. The
+consent is a record of what the person approved: the bot still reads with its own roles. A
+person other than the one the link was made for, or of another org, gets a refusal page
+and nothing is recorded; `loom.auth.delegation{outcome="hint_mismatch"}` counts them. A
+person whose sign-in Loom has revoked, outright or by a cutoff after the sign-in, gets a
+refusal page too, whether they signed in with a password or at the identity provider, and
+while the revocation list is not loaded the page answers 503 and records nothing. A link
+is approved once: a second approval answers 409 and records nothing.
+
+Nothing is issued until `LOOM_AUTH_DELEGATION_ENABLED` is on: the link answers 403
+`AUTH_INSUFFICIENT` with `reason: delegation_disabled`, and the page says bots cannot use
+Loom as people here. The link, the page and `delegation.grant` also wait until every replica
+runs migration 335 (503 `rollout_incomplete` until then). A replace of a consented bot sends
+`--delegation consented` and its `--redirect-uri` values again, or it is refused unless it
+passes `--clear-flags`, so a key rotation never turns delegation off by omission. To stop
+one bot reading as people, disable it (`loom bot disable`) and create it again with
+`--clear-flags` and without them. A disable revokes every consent people gave the bot in
+its org, whether or not it delegates then, so a bot created again under its name, with
+delegation or without, holds none until people approve it afresh. A create over a delegating
+bot that still holds one (a disable that stopped part way), one that moves a delegating bot
+to another org while it does, a replace that turns delegation off while it does, and a save
+that turns delegation on in an org where the bot still holds one are refused until a disable
+there revokes them. An approval holds the bot while it records the consent, so none is
+recorded for a bot disabled, moved or no longer delegating. A grants-only bot reads no
+content, so it cannot be registered with `--delegation`. `loom bot list` labels such a bot
+"reads as consenting people". A user erasure revokes and deletes the consents the person
+gave, and deletes those they revoked by disabling a bot. A namespace erasure revokes and
+deletes every consent whose newest version names the namespace. Each goes whole, so no
+earlier version is served as the consent again. A consent narrowed since, whose newest
+version no longer names the namespace, stays as that version, and only its older versions
+that name it are deleted. An expired consent is revoked too while a token minted under it
+may still live.
+
 ## Sessions and logout
 
 - The dashboard's SSO token lasts an hour. After that the user clicks the
@@ -782,7 +863,8 @@ of the above, so they do not stop with someone's offboarding.
   `auth.device_denied`, `auth.connect_approved`, `auth.connect_denied`,
   `auth.jit_provisioned`, `auth.org_owner_claimed`, `auth.org_owner_ungrant_failed`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
   `auth.session_revoked`, `auth.scim_deactivated`, `auth.scim_reactivated`,
-  `auth.scim_deleted`, `auth.scim_collateral`.
+  `auth.scim_deleted`, `auth.scim_collateral`, `auth.delegation_granted`,
+  `auth.delegation_revoked`.
 
 ## Deprovisioning with SCIM
 

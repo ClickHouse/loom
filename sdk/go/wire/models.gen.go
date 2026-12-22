@@ -7213,6 +7213,42 @@ type DefinitionException struct {
 	Current    bool   `json:"current"`
 }
 
+// DelegationConsentLinkInput is the request to delegation.consent_link.
+type DelegationConsentLinkInput struct {
+	Org              Optional[string] `json:"org,omitempty"`
+	PlatformUserHint string           `json:"platform_user_hint"`
+	ReturnURL        string           `json:"return_url"`
+	ClientState      *string          `json:"client_state,omitempty"`
+	CodeChallenge    string           `json:"code_challenge"`
+}
+
+// DelegationConsentLinkOutput is the response from delegation.consent_link.
+type DelegationConsentLinkOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	URL         string             `json:"url"`
+	ExpiresAt   string             `json:"expires_at"`
+}
+
+// DelegationGrantInput is the request to delegation.grant.
+type DelegationGrantInput struct {
+	State string `json:"state"`
+}
+
+// DelegationGrantOutput is the response from delegation.grant.
+type DelegationGrantOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	RedirectURL string             `json:"redirect_url"`
+	ConsentID   string             `json:"consent_id"`
+	ExpiresAt   string             `json:"expires_at"`
+	NsRoles     [][2]string        `json:"ns_roles"`
+}
+
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow struct {
 	MemoryKey  string  `json:"memory_key"`

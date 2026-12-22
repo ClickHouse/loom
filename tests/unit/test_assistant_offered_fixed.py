@@ -132,5 +132,6 @@ def test_each_address_argument_is_refused_and_the_rest_pass(key: str) -> None:
     call = model.ToolCall("c", "loom_knowledge_search", '{"query": "x"}')
     assert agent._arguments(call, {"loom_knowledge_search"}, set()) == {"query": "x"}
     lured = model.ToolCall("d", "loom_knowledge_search", json.dumps({"query": "x", key: "y"}))
-    with pytest.raises(AssistantUpstreamError, match="address argument"):
+    with pytest.raises(AssistantUpstreamError, match="address argument") as refused:
         agent._arguments(lured, {"loom_knowledge_search"}, set())
+    assert refused.value.extra["reason"] == "tool_outside_plan"
