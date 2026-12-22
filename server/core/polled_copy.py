@@ -72,7 +72,7 @@ class PolledCopy[T]:
             value = await self._read()
         except Exception as e:  # noqa: BLE001 — a failed read must not fail the call; the copy's age decides what is served
             self._log.warning("%s: read failed (%s)", self._name, e)
-            # If the warning was suppressed under private work, let the next public caller re-read once.
+            # If the warning was suppressed, let the next public caller re-read once.
             self._warn_hidden = not public_diagnostics()
         else:
             self._value = value

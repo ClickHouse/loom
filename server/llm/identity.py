@@ -42,7 +42,7 @@ log = logging.getLogger(__name__)
 
 # How long a trust's claims and a namespace's owner are kept before they are read again.
 _KEEP_S = 60.0  # not a setting: both change only when an operator re-registers them
-# key -> (read at, value, warn_hidden). No expiry: a copy past _KEEP_S still serves a failed re-read.
+# key -> (read at, value, warn_hidden); no expiry so a stale copy serves a failed re-read.
 _kept: TtlCache[tuple[str, str, str], tuple[float, str, bool]] = TtlCache(
     math.inf, name="llm.identity", maxsize=10_000, fresh_s=_KEEP_S
 )
@@ -257,6 +257,14 @@ async def _kept_read(
         log.warning("identity headers: re-reading %s failed, its copy serves: %s", what, e)
         next_warn_hidden = not public_diagnostics()
         value = hit[1]
+    current = _kept.get(key)
+    if claimed and hit is not None:
+        if current is None:
+            return value
+        if current[0] != hit[0] or current[1] != hit[1]:
+            return current[1]
+    elif current is not None and current[0] > now:
+        return current[1]
     _kept.put(key, (now, value, next_warn_hidden))
     return value
 

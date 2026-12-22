@@ -160,10 +160,12 @@ async def bearer(provider_key: str, url: str) -> str:
 
     now = time.time()
     warn_due = _token_warn_hidden and public_diagnostics()
-    if now < _renew_at and _token and now < _expires_at and not warn_due:  # a retry pause never outlasts it
+    # a retry pause never outlasts it
+    if now < _renew_at and _token and now < _expires_at and not warn_due:
         return _token
     async with _lock:
-        if time.time() >= _renew_at or (_token_warn_hidden and public_diagnostics()):  # 0 at first: the first call renews
+        # 0 at first: the first call renews
+        if time.time() >= _renew_at or (_token_warn_hidden and public_diagnostics()):
             await _renew()
     if not _token or time.time() >= _expires_at:
         raise GatewayUnavailable("the inference gateway's token could not be renewed")
@@ -558,11 +560,7 @@ def _reset_for_tests() -> None:
     global _file_token, _file_token_before, _file_read_at, _file_refused, _file_warn_hidden
     _token, _expires_at, _renew_at, _token_warn_hidden = "", 0.0, 0.0, False
     _file_token, _file_token_before, _file_read_at, _file_refused, _file_warn_hidden = (
-        "",
-        "",
-        0.0,
-        False,
-        False,
+        "", "", 0.0, False, False
     )
     _held.clear()
     _logged_at.clear()
