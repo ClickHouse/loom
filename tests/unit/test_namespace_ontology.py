@@ -1029,7 +1029,8 @@ async def test_a_write_is_checked_with_the_aliases_the_term_serves_after_it(
     # The other order of the test above: with `RelatedTo` accepted first, a write that
     # stores `references` following the seed, so serving the seed's `related_to`, is
     # refused though it sends no alias, whether it sends a description or a relation field.
-    # The refusal names that alias, which the request does not hold.
+    # The refusal names that alias, which the request does not hold, where it comes from and
+    # the command that removes it.
     await _entity(name="RelatedTo")
     taken = {
         "reason": "alias_taken",
@@ -1042,7 +1043,10 @@ async def test_a_write_is_checked_with_the_aliases_the_term_serves_after_it(
         with pytest.raises(ValidationError) as refused:
             await _register(name="references", **fields)
         assert refused.value.message == (
-            "Not registered: alias related_to is already the name of entity type RelatedTo."
+            "Not registered: references would serve the seed relation's alias related_to, "
+            "which is already the name of entity type RelatedTo; remove the alias from "
+            "references: in Structure, or with `loom ontology set references --kind "
+            "relation_verb --namespace eng --remove-alias related_to`."
         )
         assert refused.value.extra == taken
     assert [r["name"] for r in table.final()] == ["RelatedTo"]
@@ -1058,12 +1062,15 @@ async def test_a_write_is_checked_with_the_aliases_the_term_serves_after_it(
             await _register(name="references", **fields)
         assert refused.value.extra == taken
     # An entity type accepted from pending is checked with the aliases it stores.
-    await _entity(name="invoice", aliases=["bill"], status="pending")
-    await _entity(name="Bills")
+    await _entity(name="invoice", aliases=["unpaid bill"], status="pending")
+    await _entity(name="Unpaid Bills")
     with pytest.raises(ValidationError) as refused:
         await _entity(name="invoice")
     assert refused.value.message == (
-        "Not registered: alias bill is already the name of entity type Bills."
+        "Not registered: invoice would serve its stored alias unpaid bill, which is already "
+        "the name of entity type Unpaid Bills; remove the alias from invoice: in Structure, "
+        "or with `loom ontology set invoice --kind entity_type --namespace eng "
+        "--remove-alias 'unpaid bill'`."
     )
 
 

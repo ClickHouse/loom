@@ -102,6 +102,10 @@ _TEXT = {
     ),
     "code_refs_max": "Not registered: at most {max} code refs; this term would hold {n}{hidden}.",
     "alias_taken": "Not registered: alias {alias} is already {held} of {kind_word} {other}.",
+    "alias_kept": (
+        "Not registered: {name} would serve {source} alias {alias}, which is already {held} "
+        "of {kind_word} {other}; remove the alias from {name}: in Structure, or with `{set}`."
+    ),
     "alias_taken_name": (
         "Not registered: {name} is already an alias of {kind_word} {other}; edit {other} "
         "instead, or remove that alias from it first: in Structure, or with `{set}` (add "
@@ -409,21 +413,22 @@ def _check_names(
         names.setdefault(key_text(r["name"]), r)
         for alias in _row_aliases(r):
             aliases.setdefault(key_text(alias), (alias, r))
-    # The aliases the row will serve: for a relation verb that follows the seed, the seed's,
-    # not the ones sent (an empty list included), so a refusal names the alias as well as
-    # its index among these.
-    own = (
-        relations.inherited(relation).aliases
-        if relation is not None
-        else kept(input.aliases, (stored or {}).get("aliases"), [])
-    )
+    # The aliases the row will serve, which need not be the ones sent: a relation verb that
+    # follows the seed serves the seed's, so a refusal names the alias as well as its index
+    # among these, and says where an alias the write did not send comes from.
+    served = relations.inherited(relation) if relation is not None else None
+    own = _served_aliases(kept(input.aliases, (stored or {}).get("aliases"), []), served)
     for i, alias in enumerate(own):
         key = key_text(alias)
         held, other = ("the name", names[key]) if key in names else ("", None)
         if other is None and key in aliases:
             held, other = "an alias", aliases[key][1]
         if other is not None:
-            text = _TEXT["alias_taken"].format(alias=alias, held=held, **_other(other))
+            words = {"alias": alias, "held": held, **_other(other)}
+            if alias in (input.aliases or ()):
+                text = _TEXT["alias_taken"].format(**words)
+            else:
+                text = _TEXT["alias_kept"].format(**words, **_kept_alias(input, stored, alias))
             raise ValidationError(
                 text, reason="alias_taken", field=f"aliases[{i}]", alias=alias, **_who(other)
             )
@@ -444,6 +449,19 @@ def _check_names(
             name=input.name, **_commands(other, input.namespace), **_other(other)
         )
         raise ValidationError(text, reason="name_taken", field="name", **_who(other))
+
+
+def _kept_alias(
+    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None, alias: str
+) -> dict[str, str]:
+    """The words of the refusal of an alias the write did not send: where the entry gets
+    it, its stored aliases or else the seed relation's (an unsent alias has no other
+    source), and the command that removes it."""
+    stored_aliases = (stored or {}).get("aliases") or ()
+    source = "its stored" if alias in stored_aliases else "the seed relation's"
+    command = _commands({"kind": input.kind, "name": input.name}, input.namespace)["set"]
+    remove = f"{command} --remove-alias {shlex.quote(alias)}"
+    return {"name": input.name, "source": source, "set": remove}
 
 
 def _other(row: Mapping[str, Any]) -> dict[str, str]:
