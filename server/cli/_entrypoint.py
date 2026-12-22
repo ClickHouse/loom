@@ -17,14 +17,12 @@ def _load_dotenv_like_the_container() -> None:
     win, a LOOM_* one in any letter case, as `Settings` matches those names
     (`dotenv_copies`). The file is the one `Settings` reads: LOOM_ENV_FILE,
     else `.env` in the working directory (not python-dotenv's upward search
-    from this module); empty for none."""
+    from this module); empty for none. A file it cannot read, decode or copy raises,
+    rather than run the command without its keys."""
     env_file = env_file_path()
     if env_file is None:
         return
-    try:
-        os.environ.update(dotenv_copies(env_file))
-    except (OSError, ValueError):  # unreadable or undecodable; pydantic still reads LOOM_*
-        pass
+    os.environ.update(dotenv_copies(env_file))
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -275,19 +275,22 @@ def test_python_dotenv_disabled_copies_nothing(cwd: Path, monkeypatch: pytest.Mo
     assert "ZZ_DOTENV_A" not in os.environ
 
 
-def test_an_unreadable_file_copies_nothing_and_a_changed_library_raises(
-    cwd: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [(b"ZZ_DOTENV_A=\xff\xfe\n", UnicodeDecodeError), (b"ZZ_DOTENV_A=a\x00b\n", ValueError)],
+    ids=["undecodable", "nul-byte"],
+)
+def test_a_file_the_copy_cannot_apply_raises_and_so_does_a_changed_library(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch, content: bytes, error: type[Exception]
 ) -> None:
-    """A file that cannot be read or decoded copies nothing, as `Settings` still reads the
-    LOOM_* lines it can; a python-dotenv whose reader moved raises instead of leaving every
-    provider key unset: fails when the load swallows either."""
-    import os
-
+    """An undecodable file, a value os.environ refuses and a python-dotenv whose reader
+    moved raise, rather than leave every provider key unset and run an embedding command
+    on the fake embedder: fails when the load swallows one."""
     from server.cli import _entrypoint
 
-    (cwd / ".env").write_bytes(b"ZZ_DOTENV_A=\xff\xfe\n")
-    _load_dotenv_like_the_container()
-    assert "ZZ_DOTENV_A" not in os.environ
+    (cwd / ".env").write_bytes(content)
+    with pytest.raises(error):
+        _load_dotenv_like_the_container()
 
     def moved(_: str) -> dict[str, str]:
         raise ImportError("cannot import name 'DotEnv' from 'dotenv.main'")
