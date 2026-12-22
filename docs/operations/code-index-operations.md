@@ -3236,6 +3236,7 @@ finds its tier current at the watermark's commit, and so builds nothing, takes t
 too when the key names such a batch, or a native pass's apply whose move did not follow
 (below), and leaves a batch pending with every part in to its own move. A native pass
 names its own apply under the key too, before its first row (`pass:` and its commit),
+or, for a Go retry whose run found nothing to build, before it ends a mark of its module,
 but for an apply of the commit its watermark holds, and its move gives the key up. When
 its move does not follow (the file-rows fence held, a failed write, a stopped process),
 the next claim, or a batch, marks the same files at that commit and gives the key up, and
