@@ -757,7 +757,9 @@ def _reference_path(entry: object) -> str | None:
     return entry.replace("\\", "/") if isinstance(entry, str) else None
 
 
-def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> tuple[list[Path], int]:
+def _extends_candidates(
+    config: Path, spec: str, *, ranged: bool = True, memo: _ParentReads | None = None
+) -> tuple[list[Path], int]:
     """The files an `extends` entry can name, in the order TypeScript tries them, and how
     many of them, from the first, it reads where it finds them; it reads the first that
     exists. A backslash in the entry is a `/`.
@@ -777,7 +779,8 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> tupl
        at its real path (`_read_at`).
 
     A bare `imports` target, which TypeScript resolves as a module, is not followed
-    (`_unfollowed`)."""
+    (`_unfollowed`). `memo` keeps the files each node_modules directory gives an entry,
+    for every config of one check that reads them."""
     spec = spec.replace("\\", "/")
     if _names_a_file(spec):
         path = Path(os.path.normpath(os.path.join(config.parent, spec)))
@@ -800,16 +803,30 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> tupl
     in_place = len(candidates)
     if ":" in spec:
         return candidates, in_place
-    name, subpath = _package_name(spec)
     for parent in (config.parent, *config.parent.parents):
-        package = parent / "node_modules" / name
-        manifest = _manifest(package)
-        exports = manifest.get("exports")
-        if exports not in (None, False, ""):  # TypeScript resolves through it alone
-            candidates += _exported(package, subpath, exports, ranged)
-            continue
-        candidates += _unexported(package, subpath, manifest, ranged, folder=spec.endswith("/"))
+        if memo is None or (found := memo.get((parent, spec, ranged))) is None:
+            found = _in_node_modules(parent, spec, ranged)
+            if memo is not None:
+                memo[(parent, spec, ranged)] = found
+        candidates += found
     return candidates, in_place
+
+
+# the files the node_modules of each directory gives each `extends` entry
+# (`_in_node_modules`), by directory, entry and whether a range counts
+_ParentReads = dict[tuple[Path, str, bool], list[Path]]
+
+
+def _in_node_modules(parent: Path, spec: str, ranged: bool) -> list[Path]:
+    """The files TypeScript tries for the `extends` entry `spec`, a package name, in the
+    node_modules of `parent` (`_extends_candidates`)."""
+    name, subpath = _package_name(spec)
+    package = parent / "node_modules" / name
+    manifest = _manifest(package)
+    exports = manifest.get("exports")
+    if exports not in (None, False, ""):  # TypeScript resolves through it alone
+        return _exported(package, subpath, exports, ranged)
+    return _unexported(package, subpath, manifest, ranged, folder=spec.endswith("/"))
 
 
 def _names_a_file(spec: str) -> bool:
@@ -1150,7 +1167,9 @@ def _package_config(package: Path) -> tuple[Path, list[Path]] | None:
     return path, [*as_file, path / "tsconfig.json"]
 
 
-def _extended_place(config: Path, spec: str) -> tuple[Path, int] | None:
+def _extended_place(
+    config: Path, spec: str, memo: _ParentReads | None = None
+) -> tuple[Path, int] | None:
     """The file an `extends` entry names, found as TypeScript finds a relative path or a
     config under node_modules, and how many of the entry's candidates
     (`_extends_candidates`) count for it: those through the place of the first that
@@ -1162,8 +1181,8 @@ def _extended_place(config: Path, spec: str) -> tuple[Path, int] | None:
     and `default` the one, `types@>=5.0` the other): the candidates without a range are
     placed among all of them as late as they fit, so the one read is the fallback's own,
     and every file before it that exists, other than it, could come first."""
-    candidates, _ = _extends_candidates(config, spec)
-    unranged, _ = _extends_candidates(config, spec, ranged=False)
+    candidates, _ = _extends_candidates(config, spec, memo=memo)
+    unranged, _ = _extends_candidates(config, spec, ranged=False, memo=memo)
     places: list[int] = []
     at = len(candidates)
     for path in reversed(unranged):
@@ -2203,8 +2222,9 @@ def sources_moved_for(
     aliased: dict[Path, tuple[str, Path, dict[str, Any]]] = {}
     # of those, the packages the compiler resolves itself, through a link: from a config the
     # rewrite leaves as it is, each entry (None), or from one it patches, the entries it
-    # can resolve through a link (`_through_link`), with the directory and the options in
-    # effect of each config it patches
+    # can resolve through a link (`_through_link`), with, for each config it patches, the
+    # packages a file of it can resolve through a link (`_Links.reaching`), its options in
+    # effect and the number of its alias keys and suffixes
     linked: dict[Path, frozenset[str] | None] = {}
     patching: dict[Path, list[tuple[frozenset[Path], Any, int]]] = {}
     # the packages configs reach by their own name (`_self_named`), with the projects of
@@ -2223,6 +2243,7 @@ def sources_moved_for(
     unknown: set[Path] = set()
     bare: set[Path] = set()
     links = _Links(root, tree.linking, packages)  # what each `node_modules` leads to
+    parent_reads: _ParentReads = {}  # what each node_modules gives an `extends` entry
     patched = {
         config_file
         for config, config_file, _project in configs
@@ -2257,7 +2278,7 @@ def sources_moved_for(
             shape = (frozenset(options.paths or ()), options.tried)
             shape_id = shapes.setdefault(shape, len(shapes))
         holder = rewrite.owner(config, seen)
-        elsewhere = _included_elsewhere(config, config_file, root)
+        elsewhere = _included_elsewhere(config, config_file, root, parent_reads)
         # the packages a file of the config can resolve through a link (`_Links`)
         reaching = links.reaching(config, elsewhere)
         # each package the config reaches by its own name: by its `exports` and `imports`,
@@ -2729,7 +2750,9 @@ def _self_named(
     return [pkg for pkg in packages if pkg[1] == own or str(pkg[1]).startswith(top)]
 
 
-def _included_elsewhere(config: Path, config_file: Path, root: Path) -> list[Path]:
+def _included_elsewhere(
+    config: Path, config_file: Path, root: Path, memo: _ParentReads
+) -> list[Path]:
     """The directories outside `config`, the directory of the config file `config_file`,
     that the `include` and `files` the compiler reads for the config name
     (`_file_specs`, `_spec_path`): each `include` entry up to the directory before its
@@ -2741,7 +2764,7 @@ def _included_elsewhere(config: Path, config_file: Path, root: Path) -> list[Pat
     directory alone."""
     if not config_file.is_file():
         return []
-    specs = _file_specs(config_file, frozenset({config_file}))
+    specs = _file_specs(config_file, frozenset({config_file}), memo)
     if specs is None or not all(isinstance(entries, list) for entries, _ in specs.values()):
         return [root]
     named: set[Path] = set()
@@ -2767,7 +2790,9 @@ _FILE_SPECS = ("include", "files")
 _CONFIG_DIR = "${configDir}"
 
 
-def _file_specs(config_file: Path, seen: frozenset[Path]) -> dict[str, tuple[Any, Path]] | None:
+def _file_specs(
+    config_file: Path, seen: frozenset[Path], memo: _ParentReads
+) -> dict[str, tuple[Any, Path]] | None:
     """The `include` and `files` the compiler reads for the config file `config_file`, each
     with the directory of the config that sets it, which its entries resolve from
     (`_spec_path`): the config's own where it sets one, else the one the last of its
@@ -2775,8 +2800,9 @@ def _file_specs(config_file: Path, seen: frozenset[Path]) -> dict[str, tuple[Any
     (`applyExtendedConfig`). The compiler takes a value JavaScript reads as true, an empty
     list among them. A config of `seen`, those of the chain so far, met again passes
     nothing on, as the compiler's resolution stack skips it, nor does an entry that names
-    no file (`_extended_files`). None where the config, or one its chain reads while an
-    option is unset, cannot be read, or where the file an entry names is unknown."""
+    no file (`_extended_files`, each node_modules read once for all of one check's configs
+    into `memo`). None where the config, or one its chain reads while an option is unset,
+    cannot be read, or where the file an entry names is unknown."""
     try:
         data = load_tsconfig(config_file)
     except (OSError, ValueError):
@@ -2790,11 +2816,11 @@ def _file_specs(config_file: Path, seen: frozenset[Path]) -> dict[str, tuple[Any
     for spec in specs if isinstance(specs, list) else []:
         if not isinstance(spec, str):
             continue
-        if (targets := _extended_files(config_file, spec)) is None:
+        if (targets := _extended_files(config_file, spec, memo)) is None:
             return None
         for target in targets:
             if target not in seen:
-                if (inherited := _file_specs(target, seen | {target})) is None:
+                if (inherited := _file_specs(target, seen | {target}, memo)) is None:
                     return None
                 found |= inherited
     return found | own
@@ -2806,7 +2832,7 @@ def _truthy(value: object) -> bool:
     return value not in (None, 0, "")
 
 
-def _extended_files(config: Path, spec: str) -> list[Path] | None:
+def _extended_files(config: Path, spec: str, memo: _ParentReads) -> list[Path] | None:
     """The config the compiler reads for the `extends` entry `spec` of `config`, at the path
     it reads it at (`_extended_place`, `_read_at`), or none where no file the entry can
     name exists (`_extends_candidates`), as in a checkout whose packages are not
@@ -2814,10 +2840,10 @@ def _extended_files(config: Path, spec: str) -> list[Path] | None:
     entry can resolve through a bare `imports` target (`_unfollowed`)."""
     if _unfollowed(config, spec):
         return None
-    candidates, in_place = _extends_candidates(config, spec)
+    candidates, in_place = _extends_candidates(config, spec, memo=memo)
     if not any(os.path.isfile(path) for path in candidates):
         return []
-    if (place := _extended_place(config, spec)) is None:
+    if (place := _extended_place(config, spec, memo)) is None:
         return None
     return [_read_at(place[0], linked=place[1] > in_place)]
 
@@ -2847,19 +2873,19 @@ def _taken_through_links(
     through a link (`_Links.reaching`), the options in effect and the number of the alias
     keys and suffixes of each config the rewrite patches that takes it, resolves through
     a link (`_through_link`) that leads it there. Configs whose alias keys and suffixes
-    match share one `_through_link` answer."""
+    match share one `_through_link` answer; one whose answer adds no key to those counted
+    needs no look at what it reaches."""
     name, pkg_dir, data = package
     every = {key for key, _target in rewrite.export_entries(data)}
     found: dict[int, frozenset[str]] = {}
     keys: set[str] = set()
     for reaching, options, shape in takers:
-        if pkg_dir not in reaching:
-            continue
         if shape not in found:
             found[shape] = _through_link(rewrite, name, data, *mapped, options)
-        keys |= found[shape]
-        if keys >= every:
-            break
+        if found[shape] - keys and pkg_dir in reaching:
+            keys |= found[shape]
+            if keys >= every:
+                break
     return frozenset(keys)
 
 
@@ -3078,7 +3104,9 @@ class _Links:
         `elsewhere` (`_included_elsewhere`), can resolve through a link: from a
         `node_modules` in or above one of those directories, or below one."""
         tops = [config, *elsewhere]
-        return self.within(tops).union(*(self.up(str(top)) for top in tops))
+        parts = {self.within(tops), *(self.up(str(top)) for top in tops)} - {frozenset()}
+        # one set as it is, with no copy: most configs reach through one directory's chain
+        return parts.pop() if len(parts) == 1 else frozenset().union(*parts)
 
 
 def _listed(directory: str, held: dict[str, frozenset[str] | None]) -> frozenset[str] | None:
