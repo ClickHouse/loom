@@ -14043,15 +14043,29 @@ in ClickHouse as before.
      An erasure reaches the keys of an org whose name holds neither character as
      before, whichever build runs it. For an org whose name holds `/` or `%`, the
      erasure steps read one spelling of its keys in each family, not both: their
-     `seen/` and `retry/` prefixes hold the org's name as it is in both builds and reach
-     N-1's keys alone, and their `seq/` and `rescan/` keys are those of the build that
-     runs the erasure. A key they do not reach keeps what it holds (a link's key with
-     its memory id or a document's address under `seen/`, documents' addresses under
-     `retry/`, a memory's identity under `rescan/`) until a pass rewrites or deletes it.
-     None does for a `seen/` or `retry/` key N wrote once N's passes over its
-     repository stop, or for a `rescan/` entry N-1 wrote that names no scope while its
-     org lives. A focus item's key (`focus/{org}/{kind}/{id}`) is the one N-1 writes,
-     and each build serves the other's items.
+     `seen/` and `retry/` prefixes hold the org's name as it is in both builds, which
+     is N-1's spelling, and their `seq/` and `rescan/` keys are those of the build
+     that runs the erasure. So N's erasure reaches neither N's `seen/` and `retry/`
+     keys of such an org nor N-1's `seq/` and `rescan/` keys of it, and N-1's reaches
+     no key N wrote for it. A key they do not reach keeps what it holds (a link's key
+     with its memory id or a document's address under `seen/`, documents' addresses
+     under `retry/`, a memory's identity under `rescan/`). A pass that rewrites or
+     clears a `seen/` or `retry/` key writes a new version of its row and deletes
+     none, so the older versions keep what they hold until a merge, and nothing
+     rewrites one N wrote once N's passes over its repository stop. A `rescan/` entry
+     N-1 wrote that names no scope is neither read nor deleted while its first part
+     names a live org; one that names another scope goes once an N pass deletes it
+     or reads it to its end.
+     The prefixes that hold the name as it is also reach keys of another org: for
+     `a/b`, those of `a` whose code namespace starts with `b/`, in both builds, and
+     for an org named as in the collision above, those N wrote for the other org.
+     The memory links' step rewrites such a `seen/` cursor only when the link it
+     names is of the erased org. The document anchors' step compares a document's
+     namespace and address alone: a document of the other org in a namespace named
+     as an erased one, or with an erased document's namespace and address, leaves
+     the other org's `retry/` cursor and is not retried.
+     A focus item's key (`focus/{org}/{kind}/{id}`) is the one N-1 writes, and each
+     build serves the other's items.
      `tests/unit/test_state_keys.py`,
      `tests/unit/test_memory_code_link_cursors_pg.py`,
      `tests/unit/test_anchor_follow_subject.py`, `tests/unit/test_anchor_subject.py`,
