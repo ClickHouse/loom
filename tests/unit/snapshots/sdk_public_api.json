@@ -16,7 +16,8 @@
     "profile",
     "session_protection",
     "declare_session_protection",
-    "auth"
+    "auth",
+    "audience"
   ],
   "Agent.methods": {
     "call": [
@@ -115,7 +116,8 @@
     "profile",
     "session_protection",
     "declare_session_protection",
-    "auth"
+    "auth",
+    "audience"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -135,7 +137,8 @@
     "profile",
     "session_protection",
     "declare_session_protection",
-    "auth"
+    "auth",
+    "audience"
   ],
   "clients": {
     "account": {
