@@ -126,13 +126,10 @@ def test_the_span_prices_a_call_as_its_ledger_rows_do(monkeypatch: pytest.Monkey
     import httpx
 
     from server.llm import openai as openai_mod
-    from server.llm import traits
     from server.llm.local import LocalLLMClient
     from server.observability import cost_accumulator
 
     assert cost_accumulator.is_priced("gpt-4o-mini")
-    # The starved reply teaches the model a reserve; this test's alone.
-    monkeypatch.setattr(traits, "_TRAITS", {})
     replies = [
         httpx.Response(200, json=_chat_reply("", "length", 100, 100)),
         httpx.Response(200, json=_chat_reply("ok", "stop", 400, 0)),

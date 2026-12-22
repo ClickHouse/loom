@@ -519,7 +519,8 @@ setting names the same model.
   reports reasoning tokens, the room is twice the most a reply spent when that is more,
   up to that setting. A call whose first request already carries the whole setting is
   not sent again when cut. Each Loom process keeps the room it learned (the server, and
-  the worker process it starts by default) until that process restarts, and Loom fits no
+  the worker process it starts by default) until that process restarts or its model
+  settings change, and Loom fits no
   request to the model server's context window: on a server that refuses a request whose
   prompt and cap pass its window, a call whose prompt, cap and room pass it is refused,
   and fails or goes to a configured fallback model.

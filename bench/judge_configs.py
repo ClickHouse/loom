@@ -308,7 +308,7 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
             "run",
             f"{_DESIGN_RATIONALE}.llm:Model.__call__",
             f"{_DESIGN_RATIONALE}.llm:ProviderComplete.__call__",
-            _ACHAT,
+            *_ACHAT_WIRE,
             f"{_DESIGN_RATIONALE}.llm:parse_json",
             "bench._gate:normalize_label",
         ),
@@ -319,6 +319,7 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
             f"{_DESIGN_RATIONALE}.llm:PROVIDER_TIMEOUT_S",
             f"{_DESIGN_RATIONALE}.llm:CHARS_PER_TOKEN_WORST",
             "bench._gate:JUDGED",
+            *_ACHAT_CONSTANTS,
         ),
     ),
 }
