@@ -3431,14 +3431,15 @@ the checkout changed, unindexed repositories, and any call the index does not an
 full within 2.5 s. A `degraded` duplicate check (a leg or a tracker did not answer, or the
 namespace has no vectors while its fit weighs a vector feature) holds the answer in full
 only when it found a duplicate: its `none` or `related` lets the issue search run and
-spends the query's denial, so a repeat of the query sends no check. A tracker denial names an `epistemic` short of
-`calibrated`: `degraded` on a duplicate, `uncalibrated` on any verdict. A Bash command of
-several parts (`;`, `&&`, `||`, a newline or a pipe) is never denied, because a denial
-withholds every part; its reads and greps are still counted. A shell command the shunt is
-started for with no read, no search of files and no issue search in it is not judged:
-under Claude Code it exits before any git call or request, and under Codex it costs no git
-call while the checkout's repository lookup is current and renews one ten minutes old. The
-same command passes on the next try after a symbol or tracker-shunt denial.
+spends the query's denial, so a repeat of the query sends no check. A tracker denial names
+an `epistemic` short of `calibrated`: `degraded` on a duplicate, `uncalibrated` on any
+verdict. A Bash command of several parts (`;`, `&&`, `||`, a newline or a pipe) is never
+denied, because a denial withholds every part; its reads and greps are still counted. A
+shell command the shunt is started for with no read, no search of files and no issue
+search in it is not judged: under Claude Code it exits before any git call or request, and
+under Codex it costs no git call while the checkout's repository lookup is current and
+renews one ten minutes old. The same command passes on the next try after a symbol or
+tracker-shunt denial.
 
 ### Only files unchanged since the indexed commit
 
