@@ -1617,7 +1617,7 @@ def start_probe_listener() -> Listener | None:
     return cell_probe.start_listener()
 
 
-async def open_sealed_values() -> list[asyncio.Task[None]]:
+async def open_sealed_values() -> asyncio.Task[None] | None:
     """Start the sealing root's refresh (`server.auth.sealing`), then load the active model
     configuration, the first stored value a process opens: every read after this may unseal
     one. While the key manager has not unwrapped the root, a configuration sealed under it
@@ -1630,7 +1630,7 @@ async def open_sealed_values() -> list[asyncio.Task[None]]:
     sealing.on_unwrap(reopen_sealed_snapshots)
     task = await sealing.start_refresh_loop()
     await load_active_configuration(hold_sealed=True)
-    return [task] if task else []
+    return task
 
 
 async def reopen_sealed_snapshots() -> None:

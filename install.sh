@@ -367,21 +367,23 @@ main() {
   if [ -f "$INSTALL_DIR/.env" ] && [ -f "$INSTALL_DIR/VERSION" ]; then
     sealing_refusal="Run install.sh for Loom $SEALING_RELEASE first (LOOM_VERSION=$SEALING_RELEASE): it sets LOOM_SEALING_SECRET and reseals stored credentials. This release cannot open values sealed under LOOM_JWT_SECRET. Then run this installer again."
     [ -n "$(get_env LOOM_SEALING_SECRET)$(get_env LOOM_SEALING_KMS_KEY)" ] || fail "$sealing_refusal"
+    installed=$(sed -n '1p' "$INSTALL_DIR/VERSION")
     if [ "$SKIP_START" = 1 ]; then
-      printf 'Not checked with LOOM_SKIP_START=1: `loom secrets reseal --check-open` must exit 0 on the installed Loom before this one starts\n'
+      # The files below replace the installed release's, so the check named is this
+      # release's own, which reads the stores as the installed one left them.
+      printf 'Not checked with LOOM_SKIP_START=1. Before this release starts, run\n  docker compose --project-directory %s run --rm loom loom secrets reseal --check-open\nIf it does not exit 0, go back to Loom %s before anything starts: run the install command again with LOOM_VERSION=%s LOOM_SKIP_START=1 in front of `sh loom-install.sh`.\n' "$INSTALL_DIR" "$installed" "$installed"
     else
       checked="$tmp_dir/check-open.out"
       check_status=0
       compose run --rm loom loom secrets reseal --check-open >"$checked" 2>&1 || check_status=$?
       if [ "$check_status" != 0 ]; then
         cat "$checked" >&2
-        installed=$(sed -n '1p' "$INSTALL_DIR/VERSION")
         older=$(version_below "$installed" "$SEALING_RELEASE") || fail "could not compare the installed Loom $installed with $SEALING_RELEASE"
-        # Below that release the release that moves them comes first. From it on the check
-        # has its flag, so exit 2 is the check refusing to run, and its reseal moves what
-        # it opens.
+        # Below that release the release that moves them comes first. From it on, only the
+        # check's own line says a value does not open: any other failure, its refusal to
+        # run (exit 2) or Compose's own (exit 1), is the check not having run.
         [ "$older" = 0 ] || fail "$sealing_refusal"
-        [ "$check_status" != 2 ] || fail "The installed Loom's \`loom secrets reseal --check-open\` could not run: see its output above. Fix what it names, then run this installer again. Nothing was changed."
+        grep -q 'stored values remain that do not open' "$checked" || fail "The installed Loom's \`loom secrets reseal --check-open\` could not run: see its output above. Fix what it names, then run this installer again. Nothing was changed."
         fail "This release opens stored credentials only under the sealing root, and the values above do not open under it. Run \`docker compose --project-directory $INSTALL_DIR run --rm loom loom secrets reseal\`, which moves those the installed Loom opens, or enter again each value named above. Then run this installer again. Nothing was changed."
       fi
     fi

@@ -392,6 +392,16 @@ async def test_first_add_needs_credential(store: Store) -> None:
     assert store.rows == [] and store.connects == []
 
 
+async def test_add_without_a_sealing_root_is_refused_and_stores_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a deployment with no sealing root answers a credential with a 500."""
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    e = await _refusal(handlers.handle_add(_first()))
+    assert (e.status_code, e.to_detail()["code"]) == (422, "NO_ROOT_SECRET")
+    assert store.rows == []
+
+
 async def test_first_add_stores_every_field(store: Store) -> None:
     out = await handlers.handle_add(_first(replica_hosts=["db2.example.com"]))
     [row] = store.rows

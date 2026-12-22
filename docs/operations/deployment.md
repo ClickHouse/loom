@@ -131,8 +131,9 @@ version against Loom's floor as `clickhouse_version`.
 ### Local stack from a clone
 
 `loom up` (or `make dev`) creates `.env` from `.env.example` (or gives an existing one
-without an extractor token one) and `deploy/clickhouse-config/named_collections.xml` from
-its template, then runs:
+without an extractor token one and, with auth off, an existing one without a sealing root
+its `LOOM_JWT_SECRET` as one, which keeps what the stack stored opening) and
+`deploy/clickhouse-config/named_collections.xml` from its template, then runs:
 
 ```bash
 docker compose --env-file .env -f compose.yaml -f dev/docker-compose.dev.yml --profile bundled up -d --build

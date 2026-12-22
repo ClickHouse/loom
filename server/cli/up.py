@@ -5,7 +5,7 @@ What it does, in place of `make dev` + a health poll + `loom mint-token`:
   1. bootstrap: copy `.env.example` → `.env` and the ClickHouse
      `named_collections.xml` template when they are missing (the same two
      files `make bootstrap` creates; no `make` needed), and give an `.env`
-     without one an extractor token.
+     without them an extractor token and, with auth off, a sealing root.
   2. `docker compose --env-file .env -f compose.yaml -f
      dev/docker-compose.dev.yml --profile bundled up -d --build` (`--file` /
      `--no-build` override).
@@ -91,13 +91,26 @@ def repo_root(explicit: str | None) -> Path | None:
 
 _EXTRACTOR_TOKEN = "LOOM_DOCUMENT_EXTRACTOR_TOKEN"
 _SEALING_SECRET = "LOOM_SEALING_SECRET"
+_SEALING_MIN_BYTES = 32  # server.auth.sealing.MIN_ROOT_BYTES
+# A LOOM_JWT_SECRET line as `read_env_file` reads it, its value's text as written.
+_SIGNING_LINE = re.compile(r"^[ \t]*(?:export[ \t]+)?LOOM_JWT_SECRET[ \t]*=(.*?)[ \t]*$", re.M)
+# Why an older `.env` gets no sealing root here (auth on, or a signing root too short to
+# seal), and what to do instead.
+_SEALING_UPGRADE = (
+    "{env_file} has no LOOM_SEALING_SECRET, and this build opens no credential the stack "
+    "stored under LOOM_JWT_SECRET: on the previous release, set LOOM_SEALING_SECRET (at "
+    "least 32 bytes, different from LOOM_JWT_SECRET) and run `loom secrets reseal`, then "
+    "start this one. A stack with nothing stored only sets it."
+)
 
 
 def bootstrap(root: Path, env_file: str) -> list[str]:
     """`make bootstrap` without make: create `.env` and the ClickHouse
-    named_collections.xml bind-mount file when missing, and give an `.env`
-    without an extractor token or a sealing root one. Returns one line per file
-    created or changed (empty when there was nothing to do)."""
+    named_collections.xml bind-mount file when missing, give an `.env` without
+    an extractor token one and, with auth off, an `.env` without a sealing root
+    its signing root as one. Returns one line per file created or changed (empty
+    when there was nothing to do); an `.env` it cannot give a sealing root is
+    said on stderr."""
     created: list[str] = []
     env_path = root / env_file
     if not env_path.exists():
@@ -124,30 +137,44 @@ def bootstrap(root: Path, env_file: str) -> list[str]:
         created.append(f"created {env_file} from .env.example")
     else:
         values = read_env_file(env_path)
-        # An .env from before the extractor service, or before the sealing root:
-        # `make dev` would start the extractor with no token, which it refuses, and
-        # a server with auth on and no sealing root, which readiness refuses.
-        for name, value in (
-            (_EXTRACTOR_TOKEN, secrets.token_hex(24)),
-            (_SEALING_SECRET, secrets.token_urlsafe(32)),
-        ):
-            if values.get(name) or (name == _SEALING_SECRET and values.get("LOOM_SEALING_KMS_KEY")):
-                continue
-            text = env_path.read_text(encoding="utf-8")
-            line = f"{name}={value}"
-            # An empty value, bare or quoted, is the line to fill.
-            blank = re.compile(rf"^{name}=[ \t]*(?:\"\"|'')?[ \t]*$", re.MULTILINE)
-            text, filled = blank.subn(line, text, count=1)
-            if not filled:
-                text = text.rstrip("\n") + f"\n{line}\n"
-            write_private(env_path, text)
-            created.append(f"added {name} to {env_file}")
+        if not values.get(_EXTRACTOR_TOKEN):
+            # An .env from before the extractor service: `make dev` would start it
+            # with no token, which it refuses.
+            _fill(env_path, _EXTRACTOR_TOKEN, secrets.token_hex(24))
+            created.append(f"added {_EXTRACTOR_TOKEN} to {env_file}")
+        if not (values.get(_SEALING_SECRET) or values.get("LOOM_SEALING_KMS_KEY")):
+            # An .env from before the sealing root: what the stack stored is sealed under
+            # its LOOM_JWT_SECRET, which no new root opens. With auth off that root may
+            # seal too (a token grants nothing a call without one lacks), so it becomes
+            # the sealing root and every stored value keeps opening; with auth on the
+            # server refuses it, and the values move on the previous release.
+            signing = values.get("LOOM_JWT_SECRET", "")
+            if _auth_on(values) or len(signing.encode()) < _SEALING_MIN_BYTES:
+                print(f"! {_SEALING_UPGRADE.format(env_file=env_file)}", file=sys.stderr)
+            else:
+                # The signing root's own text, quotes and all, so compose reads both alike.
+                text = env_path.read_text(encoding="utf-8")
+                *_, raw = _SIGNING_LINE.findall(text)
+                _fill(env_path, _SEALING_SECRET, raw)
+                created.append(f"added {_SEALING_SECRET} to {env_file}, as LOOM_JWT_SECRET")
     nc = root / NAMED_COLLECTIONS
     named_collections_template = Path(str(nc) + ".template")
     if not nc.exists() and named_collections_template.exists():
         shutil.copyfile(named_collections_template, nc)
         created.append(f"created {NAMED_COLLECTIONS.as_posix()} from template")
     return created
+
+
+def _fill(env_path: Path, name: str, value: str) -> None:
+    """Set `name` in the dotenv file: its empty line, bare or quoted, filled, else a line
+    appended."""
+    text = env_path.read_text(encoding="utf-8")
+    line = f"{name}={value}"
+    blank = re.compile(rf"^{name}=[ \t]*(?:\"\"|'')?[ \t]*$", re.MULTILINE)
+    text, filled = blank.subn(lambda _: line, text, count=1)
+    if not filled:
+        text = text.rstrip("\n") + f"\n{line}\n"
+    write_private(env_path, text)
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -180,6 +207,12 @@ def stack_mode(env: dict[str, str]) -> str:
     if explicit in ("single-user", "trust-network", "gateway"):
         return explicit
     return "single-user" if _auth_off(env) else "trust-network"
+
+
+def _auth_on(env: dict[str, str]) -> bool:
+    """Whether the server this `.env` starts requires a token, as
+    `Settings.auth_actually_required` reads it: single-user mode never does."""
+    return not _auth_off(env) and env.get("LOOM_IDENTITY_PROVIDER", "").strip() != "single-user"
 
 
 def _auth_off(env: dict[str, str]) -> bool:

@@ -4441,13 +4441,15 @@ external key manager unwraps from `LOOM_SEALING_KMS_KEY`, and opens under it or 
 root it replaced, `LOOM_SEALING_SECRET_PREVIOUS`, while a reseal moves values off that
 one. The signing root, `LOOM_JWT_SECRET`, opens no stored value, so a leaked signing root
 opens none, and replacing it leaves every stored value opening. With no sealing root
-nothing is stored: `seal` raises, and a server with auth on does not start. A handle a
-caller holds and hands back (a sign-in cookie, a page cursor, a signup link) is no stored
-value: it is sealed under the signing root alone (`seal_handle`, `open_sealed`), so it
-never waits for the key manager and opens on every replica while they roll a sealing root,
-and with no signing root none is sealed or opened. With auth off a token grants nothing a
-tokenless call lacks, so the two roots may be equal; Loom Lite passes its directory's
-signing root as the sealing root when none is set.
+nothing is stored: a write that would seal a value answers 422 `NO_ROOT_SECRET`, and a
+server with auth on does not start. A handle a caller holds and hands back (a sign-in
+cookie, a page cursor, a signup link) is no stored value: it is sealed under the signing
+root alone (`seal_handle`, `open_sealed`), so it never waits for the key manager and opens
+on every replica while they roll a sealing root, and with no signing root none is sealed or
+opened. With auth off a token grants nothing a tokenless call lacks, so the two roots may
+be equal: Loom Lite passes its directory's signing root as the sealing root when none is
+set, and `make bootstrap` and `loom up` set an auth-off `.env`'s signing root as its
+sealing root when the `.env` predates one.
 
 - **Key manager.** `LOOM_SEALING_KMS_COMMAND` is a JSON array, the argv of a command that
   reads the wrapped `LOOM_SEALING_KMS_KEY` on stdin and writes the root (at least 32

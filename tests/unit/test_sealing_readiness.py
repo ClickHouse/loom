@@ -346,7 +346,8 @@ def test_a_process_that_starts_while_the_key_manager_is_down_serves_and_opens_la
         return src.password, cfg.github_token
 
     async def boot_then_answer() -> list[tuple[str, str]]:
-        (loop,) = await boot.open_sealed_values()
+        loop = await boot.open_sealed_values()
+        assert loop is not None
         try:
             await registry_sources.refresh_db_sources(force=True)
             await repo_registry.read_registry()

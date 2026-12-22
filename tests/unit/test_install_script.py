@@ -987,10 +987,15 @@ def test_an_upgrade_keeps_a_sealing_root_or_a_key_managers_key(install, line: st
     env_path.write_text("\n".join([*lines, line]) + "\n")
     result = run()
     assert result.returncode == 0, result.stderr
-    # Not started, so the installed release's check is named, not run.
+    # Not started, so the check is named with the files it runs on after this install, and
+    # so is the way back to the release this install replaced.
+    installed = "9.9.9"  # the stub bundle's VERSION, which the first run installed
     assert (
-        "Not checked with LOOM_SKIP_START=1: `loom secrets reseal --check-open` must exit 0 "
-        "on the installed Loom before this one starts"
+        "Not checked with LOOM_SKIP_START=1. Before this release starts, run\n"
+        f"  docker compose --project-directory {target} run --rm loom loom secrets reseal "
+        f"--check-open\nIf it does not exit 0, go back to Loom {installed} before anything "
+        f"starts: run the install command again with LOOM_VERSION={installed} "
+        "LOOM_SKIP_START=1 in front of `sh loom-install.sh`."
     ) in result.stdout
     assert env_path.read_text().splitlines() == [*lines, line]
 
@@ -1034,23 +1039,37 @@ CHECK_NOT_RUN = (
 )
 
 
-# 1: a value opens under no sealing root; 2: a release without the check refuses its flag,
-# and one with it refuses to run (no root the key manager has unwrapped).
+# The check's own line when a value opens under no sealing root.
+REMAIN = "✗ stored values remain that do not open under the sealing root"
+# A failure of Compose itself, which exits 1 too.
+UNHEALTHY = "dependency failed to start: container loom-clickhouse is unhealthy"
+
+
+# 1 with the check's line: a value opens under no sealing root; 1 without it: Compose did not
+# run the check; 2: a release without the check refuses its flag, and one with it refuses to
+# run (no root the key manager has unwrapped).
 @pytest.mark.parametrize(
-    ("installed", "status", "refusal"),
+    ("installed", "status", "output", "refusal"),
     [
-        ("9.9.8", 1, "entered"),
-        ("9.9.8", 2, "not_run"),
-        ("1.4.2", 1, "release"),
-        ("1.4.2", 2, "release"),
+        ("9.9.8", 1, REMAIN, "entered"),
+        ("9.9.8", 1, UNHEALTHY, "not_run"),
+        ("9.9.8", 2, "set LOOM_SEALING_SECRET or LOOM_SEALING_KMS_KEY first", "not_run"),
+        ("1.4.2", 1, REMAIN, "release"),
+        ("1.4.2", 2, "unrecognized arguments: --check-open", "release"),
     ],
 )
 def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
-    install, installer_env: dict[str, str], installed: str, status: int, refusal: str
+    install,
+    installer_env: dict[str, str],
+    installed: str,
+    status: int,
+    output: str,
+    refusal: str,
 ) -> None:
     """Fails when the refusal sends an install at or past the release that moves values to
-    the sealing root back to it: from there that is a downgrade, and its reseal moves
-    nothing the installed release does not."""
+    the sealing root back to it (from there that is a downgrade, and its reseal moves
+    nothing the installed release does not), or says values do not open when the check
+    did not run."""
     run, target = install
     assert run().returncode == 0
     (target / "VERSION").write_text(f"{installed}\n")
@@ -1058,13 +1077,12 @@ def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
     _start_stubs(
         installer_env,
         docker_body=(
-            f'case "$*" in *"--check-open") echo "values open under no root" >&2; '
-            f"exit {status} ;; esac\nexit 0"
+            f'case "$*" in *"--check-open") echo "{output}" >&2; exit {status} ;; esac\nexit 0'
         ),
     )
     result = run(LOOM_SKIP_START="0")
     assert result.returncode == 1
-    assert "values open under no root" in result.stderr
+    assert output in result.stderr
     refusals = {
         "release": SEALING_REFUSAL,
         "entered": _entered_again(target),

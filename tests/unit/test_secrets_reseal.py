@@ -363,6 +363,32 @@ def test_no_sealing_root_or_one_the_key_manager_holds_back_refuses_and_writes_no
     assert store.inserted == [] and store.executed == []
 
 
+@pytest.mark.parametrize(
+    ("root", "refusal"),
+    [
+        (SIGNING, "LOOM_SEALING_SECRET equals LOOM_JWT_SECRET"),
+        ("s" * 31, "LOOM_SEALING_SECRET is shorter than 32 bytes"),
+    ],
+)
+@pytest.mark.parametrize("mode", [{}, {"to_sealing_root": True}, {"check_open": True}])
+def test_a_root_readiness_refuses_refuses_the_reseal_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    root: str,
+    refusal: str,
+    mode: dict[str, bool],
+) -> None:
+    """Fails when a reseal moves every value under a root the server then refuses to start
+    with, or when the upgrade check passes on one."""
+    store = _seeded()
+    _rotate(monkeypatch)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "sealing_secret", root)
+    assert _run(store, monkeypatch, **mode) == 2
+    assert refusal in capsys.readouterr().err
+    assert store.read == [] and store.inserted == [] and store.executed == []
+
+
 def test_a_value_under_the_signing_root_is_not_resealed_and_is_named_to_enter_again(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -859,8 +885,7 @@ def test_the_doctor_fails_a_refused_sealing_configuration_without_clickhouse(
     monkeypatch.setattr(settings, "auth_required", False)
     assert line()[1:] == (
         doctor.WARN,
-        f"no sealing root is set: no credential can be stored; set LOOM_SEALING_SECRET. "
-        f"{FEED_NOT_CHECKED}",
+        f"{secrets_at_rest.NO_ROOT_TEXT}. {FEED_NOT_CHECKED}",
     )
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "sealing_secret", SEALING)

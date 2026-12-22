@@ -2324,6 +2324,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "INTEGRATION_NOT_CONFIGURED": ("configuration", False),
     "MODEL_CALLS_DISABLED": ("configuration", False),
     "NO_SIGNING_KEY": ("configuration", False),
+    # Nothing that must be sealed is stored until an operator sets a sealing root.
+    "NO_ROOT_SECRET": ("configuration", False),
     # The router's lookup before any cell is registered: a settled answer, not an outage.
     "NO_CELL": ("configuration", False),
     # The router's operator API with no LOOM_ROUTER_OPERATOR_SHA256: nothing was done.

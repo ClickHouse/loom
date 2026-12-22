@@ -312,10 +312,7 @@ def _doctor_sealing_config_check() -> tuple[str, str, str] | None:
     if refusal := sealing.configuration_refusal():
         return _sealing_line(FAIL, refusal)
     if not secrets_at_rest.configured():
-        return _sealing_line(
-            WARN,
-            "no sealing root is set: no credential can be stored; set LOOM_SEALING_SECRET",
-        )
+        return _sealing_line(WARN, secrets_at_rest.NO_ROOT_TEXT)
     return None
 
 

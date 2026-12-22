@@ -169,18 +169,53 @@ def test_bootstrap_gives_an_older_env_an_extractor_token_once(root: Path, before
     assert up.bootstrap(root, ".env") == [] and (root / ".env").read_text() == text
 
 
+SIGNING = "j" * 43
+
+
 @pytest.mark.parametrize("line", ["", "LOOM_SEALING_SECRET=\n", 'LOOM_SEALING_SECRET=""\n'])
-def test_bootstrap_gives_an_older_env_a_sealing_root_once(root: Path, line: str) -> None:
-    """An .env from before the sealing root: a server with auth on would not start."""
-    before = "LOOM_AUTH_REQUIRED=true\nLOOM_DOCUMENT_EXTRACTOR_TOKEN=kept\n" + line
+@pytest.mark.parametrize(
+    "auth_off", ["LOOM_AUTH_REQUIRED=false\n", "LOOM_IDENTITY_PROVIDER=single-user\n"]
+)
+def test_bootstrap_gives_an_older_auth_off_env_its_signing_root_as_its_sealing_root_once(
+    root: Path, line: str, auth_off: str
+) -> None:
+    """Fails when an .env from before the sealing root gets a root that opens none of what
+    its stack stored under LOOM_JWT_SECRET."""
+    before = f"{auth_off}LOOM_JWT_SECRET='{SIGNING}'\nLOOM_DOCUMENT_EXTRACTOR_TOKEN=kept\n{line}"
     (root / ".env").write_text(before)
     (root / ".env").chmod(0o600)
-    assert up.bootstrap(root, ".env")[0] == "added LOOM_SEALING_SECRET to .env"
+    assert up.bootstrap(root, ".env")[0] == "added LOOM_SEALING_SECRET to .env, as LOOM_JWT_SECRET"
     env = up.read_env_file(root / ".env")
-    assert len(env["LOOM_SEALING_SECRET"]) >= 40 and env["LOOM_DOCUMENT_EXTRACTOR_TOKEN"] == "kept"
-    assert (root / ".env").read_text().count("LOOM_SEALING_SECRET=") == 1
+    assert env["LOOM_SEALING_SECRET"] == env["LOOM_JWT_SECRET"] == SIGNING
     text = (root / ".env").read_text()
+    # The signing root's line as written, so compose reads the two alike.
+    assert text.count("LOOM_SEALING_SECRET=") == 1 and f"LOOM_SEALING_SECRET='{SIGNING}'" in text
     assert up.bootstrap(root, ".env") == [] and (root / ".env").read_text() == text
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        f"LOOM_AUTH_REQUIRED=true\nLOOM_JWT_SECRET={SIGNING}\n",
+        # Unset is on, as the dev compose file reads it.
+        f"LOOM_JWT_SECRET={SIGNING}\n",
+        # A signing root the server would refuse as a sealing root.
+        "LOOM_AUTH_REQUIRED=false\nLOOM_JWT_SECRET=short\n",
+    ],
+)
+def test_bootstrap_gives_an_older_env_it_cannot_carry_over_no_root_and_says_why(
+    root: Path, capsys: pytest.CaptureFixture[str], before: str
+) -> None:
+    """Fails when an auth-on .env from before the sealing root gets a new root: none of the
+    values its stack stored would open, where readiness otherwise refuses to start."""
+    text = before + "LOOM_DOCUMENT_EXTRACTOR_TOKEN=kept\n"
+    (root / ".env").write_text(text)
+    assert not [line for line in up.bootstrap(root, ".env") if ".env" in line]
+    assert (root / ".env").read_text() == text
+    err = capsys.readouterr().err
+    assert ".env has no LOOM_SEALING_SECRET" in err
+    assert "on the previous release, set LOOM_SEALING_SECRET" in err
+    assert "run `loom secrets reseal`" in err
 
 
 def test_bootstrap_leaves_a_key_managers_root_alone(root: Path) -> None:

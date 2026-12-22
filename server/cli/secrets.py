@@ -528,17 +528,16 @@ def _sealed_under_previous(value: str) -> bool:
 
 
 def _root_refusal() -> str:
-    """Why this run may not use its sealing configuration: one readiness refuses as a
-    startup gate (a root set twice, shorter than 32 bytes, or equal to the signing root with
-    auth on, which would seal every value under a root that also signs), or a root the key
-    manager has not unwrapped, as the connected command's refresh took it (`model_command`);
-    '' otherwise."""
+    """Why this run cannot seal or open under the sealing root, as the connected command's
+    refresh took it (`model_command`): the configuration readiness refuses, a held root
+    among them (one equal to the signing root with auth on, or too short), or the key
+    manager has not unwrapped it; '' when it can."""
     from server.auth import sealing
     from server.core import secrets_at_rest
 
     if refusal := sealing.configuration_refusal():
         return refusal
-    return NOT_UNWRAPPED if secrets_at_rest.sealing_state() == "unavailable" else ""
+    return "" if secrets_at_rest.sealing_state() == "ready" else NOT_UNWRAPPED
 
 
 def _cmd_reseal(args: argparse.Namespace) -> int:

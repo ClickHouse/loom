@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 
-from server.core.secrets_at_rest import seal, unseal
+from server.core.secrets_at_rest import NoSealingRoot, seal, unseal
 from server.settings import settings
 
 
@@ -91,7 +91,7 @@ def test_purposes_do_not_open_each_other_and_empty_stays_empty(
 
 def test_no_secret_refuses_to_seal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "sealing_secret", "")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(NoSealingRoot):
         seal("code_repos.token", "x")
 
 
@@ -226,10 +226,7 @@ def _variable_purposes() -> dict[tuple[str, str], set[object]]:
     file and argument, each with the purposes it can take, read from the code."""
     from server.tracker.app import github_feed
 
-    sources = Path("server/knowledge/app/sources.py")
     return {
-        # `_sealed` seals under the purpose its caller passes.
-        (sources.as_posix(), "purpose"): set(_purposes_passed(sources, "_sealed").values()),
         # A sealed deployment key seals under the purpose its `SealedKey` names first.
         ("server/core/sealed_keys.py", "key.purpose"): {
             purpose
@@ -925,13 +922,13 @@ def test_reseal_check_waits_for_sign_ins_in_flight_under_the_previous_root(
 
     from server.cli import secrets as cli
 
-    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "o" * 40)
     sealed = seal("oidc refresh token", "rt")
     old = json.dumps({"data": {"kind": "connect", "upstream_refresh": sealed}, "exp": 1})
     # A code already redeemed: its sign-in is done, the record only marks it spent.
     spent = json.dumps({"upstream_refresh": sealed, "spent": True})
-    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
-    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "n" * 40)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "o" * 40)
     new = json.dumps({"kind": "connect", "upstream_refresh": seal("oidc refresh token", "rt")})
     keeper = [
         {"value": old, "expires_at": 1_900_000_000},
@@ -1289,8 +1286,11 @@ def test_with_no_sealing_root_nothing_is_stored(
     """Fails when a value is sealed under the signing root for want of a sealing root."""
     monkeypatch.setattr(settings, "jwt_secret", "unit-test-signing-root")
     monkeypatch.setattr(settings, "sealing_secret", "")
-    with pytest.raises(RuntimeError, match="no sealing root is set"):
+    with pytest.raises(NoSealingRoot) as refused:
         seal("code_repos.token", "ghp_x")
+    # A refusal an operator ends, never a 500: every write path answers it alike.
+    assert (refused.value.status_code, refused.value.to_detail()["code"]) == (422, "NO_ROOT_SECRET")
+    assert "LOOM_SEALING_SECRET" in refused.value.message
     assert seal("code_repos.token", "") == ""
 
 

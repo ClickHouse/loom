@@ -44,7 +44,8 @@ MIN_ROOT_BYTES: Final = 32
 # An auth-on server with no sealing root opens no stored value, so it is refused.
 NO_ROOT: Final = (
     "auth is on and no sealing root is set: set LOOM_SEALING_SECRET (or "
-    "LOOM_SEALING_KMS_KEY) and run `loom secrets reseal` on the previous release first"
+    "LOOM_SEALING_KMS_KEY); an upgrade from a release that sealed stored credentials under "
+    "LOOM_JWT_SECRET runs `loom secrets reseal` on that release first"
 )
 
 _failures = 0

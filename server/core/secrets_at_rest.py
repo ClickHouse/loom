@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -60,6 +60,25 @@ class SealingUnavailable(BackendUnavailableError):
             reason="sealing_unavailable",
             retry_after_s=30,
         )
+
+
+# Why a value cannot be sealed while no sealing root is configured.
+NO_ROOT_TEXT: Final = (
+    "no sealing root is set, so no credential can be stored: set LOOM_SEALING_SECRET "
+    "(or LOOM_SEALING_KMS_KEY)"
+)
+
+
+class NoSealingRoot(ValidationError):
+    """422 — this deployment has no sealing root (`LOOM_SEALING_SECRET` or
+    `LOOM_SEALING_KMS_KEY`), so a write that seals a value, such as a credential, stored
+    nothing. Only an operator's setting ends it."""
+
+    code = "NO_ROOT_SECRET"
+    status_code = 422
+
+    def __init__(self) -> None:
+        super().__init__(NO_ROOT_TEXT)
 
 
 def set_sealing_root(root: str) -> None:
@@ -105,26 +124,22 @@ def _roots() -> list[tuple[Root, str]]:
     return [(name, secret) for name, secret in found if secret]
 
 
-def _seal_root(purpose: str) -> str:
+def _seal_root() -> str:
     """The root a stored value is sealed under. SealingUnavailable while the key manager
-    has not unwrapped it; with none configured, nothing is stored."""
+    has not unwrapped it; NoSealingRoot with none configured."""
     state, root = _sealing()
     if state == "unavailable":
         raise SealingUnavailable()
     if state == "none":
-        raise RuntimeError(
-            f"no sealing root is set; a {purpose} cannot be stored: set LOOM_SEALING_SECRET "
-            "or LOOM_SEALING_KMS_KEY"
-        )
+        raise NoSealingRoot()
     return root
 
 
 def require_sealable() -> None:
-    """SealingUnavailable, or with no sealing root a RuntimeError, when a value cannot be
-    sealed now. A caller that spends what it then seals (an upstream refresh token, which its
-    provider rotates) asks first, so the spend never happens with nowhere to keep its
-    successor."""
-    _seal_root("value")
+    """SealingUnavailable or NoSealingRoot when a value cannot be sealed now. A caller that
+    spends what it then seals (an upstream refresh token, which its provider rotates) asks
+    first, so the spend never happens with nowhere to keep its successor."""
+    _seal_root()
 
 
 def root_name(root: Root) -> str:
@@ -202,7 +217,7 @@ def seal(purpose: str, plain: str) -> str:
     """The ciphertext of stored `plain` for `purpose`, under the sealing root; '' for ''."""
     if not plain:
         return ""
-    return str(_fernet(purpose, _seal_root(purpose)).encrypt(plain.encode()).decode())
+    return str(_fernet(purpose, _seal_root()).encrypt(plain.encode()).decode())
 
 
 def unseal(purpose: str, enc: str, *, warn: bool = True) -> str:
@@ -257,7 +272,7 @@ def open_sealed(purpose: str, enc: str) -> str | None:
 def under_target(purpose: str, enc: str) -> bool:
     """Whether `enc` is sealed under the sealing root, which a reseal leaves as it is: a
     reseal that scanned such a value neither locks its row nor reads it again."""
-    return bool(enc) and _signed_by(purpose, _seal_root(purpose), enc)
+    return bool(enc) and _signed_by(purpose, _seal_root(), enc)
 
 
 def resealed(purpose: str, enc: str) -> str | None:
@@ -268,7 +283,7 @@ def resealed(purpose: str, enc: str) -> str | None:
 
     if not enc:
         return None
-    target = _seal_root(purpose)
+    target = _seal_root()
     if _signed_by(purpose, target, enc):
         return None
     keys = [_fernet(purpose, target)] + [_fernet(purpose, s) for _, s in _roots() if s != target]

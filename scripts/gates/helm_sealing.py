@@ -8,9 +8,10 @@ set through another route or beside `secrets.existingSecret` fails the render; a
 root rolls the pods; the post-upgrade reseal Job's command runs `loom secrets reseal` when
 a sealing root is set, retries an exit 2, ends successfully on an exit 3 and fails on any
 other failure; and the pre-upgrade sealing-check Job, on every upgrade and ahead of the
-publish Job, refuses the upgrade with the release `install.sh` names whenever
-`loom secrets reseal --check-open` fails, and Argo CD, which would run it before a first
-sync too, skips it. The commands run under `sh` with a stub `loom` on PATH.
+publish Job, refuses the upgrade whenever `loom secrets reseal --check-open` fails, naming
+the release `install.sh` names when a stored value does not open and pointing at the check's
+output when it could not run, and Argo CD, which would run it before a first sync too, skips
+it. The commands run under `sh` with a stub `loom` on PATH.
 
     python -m scripts.gates.helm_sealing
 
@@ -43,13 +44,21 @@ REQUIRED_ROOT = (
     "secrets.sealingSecret is required (or secrets.extra.LOOM_SEALING_KMS_KEY, or "
     "secrets.existingSecret): stored credentials open only under the sealing root"
 )
+# What the sealing check prints when a stored value does not open (exit 1), and when it
+# could not run (any other exit).
 REFUSAL = (
     "This release opens stored credentials only under the sealing root, and the values "
-    "above do not open under it. Upgrade to Loom {release} first with "
-    "secrets.sealingSecret set (or LOOM_SEALING_SECRET in secrets.existingSecret) and let "
-    "its post-upgrade reseal finish (`loom secrets reseal` in one of its pods runs it "
-    "again), or enter again each value named above. Then upgrade again. Nothing was "
-    "changed."
+    "above do not open under it. Enter again each value named above, or: from a release "
+    "older than Loom {release}, upgrade to Loom {release} first with secrets.sealingSecret "
+    "set (or LOOM_SEALING_SECRET in secrets.existingSecret) and let its post-upgrade reseal "
+    "finish (`loom secrets reseal` in one of its pods runs it again); from Loom {release} or "
+    "later, set the root that sealed them as secrets.sealingSecretPrevious (or "
+    "LOOM_SEALING_SECRET_PREVIOUS in secrets.existingSecret), which this release opens and "
+    "its post-upgrade reseal moves them from. Then upgrade again. Nothing was changed."
+)
+NOT_RUN = (
+    "The sealing check could not run: see its output above. Fix what it names, then "
+    "upgrade again. Nothing was changed."
 )
 
 
@@ -234,11 +243,13 @@ def check_the_sealing_check_hook() -> None:
     assert "Job/loom-publish" not in _objects(plain)
     assert _hook(plain, "loom-sealing-check") == (hook, weight, backoff)
     command = _command(plain, "loom-sealing-check")
+    # Exit 1 names stored values; exit 2 (no sealing root, a key manager that did not
+    # answer) and any other failure say the check did not run.
     refusal = REFUSAL.format(release=sealing_release())
-    for exit_code in (1, 2):
+    for exit_code, text in ((1, refusal), (2, NOT_RUN), (127, NOT_RUN)):
         rc, calls, err = _run_err(command, {}, [exit_code])
         assert (rc, calls) == (1, ["secrets reseal --check-open"]), (exit_code, rc, calls)
-        assert err.strip() == refusal, err
+        assert err.strip() == text, (exit_code, err)
     rc, calls, err = _run_err(command, {}, [0])
     assert (rc, calls, err) == (0, ["secrets reseal --check-open"], ""), (rc, calls, err)
     # Argo CD reads its own hook annotation in place of Helm's: the Job and the Secret and

@@ -88,7 +88,7 @@ def test_keys_cannot_be_saved_without_a_sealing_root(
     monkeypatch: pytest.MonkeyPatch, setup: ProviderSetupInput
 ) -> None:
     monkeypatch.setattr(secrets_at_rest.settings, "sealing_secret", "")
-    with pytest.raises(ValueError, match="Set LOOM_SEALING_SECRET"):
+    with pytest.raises(secrets_at_rest.NoSealingRoot):
         seal_configuration(setup, {})
     # The signing root plays no part: the checked-in one seals nothing.
     monkeypatch.setattr(secrets_at_rest.settings, "sealing_secret", "s" * 40)

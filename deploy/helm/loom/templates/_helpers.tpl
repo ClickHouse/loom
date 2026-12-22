@@ -177,9 +177,18 @@ names the same one. */}}
 {{- define "loom.sealingRelease" -}}1.5.0{{- end -}}
 
 {{- /* What the sealing-check hook prints when a stored value does not open under the
-sealing root. No single quote: the hook's shell quotes it in them. */}}
+sealing root (its check exits 1). The hook cannot tell the release it upgrades from, so the
+step through loom.sealingRelease is named for a release older than it. No single quote: the
+hook's shell quotes it in them. */}}
 {{- define "loom.sealingRefusal" -}}
-This release opens stored credentials only under the sealing root, and the values above do not open under it. Upgrade to Loom {{ include "loom.sealingRelease" . }} first with secrets.sealingSecret set (or LOOM_SEALING_SECRET in secrets.existingSecret) and let its post-upgrade reseal finish (`loom secrets reseal` in one of its pods runs it again), or enter again each value named above. Then upgrade again. Nothing was changed.
+{{- $release := include "loom.sealingRelease" . -}}
+This release opens stored credentials only under the sealing root, and the values above do not open under it. Enter again each value named above, or: from a release older than Loom {{ $release }}, upgrade to Loom {{ $release }} first with secrets.sealingSecret set (or LOOM_SEALING_SECRET in secrets.existingSecret) and let its post-upgrade reseal finish (`loom secrets reseal` in one of its pods runs it again); from Loom {{ $release }} or later, set the root that sealed them as secrets.sealingSecretPrevious (or LOOM_SEALING_SECRET_PREVIOUS in secrets.existingSecret), which this release opens and its post-upgrade reseal moves them from. Then upgrade again. Nothing was changed.
+{{- end -}}
+
+{{- /* What the sealing-check hook prints when its check could not run (any other exit): no
+sealing root, a key manager that did not answer, a store that did not answer. */}}
+{{- define "loom.sealingCheckNotRun" -}}
+The sealing check could not run: see its output above. Fix what it names, then upgrade again. Nothing was changed.
 {{- end -}}
 
 {{- /* "true" when cache.cloneMirrors is false. A release upgraded with --reuse-values

@@ -151,14 +151,15 @@ spec:
 
 {{- /* Before anything changes, on every upgrade: this release opens stored credentials
 under the sealing root alone, so one that does not open under it (or under
-LOOM_SEALING_SECRET_PREVIOUS) refuses the upgrade, its keys named above the refusal. It runs
-this release's check against the previous release's schema, before every other hook, the
-publish Job's included: a publish first would leave the previous pods answering 503. With
-no sealing root configured the check exits 2, refused the same way. Argo CD runs a
-pre-upgrade hook before every sync, the first one included, when the release's ClickHouse
-may not exist yet, so it skips this one. */}}
+LOOM_SEALING_SECRET_PREVIOUS) refuses the upgrade, its keys named above the refusal (exit
+1). It runs this release's check against the previous release's schema, before every other
+hook, the publish Job's included: a publish first would leave the previous pods answering
+503. A check that could not run (no sealing root configured, a key manager or a store that
+did not answer) refuses too, pointing at its output. Argo CD runs a pre-upgrade hook before
+every sync, the first one included, when the release's ClickHouse may not exist yet, so it
+skips this one. */}}
 {{ include "loom.hookJob" (dict "root" . "name" "sealing-check" "hook" "pre-upgrade" "backoffLimit" 0 "weight" "-5" "argoHook" "Skip"
-  "command" (printf "loom secrets reseal --check-open || { echo '%s' >&2; exit 1; }" (include "loom.sealingRefusal" .))) }}
+  "command" (printf "loom secrets reseal --check-open || { case $? in 1) echo '%s' ;; *) echo '%s' ;; esac >&2; exit 1; }" (include "loom.sealingRefusal" .) (include "loom.sealingCheckNotRun" .))) }}
 ---
 {{- if include "loom.publishing" . }}
 {{- /* Before the rollout: take a new LOOM_JWT_SECRET as the keyring's root, and make
