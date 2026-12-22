@@ -6,7 +6,7 @@ import asyncio
 import json
 import time
 import traceback
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from http.cookies import SimpleCookie
@@ -605,6 +605,8 @@ async def test_start_route_requires_its_own_valid_bearer(world: _World, credenti
         {"session_id": ""},
         {"is_service_account": True},
         {"creator": "person", "parents": ("delegating-token",)},
+        # An MCP client's sign-in: a session, but not a first-party one.
+        {"first_party": False},
     ],
 )
 @pytest.mark.asyncio
@@ -638,9 +640,32 @@ async def test_a_caller_without_its_own_session_is_told_to_sign_in_with_single_s
         await accounts.own_subject(_auth(**changed))
     assert refused.value.to_detail()["reason"] == "sign_in_session_required"
     assert refused.value.message.startswith(
-        "connected accounts need your own single sign-on session"
+        "connected accounts need your own sign-in session, from single sign-on in the"
+        " dashboard or from `loom login`"
     )
     assert world.directory_reads == 0
+
+
+@pytest.mark.asyncio
+async def test_with_sign_in_off_the_refusal_names_the_setting_not_a_sign_in(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Nobody holds a session with sign-in off: no password or single sign-on step helps.
+    monkeypatch.setattr(type(accounts.settings), "auth_actually_required", lambda _self: False)
+    calls: tuple[Callable[[], Awaitable[object]], ...] = (
+        lambda: accounts.own_subject(_auth()),
+        lambda: accounts.start(_auth(), "gdrive"),
+    )
+    for call in calls:
+        with pytest.raises(AuthInsufficientError) as refused:
+            await call()
+        assert refused.value.to_detail()["reason"] == "sign_in_session_required"
+        assert refused.value.message == (
+            "connected accounts need sign-in, which is off on this server: an operator turns"
+            " it on with LOOM_AUTH_REQUIRED=true"
+        )
+    assert world.rows == world.keeper == {}
+    assert world.requests == [] and world.directory_reads == 0
 
 
 @pytest.mark.asyncio

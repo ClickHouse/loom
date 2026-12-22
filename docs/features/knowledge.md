@@ -474,7 +474,8 @@ The deployment must have that provider's OAuth application configured. Only a si
 sign-on sign-in can connect accounts: a connection holds a credential to another service, a
 password sign-in is a one-year token with no revocable sign-in session, and a minted token
 is no sign-in at all. With either, the page says to sign out and sign in with single
-sign-on, which an admin sets up as [single sign-on](../operations/sso.md) describes.
+sign-on, or, where the server offers none, to ask an admin to set it up as [single
+sign-on](../operations/sso.md) describes.
 
 [`connection.list`](../reference/operations/connection.md#connectionlist) returns a
 `connect_url` that opens this page on the named provider. Browser consent returns to the

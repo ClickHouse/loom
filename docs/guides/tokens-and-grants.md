@@ -660,7 +660,8 @@ is not a service account's, is refused.
 sign-on sign-in of the dashboard, or `loom login`. A password sign-in to the dashboard is
 refused (`reason: sign_in_required`): it is a one-year token with no sign-in session. A
 dashboard signed in with a password, or opened with a token from a `/me#token=` link,
-shows the **My coding agent** type disabled and says to sign in with single sign-on. It
+shows the **My coding agent** type disabled and says to sign in with single sign-on or run
+`loom login`. It
 creates a token carrying `reads_as_creator: true` and lists it as
 `kind: personal_agent` in `GET /v1/me/service_accounts`. Revoke it with
 `POST /v1/me/service_accounts.revoke`, like your other tokens. Its namespace roles,

@@ -334,18 +334,23 @@ describe("Connected accounts", () => {
       new ApiError({
         status: 403,
         code: "AUTH_INSUFFICIENT",
-        message: "connected accounts need your own single sign-on session",
+        message: "connected accounts need your own sign-in session",
         detail: { reason: "sign_in_session_required", category: "auth", retryable: false },
       }),
     );
-    const { container } = render(<ConnectedAccounts />);
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Couldn't load connected accounts");
-    expect(alert).toHaveTextContent(
-      "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on",
-    );
-    expect(alert).not.toHaveTextContent(/role/i);
-    expect(await axeViolations(container)).toEqual([]);
+    window.__LOOM_SSO = true;
+    try {
+      const { container } = render(<ConnectedAccounts />);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Couldn't load connected accounts");
+      expect(alert).toHaveTextContent(
+        "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on.",
+      );
+      expect(alert).not.toHaveTextContent(/role/i);
+      expect(await axeViolations(container)).toEqual([]);
+    } finally {
+      delete window.__LOOM_SSO;
+    }
   });
 
   it("keeps keyboard focus on Refresh and ignores another press while its read is pending", async () => {

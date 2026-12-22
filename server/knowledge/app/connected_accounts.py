@@ -65,14 +65,25 @@ def unavailable() -> ValidationError:
 SIGN_IN_SESSION_REQUIRED = "sign_in_session_required"
 
 
+def _session_refusal(message: str) -> AuthInsufficientError:
+    """A refusal for how the caller signed in. With sign-in off nobody holds a session, and
+    the refusal names the setting instead of a sign-in."""
+    if not settings.auth_actually_required():
+        message = (
+            "connected accounts need sign-in, which is off on this server: an operator turns"
+            " it on with LOOM_AUTH_REQUIRED=true"
+        )
+    return AuthInsufficientError(message, reason=SIGN_IN_SESSION_REQUIRED)
+
+
 def no_own_session() -> AuthInsufficientError:
     """The refusal of a caller with no sign-in session of its own: a connection holds a
     credential to another service, so it is made and used only from a session Loom can end."""
-    return AuthInsufficientError(
-        "connected accounts need your own single sign-on session: a password sign-in to the"
-        " dashboard is a one-year token with no sign-in session to revoke, and a minted or"
-        " service token or a token acting for another account holds none either",
-        reason=SIGN_IN_SESSION_REQUIRED,
+    return _session_refusal(
+        "connected accounts need your own sign-in session, from single sign-on in the"
+        " dashboard or from `loom login`: a password sign-in to the dashboard is a one-year"
+        " token with no sign-in session to revoke, and a minted or service token or a token"
+        " acting for another account holds none either"
     )
 
 
@@ -176,12 +187,11 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
 
 def _primary(auth: AuthInfo | None) -> AuthInfo:
     if auth is None or not is_primary_session(auth):
-        raise AuthInsufficientError(
+        raise _session_refusal(
             "connecting an account needs your own single sign-on session in the dashboard: a"
-            " password sign-in is a one-year token with no sign-in session to revoke, and a"
-            " minted or service token, a token acting for another account or an MCP client's"
-            " sign-in holds none either",
-            reason=SIGN_IN_SESSION_REQUIRED,
+            " password sign-in is a one-year token with no sign-in session to revoke, a minted"
+            " or service token or a token acting for another account holds none, and an MCP"
+            " client's sign-in is not first-party"
         )
     return auth
 

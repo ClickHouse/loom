@@ -293,18 +293,21 @@ export const ROLLOUT_LINE = "Loom is finishing an upgrade on its servers; try ag
 /** The lines for a connected-account call refused for how the person signed in (403
  *  `AUTH_INSUFFICIENT`, reason `sign_in_session_required`,
  *  server/knowledge/app/connected_accounts.py): no role is missing, only a single sign-on
- *  sign-in can connect accounts, so the line says how to get one. Behind a proxy the
- *  dashboard offers no sign-out. */
+ *  sign-in can connect accounts, so the line says how to get one. Signing out helps only
+ *  where this host's sign-in page offers single sign-on (`__LOOM_SSO`); behind a proxy that
+ *  supplies the token there is no sign-out, and the proxy's sign-in is the one refused. */
 export const SIGN_IN_SESSION_LINES = {
-  signIn:
-    "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on; if the sign-in page does not offer it, ask an admin to set it up.",
+  signIn: "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on.",
+  noSso:
+    "Connected accounts need a single sign-on sign-in, which this server does not offer. Ask an admin to set up single sign-on.",
   proxy:
-    "Connected accounts need a single sign-on sign-in, and this dashboard signs in through a proxy. Ask an admin to set up single sign-on.",
+    "Connected accounts need your own single sign-on sign-in, and the sign-in this page's proxy supplies cannot hold them.",
 };
 
 function signInSessionLine(err: ApiError): string | undefined {
   if (err.code !== "AUTH_INSUFFICIENT" || err.detail.reason !== "sign_in_session_required") return undefined;
-  return window.__LOOM_PROXY_AUTH ? SIGN_IN_SESSION_LINES.proxy : SIGN_IN_SESSION_LINES.signIn;
+  if (window.__LOOM_PROXY_AUTH) return SIGN_IN_SESSION_LINES.proxy;
+  return window.__LOOM_SSO ? SIGN_IN_SESSION_LINES.signIn : SIGN_IN_SESSION_LINES.noSso;
 }
 
 /** A call refused until every live server runs this release. The code and the reason together:

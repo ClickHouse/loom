@@ -139,7 +139,7 @@ function offersPersonal(whoami: WhoAmI | null): boolean {
 }
 
 const NEEDS_SIGN_IN =
-  "Sign in with single sign-on to connect your own agent; a password sign-in or a token opened from a link cannot make one.";
+  "Sign in with single sign-on, or run `loom login`, to connect your own agent; a password sign-in to the dashboard or a token opened from a link cannot make one.";
 
 /** Whether the stored token is no sign-in session of the dashboard or `loom login` (no `sid`
  *  and `fps` claims), such as a password sign-in's or one opened from a `/me#token=` link, which
