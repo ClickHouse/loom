@@ -27,6 +27,7 @@ from contextlib import nullcontext
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
+from server.auth import reach
 from server.core import cut_deadline, request_tail, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import set_query_tag
@@ -42,6 +43,7 @@ from server.core.read_envelope import (
     LegState,
     NextCall,
     RerankLeg,
+    audience_marked,
     coverage_add_leg,
     coverage_notes,
     coverage_trim,
@@ -1024,7 +1026,7 @@ class _LiveSection:
         if found is None:
             return [], (), "not_configured"
         if found.reason:
-            return [], (), "not_permitted"
+            return [], (), "audience" if reach.narrowed() else "not_permitted"
         with private_work() if request_work.mirror_marked() else nullcontext():
             found = await live_search.publish(found)
             hits = [
@@ -1225,7 +1227,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         payload[SERVED_PAST] = [
             r.past for r in results.values() if r.leg.state in SERVED_STATES and r.past
         ]
-        return payload, _coverage(results.values(), payload, held)
+        return payload, _coverage(results.values(), payload, held, cut=reach.audience_cut())
 
 
 # Each dumped memory row and its search model, by the row's id. Holding the row keeps its
@@ -1322,13 +1324,19 @@ def _serve_the_others(
 
 
 def _coverage(
-    results: Iterable[SectionResult], payload: dict[str, Any], held: dict[str, dict[str, int]]
+    results: Iterable[SectionResult],
+    payload: dict[str, Any],
+    held: dict[str, dict[str, int]],
+    *,
+    cut: bool = False,
 ) -> Coverage:
     """One leg per section result, in order, as its section set it: a served leg with the
     hits its section serves and what its literal passes did for the first of them
     (`literal_coverage`), and the hits the answer-first rules held back (`held`, per
     section and reason), which count as trims of the answer. Every section's coverage
-    notes join the block in the same order."""
+    notes join the block in the same order. `cut`: the request's audience cut a namespace
+    some section would have read, so every leg searched whole reads partly searched for
+    the audience (`audience_marked`), once every section finished."""
     cov = Coverage(complete=True, summary="")
     for result in results:
         leg = result.leg
@@ -1338,9 +1346,9 @@ def _coverage(
             if result.literal is not None:
                 leg.literal = literal_coverage(result.literal, _first_matched_by(served))
         leg.held_back = held_back_of(held.get(result.name, {}))
-        coverage_add_leg(cov, leg)
+        coverage_add_leg(cov, audience_marked(leg, cut))
         for extra in result.legs:
-            coverage_add_leg(cov, extra)
+            coverage_add_leg(cov, audience_marked(extra, cut))
         for withheld, n in result.withheld.items():
             coverage_withhold(cov, withheld, n)
         for trimmed, n in result.trimmed.items():

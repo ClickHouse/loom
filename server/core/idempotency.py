@@ -58,6 +58,7 @@ from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, NotFoundError
+from server.core.read_envelope import AudienceInput
 from server.core.seal import SEALED, SealedTable, ciphertext, seal_content, unseal_content
 from server.settings import settings
 
@@ -193,15 +194,20 @@ def _encoded(body: Any) -> bytes:
     return json.dumps(body if body is not None else {}, sort_keys=True, default=str).encode()
 
 
-def request_hash(payload: Any, *, unset: tuple[str, ...] = ()) -> str:
+def request_hash(payload: Any, *, unset: tuple[str, ...] = (), audience: str = "") -> str:
     """The hash an idempotency row keys a request's body on: the op's
     validated input, every field as the handler receives it. Both transports
     hash it, so a key sent over HTTP replays over MCP and back. `unset` names
     fields a transport filled on the caller's behalf (MCP's session run) that
     reset to the model default first — they say which connection carried
-    the call, not what was asked. A body with a credential field is hashed under a key
-    only the deployment holds (`LOOM_JWT_SECRET`), so whoever reads the stored hash has
-    nothing to test a guessed password or token against."""
+    the call, not what was asked. `audience` is the audience a content read was
+    resolved for (`server.auth.reach`), which a header or a token's claim names outside
+    the input: it stands in the input's `AudienceInput.audience` field, so a retry for
+    another audience is another request and never replays an answer narrowed for the
+    first; a call for none hashes as the same body on a model without the field.
+    A body with a credential field is hashed under a key only the deployment holds
+    (`LOOM_JWT_SECRET`), so whoever reads the stored hash has nothing to test a guessed
+    password or token against."""
     body = payload.model_dump(mode="json") if hasattr(payload, "model_dump") else payload
     model = payload.__class__
     if unset and isinstance(body, dict):
@@ -209,6 +215,10 @@ def request_hash(payload: Any, *, unset: tuple[str, ...] = ()) -> str:
         for name in unset:
             if name in fields:
                 body[name] = fields[name].get_default(call_default_factory=True)
+    if isinstance(payload, AudienceInput) and isinstance(body, dict):
+        body.pop("audience", None)
+        if audience:
+            body["audience"] = audience
     if not _carries_credential(model):
         return hash_body(body)
     key = hmac.new(settings.jwt_secret.encode(), _CREDENTIAL_LABEL, hashlib.sha256).digest()

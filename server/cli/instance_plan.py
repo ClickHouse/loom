@@ -56,6 +56,7 @@ from server.core.principals import (
     AGENT,
     EVERYONE,
     GROUP,
+    PUBLIC,
     SERVICE_ACCOUNT,
     USER,
     end_user_revocation_subject,
@@ -231,7 +232,7 @@ def revoked_subject(revoked: Refusals, org: str, subject: str) -> bool:
 
 def _collection_only(subject: str) -> bool:
     """A subject that holds grants on collections only, which do not move."""
-    return subject.startswith((GROUP, AGENT)) or subject == EVERYONE
+    return subject.startswith((GROUP, AGENT)) or subject in (EVERYONE, PUBLIC)
 
 
 def legacy_name(name: str, *, account: str = "") -> str:

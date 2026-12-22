@@ -19,7 +19,7 @@ and the SLI rollup none at all.
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 from fastapi import HTTPException
 
@@ -34,6 +34,7 @@ from server.auth.jwt import (
     authenticate_token,
 )
 from server.core.ch import set_quota_key
+from server.core.errors import AuthInsufficientError
 from server.observability.metrics import auth_refusal_reason, record_auth_refusal
 
 # The schemes a token is sent under: a bearer token, and one bound to a proof key.
@@ -93,6 +94,7 @@ async def verify_bearer_header(
     surface: str = "other",
     op_gate: bool = False,
     serves_delegation: bool = False,
+    audience: Literal["refuse", "route"] = "refuse",
 ) -> AuthInfo | None:
     """The principal an `Authorization` header names, None when it carries
     no credential; HTTPException 401 / 503 as `verify_bearer`, and 403 for an
@@ -103,7 +105,9 @@ async def verify_bearer_header(
     other route refuses it 403 `grants_only`. `serves_delegation`: a route that gates
     every call by the token's grants, so a delegation token's consent and its bot's roles
     bound it; every other route refuses one 403 `delegation_route`, since it would act
-    there as the person with no bound."""
+    there as the person with no bound. `audience`: `route` on a route that keeps its
+    answer to the token's `aud_principal` claim (the op endpoint, downloads, the chat
+    route); every other route refuses such a token 403 `audience_unsupported`."""
     try:
         token = bearer_token(authorization)
     except TokenError as e:
@@ -122,7 +126,25 @@ async def verify_bearer_header(
         raise grants_only_refused(surface=surface)
     if info is not None and not serves_delegation and info.act:
         raise delegation_refused(surface=surface)
+    if info is not None and audience == "refuse" and info.aud_principal:
+        raise audience_refused(surface=surface)
     return info
+
+
+def audience_refused(*, surface: str = "other") -> HTTPException:
+    """The 403 for an audience-bound token on a route that cannot keep its answer to the
+    audience, counted in `loom.auth.refusals` as `audience_unsupported`."""
+    refused = audience_unsupported()
+    record_auth_refusal(refused, transport="http", surface=surface)
+    return HTTPException(status_code=403, detail=refused.to_detail())
+
+
+def audience_unsupported() -> AuthInsufficientError:
+    """The refusal of an audience-bound token where no answer can be kept to its audience."""
+    return AuthInsufficientError(
+        "this route cannot keep its answer to the token's audience; call the op endpoint",
+        reason="audience_unsupported",
+    )
 
 
 def gateway_refused() -> HTTPException:

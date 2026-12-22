@@ -732,6 +732,26 @@ WHERE lower(subject) = 'public' AND revoked_at IS NULL AND status = 'active';
 Under the Postgres memory authority, run the same two statements in Postgres, without
 `FINAL`.
 
+## The public principal and content audiences
+
+From this release `public` is the public principal, which every caller holds, and a
+content read may name the audience of its answer
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
+Migration 344 gives every live grant row stored under `public` a revoked version, as
+`grants.revoke` does, and under the Postgres memory authority Postgres migration 149
+revokes the same rows on its head: such a row was the grant of an older account whose
+login handle is `public`, and would otherwise open its collection to every caller. Run
+the listing statements in [the reserved subject `public`](#the-reserved-subject-public)
+first, and give each such person an account under another handle with the grants the
+rows held. A rollback does not restore the revoked rows.
+
+While a replica of the previous build serves, a read sent with `audience` may reach it:
+that build names the field in `ignored_args`, does not read the `X-Loom-Audience`
+header, and answers for the caller alone, with no `audience` echo. `ops.capabilities`
+reports `audience: pending` until every live process runs this release, then
+`enforced`. A client that posts answers to an audience waits for `enforced`, or checks
+the echo on every answer.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor

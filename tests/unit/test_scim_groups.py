@@ -213,6 +213,24 @@ def test_a_grants_only_bot_pushes_no_group(store: _Store) -> None:
     assert "grants-only bot" in refused.text
 
 
+def test_an_audience_bound_token_pushes_no_group(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org admin's token bound to an audience is served here: no answer of
+    this route is kept to the audience, so it is refused as every raw route refuses one."""
+    counted: list[str] = []
+    monkeypatch.setattr(
+        scim_groups, "record_auth_refusal", lambda e, **_: counted.append(auth_refusal_reason(e))
+    )
+    c = _client()
+    token = mint_token("sa:idp", ORG, ["*"], ["org_admin"], secret=SECRET, aud_principal="everyone")
+    c.headers["Authorization"] = "Bearer " + token
+    refused = c.get("/scim/v2/Groups")
+    assert refused.status_code == 403
+    assert "token's audience" in refused.text
+    assert counted == ["audience_unsupported"]
+
+
 @pytest.mark.parametrize(
     ("refusal", "wait", "said", "counted_as"),
     [

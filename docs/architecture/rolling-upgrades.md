@@ -14512,6 +14512,44 @@ in ClickHouse as before.
      `tests/unit/test_platform_signin.py` and `tests/unit/test_secrets_at_rest.py` check
      N's side; the mixed-version gate does not check this rule.
 
+646. **A content read is narrowed to the audience it names once every process does**
+     (`344_audience_gate.sql` and `pg_migrations/149_audience_gate.sql`;
+     `reach.AUDIENCE_MIGRATION`). N takes `audience` on every content op, the
+     `X-Loom-Audience` header on the op endpoint and `GET /v1/knowledge.download`, and a
+     token's `aud_principal` claim; it serves only what both the caller and the audience
+     read and echoes the audience in the answer. N-1 names the field in `ignored_args`,
+     reads neither the header nor the claim, and answers for the caller alone with no
+     echo, so `ops.capabilities.audience` reads `pending` until `machines.fleet_at` says
+     every live process runs migration 344, then `enforced`; N-1's `ops.capabilities` and
+     `/v1/whoami` carry no `audience` key, which a client reads as `pending`. A client that
+     posts an answer to an audience waits for `enforced` or checks the echo. No build mints
+     a token with the claim in this release, since N-1 would serve it for its subject
+     alone. The migrations' one statement gives every live grant row stored under the
+     subject `public` a revoked version, in ClickHouse and on the Postgres head: N reads
+     `public` as the public principal every caller holds, and such a row, the grant of an
+     older account whose handle is `public`, would open its collection to every caller.
+     N-1 reads such a row as that account's own grant (rule 598); none is live once the
+     statement ran, and neither build writes one. A keyed content write sent with no
+     audience hashes its body without the `audience` key, as N-1 does, so its key replays
+     on either build; one sent with an audience is a different request on N than on N-1,
+     which drops the field, so a resend to the other build answers `IDEMPOTENT_CONFLICT`
+     and never replays an answer served for another audience. A delegation token's
+     principal digest also covers its consent, so the quota key a live read sends its
+     upstream for such a token differs between the builds; every other token's digest is
+     the one N-1 computes. N records a person audience by login handle
+     (`user:<handle>`), and its user erasure scrubs a ledger row whose audience names the
+     user under any spelling the directory ties to them, where N-1's matches
+     `user:<user id>` as given. N therefore writes the audience to the ledger only once
+     `ops.capabilities.audience` reads `enforced`, when no N-1 process is left to run a
+     user erasure that would miss it, and `''` before. A rollback leaves the revoked
+     `public` rows revoked and stores nothing else, and N-1 again ignores the field and
+     the header.
+     `tests/unit/test_reach_audience.py`, `tests/unit/test_idempotency_transport.py`,
+     `tests/unit/test_principal_of.py` and `tests/unit/test_erasure_repo.py` check N's side,
+     `tests/integration/test_grant_cache_spellings.py` the statement on both stores; the
+     mixed-version gate checks N-1's answers by field and by header, N's refusal and
+     `audience: pending` while N-1 serves.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -14650,6 +14688,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a consent the person revokes through this build stops a base build taking a token
   whose parents name it within the `effective_within_s` the revoke answers
   (`consent_revoke_across`, rule 633);
+- a `knowledge.search` sent with `audience` in the field or the `X-Loom-Audience`
+  header is served by a base build without the audience gate for the caller alone, with
+  no echo and the field in `ignored_args`, while this build narrows it, refuses the
+  namespace as one that does not exist and reports `audience: pending`
+  (`audience_across`, rule 646; skipped where the base build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

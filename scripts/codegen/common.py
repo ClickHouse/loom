@@ -189,10 +189,13 @@ def applied_fields() -> dict[str, dict[str, str]]:
     each op is served, each field is one of its input's (`entries[].f` one of each
     entry's), each proof is one of its output's, and a field of each entry names a proof,
     since a server that does not know it drops it without naming it. ValueError names the
-    first entry that is not so. Every op whose input takes `ReplyResume` gets
-    `reply_offset` with no proof, after the table's rows: a continuation a server a
-    release behind serves from the start names it in `ignored_args`."""
+    first entry that is not so. After the table's rows, every op whose input takes
+    `ReplyResume` gets `reply_offset` with no proof (a continuation a server a release
+    behind serves from the start names it in `ignored_args`), and every content read
+    (`Operation.returns_content`) gets `"audience": "audience"` (its answer echoes the
+    audience it was read for)."""
     from server.operations.applied_fields import APPLIED_FIELDS
+    from server.operations.content import returns_content
     from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
     from server.operations.reply_shape import ReplyResume
 
@@ -214,6 +217,8 @@ def applied_fields() -> dict[str, dict[str, str]]:
     for op in sorted(ALL_OPERATIONS, key=lambda op: op.name):
         if issubclass(op.input_model, ReplyResume):
             table.setdefault(op.name, {})["reply_offset"] = ""
+        if returns_content(op):
+            table.setdefault(op.name, {})["audience"] = "audience"
     return table
 
 

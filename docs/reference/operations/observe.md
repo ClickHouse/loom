@@ -36,6 +36,7 @@ Record one tool observation (input, output, files, error) into the episodic plan
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -56,6 +57,7 @@ Record one tool observation (input, output, files, error) into the episodic plan
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `memory_key` | `str` | Key of the episodic row, `obs:<session_id>:<hash prefix>`; a re-fired hook for the same call gets the same key. |
 | `memory_id` | `str` | Always empty: the row's id is assigned by the table and not read back. |
 | `kind` | `str` | file_edit / command_run / error / web_fetch / file_read / tool_use. |

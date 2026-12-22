@@ -130,6 +130,8 @@ from server.transport.mcp_primer import (
     _prompts_descriptor,
     _read_resource,
     _resources_descriptor,
+    audience_bound,
+    audience_refusal,
     inlines_profile,
 )
 from server.transport.mcp_refusals import (
@@ -356,9 +358,13 @@ async def _dispatch_request(
             # row like `loom_activate` does, and the Profile page's "read by"
             # chip stops saying "never read" to a client that reads it on
             # every connect. Anonymous probes carry no profile and no row, and neither
-            # does a primer that inlines none: the assistant toolset's, and a
-            # plugin's in code mode.
-            if auth is not None and inlines_profile(toolset, schema_profile):
+            # does a primer that inlines none: the assistant toolset's, a plugin's in
+            # code mode, and an audience-bound token's.
+            if (
+                auth is not None
+                and not audience_bound(auth)
+                and inlines_profile(toolset, schema_profile)
+            ):
                 await _emit_initialize_event(auth, client_name)
         return _ok(req_id, result)
 
@@ -394,6 +400,8 @@ async def _dispatch_request(
 
     if method in ("prompts/get", "resources/read") and auth and bot_flags.refuses(auth):
         return _grants_only_err(req_id)
+    if method in ("prompts/get", "resources/read") and audience_bound(auth):
+        return _audience_err(req_id)
 
     if method == "prompts/get":
         return await _get_prompt(req_id, params, auth, client_name, toolset, schema_profile)
@@ -415,6 +423,12 @@ def _grants_only_err(req_id: Any) -> dict[str, Any]:
     refused = bot_flags.route_refusal(transport="mcp")
     said = {"code": "AUTH_INSUFFICIENT", "message": str(refused), "reason": refused.reason}
     return _err(req_id, SERVER_ERROR, str(refused), classified(said, 403))
+
+
+def _audience_err(req_id: Any) -> dict[str, Any]:
+    """An audience-bound token's refusal of a prompt or a resource (`audience_refusal`)."""
+    refused = audience_refusal()
+    return _err(req_id, SERVER_ERROR, refused.message, classified(refused.to_detail(), 403))
 
 
 async def _list_result(

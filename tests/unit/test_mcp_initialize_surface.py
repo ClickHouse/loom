@@ -452,21 +452,21 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     loom_search = next(d for d in descriptors if d["name"] == "loom_search")
     schema = loom_search["outputSchema"]
     sections = {"memory", "knowledge", "profile", "conversations"}
-    # Strict clients must also accept the optional connected-source section, `applied`,
-    # sent only when a request option was served other than as asked, `abstain_code`,
-    # sent only when a page is no longer served, and `set_changed`, sent only on a later
-    # page of a search ordered by date.
-    assert set(schema["properties"]) == sections | {
-        "live",
-        "tracker",
-        "coverage",
+    # Strict clients must also accept the optional connected-source and catalogue sections,
+    # `applied`, sent only when a request option was served other than as asked,
+    # `abstain_code`, sent only when a page is no longer served, `set_changed`, sent only
+    # on a later page of a search ordered by date, `namespaces_unread_count`, sent only
+    # when the request names namespaces, and `audience`, sent only when the read named one.
+    sent_when_set = {
         "applied",
         "abstain_code",
         "set_changed",
+        "namespaces_unread_count",
+        "audience",
     }
-    assert "applied" not in schema.get("required", [])
-    assert "abstain_code" not in schema.get("required", [])
-    assert "set_changed" not in schema.get("required", [])
+    optional = {"live", "tracker", "catalog", "coverage"} | sent_when_set
+    assert set(schema["properties"]) == sections | optional
+    assert not sent_when_set & set(schema.get("required", []))
     assert schema["properties"]["live"]["type"] == "object"
     assert "live" not in schema.get("required", [])
     # Every answer of this build carries its coverage, but a strict client must still

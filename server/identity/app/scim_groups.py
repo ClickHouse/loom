@@ -29,7 +29,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
 from server.auth import authz, bot_flags, org_scim_tokens, scim
-from server.auth.bearer import bearer_token
+from server.auth.bearer import audience_unsupported, bearer_token
 from server.auth.gateway import is_end_user
 from server.auth.grant_claims import group_change
 from server.auth.jwt import (
@@ -121,6 +121,10 @@ async def _caller(request: Request) -> _Caller:
         raise ScimError(401, message) from None
     if bot_flags.refuses(auth):  # its grants change through the grant ops alone
         raise ScimError(403, str(bot_flags.route_refusal(transport="scim")))
+    if auth.aud_principal:  # no answer here is kept to the token's audience
+        unsupported = audience_unsupported()
+        record_auth_refusal(unsupported, transport="scim")
+        raise ScimError(403, str(unsupported))
     # Groups decide who holds a group's grants: only an org admin's token its principal
     # uses itself pushes them (`authz.org_reach`), as only one changes who administers it.
     if not authz.org_reach(auth, auth.org) or is_end_user(auth):

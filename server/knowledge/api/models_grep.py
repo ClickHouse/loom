@@ -8,13 +8,14 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 
-class KnowledgeGrepInput(ReplyResume, PerItemInput):
+class KnowledgeGrepInput(ReplyResume, PerItemInput, AudienceInput):
     """Every line of the namespace's documents that matches a pattern, in path and line order."""
 
     org: str
@@ -66,7 +67,7 @@ class GrepLine(BaseModel):
     hidden: str = ""
 
 
-class KnowledgeGrepOutput(BaseModel):
+class KnowledgeGrepOutput(AudienceEcho):
     # Matching lines in path order (namespace, then source_uri), then line order.
     lines: list[GrepLine]
     # True when the call stopped before the end (its `limit`, or the time and bytes one call

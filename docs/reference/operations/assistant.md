@@ -16,6 +16,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `question` | `str` | required | The question about this namespace, answered as the caller, at most 20,000 characters. |
@@ -26,6 +27,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `mirrored` | `bool` | True when this answer is private to the caller's protected session; false by default. |
 | `answer` | `str` | The assistant's answer, with its citations as the agent wrote them. |
 | `run_id` | `str` | The answer's id: the run its tool calls are ledgered under (agent_events.run_id). |
