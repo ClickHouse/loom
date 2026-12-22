@@ -286,6 +286,7 @@ class _Cfg:
         self.org, self.namespace, self.git_branch = ORG, namespace, branch
         self.git_dir, self.repo = GIT, "ClickHouse/ClickHouse"
         self.git_remote, self.pr_source = "https://github.com/ClickHouse/ClickHouse.git", "github"
+        self.trunk = False  # a trunk by its branch alone
         self.label, self.source = f"{ORG}/{namespace}", "config"
 
 

@@ -180,6 +180,7 @@ UNBOUNDED: dict[str, str] = {
     "server/identity/app/history_policy.py::_count_tasks": _IN_FLIGHT,
     "server/identity/app/namespace_classification.py::_cache": _PER_ORG,
     "server/identity/app/namespace_classification.py::_closed": _PER_ORG,
+    "server/identity/app/namespace_classification.py::_code_join": _PER_ORG,
     "server/identity/app/namespace_kinds.py::_cache": _PER_ORG,
     "server/identity/app/restricted_access.py::_TASKS": _IN_FLIGHT,
     "server/identity/app/retention_stamp.py::_INFLIGHT": _IN_FLIGHT,

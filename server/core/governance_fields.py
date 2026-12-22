@@ -70,8 +70,9 @@ class FieldRule:
     order: tuple[str, ...] = ()  # rank: least access first; another value, or none, below
     # per_value: each value's effect: None records nothing, and "both" is a value another
     # rule resolves (a namespace's `inherit` follows its org), so a change to it records
-    # both. A committed value it does not list is a classification error (`classify`).
-    values: Mapping[str, Effect | Literal["both"] | None] = field(default_factory=dict)
+    # both. A committed value it does not list is a classification error (`classify`). A
+    # word, or a number for a column that stores one.
+    values: Mapping[str | int, Effect | Literal["both"] | None] = field(default_factory=dict)
     lower_restricts: bool = True  # limit: a lower value restricts (else a higher one)
     unlimited: tuple[Any, ...] = (None,)  # limit: the values that mean no limit
     set_restricts: bool = True  # presence: setting restricts (else setting widens)
@@ -130,6 +131,8 @@ _SETTINGS_REDO = "/v1/admin/settings.set"
 _CONSENT_REDO = "delegation.grant"
 # schemas/migrations/335_delegation_consents.sql, which creates the consents table.
 _CONSENTS_SINCE: Final = 335
+# schemas/migrations/339_branch_inheritance.sql, which adds a branch's inheritance column.
+_INHERITANCE_SINCE: Final = 339
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -328,6 +331,16 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ),
     ("loom.code_repos", "active"): FieldRule(
         "flag_off_restrictive", "namespace", "code.repo.add", default=True
+    ),
+    # Whether a branch takes its trunk's readers: 1 opens it to them; 2 (undecided) reads
+    # as 0 until the code-repos refresher decides it.
+    ("loom.code_repos", "inherits_trunk_access"): FieldRule(
+        "per_value",
+        "namespace",
+        no_redo="no op sets an existing branch's value yet",
+        values={0: "restrictive", 1: "widening", 2: None},
+        default=2,
+        since=_INHERITANCE_SINCE,
     ),
     ("loom.code_repo_groups", "members"): FieldRule("set_diff", "org", "code.repo_group.set"),
     ("loom.code_repo_groups", "is_deleted"): FieldRule(
@@ -896,7 +909,12 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     "loom.code_repos": TableKey(
         (("org", "String"), ("namespace", "String")),
         in_postgres=True,
-        defaults={"classification": "standard", "join_policy": "open", "active": True},
+        defaults={
+            "classification": "standard",
+            "join_policy": "open",
+            "active": True,
+            "inherits_trunk_access": 2,
+        },
     ),
     "loom.code_repo_groups": TableKey((("org", "String"), ("repo_group", "String"))),
     "loom.org_admins": TableKey((("org", "String"), ("subject", "String")), in_postgres=True),

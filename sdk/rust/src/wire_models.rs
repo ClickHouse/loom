@@ -26235,6 +26235,12 @@ pub struct CodeRepoAddBranchInput {
     )]
     pub namespace: Option<String>,
     pub branch: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub inherits_trunk_access: Option<bool>,
 }
 impl CodeRepoAddBranchInput {
     pub fn new(branch: impl Into<String>) -> Self {
@@ -26242,6 +26248,7 @@ impl CodeRepoAddBranchInput {
             org: None,
             namespace: None,
             branch: branch.into(),
+            inherits_trunk_access: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -26250,6 +26257,10 @@ impl CodeRepoAddBranchInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn inherits_trunk_access(mut self, inherits_trunk_access: bool) -> Self {
+        self.inherits_trunk_access = Some(inherits_trunk_access);
         self
     }
     pub async fn send(
@@ -27538,6 +27549,40 @@ impl CodeRepoGroupSetInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum CodeRepoSummaryInheritance {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "inherits")]
+    Inherits,
+    #[serde(rename = "from_upgrade")]
+    FromUpgrade,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoSummaryInheritanceBlockedBy {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "undecided")]
+    Undecided,
+    #[serde(rename = "classification")]
+    Classification,
+    #[serde(rename = "join_policy")]
+    JoinPolicy,
+    #[serde(rename = "unknown")]
+    Unknown,
+    #[serde(rename = "several_trunks")]
+    SeveralTrunks,
+    #[serde(rename = "newer_trunk")]
+    NewerTrunk,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CodeRepoDocumentsBodyMarks {
     #[serde(rename = "demote")]
     Demote,
@@ -27834,6 +27879,24 @@ pub struct CodeRepoSummary {
         deserialize_with = "present_value"
     )]
     pub unreadable_reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub inherits_trunk_access: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub inheritance: Option<CodeRepoSummaryInheritance>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub inheritance_blocked_by: Option<CodeRepoSummaryInheritanceBlockedBy>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
