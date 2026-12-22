@@ -3,19 +3,17 @@
 import json
 from collections.abc import Mapping
 
-from server.core.secrets_at_rest import seal, unseal
+from server.core.secrets_at_rest import configured, seal, unseal
 from server.insights.api.models_provider_setup import ProviderSetupInput
-from server.settings import settings
 
 _PURPOSE = "model-provider-configuration"
+NO_SEALING_ROOT = "Set LOOM_SEALING_SECRET (at least 32 characters) before saving keys"
 
 
 def seal_configuration(setup: ProviderSetupInput, existing_keys: Mapping[str, str]) -> str:
     """Keep omitted keys; an explicit replacement wins over the saved value."""
-    if settings.jwt_secret_is_dev_default() or len(settings.jwt_secret) < 32:
-        raise ValueError(
-            "Set a unique LOOM_JWT_SECRET of at least 32 characters before saving keys"
-        )
+    if not configured():
+        raise ValueError(NO_SEALING_ROOT)
     keys = dict(existing_keys)
     keys.update({provider: secret.get_secret_value() for provider, secret in setup.keys.items()})
     payload = {"format": 1, "setup": {**setup.model_dump(), "keys": keys}}

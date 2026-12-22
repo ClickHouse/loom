@@ -1596,8 +1596,8 @@ async def test_reseal_registry_reseals_under_the_claim(
 
     monkeypatch.setattr(sources, "sealed_keys", sealed_keys)
     monkeypatch.setattr(registrations, "writing", claimed)
-    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret-of-enough-length-000")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret-of-enough-length-000")
     assert await handlers.reseal_registry(dry_run=True, ch=None) == (1, [])
     assert len(store.rows) == 2
     assert await handlers.reseal_registry(dry_run=False, ch=None) == (1, [])

@@ -37,10 +37,10 @@ from server.cli.up import _http_get_json, print_connect
 from server.core.document_formats import serves_documents
 from server.core.file_lock import lock_exclusive
 
-# Under the data directory: the root secret the server signs with and seals the keys
-# saved in the dashboard with (kept with the data it decrypts); the running server's
-# {"pid" (this supervisor), "server_pid", "port", "url"}; and the lock a supervisor
-# holds while it runs.
+# Under the data directory: the root secret the server signs with and, with auth off,
+# seals the keys saved in the dashboard with (kept with the data it decrypts); the
+# running server's {"pid" (this supervisor), "server_pid", "port", "url"}; and the lock
+# a supervisor holds while it runs.
 SECRET_FILE = "loom.key"
 RUNNING_FILE = "lite.json"
 LOCK_FILE = "lite.lock"
@@ -89,8 +89,8 @@ def _is_process(body: dict[str, Any], pid: int) -> bool:
 def secret(data: Path) -> str:
     """This data directory's root secret, made on its first start. It is published
     whole (written and synced, then linked into place), so a crash leaves no partial
-    key, and a key that is there is never replaced: the keys saved in the dashboard
-    are sealed with it."""
+    key, and a key that is there is never replaced: with auth off, the keys saved in
+    the dashboard are sealed with it."""
     path = data / SECRET_FILE
     if not path.exists():
         fd, tmp = tempfile.mkstemp(dir=data, prefix=f".{SECRET_FILE}.")  # 0600
@@ -517,8 +517,17 @@ def _server_env(settings: Any, data: Path, *, ephemeral: bool = False) -> dict[s
         # The server and the restore commands must read identical UTF-8 migration bytes.
         env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     env.setdefault("LOOM_ENV_FILE", str(data / SETTINGS_FILE))
+    signing = secret(data) if settings.jwt_secret_is_dev_default() else str(settings.jwt_secret)
     if settings.jwt_secret_is_dev_default():
-        env["LOOM_JWT_SECRET"] = secret(data)
+        env["LOOM_JWT_SECRET"] = signing
+    if not (
+        settings.auth_actually_required() or settings.sealing_secret or settings.sealing_kms_key
+    ):
+        # With auth off a token grants nothing a tokenless call lacks, so the signing root
+        # may seal too: the keys saved in the dashboard keep opening under it. One the
+        # server would refuse as a root (a short operator secret) seals nothing.
+        if len(signing.encode()) >= _SECRET_MIN_BYTES:
+            env["LOOM_SEALING_SECRET"] = signing
     if ephemeral and "adoption_telemetry_enabled" not in settings.model_fields_set:
         # Each new directory is a new installation to the adoption collector, and a
         # test run is none: no report unless the environment or its settings file asks.

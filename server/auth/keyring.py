@@ -1,11 +1,9 @@
 """Token signing keys: the root secret, and the keys in `loom.signing_keys`.
 
-`LOOM_JWT_SECRET` is the signing root. It signs and verifies as kid `default`.
-The private half of every other signing key is a stored value, sealed as every
-stored credential is (`server/core/secrets_at_rest.py`): under the sealing root
-once one is configured and every replica opens it, else under `LOOM_JWT_SECRET`.
-So a Loom that reaches this ClickHouse with the same roots verifies every token
-any other Loom of the deployment minted.
+`LOOM_JWT_SECRET` signs and verifies as kid `default`. The private half of every
+other signing key is sealed under the sealing root, as every stored credential
+is (`server/core/secrets_at_rest.py`), so a Loom that reaches this ClickHouse with
+the same two roots verifies every token any other Loom of the deployment minted.
 
 Under the Postgres authority the keyring is the Postgres table of that name
 (`server.auth.pg_keyring`, schemas/pg_migrations/080_signing_keys.sql), on the
@@ -28,8 +26,7 @@ commands and `loom mint-token` refuse to run there and `/v1/health` and
 `loom doctor` say so. The workers leader (or a keyring command) writes it.
 
 A PEM RSA `LOOM_JWT_SECRET` signs and verifies RS256 as kid `default` unless
-`default` is retired, and seals stored values as any `LOOM_JWT_SECRET` does while
-no sealing root is the target. A gateway key of kid `default`
+`default` is retired. A gateway key of kid `default`
 (`jwt_public_keys_json`) verifies beside it.
 """
 
@@ -109,7 +106,7 @@ class _View:
 
     keys: dict[str, SigningKey] = dataclasses.field(default_factory=dict)
     retired: frozenset[str] = frozenset()
-    # Kids whose key does not unseal with this root secret.
+    # Kids whose key does not unseal with this sealing root.
     unsealable: frozenset[str] = frozenset()
     # The `default` row: "match" (sealed under this root secret), "other"
     # (another root's), "absent", or None before a read.
@@ -518,7 +515,7 @@ async def _read(*, ch: _CHClient | None = None) -> _View | None:
     view = dataclasses.replace(view, read_at=time.monotonic(), loaded=True)
     for kid in sorted(view.unsealable - _warned):
         _warned.add(kid)
-        log.warning("signing key %s does not unseal with this root secret; skipped", kid)
+        log.warning("signing key %s does not unseal with this sealing root; skipped", kid)
     if view.root_row == "other" and "root" not in _warned:
         _warned.add("root")
         log.error(

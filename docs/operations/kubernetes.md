@@ -65,15 +65,15 @@ The first pod runs the migrations under the migrate lease and the others wait fo
 so the first install takes a few minutes. The startup probe allows 15 minutes
 (`probes.startup`), which also covers cloning the git mirrors.
 
-The embedding settings go through `embedding.*`, the signing root and its previous value
-through `secrets.jwtSecret` and `secrets.jwtSecretPrevious`, and the sealing root and its
-previous value through `secrets.sealingSecret` and `secrets.sealingSecretPrevious` (at
-least 32 characters, different from `secrets.jwtSecret`); the chart guards these (below).
-The roots can instead live in the `secrets.existingSecret` Secret, whose contents the
-chart cannot check; a set `secrets.sealingSecret` or `secrets.sealingSecretPrevious` then
-fails, as `secrets.jwtSecretPrevious` does. A key manager's wrapped root goes in
-`secrets.extra.LOOM_SEALING_KMS_KEY` and its command in `env.LOOM_SEALING_KMS_COMMAND`;
-readiness checks both. The chart refuses all of them in `env`, `extraEnv`,
+The embedding settings go through `embedding.*`, the signing root through
+`secrets.jwtSecret`, and the sealing root and its previous value through
+`secrets.sealingSecret` and `secrets.sealingSecretPrevious` (at least 32 characters,
+different from `secrets.jwtSecret`); the chart guards these (below). A render without a
+sealing root fails: stored credentials open under it alone. The roots can instead live in
+the `secrets.existingSecret` Secret, whose contents the chart cannot check; a set
+`secrets.sealingSecret` or `secrets.sealingSecretPrevious` then fails. A key manager's
+wrapped root goes in `secrets.extra.LOOM_SEALING_KMS_KEY` and its command in
+`env.LOOM_SEALING_KMS_COMMAND`; readiness checks both. The chart refuses all of them in `env`, `extraEnv`,
 `settingsFile` and `secrets.extra`, and an `envFrom` source must not carry them either. The
 deployment probe port goes through `cellProbe.port` below. Every other
 setting goes in `env` (plain values) or `secrets.extra` (keys), named as in
@@ -260,8 +260,8 @@ nothing: leave `mustMatchChange.publish` and `LOOM_JWT_SECRET` as they are. Unde
 Postgres authority a pre-upgrade publish Job ([changing what cannot
 roll](#changing-what-cannot-roll)) that runs before the new build's `loom migrate` or first
 boot has copied the signing keys, the sessions' refresh grants and the model provider
-configurations into Postgres fails: its `loom secrets reseal --dry-run` refuses until then,
-and `loom signing-key record-root` until the signing keys are copied. Publish a root change
+configurations into Postgres fails: its `loom signing-key record-root` refuses until the
+signing keys are copied. Publish a root change
 with a later upgrade, once the new build serves.
 
 A stopping pod answers not-ready and keeps serving for `shutdown.readyDelaySeconds`
@@ -329,50 +329,31 @@ next upgrade: follow the publish with a `helm upgrade --reuse-values` (the same 
 publish), or a later `kubectl rollout restart` surges every web pod. A `helm rollback` to
 the publish revision brings that strategy back too: follow it the same way. Then:
 
-- **New root secret:** tokens the old root signed (kid `default`) stop verifying at once;
+- **New signing root:** tokens the old root signed (kid `default`) stop verifying at once;
   mint new ones. Tokens signed with a keyring key (`loom signing-key rotate`) keep
-  verifying. Set `secrets.jwtSecretPrevious` to the old root in the same upgrade, and what
-  it sealed keeps opening: after the rollout a `post-upgrade` Job runs
-  `loom secrets reseal`, which seals the stored credentials, signing keys and rebuild
-  recipes again under the new root (the publish Job checks first that it can, so a
-  failing one publishes nothing). The reseal and that check refuse while a model change
-  is pending, so the upgrade stops before it publishes: let a rebuild finish, and retry
-  or discard a failed one in Admin › Models first. The previous root only opens sealed
-  values; it never verifies a token. Remove it in a later upgrade once
-  `kubectl exec deploy/loom -- loom secrets reseal --check` exits 0. Until then it also
-  counts the SSO sign-ins in flight (a code, a device grant,
-  an approval or link awaiting its click) whose identity-provider token only the old root
-  opens: they are not rewritten, and expire within minutes; the check names when the last
-  one does. Under the Postgres authority it waits the same way for the SSO sessions whose
-  identity-provider token only the old root opens: they are not resealed, and lapse
-  within 30 days.
-  A value it lists as opening with neither root was lost before this rotation:
-  enter it again. Without it, the stored credentials stop opening: enter them again.
-  Neither the reseal nor its check reaches a tracker feed's token, which is kept in the
-  team's own record database: before removing a previous root, sync every repository
-  the feed configures, as [the rotation steps](./deployment.md#identity-and-authentication)
-  give. With a sealing root set and resealed, a new signing root changes no stored value.
-  If the old root leaked, also rotate the signing keys and retire the old kids
+  verifying. The signing root seals no stored value, so nothing is resealed. If the old
+  root leaked, also rotate the signing keys and retire the old kids
   ([tokens and grants](../guides/tokens-and-grants.md#revoke-and-rotate)).
 - **The sealing root:** each change rolls the pods (the Secret's checksum keys both
   values), and after the rollout the `post-upgrade` Job runs `loom secrets reseal`
-  whenever `LOOM_JWT_SECRET_PREVIOUS`, `LOOM_SEALING_SECRET`,
-  `LOOM_SEALING_SECRET_PREVIOUS` or `LOOM_SEALING_KMS_KEY` is set, `secrets.existingSecret`
-  included. It retries an exit 2 (a pod of the earlier build still stopping, or a key
-  manager that has not answered) every 10 s until the Job's deadline, ends successfully
-  on an exit 3 (a model change in progress: nothing was written, and the next upgrade's
-  Job reseals), and fails the upgrade on any other failure. A first set together with the
-  upgrade to this release is one `helm upgrade` with `secrets.sealingSecret`. A first set
-  on a release already at this one is two: `secrets.sealingSecretPrevious`, then
-  `secrets.sealingSecret` with the previous cleared. A replacement is three: the new root
-  as `secrets.sealingSecretPrevious`, then the two swapped (the Job reseals), then the
-  previous cleared once `kubectl exec deploy/loom -- loom secrets reseal --check` exits 0.
-  Before the next release, `kubectl exec deploy/loom -- loom secrets reseal --check-open`
-  exits 0 once every stored value opens under the sealing root. Set a first sealing root
-  in an upgrade that leaves `secrets.jwtSecret` alone, and replace the signing root in
-  another: while any sealing root is set and a pod of the earlier build still runs, the
-  publish Job's `loom secrets reseal --dry-run` exits 2, so an upgrade that publishes a new
-  signing root together with a first sealing root fails its publish Job.
+  whenever `LOOM_SEALING_SECRET`, `LOOM_SEALING_SECRET_PREVIOUS` or
+  `LOOM_SEALING_KMS_KEY` is set, `secrets.existingSecret` included. It retries an exit 2
+  (a key manager that has not answered) every 10 s until the Job's deadline, ends
+  successfully on an exit 3 (a model change in progress: nothing was written, and the next
+  upgrade's Job reseals), and fails the upgrade on any other failure. A replacement is
+  three upgrades: the new root as `secrets.sealingSecretPrevious`, then the two swapped
+  (the Job reseals), then the previous cleared once
+  `kubectl exec deploy/loom -- loom secrets reseal --check` exits 0. Until then the check
+  also counts the SSO sign-ins in flight (a code, a device grant, an approval or link
+  awaiting its click) whose identity-provider token only the previous root opens: they
+  are not rewritten, and expire within minutes; the check names when the last one does.
+  Under the Postgres authority it waits the same way for the SSO sessions whose
+  identity-provider token only the previous root opens: they are not resealed, and lapse
+  within 30 days. A value it lists as opening under neither root was lost before this
+  rotation: enter it again. Neither the reseal nor its check reaches a tracker feed's
+  token, which is kept in the team's own record database: before clearing the previous
+  root, sync every repository the feed configures, as
+  [the rotation steps](./deployment.md#identity-and-authentication) give.
 - **New embedding model:** run `loom reembed` in a pod
   ([deployment](./deployment.md)).
 
@@ -382,8 +363,15 @@ Run the upgrade with `--wait` and a `--timeout` above the startup budget (15 min
 fails after the Job ran (the Job half-done, or the apply refused), every pod is drifted: run
 the same upgrade again with the same token, which publishes again. If the upgrade timed out
 after the rollout started, the pods already carry the token and the retry does not publish;
-while `secrets.jwtSecretPrevious` is set, every upgrade's `post-upgrade` Job reseals what is
-left (as it does while any sealing root is set), and `loom secrets reseal` does it by hand.
+every upgrade's `post-upgrade` Job reseals what is left, and `loom secrets reseal` does it
+by hand.
+
+Every upgrade first runs a `pre-upgrade` Job, before every other hook:
+`loom secrets reseal --check-open` from the new image. When a stored value does not open
+under the sealing root or `LOOM_SEALING_SECRET_PREVIOUS` (a value an earlier release
+sealed under `LOOM_JWT_SECRET`), or no sealing root is set, the upgrade stops there with
+nothing changed: the Job's log names each value and the release to upgrade to first, whose
+`post-upgrade` reseal moves them under the sealing root.
 
 Every `helm rollback` first runs `loom deployment publish --check` with the target
 revision's env, and refuses a rollback whose root secret or embedding settings are not the
@@ -399,18 +387,14 @@ hooks do not publish on install: follow the install with an upgrade that sets a 
 With `secrets.existingSecret` the chart cannot see the Secret's contents, so it does not
 guard a new root secret there. A pod that starts after the Secret changed and before the
 publish is drifted and never ready, so change it only together with a publish: with the
-External Secrets Operator, update Secrets Manager (the new `LOOM_JWT_SECRET`, and the old
-one as `LOOM_JWT_SECRET_PREVIOUS`; `secrets.jwtSecretPrevious` applies to the chart's own
-Secret only), force a sync
+External Secrets Operator, update Secrets Manager (the new `LOOM_JWT_SECRET`), force a sync
 (`kubectl annotate externalsecret loom-secrets force-sync=$(date +%s) --overwrite`), wait
 for the ExternalSecret to be `Ready`, then upgrade with a new token, which rolls the pods
 so they read it. The guard and the live replica count read the release with `lookup`,
 which `helm template` (and so Argo CD) does not run: there the guard is off, and every
 render with a token set would publish again, so never set `mustMatchChange.publish` there.
-A publish is then `loom secrets reseal --dry-run && loom signing-key record-root && loom
-deployment publish --yes` in a pod with the new env (the dry run checks the previous root
-while the old one is still the recorded root), then `loom secrets reseal` once the new pods
-serve. A `loom login` code shown while the root changes stops matching (its key derives
+A publish is then `loom signing-key record-root && loom deployment publish --yes` in a pod
+with the new env. A `loom login` code shown while the root changes stops matching (its key derives
 from the root): run `loom login` again. So does an SSO sign-in started on a pod with the
 other root: start it again.
 

@@ -18,9 +18,6 @@ metadata:
 type: Opaque
 stringData:
   LOOM_JWT_SECRET: {{ $.Values.secrets.jwtSecret | quote }}
-  {{- with $.Values.secrets.jwtSecretPrevious }}
-  LOOM_JWT_SECRET_PREVIOUS: {{ . | quote }}
-  {{- end }}
   {{- with $.Values.secrets.sealingSecret }}
   LOOM_SEALING_SECRET: {{ . | quote }}
   {{- end }}
@@ -59,7 +56,7 @@ metadata:
     app.kubernetes.io/component: {{ .name }}
   annotations:
     helm.sh/hook: {{ .hook }}
-    helm.sh/hook-weight: "0"
+    helm.sh/hook-weight: {{ .weight | default "0" | quote }}
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 spec:
   backoffLimit: {{ .backoffLimit }}
@@ -141,17 +138,22 @@ spec:
         {{- end }}
 {{- end }}
 
+{{- /* Before anything changes, on every upgrade: this release opens stored credentials
+under the sealing root alone, so one that does not open under it (or under
+LOOM_SEALING_SECRET_PREVIOUS) refuses the upgrade, its keys named above the refusal. It runs
+this release's check against the previous release's schema, before every other hook, the
+publish Job's included: a publish first would leave the previous pods answering 503. With
+no sealing root configured the check exits 2, refused the same way. */}}
+{{ include "loom.hookJob" (dict "root" . "name" "sealing-check" "hook" "pre-upgrade" "backoffLimit" 0 "weight" "-5"
+  "command" (printf "loom secrets reseal --check-open || { echo '%s' >&2; exit 1; }" (include "loom.sealingRefusal" .))) }}
+---
 {{- if include "loom.publishing" . }}
-{{- /* Before the rollout: check a reseal can run (so a failing Job publishes
-nothing), take a new LOOM_JWT_SECRET as the keyring's root, and make this env
-the deployment's. Pods on the old configuration answer 503 from then on; the
+{{- /* Before the rollout: take a new LOOM_JWT_SECRET as the keyring's root, and make
+this env the deployment's. Pods on the old configuration answer 503 from then on; the
 rollout replaces them with pods that match. */}}
 {{ include "loom.hookJob" (dict "root" . "name" "publish" "hook" "pre-upgrade" "backoffLimit" 2
-  "command" "{ [ -z \"$LOOM_JWT_SECRET_PREVIOUS\" ] || loom secrets reseal --dry-run; } && loom signing-key record-root && loom deployment publish --yes") }}
+  "command" "loom signing-key record-root && loom deployment publish --yes") }}
 ---
-{{- end }}
-{{- if and (include "loom.existingSecret" .) .Values.secrets.jwtSecretPrevious }}
-{{- fail "with secrets.existingSecret, put LOOM_JWT_SECRET_PREVIOUS in that Secret, not secrets.jwtSecretPrevious" }}
 {{- end }}
 {{- if and (include "loom.existingSecret" .) .Values.secrets.sealingSecret }}
 {{- fail "with secrets.existingSecret, put LOOM_SEALING_SECRET in that Secret, not secrets.sealingSecret" }}
@@ -159,16 +161,15 @@ rollout replaces them with pods that match. */}}
 {{- if and (include "loom.existingSecret" .) .Values.secrets.sealingSecretPrevious }}
 {{- fail "with secrets.existingSecret, put LOOM_SEALING_SECRET_PREVIOUS in that Secret, not secrets.sealingSecretPrevious" }}
 {{- end }}
-{{- /* After the rollout, outside the outage: while a root other than
-LOOM_JWT_SECRET is set (here or in the existing Secret), seal again under the
-root the server seals under what another root sealed; the new pods open it
-through that root meanwhile. On every upgrade, so one whose publish timed out is
-resealed by the next; with nothing left it writes nothing and takes no row's lease.
-Exit 2 (a pod of the earlier build still stopping, or a key manager that has not
-answered) is retried until the Job's deadline; exit 3 (a model change in progress)
-wrote nothing, and the next upgrade's Job reseals. */}}
+{{- /* After the rollout, outside the outage: while a sealing root is set (here or in the
+existing Secret), seal again under the sealing root what LOOM_SEALING_SECRET_PREVIOUS
+sealed; the new pods open it through that root meanwhile. On every upgrade, so one whose
+Job timed out is resealed by the next; with nothing left it writes nothing and takes no
+row's lease. Exit 2 (a key manager that has not answered) is retried until the Job's
+deadline; exit 3 (a model change in progress) wrote nothing, and the next upgrade's Job
+reseals. */}}
 {{ include "loom.hookJob" (dict "root" . "name" "reseal" "hook" "post-upgrade" "backoffLimit" 2
-  "command" "[ -z \"$LOOM_JWT_SECRET_PREVIOUS$LOOM_SEALING_SECRET$LOOM_SEALING_SECRET_PREVIOUS$LOOM_SEALING_KMS_KEY\" ] || until loom secrets reseal; do rc=$?; [ $rc -eq 3 ] && exit 0; [ $rc -eq 2 ] || exit 1; sleep 10; done") }}
+  "command" "[ -z \"$LOOM_SEALING_SECRET$LOOM_SEALING_SECRET_PREVIOUS$LOOM_SEALING_KMS_KEY\" ] || until loom secrets reseal; do rc=$?; [ $rc -eq 3 ] && exit 0; [ $rc -eq 2 ] || exit 1; sleep 10; done") }}
 ---
 {{- /* A rollback re-applies this revision's env and Secret. Refuse one whose
 root secret or embedding space is not the published one: its pods would never

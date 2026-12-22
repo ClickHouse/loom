@@ -86,7 +86,6 @@ class _World:
             "identity_provider": "gateway",
             "cell": "",
             "jwt_secret": "connected-source-authority-test-root",
-            "jwt_secret_previous": "",
             "public_base_url": "https://app.example/prefix",
             "connect_gdrive_client_id": "document-client",
             "connect_gdrive_client_secret": "document-client-secret",

@@ -14720,9 +14720,27 @@ in ClickHouse as before.
      rollback to N-1 first moves every value back under `LOOM_JWT_SECRET`: set
      `LOOM_SEALING_SECRET_PREVIOUS` to the sealing root, unset `LOOM_SEALING_SECRET`, roll
      the replicas, run `loom secrets reseal`, then roll back
-     ([upgrades](../operations/upgrades.md)). The mixed-version gate checks that values
-     open across the builds and across a root's first roll (`sealed_values_across`);
-     `tests/unit/test_secrets_reseal.py` checks the reseal's target and refusals.
+     ([upgrades](../operations/upgrades.md)). `tests/unit/test_secrets_reseal.py` checks
+     the reseal's target and refusals; the mixed-version gate does not check this rule.
+654. **Stored values open only under the sealing root** (no migration): N opens a stored
+     credential, signing key or audit key under `LOOM_SEALING_SECRET` (or the root the key
+     manager unwraps from `LOOM_SEALING_KMS_KEY`) and `LOOM_SEALING_SECRET_PREVIOUS` alone,
+     and seals under the sealing root alone; `LOOM_JWT_SECRET` seals and opens only the
+     handles a caller holds (cookies, cursors), which N also opens under the sealing root,
+     where N-1 sealed them. N ignores `LOOM_JWT_SECRET_PREVIOUS`, and a server with auth on
+     and no sealing root fails readiness. N-1 is the release of rule 653, which opens every
+     root N seals under, so a mixed fleet reads every value either build writes. N-1 may
+     still hold values under `LOOM_JWT_SECRET` that N does not open, so the upgrade is
+     refused until `loom secrets reseal --check-open` exits 0 against N-1's stores: the
+     installer runs N-1's before it changes a file, the chart runs N's in a `pre-upgrade`
+     Job ahead of every other hook Job. Under the Postgres authority the check reads the
+     sessions' refresh grants too, so the upgrade waits while one N-1 sealed under
+     `LOOM_JWT_SECRET` is live (30 days at most). A rollback to N-1 needs no step.
+     `tests/unit/test_secrets_at_rest.py` checks that a value under the signing root opens
+     under no root; `tests/unit/test_secrets_reseal.py` the check's exits and the grants it
+     names; `scripts/gates/helm_sealing.py` and `tests/unit/test_install_script.py` the
+     refusals; the mixed-version gate checks that a value each build seals opens on the
+     other (`sealed_values_across`).
 
 654. **The assistant searches a namespace with documents through `loom_search`** (no
      migration; no stored shape). N's `?toolset=assistant` listing carries
@@ -15060,15 +15078,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a consent the person revokes through this build stops a base build taking a token
   whose parents name it within the `effective_within_s` the revoke answers
   (`consent_revoke_across`, rule 633);
-- a stored value the base build seals opens on this build; this build, holding a sealing
-  root, seals under the signing root while the base build serves, and the base build
-  opens that value; once every live process runs this build, a process holding the root
-  as `LOOM_SEALING_SECRET` seals under it, and one holding it as
-  `LOOM_SEALING_SECRET_PREVIOUS` alone opens that value and still seals under the signing
-  root. Each is a process of its build with its server's environment, which reads the
-  fleet from ClickHouse as a server does (`sealed_values_across`, rule 653; the part
-  while the base build serves is skipped where the base build has the sealing
-  migration);
+- a stored value each build seals opens on the other, both holding the servers' sealing
+  root; this build seals under it while the base build serves, and a process of this
+  build holding it as `LOOM_SEALING_SECRET_PREVIOUS` alone opens a value sealed under it.
+  Each is a process of its build with its server's environment, which reads the fleet
+  from ClickHouse as a server of a build that seals by the fleet does
+  (`sealed_values_across`, rule 654);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

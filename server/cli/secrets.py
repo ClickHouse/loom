@@ -1,20 +1,18 @@
 """`loom secrets`: the deployment's stored credentials, signing keys and audit key.
 
-`loom secrets reseal` seals every stored value again under the current seal root, the
-root the server seals under: the sealing root (LOOM_SEALING_SECRET, or the root
-LOOM_SEALING_KMS_KEY unwraps) once one is configured and every replica opens it, else
-LOOM_JWT_SECRET. A previous root (LOOM_JWT_SECRET_PREVIOUS, LOOM_SEALING_SECRET_PREVIOUS)
-can then be removed. A removed repository's leftover fetch token and a removed tracker
-source's leftover password are written empty instead, and never listed as ones to enter
-again. `--check-open` asks whether every stored value opens under a sealing root, the
-check the next release's upgrade runs. `loom secrets rotate --audit-key` makes a new
-audit key.
+`loom secrets reseal` seals every stored value again under the sealing root
+(LOOM_SEALING_SECRET, or the root LOOM_SEALING_KMS_KEY unwraps), so the root it replaced,
+LOOM_SEALING_SECRET_PREVIOUS, can then be removed. With no sealing root configured it
+refuses: the signing root opens no stored value. A removed repository's leftover fetch
+token and a removed tracker source's leftover password are written empty instead, and never
+listed as ones to enter again. `--check-open` asks whether every stored value opens under a
+sealing root, the check an upgrade runs before it changes anything. `loom secrets rotate
+--audit-key` makes a new audit key.
 """
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import contextlib
 import json
 import sys
@@ -40,21 +38,14 @@ _GRANTS = next(c for c in STORED if c.table == "loom.oauth_state")
 _PG_BATCH = 500
 # not a setting: bounds the doctor's diagnostic read of every stored value
 _SCAN_MAX = 100_000
-# The refusals of a reseal whose target is the sealing root.
+# The refusals of a reseal: no sealing root, or one the key manager does not unwrap.
 SET_ROOT_FIRST: Final = "set LOOM_SEALING_SECRET or LOOM_SEALING_KMS_KEY first"
 NOT_UNWRAPPED: Final = "the key manager did not unwrap LOOM_SEALING_KMS_KEY"
-FLEET_NOT_READY: Final = (
-    "a replica still runs a build that cannot open values sealed under the sealing root; "
-    "finish the rollout first"
-)
-# The roots a value may be under for a release that opens stored values under the sealing
-# roots alone.
-_SEALING_ROOTS: Final = frozenset({"sealing", "sealing_previous"})
 
 
 def _keys(table: str) -> tuple[str, ...]:
-    """The columns that name one row of `table`, to name a row whose value opens with
-    neither root."""
+    """The columns that name one row of `table`, to name a row whose value opens under no
+    root."""
     return next(c.key for c in (*STORED, *STORED_PG) if c.table == table)
 
 
@@ -100,10 +91,6 @@ _LEASED = {
     "loom.knowledge_hold_key": _hold_key_lease,
     "loom.entity_hash_key": _entity_key_lease,
 }
-
-
-class NotTheRoot(RuntimeError):
-    pass
 
 
 class ModelChangePending(RuntimeError):
@@ -153,8 +140,8 @@ def _sealed_in(raw: str, path: tuple[str, ...]) -> tuple[Any, Any, str]:
 
 
 def _resealed_value(raw: str, path: tuple[str, ...], purpose: str) -> tuple[str | None, bool]:
-    """The column value sealed again under the current seal root (None: nothing to
-    rewrite), and whether its sealed value opens with any root."""
+    """The column value sealed again under the sealing root (None: nothing to rewrite), and
+    whether its sealed value opens under either sealing root."""
     from server.core.secrets_at_rest import resealed, unseal
 
     doc, node, sealed = _sealed_in(raw, path)
@@ -169,46 +156,15 @@ def _resealed_value(raw: str, path: tuple[str, ...], purpose: str) -> tuple[str 
     return json.dumps(doc, sort_keys=True), True
 
 
-async def _check_previous(ch: Any) -> bool:
-    """LOOM_JWT_SECRET_PREVIOUS must be the root this deployment recorded (before
-    the publish) or LOOM_JWT_SECRET (after it): a mistyped one would reseal
-    nothing and let the old root be dropped with the values only it opens.
-    False when no root is recorded, so nothing could be checked; True with no
-    previous signing root, which no value's loss could be blamed on."""
-    from server.auth import pg_keyring
-    from server.auth.keyring import ROOT_KID, records_root
-    from server.core import pg
-    from server.settings import settings
-
-    if not settings.jwt_secret_previous:
-        return True
-    if pg.enabled():
-        recorded = await pg_keyring.root_record(ROOT_KID)
-    else:
-        row = await ch.query_one(
-            "SELECT sealed_key FROM loom.signing_keys FINAL WHERE kid = 'default'"
-        )
-        recorded = str(row["sealed_key"]) if row else ""
-    if recorded and not any(
-        records_root(recorded, str(s)) for s in (settings.jwt_secret, settings.jwt_secret_previous)
-    ):
-        raise NotTheRoot(
-            "LOOM_JWT_SECRET_PREVIOUS is not the root this deployment recorded; nothing was written"
-        )
-    return bool(recorded)
-
-
 async def reseal_all(
     ch: Any, *, dry_run: bool
-) -> tuple[dict[str, int], dict[str, int], dict[str, list[str]], bool]:
-    """Per table and column: how many values opened only with a root other than the
-    current seal root (and were written again, unless `dry_run`), how many removed rows'
-    leftovers no such root opens were written empty, and the keys of the rows whose value
-    opens with no root (lost before this rotation: re-enter them). The last item says
-    whether the previous root was checked against the recorded one; without that, a value
-    no root opens may mean a wrong previous root."""
+) -> tuple[dict[str, int], dict[str, int], dict[str, list[str]]]:
+    """Per table and column: how many values opened only with the previous root (and were
+    written again, unless `dry_run`), how many removed rows' leftovers no such root opens
+    were written empty, and the keys of the rows whose value opens with neither (lost
+    before this rotation: re-enter them)."""
     from server.core import audit_keys, mode_steps, pg, pg_code_repos
-    from server.core.secrets_at_rest import sealed_root, target_root
+    from server.core.secrets_at_rest import sealed_root
 
     await _refuse_pending_model_change(ch)
     if pg.enabled():
@@ -217,11 +173,10 @@ async def reseal_all(
         # the previous root.
         await mode_steps.ready(pg_code_repos.STEP)
         await mode_steps.ready(audit_keys.STEP)
-    checked = await _check_previous(ch)
     counts: dict[str, int] = {}
     cleared: dict[str, int] = {}
     lost: dict[str, list[str]] = {}
-    settled = {target_root(), "none"}
+    settled = {"sealing", "none"}
     for entry in STORED:
         table, column, purpose = entry.table, entry.column, entry.purpose
         if pg.enabled() and table in _IN_POSTGRES:
@@ -251,8 +206,8 @@ async def reseal_all(
                 if entry.clear_retired and not row["active"]:
                     # No build reads a removed repository's token or tracker source's
                     # password (an N-1 removal still copies it): clear it, whichever root
-                    # opens it, and never ask for it again. One under the current seal
-                    # root or none is no value still to move, and is counted apart.
+                    # opens it, and never ask for it again. One under the sealing root
+                    # or none is no value still to move, and is counted apart.
                     new: str | None = ""
                     leftovers += sealed_root(purpose, str(row[column])) in settled
                 else:
@@ -270,7 +225,7 @@ async def reseal_all(
                 lost[f"{table}.{column}"] = unopened
             if out and not dry_run:
                 await ch.insert(table, out, settings={"async_insert": 0})
-    return counts, cleared, lost, checked
+    return counts, cleared, lost
 
 
 async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, list[str]]]:
@@ -407,8 +362,8 @@ async def _reseal_clickhouse(
 ) -> tuple[int, list[str]]:
     """Owner erasure deletes registry rows physically, so each row is resealed under its
     namespace's source lease from a re-read: a row erased since the scan is left, and any
-    other is resealed from its newest version. A row the scan read under the current seal
-    root needs nothing and takes no lease, so a reseal with nothing to move costs one read.
+    other is resealed from its newest version. A row the scan read under the sealing root
+    needs nothing and takes no lease, so a reseal with nothing to move costs one read.
     A push setup's row is re-read and written under its namespace's push writer fence too,
     which the push setup's erasure takes. A lease held past its wait answers `OVERLOADED`
     and stops the reseal; run it again. How many were resealed, and the keys of those
@@ -533,21 +488,20 @@ async def _pg_grants(limit: int | None = None) -> AsyncIterator[dict[str, Any]]:
         after = (int(page[-1]["expires_at"]), str(page[-1]["id"]))
 
 
-async def _lapsing_grants() -> int:
-    """Under the Postgres authority, when the last of the sessions' refresh grants whose
-    identity provider token opens only under a root other than the current seal root lapses
-    (epoch seconds), 0 for none. Not resealed: a deployment holds too many to rewrite within
-    a hook's deadline, and each lapses 30 days after its refresh token was issued. 0 under
-    ClickHouse-only, where `STORED` reseals them. Each grant's root is told by its
-    signature alone: nothing is decrypted."""
-    from server.core.secrets_at_rest import sealed_root, target_root
+async def _previous_grants() -> tuple[int, int]:
+    """Under the Postgres authority, the sessions' refresh grants whose identity provider
+    token opens only with the previous root: how many, and when the last lapses (epoch
+    seconds). Not resealed: a deployment holds too many to rewrite within a hook's deadline,
+    a session's next refresh writes its grant under the sealing root, and the others lapse
+    30 days after they were issued. (0, 0) under ClickHouse-only, where `STORED` reseals
+    them. Each grant's root is told by its signature alone: nothing is decrypted."""
+    from server.core.secrets_at_rest import sealed_root
 
-    settled = {target_root(), "none"}
-    last = 0
+    n, last = 0, 0
     async for grant in _pg_grants():
-        if sealed_root(_GRANTS.purpose, str(grant["upstream_refresh"])) not in settled:
-            last = max(last, int(grant["expires_at"]))
-    return last
+        if sealed_root(_GRANTS.purpose, str(grant["upstream_refresh"])) == "sealing_previous":
+            n, last = n + 1, max(last, int(grant["expires_at"]))
+    return n, last
 
 
 def _sealed_under_previous(value: str) -> bool:
@@ -570,46 +524,32 @@ def _sealed_under_previous(value: str) -> bool:
 
 def _root_refusal() -> str:
     """Why this run may not use its sealing configuration: one readiness refuses as a
-    startup gate (a root set twice, shorter than 32 bytes, or equal to a signing root, which
-    would seal every value under a root that also signs), or a root the key manager has not
-    unwrapped, as the connected command's refresh took it (`model_command`); '' otherwise."""
+    startup gate (a root set twice, shorter than 32 bytes, or equal to the signing root with
+    auth on, which would seal every value under a root that also signs), or a root the key
+    manager has not unwrapped, as the connected command's refresh took it (`model_command`);
+    '' otherwise."""
     from server.auth import sealing
     from server.core import secrets_at_rest
 
     if refusal := sealing.configuration_refusal():
         return refusal
-    return NOT_UNWRAPPED if secrets_at_rest.sealing_state()[0] == "unavailable" else ""
-
-
-def _sealing_refusal() -> str:
-    """Why this run's seal target is not a sealing root it may use: `_root_refusal`, or a
-    replica that cannot open it yet; '' when it is."""
-    from server.core import secrets_at_rest
-
-    if refusal := _root_refusal():
-        return refusal
-    return "" if secrets_at_rest.sealing_state()[1] else FLEET_NOT_READY
+    return NOT_UNWRAPPED if secrets_at_rest.sealing_state() == "unavailable" else ""
 
 
 def _cmd_reseal(args: argparse.Namespace) -> int:
     from server.core import secrets_at_rest
-    from server.settings import settings
 
     if args.check_open:
         return _cmd_check_open(args)
-    sealing = secrets_at_rest.configured()
-    refusal = ""
-    if args.to_sealing_root and not sealing:
-        refusal = SET_ROOT_FIRST
-    elif not (sealing or settings.jwt_secret_previous or settings.sealing_secret_previous):
-        refusal = "set LOOM_JWT_SECRET_PREVIOUS to the root secret that was replaced"
-    if refusal:
-        print(f"✗ {refusal}", file=sys.stderr)
+    # Every reseal's target is the sealing root, so `--to-sealing-root` refuses where this
+    # does.
+    if not secrets_at_rest.configured():
+        print(f"✗ {SET_ROOT_FIRST}", file=sys.stderr)
         if args.dry_run or args.check:
             print(FEED_NOT_CHECKED)
         return 2
 
-    return _run_reseal(lambda ch: _reseal(ch, args, sealing=sealing), args)
+    return _run_reseal(lambda ch: _reseal(ch, args), args)
 
 
 def _run_reseal(go: Callable[[Any], Awaitable[int]], args: argparse.Namespace) -> int:
@@ -669,43 +609,17 @@ async def _copies_pending(advice: Callable[[str], str] = publish_later) -> bool:
     return False
 
 
-async def _settle_s(ch: Any, *, sealing: bool) -> float:
-    """How long a reseal waits before it scans, so that no process still seals under a root
-    it moves values off; 0 when none can, so a reseal on every upgrade waits only when its
-    target just changed. A process on the replaced signing root seals under it until its
-    next heartbeat finds it drifted (then it refuses every write). Once the target is the
-    sealing root, one that read the fleet gate before it opened seals under the signing
-    root until its next sealing refresh: the gate opened at most a live window after the
-    last beat of a build below SEALING_MIGRATION (`instances.read_below`)."""
-    from server.core import instances
-    from server.core.secrets_at_rest import SEALING_MIGRATION
-    from server.settings import settings
-
-    late = 2 * float(settings.instance_heartbeat_seconds) if settings.jwt_secret_previous else 0.0
-    if not sealing:
-        return late
-    gate = 2 * float(settings.jwt_keyring_refresh_seconds)
-    try:
-        age_ms, _live = await instances.read_below(ch, SEALING_MIGRATION)
-    except Exception:  # noqa: BLE001 — a fleet whose history cannot be read waits the whole window
-        return max(late, gate)
-    opened_s = max(0.0, age_ms / 1000 - instances.live_window_s())
-    return max(late, gate - opened_s)
-
-
-async def _reseal(ch: Any, args: argparse.Namespace, *, sealing: bool) -> int:
+async def _reseal(ch: Any, args: argparse.Namespace) -> int:
     from server.core import secrets_at_rest
 
-    if refusal := (_sealing_refusal() if sealing else _root_refusal()):
+    if refusal := _root_refusal():
         print(f"✗ {refusal}", file=sys.stderr)
         return 2
     if await _copies_pending():
         return 1
     dry = args.dry_run or args.check
-    if not dry:
-        await asyncio.sleep(await _settle_s(ch, sealing=sealing))
     try:
-        counts, cleared, lost, checked = await reseal_all(ch, dry_run=dry)
+        counts, cleared, lost = await reseal_all(ch, dry_run=dry)
         pg_counts, pg_lost = await reseal_postgres(dry_run=dry)
     except ModelChangePending as e:
         # Nothing was written and every value still opens: the chart's hook ends on it.
@@ -719,12 +633,12 @@ async def _reseal(ch: Any, args: argparse.Namespace, *, sealing: bool) -> int:
     try:
         pending, until = await in_flight(ch)
         # Read whole under the Postgres authority, so only for the check that needs it.
-        lapse = await _lapsing_grants() if args.check else 0
+        grants, lapse = await _previous_grants() if args.check else (0, 0)
     except Exception as e:  # noqa: BLE001 — only the check needs it; a reseal goes on
         print(f"! cannot read the sign-ins in flight or the sessions: {e}", file=sys.stderr)
         if args.check:
             return 1
-        pending, until, lapse = 0, 0, 0
+        pending, until, grants, lapse = 0, 0, 0, 0
     for where, n in counts.items():
         print(f"  {where}: {n} {'to reseal' if dry else 'resealed'}")
     for where, n in cleared.items():
@@ -734,23 +648,21 @@ async def _reseal(ch: Any, args: argparse.Namespace, *, sealing: bool) -> int:
             f"  loom.oauth_signin_state: {pending} sign-in{'s' * (pending > 1)} in flight "
             f"under the previous root, the last expiring at {_utc(until)}"
         )
-    if lapse:
+    if grants:
         print(
-            "  loom.oauth_state: sessions signed in under the previous root, not "
-            f"resealed; the last lapses at {_utc(lapse)}"
+            f"  loom.oauth_state: {grants} session{'s' * (grants > 1)} signed in under the "
+            f"previous root, not resealed; the last lapses at {_utc(lapse)}"
         )
     names = secrets_at_rest.root_names()
     for where, keys in lost.items():
         print(f"! {where}: opens under no root ({names}), enter it again: {', '.join(keys)}")
-    if lost and not checked:
-        print("✗ no recorded root to check LOOM_JWT_SECRET_PREVIOUS against", file=sys.stderr)
-        return 1
-    if args.check and (any(counts.values()) or pending or lapse):
-        others = secrets_at_rest.other_root_names()
-        print(f"✗ values still open only with {others}", file=sys.stderr)
+    if args.check and (any(counts.values()) or pending or grants):
+        print("✗ values still open only with LOOM_SEALING_SECRET_PREVIOUS", file=sys.stderr)
         return 1
     print(
-        "✓ dry run, nothing written" if dry else f"✓ resealed under {secrets_at_rest.target_name()}"
+        "✓ dry run, nothing written"
+        if dry
+        else f"✓ resealed under {secrets_at_rest.root_name('sealing')}"
     )
     return 0
 
@@ -851,9 +763,8 @@ async def check_open(ch: Any) -> dict[str, list[str]]:
 
     named: dict[str, list[str]] = {}
     async for entry, frozen, key, sealed in _stored_values(ch):
-        root = sealed_root(entry.purpose, sealed)
         # A frozen copy no root opens is never read, as the reseal leaves it unlisted.
-        if root not in _SEALING_ROOTS and not (frozen and root == "none"):
+        if not frozen and sealed_root(entry.purpose, sealed) == "none":
             named.setdefault(f"{entry.table}.{entry.column}", []).append(key)
     return named
 
@@ -941,21 +852,20 @@ def register_secrets_cli(sub: Any) -> None:
     ssub = p.add_subparsers(dest="secrets_cmd", required=True)
     rs = ssub.add_parser(
         "reseal",
-        help="Seal again under the current seal root (the sealing root once one is "
-        "configured, else LOOM_JWT_SECRET) what another root opens.",
+        help="Seal again under the sealing root what LOOM_SEALING_SECRET_PREVIOUS opens.",
     )
     rs.add_argument(
         "--to-sealing-root",
         action="store_true",
-        help="Refuse unless the target is the sealing root (exit 2)",
+        help="Refuse unless the target is the sealing root (exit 2); every reseal's is",
     )
     mode = rs.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Count, write nothing")
     mode.add_argument(
         "--check",
         action="store_true",
-        help="Write nothing; exit 1 while a value, or a sign-in in flight, opens only with a "
-        "root other than the current seal root",
+        help="Write nothing; exit 1 while a value, or a sign-in in flight, opens only with "
+        "LOOM_SEALING_SECRET_PREVIOUS",
     )
     mode.add_argument(
         "--check-open",

@@ -24,6 +24,9 @@ main() {
   # The release build writes its own version here; this file in the repository
   # installs the latest release.
   RELEASE_VERSION=latest
+  # The release whose installer sets LOOM_SEALING_SECRET and reseals stored credentials
+  # under it; this release opens them under that root alone.
+  SEALING_RELEASE=1.5.0
   REPOSITORY=${LOOM_REPOSITORY:-ClickHouse/loom}
   # Where the release files are served; a rehearsal serves its own.
   RELEASES_URL=${LOOM_RELEASES_URL:-"https://github.com/$REPOSITORY/releases"}
@@ -351,6 +354,26 @@ main() {
     [ "$below" = 0 ] || fail "Loom $installed is installed and this installer installs the older $version: to downgrade, pin LOOM_CLICKHOUSE_IMAGE in .env first (the upgrades guide, Downgrading an installer install), then set LOOM_VERSION=$version"
   fi
 
+  # An upgrade whose stored credentials may still be under LOOM_JWT_SECRET goes through
+  # the release that moves them first: refused here, before any file changes, when .env
+  # names no sealing root or when the installed release's check finds a value no sealing
+  # root opens. A release without that check exits 2 on its flag and is refused too.
+  if [ -f "$INSTALL_DIR/.env" ] && [ -f "$INSTALL_DIR/VERSION" ]; then
+    sealing_refusal="Run install.sh for Loom $SEALING_RELEASE first (LOOM_VERSION=$SEALING_RELEASE): it sets LOOM_SEALING_SECRET and reseals stored credentials. This release cannot open values sealed under LOOM_JWT_SECRET. Then run this installer again."
+    [ -n "$(get_env LOOM_SEALING_SECRET)$(get_env LOOM_SEALING_KMS_KEY)" ] || fail "$sealing_refusal"
+    if [ "$SKIP_START" = 1 ]; then
+      printf 'Not checked with LOOM_SKIP_START=1: `loom secrets reseal --check-open` must exit 0 on the installed Loom before this one starts\n'
+    else
+      checked="$tmp_dir/check-open.out"
+      if ! docker compose --project-directory "$INSTALL_DIR" --env-file "$INSTALL_DIR/.env" \
+        -f "$INSTALL_DIR/compose.yaml" run --rm loom loom secrets reseal --check-open \
+        >"$checked" 2>&1; then
+        cat "$checked" >&2
+        fail "$sealing_refusal"
+      fi
+    fi
+  fi
+
   mkdir -p "$INSTALL_DIR"
   cp "$bundle/compose.yaml" "$INSTALL_DIR/compose.yaml"
   cp "$bundle/VERSION" "$INSTALL_DIR/VERSION"
@@ -395,13 +418,6 @@ main() {
     printf 'Preserved existing %s/.env\n' "$INSTALL_DIR"
     had_env=1
     set_env LOOM_VERSION "$version"
-    # An install from before the sealing root: give it one, drawn as a new install's is.
-    # A root already there, or a key manager's, is never rewritten: what it sealed would
-    # stop opening.
-    if [ -z "$(get_env LOOM_SEALING_SECRET)" ] && [ -z "$(get_env LOOM_SEALING_KMS_KEY)" ]; then
-      set_env LOOM_SEALING_SECRET "$(LC_ALL=C od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-      printf 'Added LOOM_SEALING_SECRET to .env: stored credentials are sealed under it from this release\n'
-    fi
     # An install from before the extractor service: give it the token and the
     # server its URL, as a new install's template does; a URL already there is
     # the operator's and stays. Values are read as Compose reads them (quotes and
@@ -554,11 +570,6 @@ main() {
       *,bundled,*) ;;
       *) printf 'Before the first `up`, prepare your ClickHouse with:\n  docker compose --project-directory %s run --rm loom loom ch-setup\n' "$INSTALL_DIR" ;;
     esac
-    # The reseal below runs only on a stack this run starts. A kept .env holds a sealing
-    # root by now, and its stored credentials stay under LOOM_JWT_SECRET until it runs.
-    if [ -n "${had_env:-}" ]; then
-      printf 'After `up`, move stored credentials to the sealing root: run `docker compose --project-directory %s exec loom loom secrets reseal`, then `... reseal --check-open`; the next Loom release does not install until --check-open passes\n' "$INSTALL_DIR"
-    fi
     exit 0
   fi
 
@@ -647,29 +658,6 @@ main() {
     fi
     sleep 2
   done
-
-  # Stored credentials move to the sealing root once this build serves, so the next
-  # release, which opens them under it alone, finds none under LOOM_JWT_SECRET. A refusal
-  # to start (exit 2: a replica of the earlier build still stopping) is retried; any other
-  # failure leaves Loom up with every value still opening, and says what to run.
-  if [ -n "$(get_env LOOM_SEALING_SECRET)$(get_env LOOM_SEALING_KMS_KEY)" ]; then
-    resealed="$tmp_dir/reseal.out"
-    retries=0
-    while :; do
-      reseal_status=0
-      compose exec -T loom loom secrets reseal >"$resealed" 2>&1 || reseal_status=$?
-      [ "$reseal_status" = 2 ] && [ "$retries" -lt 6 ] || break
-      retries=$((retries + 1))
-      sleep 10
-    done
-    if [ "$reseal_status" = 0 ]; then
-      compose exec -T loom loom secrets reseal --check-open >>"$resealed" 2>&1 || reseal_status=$?
-    fi
-    if [ "$reseal_status" != 0 ]; then
-      cat "$resealed" >&2
-      printf 'Stored credentials are not yet sealed under the sealing root: run `docker compose --project-directory %s exec loom loom secrets reseal`, then `... reseal --check-open`; the next Loom release does not install until --check-open passes\n' "$INSTALL_DIR" >&2
-    fi
-  fi
 
   dashboard="http://$host:$port/"
   printf '\nLoom is ready.\n'

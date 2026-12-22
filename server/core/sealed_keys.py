@@ -1,10 +1,10 @@
-"""Deployment keys sealed under the current seal root: the hold key that keys held document
+"""Deployment keys sealed under the sealing root: the hold key that keys held document
 values (`server.knowledge.app.screening.hold_key`) and the entity hash key that keys
 entity match values (`server.memory.app.entity_key`).
 
 Each is 32 random bytes in one row (id 0) of its own table, drawn once under a cluster
 lease named after its sealing purpose, so every replica keys with the same one, and
-loaded by each process. `loom secrets reseal` rewrites the row under the seal target,
+loaded by each process. `loom secrets reseal` rewrites the row under the sealing root,
 holding the same lease, and never changes the key: what was keyed under it stays valid
 across a root replacement. A row that opens under none of the roots this process holds is
 never replaced, which would orphan everything keyed under it.

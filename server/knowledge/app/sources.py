@@ -355,7 +355,8 @@ def _sealed(purpose: str, credential: str) -> str:
         return seal(purpose, credential)
     except RuntimeError:
         raise ValidationError(
-            "this deployment has no LOOM_JWT_SECRET, so a credential cannot be stored",
+            "this deployment has no sealing root (LOOM_SEALING_SECRET), so a credential "
+            "cannot be stored",
             code="NO_ROOT_SECRET",
         ) from None
 

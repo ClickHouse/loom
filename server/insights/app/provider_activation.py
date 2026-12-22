@@ -11,7 +11,11 @@ from server.core.model_work_gate import get_model_work_gate
 from server.core.provider_keys import KEY_NAMES, environment_provider_key
 from server.embedding.embedder import provider_for
 from server.insights.api.models_provider_setup import ProviderSaveResult, ProviderSetupInput
-from server.insights.app.provider_credentials import open_configuration, seal_configuration
+from server.insights.app.provider_credentials import (
+    NO_SEALING_ROOT,
+    open_configuration,
+    seal_configuration,
+)
 from server.insights.app.provider_runtime import (
     apply_configuration,
     environment_embedding,
@@ -143,9 +147,7 @@ async def _save_locked(setup: ProviderSetupInput) -> ProviderSaveResult:
     try:
         envelope = seal_configuration(setup, saved_keys)
     except ValueError:
-        raise HTTPException(
-            409, "Set a unique LOOM_JWT_SECRET of at least 32 characters before saving keys"
-        ) from None
+        raise HTTPException(409, NO_SEALING_ROOT) from None
     embedding_changes = (
         setup.embedding.provider,
         setup.embedding.model,

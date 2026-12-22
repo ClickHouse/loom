@@ -168,7 +168,18 @@ emitted: an unquoted 12345 is a YAML integer, and Kubernetes wants a string. */}
 {{- /* Chart-owned settings, as env names.
 A JSON array: `include "loom.guardedNames" . | fromJsonArray`. */}}
 {{- define "loom.guardedNames" -}}
-["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_JWT_SECRET_PREVIOUS", "LOOM_SEALING_SECRET", "LOOM_SEALING_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
+["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_SEALING_SECRET", "LOOM_SEALING_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
+{{- end -}}
+
+{{- /* The release whose post-upgrade reseal moves stored credentials under the sealing
+root, which this chart's release alone opens them under; install.sh's SEALING_RELEASE
+names the same one. */}}
+{{- define "loom.sealingRelease" -}}1.5.0{{- end -}}
+
+{{- /* What the sealing-check hook prints when a stored value does not open under the
+sealing root. No single quote: the hook's shell quotes it in them. */}}
+{{- define "loom.sealingRefusal" -}}
+This release opens stored credentials only under the sealing root, and the values above do not open under it. Upgrade to Loom {{ include "loom.sealingRelease" . }} first with secrets.sealingSecret set (or LOOM_SEALING_SECRET in secrets.existingSecret) and let its post-upgrade reseal finish (`loom secrets reseal` in one of its pods runs it again), or enter again each value named above. Then upgrade again. Nothing was changed.
 {{- end -}}
 
 {{- /* "true" when cache.cloneMirrors is false. A release upgraded with --reuse-values
@@ -185,13 +196,13 @@ two differ. A JSON array. */}}
 ["LOOM_CODE_SCIP_DELTA_ENABLED", "LOOM_CODE_SCIP_TS_DELTA_ENABLED", "LOOM_CODE_SCIP_PY_DELTA_ENABLED", "LOOM_CODE_SCIP_GO_DELTA_ENABLED", "LOOM_CODE_SCIP_JVM_DELTA_ENABLED", "LOOM_CODE_SCIP_FULL_ENABLED"]
 {{- end -}}
 
-{{- /* Where a setting the chart guards is set instead: the signing and sealing roots and
-their previous values through secrets.* (or the existingSecret, which then holds them,
+{{- /* Where a setting the chart guards is set instead: the signing root, the sealing root
+and its previous value through secrets.* (or the existingSecret, which then holds them,
 unchecked by the chart), the embedding space through embedding.*. Takes (dict "key" <env or
 settings-file name> "root" $). */}}
 {{- define "loom.guardedThrough" -}}
 {{- $key := upper .key | trimPrefix "LOOM_" -}}
-{{- $values := dict "JWT_SECRET" "secrets.jwtSecret" "JWT_SECRET_PREVIOUS" "secrets.jwtSecretPrevious" "SEALING_SECRET" "secrets.sealingSecret" "SEALING_SECRET_PREVIOUS" "secrets.sealingSecretPrevious" -}}
+{{- $values := dict "JWT_SECRET" "secrets.jwtSecret" "SEALING_SECRET" "secrets.sealingSecret" "SEALING_SECRET_PREVIOUS" "secrets.sealingSecretPrevious" -}}
 {{- if eq $key "CELL_PROBE_PORT" -}}cellProbe.port
 {{- else if not (hasKey $values $key) -}}embedding.*, which the chart guards
 {{- else if include "loom.existingSecret" .root -}}the Secret {{ include "loom.existingSecret" .root }} (secrets.existingSecret)
@@ -882,8 +893,8 @@ root secret, so the pod template carries nothing to test a guess of any one
 key against; a root change itself rolls through the publish token. */}}
 {{- define "loom.secretChecksum" -}}
 {{- $s := .Values.secrets -}}
-{{- $keys := dict "ch" (ternary .Values.devClickhouse.password $s.clickhousePassword .Values.devClickhouse.enabled) "extra" $s.extra "previous" $s.jwtSecretPrevious "extractor" (ternary $s.extractorToken "" (or .Values.extractor.enabled (eq (include "loom.transcriberEnabled" .) "true"))) -}}
-{{- /* Keyed only when set, so a release without a sealing root keeps its checksum. */}}
+{{- $keys := dict "ch" (ternary .Values.devClickhouse.password $s.clickhousePassword .Values.devClickhouse.enabled) "extra" $s.extra "extractor" (ternary $s.extractorToken "" (or .Values.extractor.enabled (eq (include "loom.transcriberEnabled" .) "true"))) -}}
+{{- /* Keyed only when set: a key manager's root, or the existing Secret, holds none. */}}
 {{- with $s.sealingSecret }}{{ $_ := set $keys "sealing" . }}{{ end -}}
 {{- with $s.sealingSecretPrevious }}{{ $_ := set $keys "sealingPrevious" . }}{{ end -}}
 {{- printf "%s\n%s" $s.jwtSecret ($keys | toJson) | sha256sum -}}

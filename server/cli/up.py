@@ -90,13 +90,14 @@ def repo_root(explicit: str | None) -> Path | None:
 
 
 _EXTRACTOR_TOKEN = "LOOM_DOCUMENT_EXTRACTOR_TOKEN"
+_SEALING_SECRET = "LOOM_SEALING_SECRET"
 
 
 def bootstrap(root: Path, env_file: str) -> list[str]:
     """`make bootstrap` without make: create `.env` and the ClickHouse
     named_collections.xml bind-mount file when missing, and give an `.env`
-    without an extractor token one. Returns one line per file created or
-    changed (empty when there was nothing to do)."""
+    without an extractor token or a sealing root one. Returns one line per file
+    created or changed (empty when there was nothing to do)."""
     created: list[str] = []
     env_path = root / env_file
     if not env_path.exists():
@@ -109,6 +110,9 @@ def bootstrap(root: Path, env_file: str) -> list[str]:
             1,
         )
         template = template.replace(
+            f"{_SEALING_SECRET}=", f"{_SEALING_SECRET}={secrets.token_urlsafe(32)}", 1
+        )
+        template = template.replace(
             f"{_EXTRACTOR_TOKEN}=", f"{_EXTRACTOR_TOKEN}={secrets.token_hex(24)}", 1
         )
         template = template.replace(
@@ -118,18 +122,26 @@ def bootstrap(root: Path, env_file: str) -> list[str]:
         )
         write_private(env_path, template)
         created.append(f"created {env_file} from .env.example")
-    elif not read_env_file(env_path).get(_EXTRACTOR_TOKEN):
-        # An .env from before the extractor service: `make dev` would start it
-        # with no token, which it refuses.
-        text = env_path.read_text(encoding="utf-8")
-        line = f"{_EXTRACTOR_TOKEN}={secrets.token_hex(24)}"
-        # An empty value, bare or quoted, is the line to fill.
-        blank = re.compile(rf"^{_EXTRACTOR_TOKEN}=[ \t]*(?:\"\"|'')?[ \t]*$", re.MULTILINE)
-        text, filled = blank.subn(line, text, count=1)
-        if not filled:
-            text = text.rstrip("\n") + f"\n{line}\n"
-        write_private(env_path, text)
-        created.append(f"added {_EXTRACTOR_TOKEN} to {env_file}")
+    else:
+        values = read_env_file(env_path)
+        # An .env from before the extractor service, or before the sealing root:
+        # `make dev` would start the extractor with no token, which it refuses, and
+        # a server with auth on and no sealing root, which readiness refuses.
+        for name, value in (
+            (_EXTRACTOR_TOKEN, secrets.token_hex(24)),
+            (_SEALING_SECRET, secrets.token_urlsafe(32)),
+        ):
+            if values.get(name) or (name == _SEALING_SECRET and values.get("LOOM_SEALING_KMS_KEY")):
+                continue
+            text = env_path.read_text(encoding="utf-8")
+            line = f"{name}={value}"
+            # An empty value, bare or quoted, is the line to fill.
+            blank = re.compile(rf"^{name}=[ \t]*(?:\"\"|'')?[ \t]*$", re.MULTILINE)
+            text, filled = blank.subn(line, text, count=1)
+            if not filled:
+                text = text.rstrip("\n") + f"\n{line}\n"
+            write_private(env_path, text)
+            created.append(f"added {name} to {env_file}")
     nc = root / NAMED_COLLECTIONS
     named_collections_template = Path(str(nc) + ".template")
     if not nc.exists() and named_collections_template.exists():

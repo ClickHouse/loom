@@ -1279,6 +1279,38 @@ def test_windows_serving_and_restore_share_utf8_migrations(
     assert env["PYTHONIOENCODING"] == "utf-8"
 
 
+@pytest.fixture
+def no_roots(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("LOOM_JWT_SECRET", "LOOM_SEALING_SECRET", "LOOM_SEALING_KMS_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.usefixtures("no_roots")
+def test_with_auth_off_the_data_directorys_key_signs_and_seals(tmp_path: Path) -> None:
+    env = lite._server_env(Settings(_env_file=None, auth_required=False), tmp_path)
+    assert env["LOOM_JWT_SECRET"] == env["LOOM_SEALING_SECRET"] == lite.secret(tmp_path)
+
+
+@pytest.mark.usefixtures("no_roots")
+@pytest.mark.parametrize(
+    ("given", "sealing"),
+    [
+        # Auth on: a root of the operator's own, never the signing root.
+        ({"auth_required": True}, None),
+        # An operator's sealing root is the server's to read: never replaced.
+        ({"auth_required": False, "sealing_secret": "s" * 40}, None),
+        # An operator's signing root too short to be a sealing root seals nothing.
+        ({"auth_required": False, "jwt_secret": "short-operator-secret"}, None),
+        ({"auth_required": False, "jwt_secret": "j" * 40}, "j" * 40),
+    ],
+)
+def test_the_signing_root_seals_only_with_auth_off_and_no_root_of_its_own(
+    tmp_path: Path, given: dict[str, Any], sealing: str | None
+) -> None:
+    env = lite._server_env(Settings(_env_file=None, **given), tmp_path)
+    assert env.get("LOOM_SEALING_SECRET") == sealing
+
+
 def test_windows_supervisor_uses_server_encoding_for_redirected_logs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

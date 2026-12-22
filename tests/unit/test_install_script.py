@@ -951,23 +951,28 @@ def test_a_new_env_holds_a_sealing_root_apart_from_the_signing_root(install) -> 
     assert env["LOOM_SEALING_SECRET"] != env["LOOM_JWT_SECRET"]
 
 
-def test_an_upgrade_without_a_sealing_root_gains_one_and_keeps_every_other_line(
-    install,
-) -> None:
+SEALING_REFUSAL = (
+    "Loom installer: Run install.sh for Loom 1.5.0 first (LOOM_VERSION=1.5.0): it sets "
+    "LOOM_SEALING_SECRET and reseals stored credentials. This release cannot open values "
+    "sealed under LOOM_JWT_SECRET. Then run this installer again."
+)
+
+
+def _installed(target: Path) -> dict[str, bytes]:
+    return {name: (target / name).read_bytes() for name in (".env", "compose.yaml", "VERSION")}
+
+
+def test_an_upgrade_without_a_sealing_root_is_refused_before_any_file_changes(install) -> None:
     run, target = install
     assert run().returncode == 0
     env_path = target / ".env"
     lines = [x for x in env_path.read_text().splitlines() if not x.startswith("LOOM_SEALING_")]
     env_path.write_text("\n".join(lines) + "\n")
+    before = _installed(target)
     result = run()
-    assert result.returncode == 0, result.stderr
-    assert (
-        "Added LOOM_SEALING_SECRET to .env: stored credentials are sealed under it from this "
-        "release"
-    ) in result.stdout
-    after = env_path.read_text().splitlines()
-    assert [x for x in after if not x.startswith("LOOM_SEALING_")] == lines
-    assert re.fullmatch(r"[0-9a-f]{64}", _env(target)["LOOM_SEALING_SECRET"])
+    assert result.returncode == 1
+    assert SEALING_REFUSAL in result.stderr
+    assert _installed(target) == before
 
 
 @pytest.mark.parametrize(
@@ -982,85 +987,56 @@ def test_an_upgrade_keeps_a_sealing_root_or_a_key_managers_key(install, line: st
     env_path.write_text("\n".join([*lines, line]) + "\n")
     result = run()
     assert result.returncode == 0, result.stderr
-    assert "Added LOOM_SEALING_SECRET" not in result.stdout
+    # Not started, so the installed release's check is named, not run.
+    assert (
+        "Not checked with LOOM_SKIP_START=1: `loom secrets reseal --check-open` must exit 0 "
+        "on the installed Loom before this one starts"
+    ) in result.stdout
     assert env_path.read_text().splitlines() == [*lines, line]
 
 
-def test_an_upgrade_left_to_a_later_up_names_the_reseal(install) -> None:
-    """The reseal runs only on a stack the installer starts: an upgrade it leaves to the
-    operator's `up` says what to run after it, and a new install, with nothing stored, does
-    not."""
-    run, target = install
-    first = run()
-    assert first.returncode == 0, first.stderr
-    assert "secrets reseal" not in first.stdout
-    result = run()
-    assert result.returncode == 0, result.stderr
-    assert (
-        "After `up`, move stored credentials to the sealing root: run `docker compose "
-        f"--project-directory {target} exec loom loom secrets reseal`, then `... reseal "
-        "--check-open`; the next Loom release does not install until --check-open passes"
-    ) in result.stdout
-
-
-def test_a_started_install_reseals_then_checks_every_value_opens(
+def test_a_started_upgrade_runs_the_installed_releases_check_before_any_change(
     install, installer_env: dict[str, str]
 ) -> None:
     run, _ = install
+    assert run().returncode == 0
     _, docker_log = _start_stubs(installer_env)
     result = run(LOOM_SKIP_START="0")
     assert result.returncode == 0, result.stderr
     calls = docker_log.read_text().splitlines()
+    checks = [i for i, c in enumerate(calls) if c.endswith("loom secrets reseal --check-open")]
     up = next(i for i, c in enumerate(calls) if " up -d" in c)
-    reseals = [i for i, c in enumerate(calls) if c.endswith("exec -T loom loom secrets reseal")]
-    checks = [i for i, c in enumerate(calls) if c.endswith("secrets reseal --check-open")]
-    assert len(reseals) == 1 and len(checks) == 1, calls
-    assert up < reseals[0] < checks[0]
-    assert "not yet sealed" not in result.stderr
+    assert len(checks) == 1 and checks[0] < up, calls
+    assert " run --rm loom " in calls[checks[0]]
 
 
-def test_a_reseal_refused_until_the_rollout_ends_is_run_again(
-    install, installer_env: dict[str, str]
-) -> None:
+def test_a_new_install_runs_no_check(install, installer_env: dict[str, str]) -> None:
     run, _ = install
-    bin_dir = Path(installer_env["PATH"].split(":")[0])
-    count = bin_dir / "reseals"
+    _, docker_log = _start_stubs(installer_env)
+    assert run(LOOM_SKIP_START="0").returncode == 0
+    assert "--check-open" not in docker_log.read_text()
+
+
+# 1: a value opens under no sealing root; 2: a release without the check refuses its flag.
+@pytest.mark.parametrize("status", [1, 2])
+def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
+    install, installer_env: dict[str, str], status: int
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    before = _installed(target)
     _start_stubs(
         installer_env,
         docker_body=(
-            'case "$*" in *"secrets reseal --check-open") exit 0 ;;\n'
-            f'  *"secrets reseal") echo x >> {count}; [ "$(grep -c x {count})" -ge 3 ] || exit 2 ;;\n'
-            "esac\nexit 0"
+            f'case "$*" in *"--check-open") echo "values open under no root" >&2; '
+            f"exit {status} ;; esac\nexit 0"
         ),
     )
-    # The wait between runs, and the health poll's, return at once.
-    sleep = bin_dir / "sleep"
-    sleep.write_text("#!/bin/sh\nexit 0\n")
-    sleep.chmod(0o755)
     result = run(LOOM_SKIP_START="0")
-    assert result.returncode == 0, result.stderr
-    assert count.read_text().count("x") == 3
-    assert "not yet sealed" not in result.stderr
-
-
-@pytest.mark.parametrize("refused", ['*"secrets reseal"', '*"--check-open"'])
-def test_a_failed_reseal_names_the_commands_and_the_install_still_succeeds(
-    install, installer_env: dict[str, str], refused: str
-) -> None:
-    """A reseal or its check that fails leaves Loom up: every value still opens."""
-    run, target = install
-    _start_stubs(
-        installer_env,
-        docker_body=f'case "$*" in {refused}) echo "refused here" >&2; exit 1 ;; esac\nexit 0',
-    )
-    result = run(LOOM_SKIP_START="0")
-    assert result.returncode == 0, result.stderr
-    assert "refused here" in result.stderr
-    assert (
-        "Stored credentials are not yet sealed under the sealing root: run `docker compose "
-        f"--project-directory {target} exec loom loom secrets reseal`, then `... reseal "
-        "--check-open`; the next Loom release does not install until --check-open passes"
-    ) in result.stderr
+    assert result.returncode == 1
+    assert "values open under no root" in result.stderr
+    assert SEALING_REFUSAL in result.stderr
+    assert _installed(target) == before
 
 
 def _stub_curl(bin_dir: Path, *, fail: bool = False) -> Path:

@@ -160,9 +160,9 @@ def test_token_round_trips_and_is_not_plaintext(monkeypatch: pytest.MonkeyPatch)
 def test_rotated_secret_makes_the_token_unusable_not_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "jwt_secret", "one")
+    monkeypatch.setattr(settings, "sealing_secret", "one")
     enc = reg.encrypt_token("ghp_abc123")
-    monkeypatch.setattr(settings, "jwt_secret", "two")
+    monkeypatch.setattr(settings, "sealing_secret", "two")
     assert reg.decrypt_token(enc) == ""
 
 

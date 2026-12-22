@@ -36,7 +36,8 @@ OK_BODY: dict[str, Any] = {"status": "ok", "build_commit": "abc1234", "pending_m
 def root(tmp_path: Path) -> Path:
     (tmp_path / ".env.example").write_text(
         "# stock\nCOMPOSE_PROJECT_NAME=\nLOOM_AUTH_REQUIRED=false\nLOOM_IDENTITY_PROVIDER=\n"
-        "LOOM_JWT_SECRET=\nLOOM_DOCUMENT_EXTRACTOR_TOKEN=\nLOOM_LLM_PROVIDER=fake\n"
+        "LOOM_JWT_SECRET=\nLOOM_SEALING_SECRET=\nLOOM_DOCUMENT_EXTRACTOR_TOKEN=\n"
+        "LOOM_LLM_PROVIDER=fake\n"
     )
     cfg = tmp_path / "deploy" / "clickhouse-config"
     cfg.mkdir(parents=True)
@@ -131,6 +132,9 @@ def test_bootstrap_creates_env_and_named_collections_once(root: Path) -> None:
     created = up.bootstrap(root, ".env")
     env = up.read_env_file(root / ".env")
     assert len(env["LOOM_JWT_SECRET"]) >= 40
+    # A root of its own: readiness refuses one equal to the signing root under auth.
+    assert len(env["LOOM_SEALING_SECRET"]) >= 40
+    assert env["LOOM_SEALING_SECRET"] != env["LOOM_JWT_SECRET"]
     assert len(env["LOOM_DOCUMENT_EXTRACTOR_TOKEN"]) == 48  # the extractor refuses under 16
     assert env["COMPOSE_PROJECT_NAME"].startswith("loom-local-")
     assert (root / ".env").stat().st_mode & 0o777 == 0o600  # it will hold secrets
@@ -139,11 +143,10 @@ def test_bootstrap_creates_env_and_named_collections_once(root: Path) -> None:
         "created .env",
         f"created {up.NAMED_COLLECTIONS.as_posix()}",
     ]
-    (root / ".env").write_text("LOOM_AUTH_REQUIRED=true\nLOOM_DOCUMENT_EXTRACTOR_TOKEN=kept\n")
+    kept = "LOOM_AUTH_REQUIRED=true\nLOOM_DOCUMENT_EXTRACTOR_TOKEN=kept\nLOOM_SEALING_SECRET=kept\n"
+    (root / ".env").write_text(kept)
     assert up.bootstrap(root, ".env") == []  # second run: nothing overwritten
-    assert (
-        root / ".env"
-    ).read_text() == "LOOM_AUTH_REQUIRED=true\nLOOM_DOCUMENT_EXTRACTOR_TOKEN=kept\n"
+    assert (root / ".env").read_text() == kept
 
 
 @pytest.mark.parametrize(
@@ -164,6 +167,27 @@ def test_bootstrap_gives_an_older_env_an_extractor_token_once(root: Path, before
     assert (root / ".env").read_text().count("LOOM_DOCUMENT_EXTRACTOR_TOKEN=") == 1
     text = (root / ".env").read_text()
     assert up.bootstrap(root, ".env") == [] and (root / ".env").read_text() == text
+
+
+@pytest.mark.parametrize("line", ["", "LOOM_SEALING_SECRET=\n", 'LOOM_SEALING_SECRET=""\n'])
+def test_bootstrap_gives_an_older_env_a_sealing_root_once(root: Path, line: str) -> None:
+    """An .env from before the sealing root: a server with auth on would not start."""
+    before = "LOOM_AUTH_REQUIRED=true\nLOOM_DOCUMENT_EXTRACTOR_TOKEN=kept\n" + line
+    (root / ".env").write_text(before)
+    (root / ".env").chmod(0o600)
+    assert up.bootstrap(root, ".env")[0] == "added LOOM_SEALING_SECRET to .env"
+    env = up.read_env_file(root / ".env")
+    assert len(env["LOOM_SEALING_SECRET"]) >= 40 and env["LOOM_DOCUMENT_EXTRACTOR_TOKEN"] == "kept"
+    assert (root / ".env").read_text().count("LOOM_SEALING_SECRET=") == 1
+    text = (root / ".env").read_text()
+    assert up.bootstrap(root, ".env") == [] and (root / ".env").read_text() == text
+
+
+def test_bootstrap_leaves_a_key_managers_root_alone(root: Path) -> None:
+    kept = "LOOM_DOCUMENT_EXTRACTOR_TOKEN=kept\nLOOM_SEALING_KMS_KEY=wrapped\n"
+    (root / ".env").write_text(kept)
+    assert not [line for line in up.bootstrap(root, ".env") if ".env" in line]
+    assert (root / ".env").read_text() == kept
 
 
 def test_repo_root_prefers_explicit_then_cwd(
