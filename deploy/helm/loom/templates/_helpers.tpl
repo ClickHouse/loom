@@ -182,7 +182,7 @@ step through loom.sealingRelease is named for a release older than it. No single
 hook's shell quotes it in them. */}}
 {{- define "loom.sealingRefusal" -}}
 {{- $release := include "loom.sealingRelease" . -}}
-This release opens stored credentials only under the sealing root, and the values above do not open under it. Enter again each value named above, or: from a release older than Loom {{ $release }}, upgrade to Loom {{ $release }} first with secrets.sealingSecret set (or LOOM_SEALING_SECRET in secrets.existingSecret) and let its post-upgrade reseal finish (`loom secrets reseal` in one of its pods runs it again); from Loom {{ $release }} or later, set the root that sealed them as secrets.sealingSecretPrevious (or LOOM_SEALING_SECRET_PREVIOUS in secrets.existingSecret), which this release opens and its post-upgrade reseal moves them from. Then upgrade again. Nothing was changed.
+This release opens stored credentials only under the sealing root, and the values above do not open under it. Enter again each value named above, or: from a release older than Loom {{ $release }}, upgrade to Loom {{ $release }} first with secrets.sealingSecret set (or LOOM_SEALING_SECRET in secrets.existingSecret) and let its post-upgrade reseal finish (`loom secrets reseal` in one of its pods runs it again); from Loom {{ $release }} or later, set the root that sealed them as secrets.sealingSecretPrevious (or LOOM_SEALING_SECRET_PREVIOUS in secrets.existingSecret), which this release opens and its post-upgrade reseal moves them from, or run `loom secrets reseal` in a pod of the running release, which moves those it opens. Then upgrade again. Nothing was changed.
 {{- end -}}
 
 {{- /* What the sealing-check hook prints when its check could not run (any other exit): no

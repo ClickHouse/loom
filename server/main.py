@@ -278,8 +278,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     register_buffer_drainer("boot-writes", boot.drain_writes)
     from server.insights.app.provider_runtime import refresh_loop
 
-    if sealing_loop := await boot.open_sealed_values():
-        track(sealing_loop)
+    await boot.open_sealed_values()
     await boot.load_entity_key()
 
     emitter = get_emitter()

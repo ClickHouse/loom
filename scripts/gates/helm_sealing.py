@@ -54,7 +54,8 @@ REFUSAL = (
     "finish (`loom secrets reseal` in one of its pods runs it again); from Loom {release} or "
     "later, set the root that sealed them as secrets.sealingSecretPrevious (or "
     "LOOM_SEALING_SECRET_PREVIOUS in secrets.existingSecret), which this release opens and "
-    "its post-upgrade reseal moves them from. Then upgrade again. Nothing was changed."
+    "its post-upgrade reseal moves them from, or run `loom secrets reseal` in a pod of the "
+    "running release, which moves those it opens. Then upgrade again. Nothing was changed."
 )
 NOT_RUN = (
     "The sealing check could not run: see its output above. Fix what it names, then "

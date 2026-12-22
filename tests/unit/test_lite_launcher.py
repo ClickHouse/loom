@@ -1311,6 +1311,15 @@ def test_the_signing_root_seals_only_with_auth_off_and_no_root_of_its_own(
     assert env.get("LOOM_SEALING_SECRET") == sealing
 
 
+def test_lites_minimum_admits_no_root_readiness_refuses() -> None:
+    """Fails when Lite hands the server, as its sealing root, a signing root that readiness
+    refuses as too short: Lite keeps its own copy of the minimum."""
+    from server.auth import keyring, sealing
+
+    assert lite._SECRET_MIN_BYTES == keyring.MIN_HMAC_BYTES
+    assert lite._SECRET_MIN_BYTES >= sealing.MIN_ROOT_BYTES
+
+
 def test_windows_supervisor_uses_server_encoding_for_redirected_logs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

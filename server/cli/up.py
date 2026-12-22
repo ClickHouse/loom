@@ -5,7 +5,8 @@ What it does, in place of `make dev` + a health poll + `loom mint-token`:
   1. bootstrap: copy `.env.example` → `.env` and the ClickHouse
      `named_collections.xml` template when they are missing (the same two
      files `make bootstrap` creates; no `make` needed), and give an `.env`
-     without them an extractor token and, with auth off, a sealing root.
+     without them an extractor token and, with auth off, a sealing root. An
+     auth-on `.env` without a sealing root stops here: its server would not start.
   2. `docker compose --env-file .env -f compose.yaml -f
      dev/docker-compose.dev.yml --profile bundled up -d --build` (`--file` /
      `--no-build` override).
@@ -91,9 +92,9 @@ def repo_root(explicit: str | None) -> Path | None:
 
 _EXTRACTOR_TOKEN = "LOOM_DOCUMENT_EXTRACTOR_TOKEN"
 _SEALING_SECRET = "LOOM_SEALING_SECRET"
-_SEALING_MIN_BYTES = 32  # server.auth.sealing.MIN_ROOT_BYTES
-# A LOOM_JWT_SECRET line as `read_env_file` reads it, its value's text as written.
-_SIGNING_LINE = re.compile(r"^[ \t]*(?:export[ \t]+)?LOOM_JWT_SECRET[ \t]*=(.*?)[ \t]*$", re.M)
+# server.auth.sealing.MIN_ROOT_BYTES, copied: `make bootstrap` imports this module under a
+# Python without the server's dependencies (tests/unit/test_cli_up.py pins the two equal).
+_SEALING_MIN_BYTES = 32
 # Why an older `.env` gets no sealing root here (auth on, or a signing root too short to
 # seal), and what to do instead.
 _SEALING_UPGRADE = (
@@ -104,14 +105,17 @@ _SEALING_UPGRADE = (
 )
 
 
-def bootstrap(root: Path, env_file: str) -> list[str]:
+def bootstrap(root: Path, env_file: str) -> tuple[list[str], str]:
     """`make bootstrap` without make: create `.env` and the ClickHouse
     named_collections.xml bind-mount file when missing, give an `.env` without
     an extractor token one and, with auth off, an `.env` without a sealing root
     its signing root as one. Returns one line per file created or changed (empty
-    when there was nothing to do); an `.env` it cannot give a sealing root is
-    said on stderr."""
+    when there was nothing to do) and, for an `.env` that requires a token and has
+    no sealing root, why readiness refuses the server it starts ('' otherwise). An
+    auth-off `.env` whose signing root is too short to seal gets no root either,
+    said on stderr: its server starts, and opens nothing its stack stored."""
     created: list[str] = []
+    refusal = ""
     env_path = root / env_file
     if not env_path.exists():
         # Owner-only, like every other file the CLI writes a secret into:
@@ -146,23 +150,24 @@ def bootstrap(root: Path, env_file: str) -> list[str]:
             # An .env from before the sealing root: what the stack stored is sealed under
             # its LOOM_JWT_SECRET, which no new root opens. With auth off that root may
             # seal too (a token grants nothing a call without one lacks), so it becomes
-            # the sealing root and every stored value keeps opening; with auth on the
-            # server refuses it, and the values move on the previous release.
-            signing = values.get("LOOM_JWT_SECRET", "")
-            if _auth_on(values) or len(signing.encode()) < _SEALING_MIN_BYTES:
-                print(f"! {_SEALING_UPGRADE.format(env_file=env_file)}", file=sys.stderr)
+            # the sealing root and every stored value keeps opening; with auth on
+            # readiness refuses the server, and the values move on the previous release.
+            upgrade = _SEALING_UPGRADE.format(env_file=env_file)
+            if _token_required(values):
+                refusal = upgrade
+            elif len(values.get("LOOM_JWT_SECRET", "").encode()) < _SEALING_MIN_BYTES:
+                print(f"! {upgrade}", file=sys.stderr)
             else:
-                # The signing root's own text, quotes and all, so compose reads both alike.
-                text = env_path.read_text(encoding="utf-8")
-                *_, raw = _SIGNING_LINE.findall(text)
-                _fill(env_path, _SEALING_SECRET, raw)
+                # The signing root's own text, quotes and all, so compose reads both alike,
+                # from the line walk `values` came from.
+                _fill(env_path, _SEALING_SECRET, _written_values(env_path)["LOOM_JWT_SECRET"])
                 created.append(f"added {_SEALING_SECRET} to {env_file}, as LOOM_JWT_SECRET")
     nc = root / NAMED_COLLECTIONS
     named_collections_template = Path(str(nc) + ".template")
     if not nc.exists() and named_collections_template.exists():
         shutil.copyfile(named_collections_template, nc)
         created.append(f"created {NAMED_COLLECTIONS.as_posix()} from template")
-    return created
+    return created, refusal
 
 
 def _fill(env_path: Path, name: str, value: str) -> None:
@@ -181,6 +186,15 @@ def read_env_file(path: Path) -> dict[str, str]:
     """KEY=VALUE lines of a dotenv file; comments and blanks skipped, a
     surrounding pair of quotes stripped. Not a full dotenv parser: the
     containers get the file through compose."""
+    out = _written_values(path)
+    for key, value in out.items():
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            out[key] = value[1:-1]
+    return out
+
+
+def _written_values(path: Path) -> dict[str, str]:
+    """`read_env_file`'s values as written, quotes kept."""
     out: dict[str, str] = {}
     if not path.is_file():
         return out
@@ -191,10 +205,7 @@ def read_env_file(path: Path) -> dict[str, str]:
         if line.startswith("export "):
             line = line[len("export ") :]
         key, _, value = line.partition("=")
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        out[key.strip()] = value
+        out[key.strip()] = value.strip()
     return out
 
 
@@ -209,9 +220,10 @@ def stack_mode(env: dict[str, str]) -> str:
     return "single-user" if _auth_off(env) else "trust-network"
 
 
-def _auth_on(env: dict[str, str]) -> bool:
+def _token_required(env: dict[str, str]) -> bool:
     """Whether the server this `.env` starts requires a token, as
-    `Settings.auth_actually_required` reads it: single-user mode never does."""
+    `Settings.auth_actually_required` reads it: not with auth off (`_auth_off`), nor in
+    single-user mode, which keeps auth off whatever `LOOM_AUTH_REQUIRED` says."""
     return not _auth_off(env) and env.get("LOOM_IDENTITY_PROVIDER", "").strip() != "single-user"
 
 
@@ -714,8 +726,13 @@ def _cmd_up(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    for line in bootstrap(root, args.env_file):
+    created, refusal = bootstrap(root, args.env_file)
+    for line in created:
         print(f"✓ {line}")
+    if refusal:
+        # Readiness refuses this server: no compose up, no wait for a health that never comes.
+        print(f"✗ {refusal}", file=sys.stderr)
+        return 2
     env = read_env_file(root / args.env_file)
     mode = stack_mode(env)
     base_url = f"http://localhost:{args.port}"

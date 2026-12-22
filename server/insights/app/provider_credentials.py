@@ -3,7 +3,7 @@
 import json
 from collections.abc import Mapping
 
-from server.core.secrets_at_rest import seal, unseal
+from server.core.secrets_at_rest import root_names, seal, unseal
 from server.insights.api.models_provider_setup import ProviderSetupInput
 
 _PURPOSE = "model-provider-configuration"
@@ -35,3 +35,12 @@ def open_configuration(envelope: str) -> ProviderSetupInput:
     except (ValueError, KeyError, TypeError):
         # Pydantic's error structure can contain the submitted secret input.
         raise ValueError("provider_configuration_invalid") from None
+
+
+def unopened_refusal() -> str:
+    """Why the saved model settings stay shut when `open_configuration` refuses them, and
+    what opens them: only a sealing root does."""
+    return (
+        "Saved model settings do not open: set the sealing root that saved them as "
+        f"{root_names()}, or run `loom secrets reseal` on the release that saved them"
+    )

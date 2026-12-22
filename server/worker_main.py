@@ -61,9 +61,7 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
     with query_tag("boot.workers_child"):
         register_buffer_drainer("boot-writes", boot.drain_writes)
         track = retirement.get_gate().track
-        tasks: list[asyncio.Task[None]] = []
-        if sealing_loop := await boot.open_sealed_values():
-            tasks.append(track(sealing_loop))
+        tasks = await boot.open_sealed_values()
         await get_emitter().start()
         await registry_sources.refresh_db_sources(force=True, ch=ch)
         if not get_model_work_gate().closed:
