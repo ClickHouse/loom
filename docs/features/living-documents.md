@@ -996,6 +996,13 @@ A mark your branch already fixes clears at the merge: don't confirm it.
   its text); the nearest row then prints where to read it, and the text shown in its
   place says so. A section written by an agent names it on its line
   (`, by ci-bot (agent)`).
+- A document copied from outside Loom, as every repository document Loom mirrors is,
+  prints on every transport as an MCP reply prints it, since the hook prints the lines as
+  served: each line names the file by its field,
+  ``the file `text_owner.repo_path` names``, followed by the path, fenced, a page's line
+  is followed by its title, fenced, the text shown is fenced whole, and the part leads
+  with the sentence that says what the markers mean
+  ([copied text](provenance.md#copied-text-reaching-a-model)).
 - `document_token_budget` (0-2,000, default 300) caps the part; the line that names the
   sections left out, the pointer and the branch sentence print outside it. The marks and
   the sections each print, with their line naming the ones left out, only when the budget

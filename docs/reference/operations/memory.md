@@ -1241,8 +1241,8 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `in_instruction_file_dropped` | `int` | Rows left out because an instruction file of the request's repository (the `X-Loom-Repo` header) already carries them, at their current text, in a file the request's client loads. |
 | `namespaces_skipped` | `list[str]` | The memory namespaces the caller took up that `include_taken_up` left unread: the read stops at three. |
 | `documents` | `list[HookDocumentRow]` | The covering sections the documents part of `rendered` prints (at most three), nearest first. |
-| `documents_header` | `str` | `Docs covering <path> (Loom):` when `documents` is not empty. |
-| `documents_rendered` | `str` | The documents part as it ends `rendered`, after a blank line. |
+| `documents_header` | `str` | `Docs covering <path> (Loom):` when `documents` is not empty, after the line that says what the fence markers mean when a row printed fences its document. |
+| `documents_rendered` | `str` | The documents part as it ends `rendered` over HTTP, after a blank line. |
 | `documents_more` | `str` | `N more covering sections: loom_op knowledge.covering {...}`. |
 | `documents_tokens_estimate` | `int` | Size of `documents_rendered` at 4 chars per token. |
 | `document_marks` | `list[HookMarkRow]` | The open marks of the repository document read, in text order. |

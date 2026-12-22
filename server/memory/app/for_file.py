@@ -19,6 +19,7 @@ from server.core.ch import get_client, statement_timeout, stops_when_cut
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.ifc import UNTRUSTED_CLASSES
+from server.core.read_envelope import current_budget
 from server.core.repo_base import query_all_sliced
 from server.core.request_work import note_document_section
 from server.knowledge.app import covering
@@ -698,8 +699,8 @@ class _Opening:
 
     def note(self) -> list[str]:
         """The line after the rows when one fences its text (`prompt_fence.UNTRUSTED_NOTE`).
-        It follows them and leads none: a reader that leaves out a line it was given takes
-        the line after the header that is no row for what was compared."""
+        It follows them and leads none: a file hook that leaves out a line it was given may
+        take the line after the header that is no row for what was compared."""
         return [prompt_fence.UNTRUSTED_NOTE] if self.fenced else []
 
     def chars(self) -> int:
@@ -1704,6 +1705,21 @@ def _as_printed(row: dict[str, Any]) -> dict[str, Any]:
     return row | {"code_state": code_change.UNLINKED}
 
 
+def _joined(memory: str, documents: str, *, one_note: bool) -> str:
+    """`rendered`: the memory block, then the documents part after a blank line. With
+    `one_note` (MCP, whose reply serves `rendered` alone), the documents part leaves out
+    the sentence on the fence markers when the memory block says it. Otherwise each part
+    keeps its own: the file hook finds the memory block by taking `documents_rendered` off
+    the end of `rendered`, and prints either part without the other when the session
+    holds every row of one."""
+    if not memory:
+        return documents
+    note = prompt_fence.UNTRUSTED_NOTE
+    if one_note and note in memory.split("\n"):
+        documents = "\n".join(line for line in documents.split("\n") if line != note)
+    return f"{memory}\n\n{documents}"
+
+
 async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutput:
     # The contradicted-memory map loads beside the row reads (`user_contradicted`).
     contradicted = user_contradicted.launch_contradicted(input)
@@ -1762,7 +1778,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     )
     docs = docs or covering.HookDocuments()
     if docs.rendered:
-        rendered = f"{rendered}\n\n{docs.rendered}" if rendered else docs.rendered
+        rendered = _joined(rendered, docs.rendered, one_note=current_budget().fences_copied_text)
         tokens = (len(rendered) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN
     for section in docs.sections:
         note_document_section(*section)
