@@ -412,7 +412,7 @@ def test_the_corpus_check_returns_the_chunk_count_the_run_measured() -> None:
             "none",
             {"": 2, "builtin:openai": 1},
             0,
-            r"^answers ran under \{'builtin:openai': 1\}, though the arm names none$",
+            r"^answers ran under 'builtin:openai' \(1\), though the arm names none$",
         ),
         (
             "builtin:openai",
@@ -431,13 +431,13 @@ def test_the_corpus_check_returns_the_chunk_count_the_run_measured() -> None:
             "builtin:openai",
             {"builtin:openai": 2, "builtin:cohere": 1},
             3,
-            r"^answers ran under \{'builtin:cohere': 1\}, though the arm names 'builtin:openai'$",
+            r"^answers ran under 'builtin:cohere' \(1\), though the arm names 'builtin:openai'$",
         ),
         (
             "builtin:openai",
             {"builtin:openai": 1, "": 1},
             1,
-            r"^answers ran under \{'none': 1\}, though the arm names 'builtin:openai'$",
+            r"^answers ran under none \(1\), though the arm names 'builtin:openai'$",
         ),
     ],
     ids=[
@@ -649,7 +649,7 @@ def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
         (
             "builtin:openai",
             "builtin:cohere",
-            r"^answers ran under \{'builtin:cohere': 1\}, though knowledge_search_rerank_default"
+            r"^answers ran under 'builtin:cohere' \(1\), though knowledge_search_rerank_default"
             " names 'builtin:openai'$",
         ),
     ],
@@ -694,8 +694,8 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
 @pytest.mark.parametrize(
     ("second", "state", "served"),
     [
-        ("builtin:cohere", "applied", "builtin:cohere"),
-        ("builtin:cohere", "skipped", "builtin:cohere"),
+        ("builtin:cohere", "applied", "'builtin:cohere'"),
+        ("builtin:cohere", "skipped", "'builtin:cohere'"),
         ("", "applied", "none"),
         ("builtin:openai", "skipped", None),
     ],
@@ -730,7 +730,7 @@ def test_a_search_query_run_is_held_to_the_recorded_default_on_every_answer(
         return
     with pytest.raises(
         SystemExit,
-        match=rf"^answers ran under \{{'{served}': 1\}}, though knowledge_search_rerank_default"
+        match=rf"^answers ran under {served} \(1\), though knowledge_search_rerank_default"
         " names 'builtin:openai'$",
     ):
         run()

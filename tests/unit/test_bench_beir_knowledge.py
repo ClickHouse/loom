@@ -341,7 +341,7 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
     other = answer_under(hits, "builtin:cohere", query=True, literal="none")
     with pytest.raises(
         SystemExit,
-        match=r"^answers ran under \{'builtin:cohere': 1\}, though knowledge_search_rerank_default"
+        match=r"^answers ran under 'builtin:cohere' \(1\), though knowledge_search_rerank_default"
         " names 'builtin:openai'$",
     ):
         bk.search(

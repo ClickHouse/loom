@@ -420,7 +420,7 @@ def check_reranked(
     `reranked_by` empty, so a rerank arm needs one reranked answer, not every one. The
     refusals quote a reranker's name and write `none` bare, which a recorded empty default
     also names."""
-    named = "none" if rerank == "none" else repr(rerank)
+    named = _reranker_named(rerank)
     if rerank == "none" and reranked:
         raise SystemExit(
             f"a reranker was applied to {reranked} of the answers, though {named_by} names none"
@@ -430,8 +430,15 @@ def check_reranked(
             f"{named_by} names {named}, which was applied to no answer: it did not run"
         )
     want = "" if rerank == "none" else rerank
-    if others := {name or "none": n for name, n in sorted(in_force.items()) if name != want}:
-        raise SystemExit(f"answers ran under {others}, though {named_by} names {named}")
+    if others := sorted((name, n) for name, n in in_force.items() if name != want):
+        counts = ", ".join(f"{_reranker_named(name)} ({n})" for name, n in others)
+        raise SystemExit(f"answers ran under {counts}, though {named_by} names {named}")
+
+
+def _reranker_named(name: str) -> str:
+    """A reranker as a refusal names it: its name quoted, or `none` bare for no reranker
+    (`""` in force, `none` named)."""
+    return "none" if name in ("", "none") else repr(name)
 
 
 def check_arm_reranked(
