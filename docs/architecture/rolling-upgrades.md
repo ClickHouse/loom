@@ -14732,7 +14732,17 @@ in ClickHouse as before.
      clone does not hold stays in the key, an upload's commit added before the watermark
      moves, as does the commit of a native watermark whose window base the clone lacks,
      before the full run that clears it. N-1 neither writes nor reads the key, so a full
-     run N-1 makes from the cleared watermark leaves them until N's next pass. N's
+     run N-1 makes from the cleared watermark leaves them until N's next pass. Before a
+     run of N's pass writes the rows of a module `scip_commit_go_retry` names from a
+     commit, N names it there from a full run's base `""`, and drops it once its move
+     has landed and ended the module's marks, so a pass that stops in between leaves the
+     module owed in full. N-1 reads that as its own full-run retry: it runs the module in
+     full and leaves it out of its window run, and its full run lists no deletion, so the
+     compiler rows of a Go file of the module that the branch deleted before N-1's
+     target, and that no delta applied since retired, stay, reading stale as the fast
+     tier's rows of it are gone, until N's next full run of the module, which retires
+     each file of it with rows that its target lacks, or a window N runs that adds the
+     file back, as after a full-run retry on N-1 alone. N's
      harness builds a module whose own `go.mod` or `go.sum` a window changed, a module or
      workspace file it reads that the checkout tracks as a link counting as changed where
      the window changed a path the link's read passes, or where that read leaves the
