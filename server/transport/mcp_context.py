@@ -127,7 +127,9 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "include_per_item",
         }
     ),
-    "loom_query": frozenset({"reply_chars", "handle_ttl_s", "deadline_ms", "max_age_s"}),
+    "loom_query": frozenset(
+        {"reply_chars", "handle_ttl_s", "deadline_ms", "max_age_s", "include_per_item"}
+    ),
 }
 
 # Fixed-set options no op input holds yet: the listing keeps their place and budget, and

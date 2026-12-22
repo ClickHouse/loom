@@ -321,10 +321,10 @@ def test_a_cut_that_leaves_out_live_hits_records_none_of_them(
 
     async def go() -> None:
         await op(SearchInput(org="o", namespace="team", query="q"))
-        rr.flush_deferred(
+        await rr.flush_deferred(
             {"live": {"results": wire[:3]}, "truncated": True},
             dropped=wire[3:],
-            kept={"live.results": (3, 6)},
+            kept={"live.results": (0, 3, 6)},
         )
 
     _budgeted(go)
@@ -344,9 +344,9 @@ def test_live_legs_are_cut_by_position_only_when_they_name_every_live_hit() -> N
     """Legs that name the live list's hits one for one are cut with it; legs that name
     another count are no view of it and are left whole."""
     out = _searched_live({"plans": 4, "notes": 2})
-    assert rr._kept_view(out, {"live.results": (3, 6)})._live_legs[1].locators == ()
+    assert rr._kept_view(out, {"live.results": (0, 3, 6)})._live_legs[1].locators == ()
     out._live_legs = out._live_legs[:1]
-    assert rr._kept_view(out, {"live.results": (3, 6)})._live_legs == out._live_legs
+    assert rr._kept_view(out, {"live.results": (0, 3, 6)})._live_legs == out._live_legs
 
 
 # ------------------------------------------------------------- the answers that carry legs

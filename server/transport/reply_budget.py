@@ -824,10 +824,7 @@ def derived_of(shape: ReplyShape, paths: Iterable[str]) -> list[str]:
 async def _fit_items(fit: _Fit) -> Fitted:
     lists = lists_at(fit.payload, fit.shape.paths)
     flat = [item for _, items in lists for item in items]
-    # Live lists come last (`ReplyShape.live_paths`), so the first `stored_count` items in
-    # serve order are the stored ones.
     is_live = _live_flags(fit, lists)
-    stored_count = is_live.count(False)
     # The list of the first item in serve order, which a clip measures it in.
     first = next((path for path, items in lists if items), "")
     placeholder = Cut(reason=fit.reason, dropped=len(flat))
@@ -838,30 +835,14 @@ async def _fit_items(fit: _Fit) -> Fitted:
     # item: the skeleton left them out.
     riding = _riding_sizes(fit, lists)
     sizes = [size for path, items in lists for size in fit.measure.entries(path, items)]
+    head, all_stored = _stored_whole(fit, is_live, empty, sizes, riding, base)
     k, used = 0, base
-    # The skeleton of a reply that keeps the first item alone, clipped or whole, and the
-    # size of the reply that keeps every stored item whole before live items, if any.
-    head, all_stored = base, None
-    if 0 < stored_count < len(flat):
-        # A cut that keeps every stored item and leaves out live ones names no `next`: it
-        # is measured against the skeleton without one, and so is each live item after.
-        nexts = fit.placeholders(is_live, stored_count)
-        lean = fit.measure.whole(fit.with_cut(empty, placeholder, *nexts))
-        all_stored = lean + sum(sizes[:stored_count])
-        all_stored += sum(size for at, size in riding.items() if at < stored_count)
-        if all_stored <= fit.chars:
-            k, used = stored_count, all_stored
-        if stored_count == 1:
-            head = lean
-
-    async def too_small() -> ReplyBudgetTooSmallError:
-        # Refused for the least reply that keeps an item: the first alone, clipped when it
-        # can be, or every stored item whole.
-        least = await _least_kept(fit, lists, flat, key, head) if flat else head
-        return fit.refuse(least if all_stored is None else min(least, all_stored))
-
+    if all_stored is not None and all_stored <= fit.chars:
+        # Every stored item fits whole: the cut leaves out live items alone, and each live
+        # item after them is measured as such a cut is.
+        k, used = is_live.count(False), all_stored
     if k == 0 and head > fit.chars:
-        raise await too_small()
+        raise await _too_small(fit, lists, flat, key, head, all_stored)
     for size in sizes[k:]:
         used += size + riding.get(k, 0)
         if used > fit.chars:
@@ -881,7 +862,7 @@ async def _fit_items(fit: _Fit) -> Fitted:
         if clip is None:
             alone = await _lead_alone(fit, lists, flat)
             if alone is None:
-                raise await too_small()
+                raise await _too_small(fit, lists, flat, key, head, all_stored)
             return alone
         k = 1
     while True:
@@ -923,8 +904,48 @@ async def _fit_items(fit: _Fit) -> Fitted:
 
 
 def _live_flags(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> list[bool]:
-    """Whether each of `lists`' items, in serve order, is live (`ReplyShape.live_paths`)."""
+    """Whether each of `lists`' items, in serve order, is live (`ReplyShape.live_paths`).
+    Live lists come last, so the stored items lead."""
     return [path in fit.shape.live_paths for path, items in lists for _ in items]
+
+
+def _stored_whole(
+    fit: _Fit,
+    is_live: list[bool],
+    empty: dict[str, Any],
+    sizes: list[int],
+    riding: Mapping[int, int],
+    base: int,
+) -> tuple[int, int | None]:
+    """Of a reply that holds stored items before live ones, the skeleton a reply that
+    keeps its first item alone, clipped or whole, is measured against, and the size of the
+    reply that keeps every stored item whole; (`base`, None) for any other reply, whose
+    skeleton `base` measures. A cut that keeps every stored item and leaves out live ones
+    names no `next`: it is measured against the skeleton without one, and so is a reply
+    that keeps its one stored item alone."""
+    stored = is_live.count(False)
+    if not 0 < stored < len(is_live):
+        return base, None
+    placeholder = Cut(reason=fit.reason, dropped=len(is_live))
+    nexts = fit.placeholders(is_live, stored)
+    lean = fit.measure.whole(fit.with_cut(empty, placeholder, *nexts))
+    whole = lean + sum(sizes[:stored]) + sum(size for at, size in riding.items() if at < stored)
+    return lean if stored == 1 else base, whole
+
+
+async def _too_small(
+    fit: _Fit,
+    lists: list[tuple[str, list[Any]]],
+    flat: list[Any],
+    key: str | None,
+    head: int,
+    all_stored: int | None,
+) -> ReplyBudgetTooSmallError:
+    """The refusal of a reply that keeps no item, for the least reply that keeps one: its
+    first item alone, clipped in `key` when it can be, over the skeleton `head`, or, when
+    `all_stored` names its size, every stored item whole before live ones, if smaller."""
+    least = await _least_kept(fit, lists, flat, key, head) if flat else head
+    return fit.refuse(least if all_stored is None else min(least, all_stored))
 
 
 async def _lead_alone(

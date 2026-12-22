@@ -144,12 +144,12 @@ def test_loom_query_lists_each_call_field_and_requires_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A call of `loom_query` keeps every field of the op's call, since a catalogue hit may
-    name any of them, and the tool requires neither `calls` nor `handle`: it takes one of
-    the two."""
+    name any of them, and neither the tool nor a call requires a field: the tool takes
+    `calls` or `handle`, and a call `op`, or `source` with `sql`."""
     from server.live.api.models import LiveCallIn
 
     schema = _context_listing(monkeypatch)["loom_query"]["inputSchema"]
     call = schema["$defs"]["LiveCallIn"]
     assert list(call["properties"]) == list(LiveCallIn.model_fields)
-    assert call["required"] == ["op"]
+    assert "required" not in call
     assert "required" not in schema
