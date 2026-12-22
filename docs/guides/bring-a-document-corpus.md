@@ -161,12 +161,14 @@ qualification turns can never have a new digest approved. To move to a new diges
    `qualify: true` and the new `profile_digest`.
 3. On the claim whose `source.qualify.revision` is true, which names the new digest as
    `source.profile_digest`, the service lists nothing and puts no document but the
-   access probe `source.qualify.canary` names on a mirrored source; any other put is
-   refused with 422 `revision_turn`. Its last commit says `done` and carries a
-   `qualification` report of the new digest at `stage: live`, each capability word
-   once, the revision's contract as `revision_contract` and, after the probe,
-   `canary_put: true`. Without the probe a mirrored source's `document_permissions`
-   word counts as failed.
+   access probe `source.qualify.canary` names on a mirrored source: its `document_id`,
+   with an `access` list that names the canary's `member` in `emails` and its `group`
+   in `groups` ([the leak probe](../architecture/source-contract.md#the-leak-probe)).
+   Any other put is refused with 422 `revision_turn`. Its last commit says `done` and
+   carries a `qualification` report of the new digest at `stage: live`, each capability
+   word once, the revision's contract as `revision_contract` and, once the probe's put
+   answered `stored`, `canary_put: true`. Without the probe a mirrored source's
+   `document_permissions` word counts as failed.
 4. The administrator assigns the source again with the new `--profile-digest`, the
    other fields unchanged.
 

@@ -101,8 +101,9 @@ _SCAN_START = ("", "", "")
 class Expired:
     """What one pass of the copy age scan counted: sources whose copies it queued for
     retirement, `silent` when their last turn ended ok, importing or failed (the worker
-    stopped asking) and `waiting` when they wait for a person (needs_reconnect, blocked,
-    revoked) or are paused; and `silent_over_day`, the sources `schedule.silent` holds
+    stopped asking) and `waiting` when they wait for a person (`schedule.NEEDS_PERSON`:
+    needs_reconnect, blocked, revoked, upstream_disabled) or are paused; and
+    `silent_over_day`, the sources `schedule.silent` holds
     for: inside the bound and not paused, their last turn ended ok or importing, and
     nobody has verified them for more than a day; and `stale_lists`, the mirrored sources,
     not paused, holding a copy whose access list is past the source's bound, which no
