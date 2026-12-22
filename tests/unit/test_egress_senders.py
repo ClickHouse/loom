@@ -293,11 +293,12 @@ async def test_a_plain_git_job_to_an_unlisted_remote_is_refused_before_it_starts
     assert len(spawned) == 1
 
 
-# Network remotes `code.repo.add` does not take. The last nine hold user info: two
-# `https://` URLs the parser also refuses for a query or for their path, four whose user
-# info holds, written or percent-encoded, a character no job starts for, two whose
-# scheme is written in upper case or stands after white space, and an SSH URL with a
-# password.
+# Network remotes `code.repo.add` does not take. One has a port written with a digit
+# outside ASCII. The last fourteen hold user info: two `https://` URLs the parser also
+# refuses for a query or for their path, nine whose user info holds, written or
+# percent-encoded, a character no job starts for (a `/`, an `@`, a second `@`, a space,
+# a `?`, a `#`, a square bracket, a backslash, a control character), two whose scheme
+# is written in upper case or stands after white space, and an SSH URL with a password.
 NOT_TAKEN = [
     "ssh://v1.made-up%2Fteam@git.example/acme/api.git",
     "ssh://[git.example]@v1.made-up:2222/acme/api.git",
@@ -306,21 +307,30 @@ NOT_TAKEN = [
     "https://git.example/acme/[team]/api.git",
     "git+ssh://git@git.example/acme/api.git",
     "git.example:acme/api.git",
+    "https://git.example:\u00b2/acme/api.git",
     "https://ci@git.example/acme/api.git?ref=main",
     "https://ci@git.example/acme/[team]/api.git",
     "https://ci%2Fteam@git.example/acme/api.git",
     "https://ci%40v1.made-up@git.example/acme/api.git",
     "https://ci@v1.made-up@git.example/acme/api.git",
     "https://ci:made%20up@git.example/acme/api.git",
+    "https://ci%3Fteam@git.example/acme/api.git",
+    "https://ci:made%23up@git.example/acme/api.git",
+    "https://ci%5Bteam%5D@git.example/acme/api.git",
+    "https://ci%5Cteam@git.example/acme/api.git",
+    "https://ci:made%0Aup@git.example/acme/api.git",
     "HTTPS://ci@git.example/acme/api.git",
     " https://ci@git.example/acme/api.git",
     "ssh://git:made-up@git.example/acme/api.git",
 ]
 # `https://` URLs `code.repo.add` refuses for their user info alone, which an operator's
-# entry may hold: a job starts for each.
+# entry may hold: a job starts for each. The user name of the last holds a
+# percent-encoded percent sign before `2F`: decoded once it holds a percent sign and no
+# `/`.
 USER_INFO = [
     "https://ci@git.example/acme/api.git",
     "https://ci:made-up@git.example:8443/acme/api.git",
+    "https://ci%252Fteam@git.example/acme/api.git",
 ]
 
 
@@ -579,6 +589,60 @@ async def test_a_clone_of_a_remote_code_repo_add_does_not_take_answers_the_fixed
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("indexed", [False, True], ids=["not indexed yet", "indexed"])
+async def test_the_clone_step_of_a_pass_writes_no_part_of_a_remote_no_job_starts_for(
+    indexed: bool,
+    spawned: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Any,
+) -> None:
+    """Fails when the clone step of a pass, for an entry whose network remote
+    `code.repo.add` does not take, writes a stage or a log line that holds a part of the
+    remote, starts a job or leaves anything on the disk: it answers the fixed sentence,
+    which an entry not indexed yet shows as its `error` stage and the log shows beside
+    the entry's label."""
+    import json
+    import logging
+    import os
+
+    from server.code.app.index import bootstrap
+    from server.code.domain.index import state
+    from tests.unit.code_fixtures import repo_config
+
+    writes: list[tuple[str, str, str]] = []
+
+    class _State:
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return "a" * 40 if indexed and key == "git_head" else ""
+
+        async def set_state(
+            self, org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            writes.append((key, value, detail))
+
+    monkeypatch.setattr(bootstrap, "_MIRROR_JOBS", {})
+    cfg = repo_config(
+        org="org-a",
+        namespace="code-api",
+        git_dir=str(tmp_path / "clone.git"),
+        git_remote=NOT_TAKEN[-1],
+    )
+    with caplog.at_level(logging.DEBUG, logger="loom.code_index"):
+        await bootstrap.clone_in_background(cfg, _State())
+        job, _started = bootstrap._MIRROR_JOBS["clone", cfg.git_dir]
+        assert await job == state.UNREAD_REMOTE_REFUSAL
+        again = await bootstrap.clone_in_background(cfg, _State())
+    assert again == (False, state.UNREAD_REMOTE_REFUSAL)
+    shown = json.dumps({"reason": state.UNREAD_REMOTE_REFUSAL})
+    assert writes == ([] if indexed else [(state.STAGE_KEY, "error", shown)])
+    assert f"mirror clone of {cfg.label} failed: {state.UNREAD_REMOTE_REFUSAL}" in caplog.text
+    for part in ("git.example", "made-up", "acme", "ssh://"):
+        assert part not in caplog.text
+    assert spawned == [] and os.listdir(tmp_path) == []
+
+
+@pytest.mark.asyncio
 async def test_an_entry_another_instance_indexes_is_never_asked_for_its_remote(
     spawned: list[list[str]], monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -602,7 +666,7 @@ async def test_an_entry_another_instance_indexes_is_never_asked_for_its_remote(
     async def _forget(repo: Any, org: str, namespace: str, tiers: tuple[str, ...]) -> None:
         forgotten.append((org, namespace, *tiers))
 
-    monkeypatch.setattr(sandbox, "_unread_remote_refusal", lambda job: asked.append(job) or "")
+    monkeypatch.setattr(sandbox, "unread_remote_refusal", lambda job: asked.append(job) or "")
     monkeypatch.setattr(ingest_pass.erasing, "being_erased", _not_erased)
     monkeypatch.setattr(registry, "ensure_registered", _registered)
     monkeypatch.setattr(tier_health, "forget", _forget)

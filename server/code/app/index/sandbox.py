@@ -1175,14 +1175,15 @@ def _refused_for_user_info_alone(remote: str) -> bool:
     return True
 
 
-def _unread_remote_refusal(job: JobOptions) -> str:
+def unread_remote_refusal(job: Mapping[str, object]) -> str:
     """Why a git job's remote is not one a job is started for, '' when it is, and for a
-    job that names none. A network remote is one `parse_remote` takes, the rule
-    `code.repo.add` asks of the remote it stores, or an `https://` URL that rule refuses
-    for its user info alone (`_refused_for_user_info_alone`): the host and the port a
-    job is checked by are read from a remote that rule takes. A fixed sentence that
-    holds no part of the remote."""
-    named = job["network_git"].remote if "network_git" in job else ""
+    job that names none. `job` is `run_job`'s options, or `gitrepo.remote_access` alone
+    for a caller that asks before it writes anything about the job. A network remote is
+    one `parse_remote` takes, the rule `code.repo.add` asks of the remote it stores, or
+    an `https://` URL that rule refuses for its user info alone
+    (`_refused_for_user_info_alone`): the host and the port a job is checked by are read
+    from a remote that rule takes. A fixed sentence that holds no part of the remote."""
+    named: str = getattr(job.get("network_git"), "remote", "")
     if not named:
         return ""
     try:
@@ -1202,7 +1203,7 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     while it holds the job's output the job ends as a timeout.
 
     A job that names a network remote (`network_git`) starts only for a remote
-    `_unread_remote_refusal` passes: EgressRefused with `state.UNREAD_REMOTE_REFUSAL`
+    `unread_remote_refusal` passes: EgressRefused with `state.UNREAD_REMOTE_REFUSAL`
     for any other, before the sandbox, the outbound host check or the git proxy is asked.
 
     Network git (`network_git`) under LOOM_CODE_GIT_PROXY_URL runs here, as a plain
@@ -1218,7 +1219,7 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     or puts it in an error; when one of them is too short to mask, the job's output
     is withheld whole (`_withheld`). stdout as printed stays in the result for the
     tiers' failure classification alone (`JobResult.printed`)."""
-    if refused := _unread_remote_refusal(job):
+    if refused := unread_remote_refusal(job):
         raise EgressRefused(refused)
     if sandbox_available():
         done = await run_sandboxed(argv, **job)
@@ -1327,4 +1328,5 @@ __all__ = [
     "sandbox_state",
     "seccomp_filter",
     "tool_mounts",
+    "unread_remote_refusal",
 ]

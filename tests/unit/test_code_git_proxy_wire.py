@@ -384,7 +384,8 @@ async def test_a_clone_made_with_the_proxy_settings_stores_none_of_them(
 
 
 # `https://` URLs that hold user info and that a repository job starts for: a user name,
-# a token, both, percent-encoded characters, a port, an address in brackets.
+# a token, both, percent-encoded characters, a percent-encoded percent sign before `2F`
+# (decoded once it holds no `/`), a port, an address in brackets.
 _USER_INFO_FORMS = [
     "https://ci@git.example/acme/api.git",
     "https://ci:made-up@git.example/acme/api.git",
@@ -392,6 +393,7 @@ _USER_INFO_FORMS = [
     "https://ci:@git.example:8443/acme/api.git",
     "https://ci:made-up@git.example:8443/acme/api.git",
     "https://ci%2Bteam:made%3Aup@git.example/acme/api",
+    "https://ci%252Fteam@git.example/acme/api.git",
     "https://ci:made:up@git.example/acme/api.git",
     "https://ci:made-up@[2001:db8::1]/acme/api.git",
     "https://ci:made-up@[2001:db8::1]:8443/acme/api.git",
@@ -419,7 +421,7 @@ async def _asked_of_the_proxy(remote: str, tmp_path: Path) -> set[str]:
 
 def _refusal(remote: str) -> str:
     job: Any = {"env": {}, "timeout_s": 5, **gitrepo.remote_access(remote)}
-    return sandbox._unread_remote_refusal(job)
+    return sandbox.unread_remote_refusal(job)
 
 
 @pytest.mark.parametrize("remote", _USER_INFO_FORMS)

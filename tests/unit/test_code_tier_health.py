@@ -1070,6 +1070,34 @@ async def test_a_failed_clone_records_the_fetch_tier(
 
 
 @pytest.mark.asyncio
+async def test_a_clone_refused_for_the_entrys_remote_records_the_sentence_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the clone step of a pass records, for Loom's refusal of an entry's
+    remote, another text in the `fetch` tier than the fixed sentence: the record holds
+    no part of the remote."""
+    from server.code.app.index import bootstrap, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+
+    async def refused_clone(*_: Any) -> tuple[bool, str]:
+        return False, UNREAD_REMOTE_REFUSAL
+
+    monkeypatch.setattr(bootstrap, "clone_in_background", refused_clone)
+    cfg = type(
+        "Refused",
+        (_Cfg,),
+        {
+            "git_dir": str(tmp_path / "none.git"),
+            "git_remote": "git+ssh://git@git.example/acme/api.git",
+        },
+    )()
+    result = CodeIngestResult()
+    assert await ingest_pass._run_repo(cfg, result) is None
+    assert result.tier_outcomes[("o", "code-x", "fetch")] == UNREAD_REMOTE_REFUSAL
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["missing", "bad", "boom", "ok"])
 async def test_apply_delta_records_the_apply_not_the_callers_input(
     outcome: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

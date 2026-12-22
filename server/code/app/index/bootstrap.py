@@ -304,15 +304,23 @@ async def staged_clone(cfg: Any, repo: Any) -> str:
     """The leader's clone: `clone_and_pin`, '' on success, else why not. An entry not
     indexed yet shows `cloning` then `error` on its card; an indexed one keeps its
     stage (the mirror is a cache: a new host clones it again), and the path is logged
-    so a mistyped operator git_dir is not a silent multi-GB clone."""
+    so a mistyped operator git_dir is not a silent multi-GB clone. A remote no job
+    starts for (`sandbox.unread_remote_refusal`) is answered with that fixed reason
+    first: nothing is logged or staged with the remote, and nothing starts."""
+    from server.code.app.index.gitrepo import job_remote, remote_access
+    from server.code.app.index.sandbox import unread_remote_refusal
+
     indexed = bool(str(await repo.get_state(cfg.org, cfg.namespace, "git_head") or ""))
+    if refused := unread_remote_refusal(remote_access(job_remote(cfg.git_remote))):
+        if not indexed:
+            await set_stage(repo, cfg.org, cfg.namespace, "error", reason=refused)
+        return refused  # logged by the mirror job
     if indexed or cfg.source != "registry":
         logger.warning(
-            "bootstrap: %s has no mirror at %s (cwd %s); cloning %s there",
+            "bootstrap: %s has no mirror at %s (cwd %s); cloning there",
             cfg.label,
             cfg.git_dir,
             Path.cwd(),
-            cfg.git_remote,
         )
     if not indexed:
         await set_stage(repo, cfg.org, cfg.namespace, "cloning", remote=cfg.git_remote)
