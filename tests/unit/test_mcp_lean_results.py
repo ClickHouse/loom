@@ -1037,18 +1037,31 @@ def test_a_named_bodies_is_kept_over_mcp(bodies: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("sent", "served"),
-    [(50, 200), (8000, 8000), ("8000", 8000), (99_999, 32_000), ("x", None), (-5, None)],
+    ("sent", "served", "named"),
+    [
+        (50, 200, True),
+        (8000, 8000, False),
+        ("8000", 8000, False),
+        (99_999, 32_000, True),
+        ("x", None, False),
+        (-5, None, False),
+    ],
 )
-def test_a_body_budget_is_clamped_into_its_bounds_over_mcp(sent: Any, served: Any) -> None:
-    """Over MCP a `body_budget_tokens` past its bounds reads the nearer bound, and one that
-    is no whole number is dropped, where HTTP would refuse both; `top_k` still clamps."""
+def test_a_body_budget_is_clamped_into_its_bounds_over_mcp(
+    sent: Any, served: Any, named: bool
+) -> None:
+    """Over MCP a `body_budget_tokens` past its bounds reads the nearer bound, named as the
+    reply's `applied` entry, and one that is no whole number is dropped, where HTTP would
+    refuse both; `top_k` still clamps."""
+    from server.core.read_envelope import Applied
     from server.transport.mcp_defaults import coerce_search_arguments
 
     arguments: dict[str, Any] = {"query": "q", "body_budget_tokens": sent, "top_k": 500}
-    coerce_search_arguments(arguments)
+    clamps = coerce_search_arguments(arguments)
     assert arguments.get("body_budget_tokens") == served
     assert arguments["top_k"] == 100
+    clamp = [Applied(field="body_budget_tokens", requested=sent, served=served)]
+    assert [c for c in clamps if c.field == "body_budget_tokens"] == (clamp if named else [])
 
 
 def test_stage_kept_only_when_undecided() -> None:

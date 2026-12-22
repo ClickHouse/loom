@@ -33,7 +33,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench.longmemeval import _load_dataset, _pq
-from bench.window_classes import AGENT, Server, mint_arm_token, revoke, search_reply
+from bench.window_classes import AGENT, Server, Stop, mint_arm_token, revoke, search_reply
 
 LOOM_SEARCH = "loom_search"
 MEMORY_SEARCH_TOP_KS = (10, 50)
@@ -134,8 +134,13 @@ def main(argv: list[str] | None = None) -> int:
     if not questions:
         print("no question of the dataset has a namespace in --reuse-csv", file=sys.stderr)
         return 2
-    with httpx.Client() as client:
-        sizes = asyncio.run(measure(Server(client, args.base_url, args.token), args.org, questions))
+    try:
+        with httpx.Client() as client:
+            server = Server(client, args.base_url, args.token)
+            sizes = asyncio.run(measure(server, args.org, questions))
+    except Stop as e:  # a refused token or call ends the run with its reason
+        print(e, file=sys.stderr)
+        return e.code
     rows = [summary(args.build, call, s) for call, s in sizes.items()]
     print(f"{'call':<24} {'median':>8} {'p95':>8} {'explain median':>15} {'explain p95':>12}")
     for r in rows:

@@ -1170,6 +1170,43 @@ async def test_a_row_with_no_identity_fails_under_a_narrower_read_scope(
     assert failed == 1
 
 
+@pytest.mark.parametrize(
+    ("sent", "shaped"),
+    [
+        ({}, {}),
+        ({"explain": False}, {}),
+        (
+            {"bodies": "unit", "body_budget_tokens": 8000, "explain": True},
+            {"bodies": "unit", "body_budget_tokens": 8000, "explain": True},
+        ),
+    ],
+)
+async def test_a_memory_page_shapes_its_rows_as_the_search_asked(
+    monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any], shaped: dict[str, Any]
+) -> None:
+    """A `search.query` page serves its parked memory rows with the `bodies`,
+    `body_budget_tokens` and true `explain` the call sent, each only when sent, so
+    memory.search's own defaults shape the rest, and a shared row its body budget cuts
+    names search.query with a larger budget: fails when the page drops one, pins a
+    default, or names memory.search."""
+    from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
+
+    served: list[MemorySearchInput] = []
+
+    async def serve(input: MemorySearchInput, rows: Any, *, read_scope: Any) -> Any:
+        served.append(input)
+        return [], 0
+
+    monkeypatch.setattr(parked, "serve_parked_rows", serve)
+    refs: list[Any] = [(0, {"section": "memory", "row": _row("kept")})]
+    asked = SearchInput(org=ORG, namespace=NS, query="launch plan", **sent)
+    await parked._serve_memory(asked, {}, refs)
+    (shaping,) = served
+    named = {"bodies", "body_budget_tokens", "explain"} & shaping.model_fields_set
+    assert {name: getattr(shaping, name) for name in named} == shaped
+    assert shaping._larger_budget_next == SEARCH_QUERY_LARGER_BUDGET_NEXT
+
+
 async def test_a_unified_page_notes_its_documents_as_the_search_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

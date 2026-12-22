@@ -489,6 +489,28 @@ async def test_a_larger_budget_is_named_only_where_the_reply_holds_the_body(monk
 
 
 @pytest.mark.asyncio
+async def test_a_reply_below_the_body_budget_names_no_larger_budget(monkeypatch):
+    # A 2,000-token reply under a 4,000-token body budget: the 3,000-token copy first in
+    # order takes the budget, and the 1,500-token copy after it is cut. A fill at the
+    # reply's 2,000 tokens would place the second copy alone, but no larger body budget
+    # reaches past the reply, so it names none and its copy is not scanned for one.
+    from server.core.read_envelope import ReplyBudget, bind_budget
+    from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
+
+    scanned = _scanned_copies(
+        monkeypatch, {"first": json.dumps("f" * 12_000), "second": json.dumps("s" * 6_000)}
+    )
+    queried = _input(_larger_budget_next=SEARCH_QUERY_LARGER_BUDGET_NEXT)
+    first, second = _shared_hits("first", "second")
+    with bind_budget(ReplyBudget(chars=8_000, bound_by="call")):
+        counts = await _expand_unit_bodies([first, second], queried)
+    assert scanned == [12_000]
+    assert (first.content_excerpt, first.body_truncated) == ("f" * 12_000, False)
+    assert (second.content_excerpt, second.body_truncated, second.next) == (CLIP, True, "")
+    assert counts == (1, 1, 3_000)
+
+
+@pytest.mark.asyncio
 async def test_a_failed_copy_read_leaves_the_shared_row_its_clip(monkeypatch):
     # A body read never fails a search: the other hits keep their bodies, and the response
     # says the step served fewer bodies.

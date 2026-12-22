@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from bench import search_reply_chars as src
 
 
@@ -41,3 +43,24 @@ def test_each_question_reads_the_namespace_its_kept_run_wrote(tmp_path: Path):
     dataset = tmp_path / "dataset.json"
     dataset.write_text(json.dumps([{"question_id": "q2", "question": "unkept"}]))
     assert src.main(["--reuse-csv", str(kept), "--build", "x", "--dataset", str(dataset)]) == 2
+
+
+def test_a_refusal_ends_the_run_with_its_code_and_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """A token minted for another namespace, or a server that refuses the run, ends it
+    with the refusal's exit code and reason, not a traceback."""
+    from bench.window_classes import Stop
+
+    kept = tmp_path / "run.csv"
+    kept.write_text("question_id,namespace\nq1,lme-a\n")
+    dataset = tmp_path / "dataset.json"
+    dataset.write_text(json.dumps([{"question_id": "q1", "question": "when"}]))
+
+    async def refused(*_: object) -> None:
+        raise Stop(3, "the token's home is lme-b, not lme-a")
+
+    monkeypatch.setattr(src, "measure", refused)
+    argv = ["--reuse-csv", str(kept), "--build", "x", "--dataset", str(dataset)]
+    assert src.main(argv) == 3
+    assert "the token's home is lme-b, not lme-a" in capsys.readouterr().err

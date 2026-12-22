@@ -338,8 +338,10 @@ similar, and the hit's `code_changed_places` counts only the home rows. A hit se
 by its head or a `bodies="unit"` value over the body budget or whose body no read returned, ends with
 `[cut here: <its next> reads the whole record]`, in the block and in the plain hit lines of a later page. Its `next`
 is the `memory.get` that reads that row, naming its namespace, key and agent, and its user and session where they are
-not `-` ([kinds](./memory/search-and-ask.md#kinds)). A shared row, a governed definition included, has none and ends
-with `[cut here]` alone.
+not `-` ([kinds](./memory/search-and-ask.md#kinds)). A shared row, a governed definition included, that the body
+budget left out names `search.query with the same arguments and a larger body_budget_tokens` when that search at the
+largest budget serves it whole: 32,000 tokens, or the reply budget in tokens (its characters / 4) where that is lower.
+Any other shared row served short has no `next` and ends with `[cut here]` alone.
 
 A definition whose name another live definition of the namespace holds with different text
 ([using retrieved guidance](./memory/history-and-provenance.md#using-retrieved-guidance)) is followed by the other

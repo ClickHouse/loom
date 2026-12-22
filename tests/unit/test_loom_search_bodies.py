@@ -1,8 +1,9 @@
 """What each memory hit of `search.query` carries: an unset `bodies` serves memory.search's
 own default, the write-time clip, at every `top_k`; `excerpt` cuts it to
 `memory_search_excerpt_chars`; `unit` serves the stored value whole; a decision row is
-served as stored under every value but `none`; and over MCP an unset `bodies` leans as
-`excerpt`, adding no knowledge-hit tags and no conversation `msg_id`."""
+served as stored under every value but `none`; each hit carries its ranking terms only
+under `explain: true`; and over MCP an unset `bodies` leans as `excerpt`, adding no
+knowledge-hit tags and no conversation `msg_id`."""
 
 from __future__ import annotations
 
@@ -84,8 +85,8 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     return values
 
 
-def _searched(**fields: Any) -> dict[str, str]:
-    """Each memory hit's body as `search.query` serves it, by key."""
+def _memory_hits(**fields: Any) -> list[dict[str, Any]]:
+    """The memory hits `search.query` serves, as sent."""
     from server.memory.app.loom_search import fanout
 
     async def run() -> dict[str, Any]:
@@ -94,8 +95,12 @@ def _searched(**fields: Any) -> dict[str, str]:
         )
         return (await fanout.search_sections(plan, NO_DEADLINE))[0]
 
-    hits = asyncio.run(run())["memory"]["results"]
-    return {h["memory_key"]: h["content_excerpt"] for h in hits}
+    return list(asyncio.run(run())["memory"]["results"])
+
+
+def _searched(**fields: Any) -> dict[str, str]:
+    """Each memory hit's body as `search.query` serves it, by key."""
+    return {h["memory_key"]: h["content_excerpt"] for h in _memory_hits(**fields)}
 
 
 def _memory_searched(**fields: Any) -> dict[str, str]:
@@ -138,6 +143,18 @@ def test_a_unit_body_is_the_stored_value(stored):
 def test_a_decision_is_served_as_stored_under_every_bodies_but_none(stored, bodies, kept):
     served = _searched(**({} if bodies is None else {"bodies": bodies}))["decision:shard"]
     assert served == (DECISION if kept else "")
+
+
+@pytest.mark.parametrize(("explain", "kept"), [(None, False), (False, False), (True, True)])
+def test_explain_carries_each_memory_hits_ranking_terms(stored, explain, kept):
+    """memory.search sends `explanation` and `score_components` only under `explain: true`,
+    so search.query's memory leg passes a true `explain` on: fails when it does not, or
+    when an unset or false one keeps them."""
+    terms = {"explanation", "score_components"}
+    hits = _memory_hits(**({} if explain is None else {"explain": explain}))
+    assert hits
+    for h in hits:
+        assert terms & h.keys() == (terms if kept else set()), h["memory_key"]
 
 
 def _payload() -> dict[str, Any]:

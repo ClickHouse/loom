@@ -38,7 +38,7 @@ def _body_kwargs(input: MemoryAskInput) -> dict[str, Any]:
     unaffected.
 
     An unset `bodies` pins "full" on the leg: the reader synthesizes from the write-time
-    clip, whatever default a recipe or the namespace sets for memory.search."""
+    clip, whatever `bodies` the namespace's retrieval defaults set for memory.search."""
     out: dict[str, Any] = {"bodies": input.bodies or "full"}
     if input.body_budget_tokens is not None:
         out["body_budget_tokens"] = int(input.body_budget_tokens)

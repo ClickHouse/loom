@@ -452,10 +452,11 @@ from the tags the search legs already read with each hit:
 - A shared row's copy is in `loom.shared`, and under the Postgres authority in its shared
   head. `memory.get` does not read the copy: it reads `loom.memory`, where the key names
   other rows. `unit` reads the copy itself, and a governed definition carries its whole
-  value already. Over the budget, a shared row's `next` is the same `memory.search` with a
-  larger `body_budget_tokens`, when the same search at the largest budget, 32,000 tokens,
-  serves it whole; under `search.query`, which takes no `body_budget_tokens`, `next` is
-  empty. `memory.ask` returns its search's hits in `results` with that `next`; there the
+  value already. Over the budget, a shared row's `next` is the same search with a larger
+  `body_budget_tokens`, `memory.search` or `search.query`, when that search at the largest
+  budget serves it whole: 32,000 tokens, or the reply budget in tokens (its characters / 4)
+  where that is lower, since a body the reply cannot hold is cut again by the transport.
+  `memory.ask` returns its search's hits in `results` with that `next`; there the
   call to repeat is the ask, with a larger `body_budget_tokens`. A shared row whose copy no
   read returned, such as one demoted since, whose copy reads as high (a credential, card
   number, SSN or stated PIN), or that the same search at the largest budget does not serve
@@ -640,8 +641,9 @@ does not record searches; `own_rows_only`: only the caller's own searches are li
 ## `memory.ask`
 
 `memory.ask` retrieves as `memory.search` does (default `top_k` 15) and writes an answer,
-citing keys in `memory_keys` and sessions in `cited_sessions`. `source` says how it
-answered:
+citing keys in `memory_keys` and sessions in `cited_sessions`. Its `results` are its
+search's hits, with no `explanation` or `score_components`: `memory.search` with
+`explain: true` returns them. `source` says how it answered:
 
 | `source`         | Meaning                                           |
 | ---------------- | ------------------------------------------------- |

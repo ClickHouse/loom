@@ -138,7 +138,7 @@ def coerce_search_arguments(arguments: dict[str, Any]) -> list[Applied]:
     unit), a `body_budget_tokens` into its bounds or none when it is no whole
     number, any scope but `this` the fan-out, a `tags` that is not a list none,
     a `page` handle trimmed to its bound, and a blank `contains` none. The
-    `top_k` clamp is returned, for the reply's `applied`."""
+    `top_k` and `body_budget_tokens` clamps are returned, for the reply's `applied`."""
     from typing import get_args
 
     from server.memory.api.models_loom_search import BODIES, SearchInput
@@ -178,9 +178,10 @@ def coerce_search_arguments(arguments: dict[str, Any]) -> list[Applied]:
         if budget is None:
             del arguments["body_budget_tokens"]
         else:
-            arguments["body_budget_tokens"] = max(
-                SEARCH_BODY_BUDGET_MIN, min(SEARCH_BODY_BUDGET_MAX, budget)
-            )
+            served = max(SEARCH_BODY_BUDGET_MIN, min(SEARCH_BODY_BUDGET_MAX, budget))
+            if served != budget:
+                applied.append(Applied(field="body_budget_tokens", requested=budget, served=served))
+            arguments["body_budget_tokens"] = served
     arguments["explain"] = bool(arguments.get("explain") or False)
     arguments["page"] = str(arguments.get("page") or "").strip()[:120]
     if not str(arguments.get("contains") or "").strip():
