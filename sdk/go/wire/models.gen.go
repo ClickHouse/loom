@@ -12424,6 +12424,8 @@ type KnowledgeSourceEntry struct {
 	Worker                  Optional[KnowledgeSourceWorker]      `json:"worker,omitempty"`
 	Excluded                *int64                               `json:"excluded,omitempty"`
 	Channels                *[]KnowledgeSourceChannel            `json:"channels,omitempty"`
+	Teams                   *[]KnowledgeSourceTeam               `json:"teams,omitempty"`
+	TeamsTotal              *int64                               `json:"teams_total,omitempty"`
 	BackfillDays            Optional[int64]                      `json:"backfill_days,omitempty"`
 	ReadFloorDays           Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice                  *string                              `json:"notice,omitempty"`
@@ -12608,6 +12610,8 @@ type KnowledgeSourceInspectOutput struct {
 	Assignment              Optional[KnowledgeSourceAssignment]  `json:"assignment,omitempty"`
 	Exclusions              *[]KnowledgeSourceExclusion          `json:"exclusions,omitempty"`
 	Channels                *[]KnowledgeSourceChannel            `json:"channels,omitempty"`
+	Teams                   *[]KnowledgeSourceTeam               `json:"teams,omitempty"`
+	TeamsTotal              *int64                               `json:"teams_total,omitempty"`
 	BackfillDays            Optional[int64]                      `json:"backfill_days,omitempty"`
 	ReadFloorDays           Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice                  *string                              `json:"notice,omitempty"`
@@ -13055,6 +13059,17 @@ type KnowledgeSourceSyncNowOutput struct {
 	StartsAfter *string                    `json:"starts_after,omitempty"`
 	Copies      *string                    `json:"copies,omitempty"`
 	Requeued    Optional[map[string]int64] `json:"requeued,omitempty"`
+}
+
+// KnowledgeSourceTeam is a model used by Loom operations.
+type KnowledgeSourceTeam struct {
+	ID        string          `json:"id"`
+	Key       *string         `json:"key,omitempty"`
+	Name      *string         `json:"name,omitempty"`
+	Status    *string         `json:"status,omitempty"`
+	Private   *bool           `json:"private,omitempty"`
+	Withheld  Optional[int64] `json:"withheld,omitempty"`
+	Documents Optional[int64] `json:"documents,omitempty"`
 }
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.

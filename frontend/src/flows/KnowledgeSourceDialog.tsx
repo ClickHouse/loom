@@ -64,6 +64,7 @@ import {
   isRequesterInvalid,
   KIND_FORM,
   KIND_OPTIONS,
+  linearTeams,
   missingScopeLine,
   normalisedName,
   NOTHING_CHANGED,
@@ -469,12 +470,18 @@ function SourceRegistration({
   const followOnly = slackFollowOnly(form);
   // Private channels: offered on a fixed place the deployment allows them on, once
   // `namespace.get` answers it restricted; namespace access also needs the audience statement.
+  // A tracker source of teams reads customer requests on a restricted place alone.
   const classification = useClassification(
     org,
     namespace,
-    slackPrivateChannels && !destination && slack && form.credentialMode === "shared",
+    !destination && form.credentialMode === "shared" && ((slackPrivateChannels && slack) || linearTeams(form)),
   );
-  const privateOffered = classification === "restricted";
+  const privateOffered = slack && classification === "restricted";
+  const restricted = classification === "restricted";
+  useEffect(() => {
+    if (!restricted && form.linearInclude.includes("customer_requests"))
+      setForm((f) => ({ ...f, linearInclude: f.linearInclude.filter((d) => d !== "customer_requests") }));
+  }, [restricted, form.linearInclude]);
   useEffect(() => {
     if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
       setForm((f) => slackFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
@@ -694,6 +701,7 @@ function SourceRegistration({
         allowShared={allowShared}
         destination={destination}
         repos={repos}
+        restricted={restricted}
         slackPrivate={
           <SlackPrivateChannels
             form={form}
@@ -755,7 +763,11 @@ function SourceRegistration({
           connected={connected}
           slack={slack}
           probe={slack ? { ...checked.probe, channels: checked.channels } : checked.probe}
-          subject={slack ? KIND_FORM.slack.reads : `${KIND_FORM[form.kind].reads}: ${normalisedName(form.name)}`}
+          subject={
+            slack
+              ? KIND_FORM.slack.reads
+              : `${linearTeams(form) ? "The key reads the teams" : KIND_FORM[form.kind].reads}: ${normalisedName(form.name)}`
+          }
           before={
             destination && (
               <>

@@ -1,8 +1,9 @@
-"""Minimal client for a project tracker's documents, read over its GraphQL API with
-an API key. Every request draws from the upstream budget of the scope its entry point
-opened (`server.clients.upstream_draw`) and reports its answer; a refused draw is
-`RateLimited`. The operator's tracker feed, which holds no source credential and paces
-its own pages, sends through `graphql_undrawn`.
+"""Minimal client for a project tracker's documents, teams, issues and comments, projects,
+project updates and customer requests, read over its GraphQL API with an API key. Every
+request draws from the upstream budget of the scope its entry point opened
+(`server.clients.upstream_draw`) and reports its answer; a refused draw is `RateLimited`.
+The operator's tracker feed, which holds no source credential and paces its own pages,
+sends through `graphql_undrawn`.
 
 The key goes in the `Authorization` header as it is (the tracker's API keys take
 no `Bearer` prefix). The host is a constant here, and every id travels as a
@@ -27,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import httpx
@@ -45,6 +47,10 @@ PAGE_SIZE = 50  # not a setting: the API's page size, the same on every deployme
 # request limit per key.
 PAGE_PACE_S = 0.5  # not a setting: the API's limit, the same on every deployment
 pause = asyncio.sleep  # the pause between pages; a test replaces it here alone
+# Nodes per page of an id listing, which carries ids and times alone.
+ID_PAGE_SIZE = 250  # not a setting: the API's page-size ceiling
+# Comments of one issue read at most: past them the issue is not written, never in part.
+MAX_ISSUE_COMMENTS = 2000  # not a setting: far above any issue's discussion
 # A bound on one listing page's answer (50 nodes of ids, titles, stamps and links).
 _PAGE_MAX_BYTES = 4 * 1024 * 1024  # not a setting: far above any real page
 # The tracker's ids are UUIDs.
@@ -114,6 +120,150 @@ query TeamMembers($id: String!, $first: Int!, $after: String) {
   }
 }
 """
+
+# Teams, the `filter` naming their ids (none: every team the key sees), archived ones too.
+_TEAMS = """
+query Teams($filter: TeamFilter, $first: Int!, $after: String) {
+  teams(first: $first, after: $after, includeArchived: true, filter: $filter) {
+    nodes { id key name visibility archivedAt }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+"""
+
+# Teams by key, archived ones too, as `_TEAMS` reads them by id.
+_TEAMS_BY_KEY = """
+query TeamsByKey($keys: [String!]!, $first: Int!) {
+  teams(first: $first, includeArchived: true, filter: { key: { in: $keys } }) {
+    nodes { id key name visibility }
+  }
+}
+"""
+
+_ISSUE_FIELDS = """
+      id identifier title description priorityLabel url createdAt updatedAt archivedAt trashed
+      team { id key name visibility } state { name type } project { id name }
+      creator { id displayName app } botActor { name } assignee { displayName }
+      labels(first: 20) { nodes { name } }
+"""
+
+# Issues newest change first, the `filter` naming their teams, the time after which they
+# changed, or their ids.
+_ISSUE_STREAM = (
+    """
+query IssueStream($filter: IssueFilter!, $first: Int!, $after: String) {
+  issues(first: $first, after: $after, includeArchived: true, orderBy: updatedAt,
+         filter: $filter) {
+    nodes {"""
+    + _ISSUE_FIELDS
+    + """    }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+"""
+)
+
+_COMMENT_STREAM = """
+query CommentStream($filter: CommentFilter!, $first: Int!, $after: String) {
+  comments(first: $first, after: $after, includeArchived: true, orderBy: updatedAt,
+           filter: $filter) {
+    nodes { id updatedAt issue { id team { id } } }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+"""
+
+_ISSUE_COMMENTS = """
+query IssueComments($id: String!, $first: Int!, $after: String) {
+  issue(id: $id) {
+    comments(first: $first, after: $after, includeArchived: true) {
+      nodes {
+        id body url createdAt updatedAt archivedAt user { id displayName app } botActor { name }
+      }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}
+"""
+
+_ISSUE_IDS = """
+query IssueIds($team: ID!, $first: Int!, $after: String) {
+  issues(first: $first, after: $after, includeArchived: true,
+         filter: { team: { id: { eq: $team } } }) {
+    nodes { id updatedAt trashed archivedAt }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+"""
+
+# Issues newest change first, as `_ISSUE_STREAM` reads them, with their team alone: whether
+# an issue moved into a private team.
+_ISSUE_TEAMS = """
+query IssueTeams($filter: IssueFilter!, $first: Int!, $after: String) {
+  issues(first: $first, after: $after, includeArchived: true, orderBy: updatedAt,
+         filter: $filter) {
+    nodes { id updatedAt team { id visibility } }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+"""
+
+_ISSUE_STATE = """
+query IssueState($id: String!) {
+  issue(id: $id) { id trashed archivedAt team { id visibility } }
+}
+"""
+
+# Each data set besides issues: its connection, the fields its stream reads, and those
+# that say whether a node is archived or in the trash, which its id listing reads too (a
+# project update and a customer request have no trash).
+_SET_FIELDS = {
+    "projects": (
+        "projects",
+        "ProjectFilter",
+        "id name description content url createdAt updatedAt "
+        "status { name } lead { displayName } targetDate "
+        "projectMilestones(first: 20) { nodes { name } }",
+        "archivedAt trashed",
+    ),
+    "project_updates": (
+        "projectUpdates",
+        "ProjectUpdateFilter",
+        "id body health url createdAt updatedAt project { id name } user { displayName app }",
+        "archivedAt",
+    ),
+    "documents": (
+        "documents",
+        "DocumentFilter",
+        "id title updatedAt createdAt url creator { displayName } project { id name }",
+        "archivedAt trashed",
+    ),
+    "customer_requests": (
+        "customerNeeds",
+        "CustomerNeedFilter",
+        "id body url createdAt updatedAt customer { name } "
+        "issue { identifier team { id } } project { name }",
+        "archivedAt",
+    ),
+}
+
+
+def _set_queries(data_set: str) -> tuple[str, str]:
+    """A data set's stream and id listing queries, the scope in `filter`."""
+    root, filter_type, fields, states = _SET_FIELDS[data_set]
+
+    def query(name: str, order: str, read: str) -> str:
+        return (
+            f"query {name}($filter: {filter_type}!, $first: Int!, $after: String) {{\n"
+            f"  {root}(first: $first, after: $after, includeArchived: true{order}, "
+            f"filter: $filter) {{\n    nodes {{ {read} {states} }}\n"
+            "    pageInfo { hasNextPage endCursor }\n  }\n}\n"
+        )
+
+    return query("SetStream", ", orderBy: updatedAt", fields), query("SetIds", "", "id updatedAt")
+
+
+_SET_QUERIES = {data_set: _set_queries(data_set) for data_set in _SET_FIELDS}
 
 
 class LinearError(RuntimeError):
@@ -332,21 +482,7 @@ async def documents_page(
     if not isinstance(project, dict):
         # Not the tracker's not-found error: no evidence the project is gone.
         raise LinearError(what, "no_project")
-    connection = project.get("documents")
-    if not isinstance(connection, dict):
-        raise LinearError(what, "no_documents")
-    nodes = [n for n in connection.get("nodes") or [] if isinstance(n, dict)]
-    info = connection.get("pageInfo")
-    if not isinstance(info, dict):
-        # Without it there is no telling whether more pages follow.
-        raise LinearError(what, "no_page_info")
-    if not info.get("hasNextPage"):
-        return nodes, ""
-    cursor = info.get("endCursor")
-    if not isinstance(cursor, str) or not cursor or cursor == after:
-        # A next page with no cursor to reach it: the listing cannot be completed.
-        raise LinearError(what, "no_cursor")
-    return nodes, cursor
+    return _connection(project, "documents", what, after)
 
 
 async def _acl_nodes(
@@ -429,14 +565,9 @@ async def organization_id(api_key: Credential) -> str:
 async def project_documents(api_key: Credential, project_id: str) -> list[dict[str, Any]]:
     """Every document of a project, every page read and paced; a failure on any page
     raises."""
-    found: list[dict[str, Any]] = []
-    cursor = ""
-    while True:
-        nodes, cursor = await documents_page(api_key, project_id, after=cursor)
-        found.extend(nodes)
-        if not cursor:
-            return found
-        await pause(PAGE_PACE_S)
+    return await _every_page(
+        lambda after: documents_page(api_key, project_id, after=after), f"project {project_id}"
+    )
 
 
 async def project_ids(api_key: Credential, slug_ids: list[str]) -> dict[str, str]:
@@ -467,10 +598,10 @@ async def project_ids(api_key: Credential, slug_ids: list[str]) -> dict[str, str
     return found
 
 
-def _checked(document_id: str) -> str:
-    if not valid_id(document_id):
-        raise ValueError("not a document id")
-    return document_id
+def _checked(node_id: str) -> str:
+    if not valid_id(node_id):
+        raise ValueError("not a tracker id")
+    return node_id
 
 
 async def document(api_key: Credential, document_id: str, *, max_bytes: int) -> dict[str, Any]:
@@ -507,6 +638,237 @@ async def document_state(
     return doc
 
 
+def _connection(
+    data: dict[str, Any], root: str, what: str, after: str
+) -> tuple[list[dict[str, Any]], str]:
+    """One page of the connection at `data[root]` and the cursor of the next page, '' after
+    the last. An answer without the connection, its page info or a new cursor for a next
+    page raises: such a listing can never be read whole."""
+    connection = data.get(root)
+    nodes = connection.get("nodes") if isinstance(connection, dict) else None
+    info = connection.get("pageInfo") if isinstance(connection, dict) else None
+    if not isinstance(nodes, list) or not isinstance(info, dict):
+        raise LinearError(what, "invalid_connection")
+    found = [n for n in nodes if isinstance(n, dict) and valid_id(str(n.get("id") or ""))]
+    if not info.get("hasNextPage"):
+        return found, ""
+    cursor = info.get("endCursor")
+    if not isinstance(cursor, str) or not cursor or cursor == after:
+        raise LinearError(what, "no_cursor")
+    return found, cursor
+
+
+async def _page(
+    api_key: Credential,
+    query: str,
+    root: str,
+    variables: dict[str, Any],
+    what: str,
+    after: str,
+    *,
+    first: int = PAGE_SIZE,
+) -> tuple[list[dict[str, Any]], str]:
+    data = await graphql(
+        api_key,
+        query,
+        {**variables, "first": first, "after": after or None},
+        what,
+        max_bytes=_PAGE_MAX_BYTES,
+    )
+    return _connection(data, root, what, after)
+
+
+async def _every_page(
+    read: Callable[[str], Awaitable[tuple[list[dict[str, Any]], str]]],
+    what: str,
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Every node of a paged listing, `read(after)` answering one page, the pages
+    `PAGE_PACE_S` apart; a cursor seen before raises, and so does a listing past `limit`
+    nodes (TooLarge)."""
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    cursor = ""
+    while True:
+        nodes, cursor = await read(cursor)
+        found.extend(nodes)
+        if limit is not None and len(found) > limit:
+            raise TooLarge(what, "too_large")
+        if not cursor:
+            return found
+        if cursor in seen:
+            raise LinearError(what, "repeated_cursor")
+        seen.add(cursor)
+        await pause(PAGE_PACE_S)
+
+
+async def teams(api_key: Credential, ids: Sequence[str] | None) -> list[dict[str, Any]]:
+    """The teams of `ids`, archived ones too, or every team the key sees for None; a team
+    the key cannot see is left out."""
+    variables: dict[str, Any] = {"filter": {"id": {"in": list(ids)}} if ids is not None else None}
+    return await _every_page(
+        lambda after: _page(api_key, _TEAMS, "teams", variables, "teams", after), "teams"
+    )
+
+
+async def teams_by_key(api_key: Credential, keys: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
+    """{key: the teams the key sees under it, archived ones too} for each of `keys` (at most
+    PAGE_SIZE); a key no team holds is left out."""
+    if len(keys) > PAGE_SIZE:
+        raise ValueError(f"at most {PAGE_SIZE} team keys in one lookup")
+    data = await graphql(
+        api_key,
+        _TEAMS_BY_KEY,
+        {"keys": list(keys), "first": PAGE_SIZE},
+        "teams",
+        max_bytes=_PAGE_MAX_BYTES,
+    )
+    found = data.get("teams")
+    nodes = found.get("nodes") if isinstance(found, dict) else None
+    if not isinstance(nodes, list):
+        raise LinearError("teams", "no_teams")
+    by_key: dict[str, list[dict[str, Any]]] = {}
+    for node in nodes:
+        if isinstance(node, dict) and valid_id(str(node.get("id") or "")):
+            by_key.setdefault(str(node.get("key") or ""), []).append(node)
+    return by_key
+
+
+async def issue_page(
+    api_key: Credential, filter: dict[str, Any], after: str = ""
+) -> tuple[list[dict[str, Any]], str]:
+    """One page of the issues `filter` names, newest change first, and the next cursor."""
+    return await _page(api_key, _ISSUE_STREAM, "issues", {"filter": filter}, "issues", after)
+
+
+async def comment_page(
+    api_key: Credential, filter: dict[str, Any], after: str = ""
+) -> tuple[list[dict[str, Any]], str]:
+    """One page of the comments `filter` names (each with its issue and team), newest
+    change first, and the next cursor."""
+    return await _page(api_key, _COMMENT_STREAM, "comments", {"filter": filter}, "comments", after)
+
+
+async def issue_comments(
+    api_key: Credential, issue_id: str, *, limit: int = MAX_ISSUE_COMMENTS
+) -> list[dict[str, Any]]:
+    """Every comment of an issue, archived ones too; TooLarge past `limit`, NotFound when
+    the key cannot see the issue."""
+    what = f"issue {issue_id}"
+
+    async def read(after: str) -> tuple[list[dict[str, Any]], str]:
+        data = await graphql(
+            api_key,
+            _ISSUE_COMMENTS,
+            {"id": _checked(issue_id), "first": PAGE_SIZE, "after": after or None},
+            what,
+            max_bytes=_PAGE_MAX_BYTES,
+        )
+        issue = data.get("issue")
+        if not isinstance(issue, dict):
+            raise LinearError(what, "no_issue")
+        return _connection(issue, "comments", what, after)
+
+    return await _every_page(read, what, limit=limit)
+
+
+async def issue_lookup(api_key: Credential, filter: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every issue `filter` names, read to its last page: a lookup by id, whose answer is
+    whole or raises."""
+    return await _every_page(lambda after: issue_page(api_key, filter, after), "issues")
+
+
+async def issue_team_page(
+    api_key: Credential, filter: dict[str, Any], after: str = ""
+) -> tuple[list[dict[str, Any]], str]:
+    """One page of the issues `filter` names, newest change first, each with its id, its
+    `updatedAt` and its team's id and visibility alone, and the next cursor."""
+    return await _page(
+        api_key,
+        _ISSUE_TEAMS,
+        "issues",
+        {"filter": filter},
+        "issue teams",
+        after,
+        first=ID_PAGE_SIZE,
+    )
+
+
+async def issue_id_page(
+    api_key: Credential, team_id: str, after: str = "", *, first: int = ID_PAGE_SIZE
+) -> tuple[list[dict[str, Any]], str]:
+    """One page of a team's issue ids (`first` of them), each with its `updatedAt`,
+    `trashed` and `archivedAt`, archived ones too, and the next cursor."""
+    return await _page(
+        api_key,
+        _ISSUE_IDS,
+        "issues",
+        {"team": _checked(team_id)},
+        "issue ids",
+        after,
+        first=first,
+    )
+
+
+async def issue_state(api_key: Credential, issue_id: str) -> dict[str, Any]:
+    """An issue's `trashed`, `archivedAt` and team (its id and visibility); NotFound when
+    the key cannot see it."""
+    what = f"issue {issue_id}"
+    data = await graphql(
+        api_key, _ISSUE_STATE, {"id": _checked(issue_id)}, what, max_bytes=_PAGE_MAX_BYTES
+    )
+    issue = data.get("issue")
+    if not isinstance(issue, dict):
+        raise LinearError(what, "no_issue")
+    return issue
+
+
+async def set_page(
+    api_key: Credential, data_set: str, filter: dict[str, Any], after: str = ""
+) -> tuple[list[dict[str, Any]], str]:
+    """One page of a data set's nodes (projects, project updates, documents or customer
+    requests) that `filter` names, newest change first, and the next cursor."""
+    root = _SET_FIELDS[data_set][0]
+    return await _page(
+        api_key, _SET_QUERIES[data_set][0], root, {"filter": filter}, data_set, after
+    )
+
+
+async def set_lookup(
+    api_key: Credential, data_set: str, filter: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Every node of a data set that `filter` names, read to its last page, as
+    `issue_lookup` reads issues."""
+    return await _every_page(lambda after: set_page(api_key, data_set, filter, after), data_set)
+
+
+async def set_id_page(
+    api_key: Credential, data_set: str, filter: dict[str, Any], after: str = ""
+) -> tuple[list[dict[str, Any]], str]:
+    """One page of a data set's ids that `filter` names, each with its `updatedAt`,
+    `archivedAt` and, for a set with a trash, `trashed`, archived ones too, and the next
+    cursor."""
+    root = _SET_FIELDS[data_set][0]
+    return await _page(
+        api_key,
+        _SET_QUERIES[data_set][1],
+        root,
+        {"filter": filter},
+        data_set,
+        after,
+        first=ID_PAGE_SIZE,
+    )
+
+
+async def set_id_lookup(
+    api_key: Credential, data_set: str, filter: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Every node of a data set that `filter` names, as `set_id_page` reads them (no
+    content), read to its last page: whether a node is still reached, or in the trash."""
+    return await _every_page(lambda after: set_id_page(api_key, data_set, filter, after), data_set)
+
+
 async def search_documents(
     api_key: Credential, term: str, project_ids: list[str], *, first: int, max_bytes: int
 ) -> list[Any]:
@@ -526,6 +888,8 @@ async def search_documents(
 
 
 __all__ = [
+    "ID_PAGE_SIZE",
+    "MAX_ISSUE_COMMENTS",
     "PAGE_PACE_S",
     "PAGE_SIZE",
     "CredentialRefused",
@@ -533,15 +897,28 @@ __all__ = [
     "NotFound",
     "RateLimited",
     "TooLarge",
+    "comment_page",
     "document",
     "document_state",
     "documents_page",
     "graphql",
     "graphql_undrawn",
+    "issue_comments",
+    "issue_id_page",
+    "issue_lookup",
+    "issue_page",
+    "issue_state",
+    "issue_team_page",
     "pause",
     "project_documents",
     "project_ids",
     "search_documents",
+    "set_id_lookup",
+    "set_id_page",
+    "set_lookup",
+    "set_page",
+    "teams",
+    "teams_by_key",
     "valid_id",
     "valid_key",
 ]

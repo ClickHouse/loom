@@ -34,6 +34,10 @@ TERMS_KEY = "source_terms"  # the terms a copy was kept under
 # second (`server.knowledge.domain.rolling`).
 DERIVED_AT_KEY = "derived_at"
 IMPORTED_FROM_KEY = "source_imported_from"  # the archive an imported copy came from
+# What a tracker team's turn records of a copy: the team its issue belongs to, or the data
+# set it came from, and how many comments its issue held when it was written.
+SOURCE_CONTAINER = "source_container"
+SOURCE_COMMENT_COUNT = "source_comment_count"
 # The card's admin and item tags a write stamped on a copy and its writer did not give it
 # itself (`card_tags.stamp`), never a facet tag: a tag that leaves the card is found by it.
 CATALOG_TAGS_KEY = "source_catalog_tags"
@@ -204,6 +208,8 @@ __all__ = [
     "MAX_LINK_CHARS",
     "MCP_COPY_KIND",
     "REPO_FILE_KIND",
+    "SOURCE_COMMENT_COUNT",
+    "SOURCE_CONTAINER",
     "STATUS_KEY",
     "TERMS_KEY",
     "dated_at",

@@ -25305,6 +25305,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
     exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
+    teams: NotRequired[list["KnowledgeSourceTeam"]]
+    teams_total: NotRequired[int]
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
@@ -25529,6 +25531,18 @@ class KnowledgeSourceExclusion(TypedDict, total=False):
     title: NotRequired[str]
 
 
+class KnowledgeSourceTeam(TypedDict, total=False):
+    "One team of a tracker source of team or workspace items, as its sync turns left it."
+
+    id: Required[str]
+    key: NotRequired[str]
+    name: NotRequired[str]
+    status: NotRequired[str]
+    private: NotRequired[bool]
+    withheld: NotRequired[Optional[int]]
+    documents: NotRequired[Optional[int]]
+
+
 class KnowledgeSourceFollow(TypedDict, total=False):
     "A Slack source's follow item and how its last resolution went."
 
@@ -25699,6 +25713,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     excluded: NotRequired[int]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
+    teams: NotRequired[list["KnowledgeSourceTeam"]]
+    teams_total: NotRequired[int]
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
