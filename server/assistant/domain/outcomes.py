@@ -89,6 +89,13 @@ ROWS: Final[Mapping[str, OutcomeRow]] = {
         False,
         "configuration",
     ),
+    "assistant_audience_unsupported": OutcomeRow(
+        "misconfigured",
+        "This server does not answer under an audience yet; ask without one, or ask again "
+        "once ops.capabilities reports assistant_audience as enforced.",
+        False,
+        "configuration",
+    ),
     "disabled": OutcomeRow(
         "disabled", "Answers are switched off right now.", False, "configuration"
     ),
@@ -134,6 +141,7 @@ _BY_REASON: Final[Mapping[tuple[str, str], str]] = {
     ("ASSISTANT_UPSTREAM_FAILED", "provider_refused"): "misconfigured",
     ("BACKEND_UNAVAILABLE", "spend_unread"): "unavailable",
     ("AUTH_INSUFFICIENT", "subject_refused"): "refused",
+    ("AUTH_INSUFFICIENT", "assistant_audience_unsupported"): "assistant_audience_unsupported",
     **{
         ("AUTH_INSUFFICIENT", r): "misconfigured"
         for r in ("token_expires_soon", "narrowed", "org_wide", "no_read")

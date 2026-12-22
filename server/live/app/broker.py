@@ -64,6 +64,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 import httpx
 
+from server.auth import reach as auth_reach
 from server.auth.context import principal_of
 from server.auth.reader_identity import bot_name, reader_subject
 from server.clients import _vendor, github, linear, upstream_draw
@@ -447,9 +448,9 @@ _SERVICE_REACH: Final = _ServiceReach(org="", subject="", principal="service", h
 
 
 def request_reach(auth: AuthInfo | None) -> LiveReach:
-    """The reach of the request's caller. A request with no caller, or whose token cannot
-    be read, has a reach every leg reads `unavailable: reach_unverified` under. Never
-    raises."""
+    """The reach of the request's caller, cut to the bound request's audience. A request
+    with no caller, or whose token cannot be read, has a reach every leg reads
+    `unavailable: reach_unverified` under. Never raises."""
     if auth is None:
         return LiveReach(org="", subject="", principal="", headless=True, unreadable=True)
     try:
@@ -457,6 +458,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
     except Exception as e:  # noqa: BLE001 — a token that cannot be read refuses every leg
         log.warning("live reach: the token could not be read: %s", type(e).__name__)
         return LiveReach(org=auth.org, subject="", principal="", headless=True, unreadable=True)
+    bound = auth_reach.current()
     return LiveReach(
         org=auth.org,
         subject=auth.subject,
@@ -464,6 +466,8 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         headless=bool(auth.is_service_account and not auth.reads_as_creator),
         reader=reader_subject(auth),
         bot=bot_name(auth),
+        audience=bound.audience.wire() if bound is not None else "",
+        narrowed=bool(bound is not None and bound.narrowed),
     )
 
 
@@ -630,6 +634,9 @@ async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | N
         return _ended(leg, started, "unavailable", "reach_unverified")
     if not admitted:
         return _ended(leg, started, "not_found", None)
+    if reach.narrowed and reg.credential_mode in ("connected", "obo"):
+        # A connected account reads as one person, never for an audience.
+        return _ended(leg, started, "skipped", "audience")
     if reach.headless and reg.credential_mode in ("connected", "obo"):
         return _ended(leg, started, "skipped", "identity")
     # A registered upstream serves only while its last passing check is within its age; a

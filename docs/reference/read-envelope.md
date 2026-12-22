@@ -21,6 +21,7 @@ summary sentence, the evidence fields every document hit carries, the reply budg
 | `ignored_args`            | list of strings or null | Request fields this server does not read.                                                                                                              |
 | `namespaces_unread_count` | integer or null         | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike. Never the names. |
 | `set_changed`             | boolean or null         | The set a continuation reads changed since its first page.                                                                                             |
+| `audience`                | string, absent if none  | The audience a content read was served for, as sent.                                                                                                   |
 
 An `applied` entry:
 
@@ -132,7 +133,7 @@ leads, and `dropped` when it failed; it is absent when neither applied
 | `not_at_record_time`      | The leg has no past-time view.                                      | yes     |
 | `identity`                | The leg needs a user or session.                                    | yes     |
 | `order_recent`            | The leg is not used when ordering by date.                          | yes     |
-| `audience`                | The leg is not readable by the audience.                            | no      |
+| `audience`                | The read lost a namespace to its audience, or does not run for one. | no      |
 | `not_permitted`           | The caller may not read the leg.                                    | no      |
 | `deadline`                | The leg ran out of time.                                            | no      |
 | `timeout`                 | The leg's call timed out.                                           | no      |
@@ -157,6 +158,15 @@ leads, and `dropped` when it failed; it is absent when neither applied
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
 not selected, so it never makes the answer incomplete. A corpus the request did not ask
 for is not listed.
+
+Under an audience ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)),
+a leg searched whole while the read lost a namespace to the audience is `partial` with
+`audience`. The live leg searches no connected account: it is `skipped` with `audience`,
+or `partial` with `audience` when the live sources' search operations of the namespaces
+read were searched. The marker holds no count and no name, and the summary sentence
+names neither leg, so the answer says nothing of what the audience may not read; it is
+never `complete`. Every content read echoes the audience in
+`audience`, left out when the request sent none: an answer without it was not narrowed.
 
 | `held_back` reason      | Hits held back because                             |
 | ----------------------- | -------------------------------------------------- |

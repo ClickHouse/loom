@@ -422,6 +422,7 @@ def test_the_journal_files() -> None:
         "344_audit_keys.sql",
         "345_github_source_gate.sql",
         "346_linear_issues_gate.sql",
+        "347_audience_gate.sql",
     ]
 
 

@@ -109,6 +109,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "brute_force",
             "body_budget_tokens",
             "include_per_item",
+            "audience",
         }
     ),
     "loom_fetch": frozenset(
@@ -127,10 +128,18 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "draft",
             "draft_id",
             "include_per_item",
+            "audience",
         }
     ),
     "loom_query": frozenset(
-        {"reply_chars", "handle_ttl_s", "deadline_ms", "max_age_s", "include_per_item"}
+        {
+            "reply_chars",
+            "handle_ttl_s",
+            "deadline_ms",
+            "max_age_s",
+            "include_per_item",
+            "audience",
+        }
     ),
 }
 

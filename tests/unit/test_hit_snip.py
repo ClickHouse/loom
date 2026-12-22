@@ -156,3 +156,22 @@ def test_the_lines_of_a_snipped_range_count_from_the_passage_start():
     assert stored[71 : r.char_start].count("\n") == 4
     assert r.line_start == 14
     assert r.line_end == 14 + hit.content.count("\n")
+
+
+def test_the_reads_a_hit_names_carry_the_audience_the_search_named():
+    """Fails when a hit's read of its document, or of its whole passage, drops the
+    audience the search was cut to: the reader's next call would read for the caller
+    alone. A search for no audience names none."""
+    from server.auth import reach
+
+    stored = _filler(3_000)
+    with reach.bound(reach.Reach(org="acme", audience=reach.parse_audience("group:g"))):
+        whole = _hit(stored, 1_000, 2_200, placed=False)
+        cut = _hit(stored, 1_000, 2_200)
+        _snip(cut, 300)
+    assert whole.next is not None and whole.next.arguments["audience"] == "group:g"
+    assert cut.next is not None and cut.next.arguments["chars"] == {"start": 1_000, "end": 2_200}
+    assert cut.next.arguments["audience"] == "group:g"
+    plain = _hit(stored, 1_000, 2_200, placed=False)
+    assert plain.next is not None and "audience" not in plain.next.arguments
+    assert not hit_evidence.is_default_next(whole.next.model_dump(), whole.model_dump())

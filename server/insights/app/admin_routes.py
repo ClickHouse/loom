@@ -115,9 +115,9 @@ async def require_org_admin(request: Request) -> AuthInfo | None:
 async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
     `ns_roles`) is not deployment or org authority and never passes."""
-    from server.auth.bearer import missing_bearer, verify_bearer_header
+    from server.auth.bearer import missing_bearer, verify_request_bearer
 
-    info = await verify_bearer_header(request.headers.get("Authorization"))
+    info = await verify_request_bearer(request)
     if not settings.auth_actually_required():
         return None
     if info is None:

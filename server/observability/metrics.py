@@ -146,6 +146,7 @@ _assistant_recoverable: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
+_read_audience: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -1027,7 +1028,7 @@ def _init_worker_instruments(meter: Any) -> None:
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
     global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up, _delegation
-    global _jit_orgs_created, _identity_index_skips, _security_events
+    global _jit_orgs_created, _identity_index_skips, _security_events, _read_audience
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
@@ -1104,6 +1105,21 @@ def _init_auth_instruments(meter: Any) -> None:
     )
     for outcome in SECURITY_EVENT_OUTCOMES:
         _security_events.add(0, attributes={"outcome": outcome})
+    # Content reads under an audience. A burst of unreadable is a membership store that
+    # cannot be read, which refuses every such read rather than admit one.
+    _read_audience = meter.create_counter(
+        name="loom.read.audience",
+        description=(
+            "Content reads that named an audience, by outcome: served (nothing was cut),"
+            " withheld (a namespace the caller reads was cut), refused (the audience was"
+            " refused), unreadable (its membership could not be read, and the read was"
+            " refused) or groups_capped (a person past the group limit was read without"
+            " their groups)"
+        ),
+        unit="1",
+    )
+    for outcome in READ_AUDIENCE_OUTCOMES:
+        _read_audience.add(0, attributes={"outcome": outcome})
     # Deployment-wide and unlabelled: an alert on its hourly increase is the platform's
     # one view of a sign-up flood; refusing on it would let a few addresses stop everyone.
     _orgs_signed_up = meter.create_counter(
@@ -1399,6 +1415,8 @@ AUTH_REFUSAL_REASONS = (
     "delegation_route",
     "dpop_proof_required",
     "dpop_proof_invalid",
+    "audience_bound",
+    "audience_unsupported",
 )
 # `loom.auth.security_events`' outcomes.
 SECURITY_EVENT_OUTCOMES = ("applied", "ignored", "unverifiable", "unavailable")
@@ -1419,14 +1437,14 @@ PROCESS_REFUSAL_CODES = (
 
 def auth_refusal_reason(error: BaseException | None) -> str:
     """The bounded reason for a refused bearer: `missing` when there was
-    none, else the `reason` its TokenError was raised with. A wait under a
-    reason of its own (a provisioning check that cannot run yet) is
-    `unavailable`, the server's state as every other wait is."""
+    none, else the `reason` its TokenError was raised with (a `LoomServerError`'s
+    `detail.reason`). A wait under a reason of its own (a provisioning check that cannot
+    run yet) is `unavailable`, the server's state as every other wait is."""
     if error is None:
         return "missing"
-    reason = getattr(error, "reason", "invalid")
+    reason = getattr(error, "reason", None) or (getattr(error, "extra", None) or {}).get("reason")
     if reason in AUTH_REFUSAL_REASONS:
-        return reason
+        return str(reason)
     from server.auth.jwt import AuthUnavailable
 
     return "unavailable" if isinstance(error, AuthUnavailable) else "invalid"
@@ -1592,6 +1610,22 @@ def record_delegation(*, outcome: str) -> None:
         return
     try:
         _delegation.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+# The outcomes `loom.read.audience` counts.
+READ_AUDIENCE_OUTCOMES = ("served", "withheld", "refused", "unreadable", "groups_capped")
+
+
+@public_only
+def record_read_audience(outcome: str) -> None:
+    """One tick of `loom.read.audience`; `outcome` is one of `READ_AUDIENCE_OUTCOMES`.
+    Never raises."""
+    if _read_audience is None:
+        return
+    try:
+        _read_audience.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
