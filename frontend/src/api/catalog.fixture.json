@@ -98,6 +98,62 @@
             }
           }
         ],
+        "contract": {
+          "version": 2,
+          "engine": "native",
+          "spec_digest": "",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-12-01T09:30:00Z",
+              "reason": ""
+            },
+            "list_changes": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": ""
+            }
+          },
+          "lag_bounds": {
+            "content_s": 900,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 259200
+          },
+          "terms": {
+            "storage": "bounded",
+            "bounded_days": 30,
+            "note": "Copies kept 30 days."
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "rolling",
+                  "days": 28,
+                  "ttl_s": null
+                },
+                "capability_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "terms_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "admin_choice": null,
+                "missing": ["list_changes"]
+              }
+            }
+          ],
+          "qualification": null
+        },
         "items": [
           {
             "key": "folder:ops",
@@ -222,7 +278,86 @@
           "discoverability": null,
           "deletion": null
         },
-        "data_sets": [],
+        "data_sets": [
+          {
+            "name": "documents",
+            "mode": {
+              "computed": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "capability_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "terms_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "admin_choice": null,
+              "missing": []
+            }
+          }
+        ],
+        "contract": {
+          "version": 2,
+          "engine": "native",
+          "spec_digest": "",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-12-01T09:30:00Z",
+              "reason": ""
+            },
+            "list_changes": {
+              "declared": false,
+              "proven": false,
+              "proven_at": null,
+              "reason": ""
+            }
+          },
+          "lag_bounds": {
+            "content_s": 900,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 259200
+          },
+          "terms": {
+            "storage": "bounded",
+            "bounded_days": 30,
+            "note": "Copies kept 30 days."
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "capability_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "terms_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "admin_choice": null,
+                "missing": []
+              }
+            }
+          ],
+          "qualification": null
+        },
         "items": [],
         "pending_notice": [],
         "tags_pending": null,
@@ -259,6 +394,7 @@
         "capabilities": {},
         "clocks": null,
         "data_sets": [],
+        "contract": null,
         "items": [],
         "pending_notice": [],
         "tags_pending": null,
@@ -381,6 +517,66 @@
             }
           }
         ],
+        "contract": {
+          "version": 2,
+          "engine": "native",
+          "spec_digest": "",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-12-01T09:30:00Z",
+              "reason": ""
+            },
+            "list_changes": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_report"
+            }
+          },
+          "lag_bounds": {
+            "content_s": 900,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 259200
+          },
+          "terms": {
+            "storage": "bounded",
+            "bounded_days": 30,
+            "note": "Copies kept 30 days."
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "rolling",
+                  "days": 28,
+                  "ttl_s": null
+                },
+                "capability_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "terms_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "admin_choice": null,
+                "missing": ["list_changes"]
+              }
+            }
+          ],
+          "qualification": {
+            "stage": "live",
+            "api_version": "v2",
+            "ran_at": "2026-12-01T09:30:00Z"
+          }
+        },
         "items": [
           {
             "key": "folder:ops",
@@ -536,7 +732,86 @@
             "state": "withheld"
           }
         },
-        "data_sets": [],
+        "data_sets": [
+          {
+            "name": "documents",
+            "mode": {
+              "computed": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "capability_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "terms_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "admin_choice": null,
+              "missing": []
+            }
+          }
+        ],
+        "contract": {
+          "version": 2,
+          "engine": "native",
+          "spec_digest": "",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-12-01T09:30:00Z",
+              "reason": ""
+            },
+            "list_changes": {
+              "declared": false,
+              "proven": false,
+              "proven_at": null,
+              "reason": ""
+            }
+          },
+          "lag_bounds": {
+            "content_s": 900,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 259200
+          },
+          "terms": {
+            "storage": "bounded",
+            "bounded_days": 30,
+            "note": "Copies kept 30 days."
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "capability_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "terms_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "admin_choice": null,
+                "missing": []
+              }
+            }
+          ],
+          "qualification": null
+        },
         "items": [
           {
             "key": "channel:P001",
@@ -610,6 +885,7 @@
         "capabilities": {},
         "clocks": null,
         "data_sets": [],
+        "contract": null,
         "items": [],
         "pending_notice": [],
         "tags_pending": null,

@@ -31,18 +31,22 @@ from server.knowledge.api.models_catalog import (
     CatalogItem,
     ClocksView,
     ClockView,
+    ContractView,
     CostView,
     DataSetView,
     ExampleResult,
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
     KnowledgeSourceRate,
+    LagBoundsView,
     ModeView,
     PendingItem,
     ProbeView,
     PushedSet,
+    QualificationView,
     RungView,
     SourceCardSummary,
+    TermsView,
     WordView,
 )
 from server.knowledge.app import catalog
@@ -69,9 +73,34 @@ EXAMPLES = [
 ]
 
 
+def _contract(
+    words: dict[str, WordView], mode: ModeView, *, qualified: bool = False
+) -> ContractView:
+    """The contract a card's mode, words and data set are read from; `qualified` fills
+    the qualification report a worker source's contract carries to an admin, so the
+    fixture types every field."""
+    return ContractView(
+        engine="native",
+        words=words,
+        lag_bounds=LagBoundsView(
+            content_s=900, permissions_s=3600, discoverability_s=3600, deletion_s=259200
+        ),
+        terms=TermsView(storage="bounded", bounded_days=30, note="Copies kept 30 days."),
+        credential_mode="service",
+        data_sets=[DataSetView(name="documents", mode=mode)],
+        qualification=(
+            QualificationView(stage="live", api_version="v2", ran_at=AT) if qualified else None
+        ),
+    )
+
+
 def _runbooks(*, admin: bool) -> CatalogCard:
     """A source every reader of the namespace reads: every part filled, a probe that found
-    nothing for one example, and to an admin its spend, budget and lint."""
+    nothing for one example, and to an admin its spend, budget, lint and qualification."""
+    words = {
+        "listing": WordView(declared=True, proven=True, proven_at=AT),
+        "list_changes": WordView(declared=True, proven=False, reason="no_report" if admin else ""),
+    }
     return CatalogCard(
         name="runbooks",
         namespace=NS,
@@ -86,12 +115,7 @@ def _runbooks(*, admin: bool) -> CatalogCard:
         facet_prefixes=["created:", "path:"],
         mode=MODE,
         quality_tier="rolling",
-        capabilities={
-            "listing": WordView(declared=True, proven=True, proven_at=AT),
-            "list_changes": WordView(
-                declared=True, proven=False, reason="no_report" if admin else ""
-            ),
-        },
+        capabilities=words,
         clocks=ClocksView(
             content=ClockView(at=AT, bound_s=900, state="current"),
             permissions=None,
@@ -155,6 +179,7 @@ def _runbooks(*, admin: bool) -> CatalogCard:
             if admin
             else None
         ),
+        contract=_contract(words, MODE, qualified=admin),
     )
 
 
@@ -162,6 +187,17 @@ def _private(*, admin: bool) -> CatalogCard:
     """A mirrored chat source: a viewer reads its content clock and none of its items; an
     admin its clocks as codes, its private channel `p` by name and the channel waiting for
     its notice, its budget, none recorded yet, and its spend without its mirror's."""
+    mode = ModeView(
+        computed=RungView(name="index"),
+        capability_ceiling=RungView(name="index"),
+        terms_ceiling=RungView(name="index"),
+    )
+    # The same words as the other card's: a JSON import types a list of cards with
+    # different capability keys as optional undefined ones, which no record admits.
+    words = {
+        "listing": WordView(declared=True, proven=True, proven_at=AT),
+        "list_changes": WordView(declared=False, proven=False),
+    }
     return CatalogCard(
         name="private-chat",
         namespace=NS,
@@ -171,18 +207,10 @@ def _private(*, admin: bool) -> CatalogCard:
         state="behind",
         documents=4,
         facet_prefixes=["channel:", "created:"],
-        mode=ModeView(
-            computed=RungView(name="index"),
-            capability_ceiling=RungView(name="index"),
-            terms_ceiling=RungView(name="index"),
-        ),
+        mode=mode,
         quality_tier="indexed_mirrored",
-        # The same words as the other card's: a JSON import types a list of cards with
-        # different capability keys as optional undefined ones, which no record admits.
-        capabilities={
-            "listing": WordView(declared=True, proven=True, proven_at=AT),
-            "list_changes": WordView(declared=False, proven=False),
-        },
+        capabilities=words,
+        data_sets=[DataSetView(name="documents", mode=mode)],
         clocks=ClocksView(
             content=ClockView(at=AT, bound_s=900, state="behind"),
             permissions=ClockView(bound_s=3600, state="current") if admin else None,
@@ -226,6 +254,7 @@ def _private(*, admin: bool) -> CatalogCard:
             if admin
             else None
         ),
+        contract=_contract(words, mode),
     )
 
 
@@ -355,6 +384,10 @@ MIRRORED: dict[str, type[BaseModel]] = {
     "ClockView": ClockView,
     "ClocksView": ClocksView,
     "DataSetView": DataSetView,
+    "LagBoundsView": LagBoundsView,
+    "TermsView": TermsView,
+    "QualificationView": QualificationView,
+    "ContractView": ContractView,
     "CatalogItem": CatalogItem,
     "PendingItem": PendingItem,
     "ExampleResult": ExampleResult,

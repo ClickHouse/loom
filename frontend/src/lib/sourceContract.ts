@@ -1,7 +1,7 @@
 // A source's contract in words: its rung of the mode ladder and its capability words.
 // Pure: no request, no view. A rung prints one way on every surface, held to
 // sdk/testdata/rung_text_vectors.json beside the server's and the CLI's form.
-import type { RungView, WordView } from "../api/catalog";
+import type { ContractView, RungView, WordView } from "../api/catalog";
 import { listTimeTitle } from "./format";
 
 /** A rung as the CLI and the server print it: "cache(900s)", "rolling(28)", or its name. */
@@ -36,4 +36,13 @@ export function wordLine(view: WordView): string {
       ? "declared, not proven"
       : "—";
   return view.reason ? `${state} (${view.reason})` : state;
+}
+
+/** The mode a source is read at, in words: its one data set's rung, "<n> data sets" for
+ *  several, and "" when the server sends no contract or no data set. */
+export function contractMode(contract: ContractView | null | undefined): string {
+  const sets = contract?.data_sets ?? [];
+  if (sets.length === 0) return "";
+  if (sets.length === 1) return rungWords(sets[0].mode.computed);
+  return `${sets.length} data sets`;
 }

@@ -696,9 +696,14 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
     client = _SettingsRecorder()
     monkeypatch.setattr(source_search.store, "get_client", lambda: client)
     monkeypatch.setattr(source_search.pg, "enabled", lambda: False)
+
+    async def admits_none(batch: list[Any], *, chunks: bool = False) -> list[Any]:
+        return []
+
     plan = SimpleNamespace(
         discovery_sources={("acl-mirror", "s1"): "docs"},
         discovery_reader=None,
+        check=admits_none,
         failed=False,
         unread=False,
     )

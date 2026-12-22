@@ -8334,6 +8334,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "preferred_sources": "",
         "tags": "card",
         "discover_org_wide": "",
+        "modes": "contract",
+        "lag_bounds": "contract",
+        "terms": "contract",
     },
     "knowledge.add": {
         "change_note": "",
@@ -8404,11 +8407,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "access": "",
         "permission_lag_bound_s": "",
         "discover_org_wide": "",
+        "modes": "contract",
+        "lag_bounds": "contract",
+        "terms": "contract",
     },
     "knowledge.source.worker_assign_preview": {
         "access": "",
         "permission_lag_bound_s": "",
         "discover_org_wide": "",
+        "modes": "",
+        "lag_bounds": "",
+        "terms": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     "knowledge.update_metadata": {
@@ -18752,6 +18761,7 @@ class CatalogCard(TypedDict, total=False):
     capabilities: NotRequired[dict[str, "WordView"]]
     clocks: NotRequired[Optional["ClocksView"]]
     data_sets: NotRequired[list["DataSetView"]]
+    contract: NotRequired[Optional["ContractView"]]
     items: NotRequired[list["CatalogItem"]]
     pending_notice: NotRequired[list["PendingItem"]]
     tags_pending: NotRequired[Optional[bool]]
@@ -18802,6 +18812,37 @@ class ClockView(TypedDict, total=False):
 class DataSetView(TypedDict, total=False):
     name: Required[str]
     mode: Required["ModeView"]
+
+
+class ContractView(TypedDict, total=False):
+    version: NotRequired[Literal[2]]
+    engine: Required[str]
+    spec_digest: NotRequired[str]
+    words: NotRequired[dict[str, "WordView"]]
+    lag_bounds: Required["LagBoundsView"]
+    terms: Required["TermsView"]
+    credential_mode: Required[str]
+    data_sets: NotRequired[list["DataSetView"]]
+    qualification: NotRequired[Optional["QualificationView"]]
+
+
+class LagBoundsView(TypedDict, total=False):
+    content_s: Required[int]
+    permissions_s: Required[int]
+    discoverability_s: Required[int]
+    deletion_s: Required[int]
+
+
+class TermsView(TypedDict, total=False):
+    storage: Required[str]
+    bounded_days: NotRequired[Optional[int]]
+    note: NotRequired[str]
+
+
+class QualificationView(TypedDict, total=False):
+    stage: Required[str]
+    api_version: NotRequired[str]
+    ran_at: Required[str]  # date-time as ISO-8601 text
 
 
 class CatalogItem(TypedDict, total=False):
@@ -23134,6 +23175,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
     card: NotRequired[Optional["SourceCardSummary"]]
+    contract: NotRequired[Optional["ContractView"]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     archive_imports: NotRequired[list["KnowledgeSourceArchiveImport"]]
@@ -23466,6 +23508,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired[Optional["CascadeCounts"]]
     card: NotRequired[Optional["SourceCardSummary"]]
+    contract: NotRequired[Optional["ContractView"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
@@ -23950,11 +23993,39 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     examples: NotRequired[Optional[list["CardExample"]]]
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
+    modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
+    lag_bounds: NotRequired[Optional["LagBoundsInput"]]
+    terms: NotRequired[Optional["TermsInput"]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class RungChoice(TypedDict, total=False):
+    "A rung of the mode ladder, the shape of a card's `RungView`, so a rung read from a"
+
+    name: Required[Literal["none", "live", "cache", "rolling", "index", "delegated"]]
+    days: NotRequired[Optional[int]]
+    ttl_s: NotRequired[Optional[int]]
+
+
+class LagBoundsInput(TypedDict, total=False):
+    "How far, in seconds, each clock of a source may lag before its state changes; a"
+
+    content_s: NotRequired[Optional[int]]
+    permissions_s: NotRequired[Optional[int]]
+    discoverability_s: NotRequired[Optional[int]]
+    deletion_s: NotRequired[Optional[int]]
+
+
+class TermsInput(TypedDict, total=False):
+    "What the upstream's terms let Loom keep: copies with no bound, copies for"
+
+    storage: Required[Literal["allowed", "bounded", "forbidden"]]
+    bounded_days: NotRequired[Optional[int]]
+    note: NotRequired[str]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -23991,6 +24062,9 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     examples: NotRequired[Optional[list["CardExample"]]]
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
+    modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
+    lag_bounds: NotRequired[Optional["LagBoundsInput"]]
+    terms: NotRequired[Optional["TermsInput"]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
@@ -24021,6 +24095,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[bool]
     card: NotRequired[Optional["SourceCardSummary"]]
+    contract: NotRequired[Optional["ContractView"]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
@@ -24125,6 +24200,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     ]
     reader_stats: NotRequired[Optional[dict[str, int]]]
     qualification: NotRequired[Optional["KnowledgeSourceWorkerQualification"]]
+    contract: NotRequired[Optional["DeclaredContract"]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -24201,6 +24277,22 @@ class KnowledgeSourceWorkerCheck(TypedDict, total=False):
     reason: NotRequired[str]
 
 
+class DeclaredContract(TypedDict, total=False):
+    "The contract a worker's spec declares in its `conformance` block, which the spec's"
+
+    data_sets: NotRequired[list["DeclaredDataSet"]]
+    lag_bounds: NotRequired["LagBoundsInput"]
+    terms: NotRequired[Optional["TermsInput"]]
+    credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
+
+
+class DeclaredDataSet(TypedDict, total=False):
+    "One data set a worker's spec declares, and the capability words its reader claims"
+
+    name: Required[str]
+    words: NotRequired[list[str]]
+
+
 class KnowledgeSourceWorkerRateLimitAnswer(TypedDict, total=False):
     "One upstream answer that limited the turn's calls: its status and its rate-limit"
 
@@ -24230,6 +24322,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     ]
     reader_stats: NotRequired[Optional[dict[str, int]]]
     qualification: NotRequired[Optional["KnowledgeSourceWorkerQualification"]]
+    contract: NotRequired[Optional["DeclaredContract"]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -24461,6 +24554,9 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
+    modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
+    lag_bounds: NotRequired[Optional["LagBoundsInput"]]
+    terms: NotRequired[Optional["TermsInput"]]
 
 
 class KnowledgeSourceAssignedItem(TypedDict, total=False):
@@ -24487,6 +24583,9 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
+    modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
+    lag_bounds: NotRequired[Optional["LagBoundsInput"]]
+    terms: NotRequired[Optional["TermsInput"]]
 
 
 class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
@@ -24495,6 +24594,7 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     created: NotRequired[bool]
     changed: NotRequired[bool]
     switch: NotRequired[Literal["", "narrow", "widen"]]
+    contract: NotRequired[Optional["ContractView"]]
 
 
 class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
@@ -24517,6 +24617,9 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
+    modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
+    lag_bounds: NotRequired[Optional["LagBoundsInput"]]
+    terms: NotRequired[Optional["TermsInput"]]
 
 
 class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
@@ -24539,6 +24642,9 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
+    modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
+    lag_bounds: NotRequired[Optional["LagBoundsInput"]]
+    terms: NotRequired[Optional["TermsInput"]]
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
