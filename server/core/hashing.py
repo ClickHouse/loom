@@ -245,8 +245,8 @@ def hash_text(value: object) -> str:
     returns a FixedString as `bytes` padded with NULs to its width, and a String or a
     Postgres text as `str`; a JSON read, as the unit tests' clickhouse-local client makes,
     returns a FixedString as `str`, still padded. `str(b"…")` is the repr `"b'…'"`, which
-    never equals the hex the write path computed, so every read that compares a stored
-    hash goes through here. No hash ends in a NUL, so the padding is stripped from either
+    never equals the hex the write path computed, so a read that compares a stored hash
+    goes through here. No hash ends in a NUL, so the padding is stripped from either
     form."""
     if value is None:
         return ""
