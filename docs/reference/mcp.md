@@ -605,7 +605,8 @@ listed nor callable over MCP: `memory.search`, which `loom_search`
 replaces, the learnings review
 queue, the conflict queue's suggestions and allowlist, snapshot and restore, policy
 administration, audit and cost dashboards, code-index ingest, adding a repository to the
-code index and setting who reads it, an org's administration, and the ops whose input can
+code index and setting who reads it, retiring a repository index and deleting a
+collection, an org's administration, and the ops whose input can
 carry an upstream credential (`CREDENTIAL_INPUT_OPS`): adding a document source, whatever
 its credential mode, adding a tracker source, rotating a document or tracker source's credential,
 inspecting a tracker database, registering a query-history connection, confirming a push
@@ -635,7 +636,10 @@ The rule reads the role an op declares: `erasure.request` declares `writer` and 
 callable. It serves the `session` scope, one session's raw turns in one namespace, and
 refuses `scope_type` `user_id`, `namespace`, `namespace_list` or `speaker` with
 `OP_NOT_ON_MCP`: an erasure wider than a session is a person's, asked for on the dashboard
-or with `loom erasure`. A namespace-wide view can be hidden
+or with `loom erasure`. No other call over MCP starts one: `collection.delete`,
+`code.repo.remove` and `code.repo.remove_all`, which erase the namespace they remove, are
+hidden, and `conversation.delete` erases the raw turns of the one session it deletes
+(`tests/unit/test_mcp_starts_no_wide_erasure.py`). A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
 `namespace.list_mine` callable (listed on `all` and `readonly`, through `loom_op` on
 every other toolset except `assistant`); `memory.extraction_status` (every batch queued

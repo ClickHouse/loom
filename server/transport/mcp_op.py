@@ -474,6 +474,18 @@ _INSTEAD: dict[str, str] = {
     "credentials.list": operator_read(
         "on the dashboard's Users → Credentials", "the CLI's `loom call` with this operation"
     ),
+    # Each erases the namespace it removes, and no call here starts an erasure wider than
+    # one session: the row names where its admin does it.
+    "collection.delete": person_decision(
+        "on the dashboard's Documents page, where an admin of the collection picks Delete "
+        "collection in its menu",
+        "the CLI's `loom call` with this operation",
+    ),
+    "code.repo.remove": person_decision(
+        "on the dashboard's Repositories page, where a maintainer picks Remove branch on a "
+        "branch or Retire… on the Access tab",
+        "the CLI's `loom call` with this operation",
+    ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
         "erasures, under Words kept out after erasures, or with `loom erasure suppressions "

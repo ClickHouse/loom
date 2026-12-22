@@ -217,7 +217,9 @@ PLANES: tuple[tuple[str, str, str, bool], ...] = (
     (
         "erasure",
         "erasure",
-        "a person's right to be forgotten or to a copy: erasure.request, erasure.export",
+        "a person's right to be forgotten or to a copy: erasure.request, which a person sends "
+        "over HTTP, with `loom erasure` or from the dashboard (MCP serves one session's raw "
+        "turns), and erasure.export",
         False,
     ),
 )

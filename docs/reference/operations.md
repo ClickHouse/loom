@@ -256,7 +256,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.repo.add`](operations/code.md#coderepoadd) | Add a repository's branch as a new read-only index. | writer | write | hidden | yes |
 | [`code.repo.add_branch`](operations/code.md#coderepoadd_branch) | Index another branch of a repository the caller maintains. | admin | write | hidden | yes |
 | [`code.repo.remote_branches`](operations/code.md#codereporemote_branches) | What a Git remote shows before anything is written — every branch with its head, the default branch, the ones that look like release branches, and the ones indexed here already — so the add dialog… | viewer | read | hidden |  |
-| [`code.repo.remove`](operations/code.md#codereporemove) | Retire a repository index. | admin | idempotent | yes | yes |
+| [`code.repo.remove`](operations/code.md#codereporemove) | Retire a repository index. | admin | idempotent | hidden | yes |
 | [`code.repo.remove_all`](operations/code.md#codereporemove_all) | Retire the listed `namespaces`, branches of one repository, in one call. | admin | idempotent | hidden | yes |
 | [`code.repo.set_access`](operations/code.md#codereposet_access) | A maintainer sets a repository's access — its classification (`standard` \| `restricted`) and join policy (`open` \| `approval` \| `closed`) — or whether a branch takes its trunk's readers. | admin | idempotent | hidden | yes |
 | [`code.repo.set_documents`](operations/code.md#codereposet_documents) | A maintainer turns a repository's Markdown files into documents, or off again. | admin | idempotent | no | yes |
@@ -290,7 +290,7 @@ Fields for every `collection` op: [operations/collection.md](operations/collecti
 | --- | --- | --- | --- | --- | --- |
 | [`collection.budget_set`](operations/collection.md#collectionbudget_set) | Change only a collection's spend caps and warning destination. | admin | idempotent | no | yes |
 | [`collection.create`](operations/collection.md#collectioncreate) | Create a collection: a namespace read and written only through grants. | viewer | idempotent | no | yes |
-| [`collection.delete`](operations/collection.md#collectiondelete) | Delete a collection with what it holds: a purging erasure of the namespace (documents, chunks, originals, memory leave the disk), then it leaves the directory and the tree, and its name is never used… | admin | idempotent | no | yes |
+| [`collection.delete`](operations/collection.md#collectiondelete) | Delete a collection with what it holds: a purging erasure of the namespace (documents, chunks, originals, memory leave the disk), then it leaves the directory and the tree, and its name is never used… | admin | idempotent | hidden | yes |
 | [`collection.document_rules_set`](operations/collection.md#collectiondocument_rules_set) | Set a collection's rules for its documents: Agent drafts, protected prefixes, automatic anchors and the repository its documents describe. | admin | idempotent | hidden | yes |
 | [`collection.list`](operations/collection.md#collectionlist) | List the collections the caller can read, by name. | viewer | read | no |  |
 | [`collection.move`](operations/collection.md#collectionmove) | Put a collection under another one, or detach it. | admin | idempotent | no | yes |

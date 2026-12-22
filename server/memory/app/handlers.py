@@ -1888,9 +1888,10 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
                 "code": "MISSING_SCOPE",
                 "message": (
                     "memory.clear requires a concrete `user_id` or `agent` other than '-' "
-                    '("*" means every value of that field). For namespace-wide clearing use '
-                    "erasure.request_namespace (full saga, cross-system "
-                    "cascade, auditable)."
+                    '("*" means every value of that field). Clearing a whole namespace is an '
+                    "erasure: its admin asks for it with erasure.request and scope_type "
+                    "namespace over HTTP, with `loom erasure request --namespace <namespace>`, "
+                    "or with Erase data on the dashboard."
                 ),
             },
         )

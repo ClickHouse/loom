@@ -776,9 +776,13 @@ lower role and asks an org admin's reach in its handler is outside that check.
 `erasure.request` is one, and it declares a field only a person gives
 (`Operation.person_fields`): over MCP it serves the `session` scope, and a call with
 `scope_type` `user_id`, `namespace`, `namespace_list` or `speaker` answers `OP_NOT_ON_MCP`
-naming the field, once the caller is authorized and before the handler runs, so no saga
+naming the field, after the op's role check and before the handler runs, so no saga
 starts. Such an erasure deletes past the session an agent works in, and a person asks for
-it on the dashboard or with `loom erasure`.
+it on the dashboard or with `loom erasure`. The ops that erase the namespace they remove
+(`collection.delete`, `code.repo.remove`, `code.repo.remove_all`) are hidden from MCP, so
+no call there starts an erasure wider than one session: a census walks every op's handler
+to the erasure saga and fails on one MCP serves that is not closed this way
+(`tests/unit/test_mcp_starts_no_wide_erasure.py`).
 
 What this does not stop: MCP is one transport. An agent that runs commands in a shell
 holding an org admin's `loom login` session acts as that admin, and `loom call` sends these

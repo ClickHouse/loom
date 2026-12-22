@@ -92,13 +92,15 @@ class ErasureRequestInput(BaseModel):
     # `namespace_list` erasure of throwaway namespaces may skip them; a
     # `user_id` or single `namespace` erasure never can (right to be
     # forgotten spans the backends). Kept in the ledger's scope_value, so a
-    # resumed saga honours it.
-    external: bool = True
+    # resumed saga honours it. A session saga runs no backend, so MCP, which serves that
+    # scope alone, lists neither this field nor the two a speaker scope takes.
+    external: bool = Field(default=True, json_schema_extra=MCP_HIDDEN)
     preview_sha256: str = Field(
         default="",
         pattern=r"^([0-9a-f]{64})?$",
         description="For scope_type speaker: the preview_sha256 erasure.speaker_preview "
         "answered for this selection; required there, refused for every other scope.",
+        json_schema_extra=MCP_HIDDEN,
     )
     reference: str = Field(
         default="",
@@ -110,6 +112,7 @@ class ErasureRequestInput(BaseModel):
         max_length=64,
         description="For scope_type speaker: the removal request this erasure answers; it "
         "reads taken until the erasure finishes. Refused for every other scope.",
+        json_schema_extra=MCP_HIDDEN,
     )
 
     @model_validator(mode="after")

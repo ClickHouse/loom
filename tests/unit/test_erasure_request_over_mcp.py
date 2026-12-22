@@ -21,11 +21,12 @@ from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import arg_feedback, mcp_descriptions, mcp_op
 from server.transport import http as http_mod
-from server.transport import mcp_descriptions, mcp_op
 from server.transport.mcp_schemas import compact_description
 from tests.unit import speaker_world
 from tests.unit.mcp_probe import serve_probe
+from tests.unit.test_mcp_listing_budget import _listing
 
 ORG = "acme"
 OP = OPERATIONS_BY_NAME["erasure.request"]
@@ -233,3 +234,50 @@ def test_a_description_that_names_erasure_request_names_the_session_it_serves() 
 
     assert ("core", "memory.delete") in {(roster, name) for roster, name, _ in clauses}
     assert [said for said in clauses if "session" not in said[2]] == []
+
+
+def test_the_listed_schema_offers_only_what_a_session_erasure_takes() -> None:
+    """Fails when the listed `loom_erasure_request`, its `loom_op` help row or its argument
+    feedback names `external`, `preview_sha256` or `report_id`, which a session scope
+    cannot use, or stops naming an argument a session erasure takes."""
+    listed = {t["name"]: t for t in _listing("all", False)}
+
+    shown = set(listed[OP.mcp_tool_name]["inputSchema"]["properties"])
+
+    row = next(r for r in mcp_op.catalog(OP.name, limit=1000)["ops"] if r["op"] == OP.name)
+    unlisted = {"external", "preview_sha256", "report_id", "purge"}
+    assert shown == {"scope_type", "scope_value", "requester", "urgency", "reference"}
+    assert unlisted & set(arg_feedback.optional_args(OP)) == set()
+    assert unlisted & set(row["optional"]) == set()
+    # Unlisted, not removed: the op takes each by name, as HTTP does.
+    assert unlisted <= set(ErasureRequestInput.model_fields)
+
+
+def test_a_server_text_that_names_a_namespace_erasure_says_where_a_person_asks() -> None:
+    """Fails when the answer for a retired index that was not erased, the mentor's erasure
+    line or the scope refusal of `memory.clear` names `erasure.request` without where a
+    person sends it, or names an op the registry does not hold."""
+    from fastapi import HTTPException
+
+    from server.code.app import repo_admin
+    from server.insights.app import mentor_rules
+    from server.memory.api.models_crud import MemoryClearInput
+    from server.memory.app.handlers import handle_memory_clear
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(
+            handle_memory_clear(MemoryClearInput(org=ORG, namespace="team", confirm_subject="-"))
+        )
+    [mentor] = [when for prefix, _, when, _ in mentor_rules.PLANES if prefix == "erasure"]
+    texts = {
+        "code.repo.remove": repo_admin._RETIRED_NOT_ERASED,
+        "memory.clear": refused.value.detail["message"],
+        "mentor": mentor,
+    }
+
+    assert refused.value.detail["code"] == "MISSING_SCOPE"
+    for where, text in texts.items():
+        assert "erasure.request" in text and "over HTTP" in text, where
+        assert "`loom erasure" in text and "dashboard" in text, where
+        named = set(re.findall(r"\b[a-z_]+(?:\.[a-z_]+)+\b", text))
+        assert named <= set(OPERATIONS_BY_NAME), (where, named)
