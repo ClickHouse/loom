@@ -2877,9 +2877,14 @@ the part of the org's worker budget that another's draws.
 | `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 The org bucket comes from the verified token, never the body. A refusal is 429
-`RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers. The limiter fails open: a
-limiter error admits the call and is counted. Sizing and the shared backend are in
-[failure and recovery](failure-and-recovery.md).
+`RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers. A limiter error refuses the
+call by default (`ratelimit_on_error`: 503 `BACKEND_UNAVAILABLE`, reason
+`rate_limiter_unavailable`), so a broken bucket table never lifts every limit; an operator
+can admit a person's own interactive reads, or every call, and each call admitted so is
+counted and listed in `ops.incidents`. A platform admin can give a bot its own rate, daily
+request and daily cost quota, which every call the bot is behind draws, whoever the call
+reads as. Sizing, the bot quotas and the shared backend are in
+[failure and recovery](failure-and-recovery.md#rate-limits).
 
 ## Refuse: the blacklist
 

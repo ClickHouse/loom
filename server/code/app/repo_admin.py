@@ -57,6 +57,7 @@ from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.app.index.entry_lock import copy_claim
 from server.code.app.repo_scope import trunk_namespace_of
+from server.code.domain import inheritance
 from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
 from server.code.domain.index import content_stores
@@ -302,6 +303,7 @@ async def _register(
     base_namespace: str = "",
     indexer: str = "local",
     name_stem: str = "",
+    inherits_trunk_access: int = inheritance.UNDECIDED,
     columns: Mapping[str, Any] | None = None,
     pinned: bool = False,
 ) -> CodeRepoAddOutput:
@@ -393,6 +395,7 @@ async def _register(
                     base_namespace=base_namespace,
                     indexer=indexer,
                     name_stem=name_stem,
+                    inherits_trunk_access=inherits_trunk_access,
                     columns=columns,
                 )
                 stored = True
@@ -1490,6 +1493,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,
         name_stem=stem,
+        inherits_trunk_access=_branch_inheritance(src, input.inherits_trunk_access),
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out
@@ -1529,6 +1533,24 @@ async def handle_code_repo_pin(input: CodeRepoPinInput) -> CodeRepoPinOutput:
     return CodeRepoPinOutput(
         org=input.org, namespace=input.namespace, store=cfg.content_store, chunks=chunks
     )
+
+
+def _branch_inheritance(src: code_repos.RepoConfig, asked: bool) -> int:
+    """The stored value of a branch added from `src`: as asked, except that true is
+    undecided where the repository has no trunk yet, or `src` was registered before its
+    trunk and so takes none of its readers (`newer_trunk`). The refresher then decides the
+    branch by the rule against the trunk (no on a restricted repository), so a copy of a
+    branch the trunk's readers never read opens to them only where that rule does. A
+    branch classified otherwise than its trunk, or under a stricter join rule, keeps its
+    own readers whatever it says (`inheritance.inherits`)."""
+    if not asked:
+        return inheritance.NO
+    trunk = code_repos.repository_trunk(src, code_repos.configured_repos())
+    if trunk is None or (
+        trunk.namespace != src.namespace and code_repos.registered_before(src, trunk)
+    ):
+        return inheritance.UNDECIDED
+    return inheritance.YES
 
 
 async def _empty_tracker_links(org: str, namespace: str, *, detail: str) -> None:

@@ -31,6 +31,7 @@ from loom.conflicts import ConflictsClient
 from loom.context import ContextClient
 from loom.conversations import ConversationsClient
 from loom.cost import CostClient
+from loom.credentials import StoredLogin
 from loom.decision import DecisionClient
 from loom.deployment import DeploymentClient
 from loom.erasure import ErasureClient
@@ -39,6 +40,7 @@ from loom.grants import GrantsClient
 from loom.instance import InstanceClient
 from loom.knowledge import KnowledgeClient
 from loom.learnings import LearningsClient
+from loom.machine import MachineLogin
 from loom.memory import SENTINEL, MemoryClient
 from loom.namespace import NamespaceClient
 from loom.policy import PolicyClient
@@ -106,6 +108,7 @@ class Agent:
         profile: str | None = None,
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
+        auth: StoredLogin | MachineLogin | None = None,
     ) -> None:
         """The options are described in docs/reference/python-sdk.md ("Construction").
         `auto_run` (None reads `LOOM_AUTO_RUN`) is off by default because a
@@ -148,7 +151,7 @@ class Agent:
             )
         self.auto_run: bool = bool(auto_run)
 
-        base_url, api_key, auth, source = resolve_credential(base_url, api_key, profile)
+        base_url, api_key, auth, source = resolve_credential(base_url, api_key, profile, auth=auth)
 
         self.transport: Transport = Transport(
             base_url=base_url,

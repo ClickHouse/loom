@@ -74,9 +74,9 @@ class NamespaceTuneInput(ReplyChars, PerItemInput):
     # documents; the default) and "code" (entity types from the domain types in the
     # namespace's indexed repositories, with code refs; no model call).
     sources: list[TuneSource] = Field(default_factory=_memories, min_length=1, max_length=2)
-    # Entity types drafted from code, 0 to 50 (default 20), the best ranked first: a
-    # schema type weighs 3, a struct or record 2, and a class, enum, type or interface
-    # that 5 definitions use 1, times log2(2 + uses).
+    # Entity types drafted from code, 0 to 50 (default 20), highest first by
+    # max(weight * log2(2 + uses)) of their code refs: 3 for a schema type, 2 for a struct
+    # or record, 1 for a class, enum, type or interface used from 5+ places outside tests.
     max_code_proposals: int = Field(default=20, ge=0, le=50)
     # The repositories to draft from code, at most 8, in any form `--repo` takes; empty:
     # the namespace's repositories.

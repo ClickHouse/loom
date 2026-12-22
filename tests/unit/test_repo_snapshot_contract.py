@@ -15,9 +15,12 @@ from server.settings import settings
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
 
-# What decides access: a namespace's kind and classification, whether it is a code entry.
+# What decides access: a namespace's kind and classification, whether it is a code entry,
+# and which trunk's readers a branch takes (`IdentityDirectory.trunk_of`).
 CONFIG_ENTRY_READERS = {
     "identity/app/directory.py",
+    # Decides access: the value an undecided branch takes its trunk's readers by.
+    "code/app/index/inheritance_decide.py",
     "identity/app/namespace_classification.py",
     "identity/app/namespace_kinds.py",
     "identity/app/token_grants.py",
@@ -61,7 +64,7 @@ def test_only_the_access_deciding_modules_read_config_entries() -> None:
         path
         for path, tree in _modules()
         if path != "code/domain/index/repos.py"
-        and {"config_entries", "config_entry"} & _names(tree)
+        and {"config_entries", "config_entry", "entry_index"} & _names(tree)
     }
     assert readers <= CONFIG_ENTRY_READERS, sorted(readers - CONFIG_ENTRY_READERS)
 

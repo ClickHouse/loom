@@ -2956,6 +2956,7 @@ export interface CodeRepoAddBranchInput {
   branch: string;
   /** Give the branch chunk rows of its own. By default a branch of a repository shares one copy of its chunk content with the repository's other branches; a restrict */
   pinned?: boolean;
+  inherits_trunk_access?: boolean;
 }
 
 export interface CodeRepoPinInput {
@@ -3314,6 +3315,9 @@ export interface CodeRepoSummary {
   searchable?: boolean;
   has_maintainer?: boolean;
   unreadable_reason?: string;
+  inherits_trunk_access?: boolean | null;
+  inheritance?: "" | "inherits" | "from_upgrade" | "off";
+  inheritance_blocked_by?: "" | "field" | "undecided" | "classification" | "join_policy" | "unknown" | "several_trunks" | "newer_trunk";
   docs_namespace?: string;
   primary_namespace?: string;
   bound_trackers?: string[] | null;
@@ -20421,7 +20425,7 @@ export interface OpsIncidentsInput {
 }
 
 export interface OpsIncident {
-  kind: "readiness" | "provider" | "worker" | "requests" | "quota" | "source_contract";
+  kind: "readiness" | "provider" | "worker" | "requests" | "quota" | "source_contract" | "admission";
   subject: string;
   severity: "warn" | "error";
   detail: string;

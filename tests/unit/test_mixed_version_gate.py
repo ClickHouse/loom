@@ -2916,3 +2916,65 @@ def test_a_base_build_serves_the_outline_from_a_position_once_its_input_resumes(
         models.parent.mkdir(parents=True)
         models.write_text(models_line)
     assert mixed_version.outline_resumes(tmp_path) is resumes
+
+
+@pytest.mark.parametrize(
+    ("statuses", "base_knows", "failures"),
+    [
+        pytest.param({"N": [200, 429], "N-1": [200, 200, 200]}, False, 0, id="base-ignores"),
+        pytest.param({"N": [200, 200], "N-1": [200, 200, 200]}, False, 1, id="n-admits"),
+        pytest.param({"N": [404, 429], "N-1": [404, 404, 404]}, False, 0, id="absent-key"),
+        pytest.param({"N": [200, 429], "N-1": [200, 429, 429]}, False, 1, id="base-refuses"),
+        pytest.param({"N": [401, 429], "N-1": [200, 403, 200]}, False, 2, id="not-served"),
+        pytest.param({}, True, 0, id="base-knows-the-quota"),
+    ],
+)
+def test_a_bot_quota_n_stores_binds_on_n_and_no_base_build_reads_it(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, statuses: dict, base_knows: bool, failures: int
+) -> None:
+    """Fails when N serves a bot past its daily requests or a base build that does not
+    know the quota refuses it; a base build that carries the quota is not asked."""
+    import httpx
+
+    if base_knows:
+        module = tmp_path / "server" / "core" / "bot_quota.py"
+        module.parent.mkdir(parents=True)
+        module.write_text("")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[assignment]
+        "N-1": SimpleNamespace(tree=tmp_path, url="http://base"),
+        "N": SimpleNamespace(url="http://head"),
+    }
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    admin: list[tuple[str, str, dict]] = []
+
+    def call(build: str, op: str, body: dict, _token: str | None = None) -> dict:
+        admin.append((build, op, body))
+        return {}
+
+    left = {
+        "http://head": list(statuses.get("N", [])),
+        "http://base": list(statuses.get("N-1", [])),
+    }
+
+    def post(url: str, **_k: object) -> httpx.Response:
+        status = left[url.removesuffix("/v1/memory.get")].pop(0)
+        return httpx.Response(status, json={"detail": {"reason": "bot_daily_requests"}})
+
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_k: "token")
+    scenario.bot_quota_across()
+    assert len(scenario.failures) == failures
+    if base_knows:
+        assert admin == []
+        return
+    assert [op for _, op, _ in admin] == [
+        "admin/bots.create",
+        "admin/ratelimit.set",
+        "admin/ratelimit.set",
+        "admin/bots.disable",
+    ]
+    assert admin[1][2]["daily_requests"] == 1 and admin[2][2]["clear"] is True
+    assert left == {"http://head": [], "http://base": []}

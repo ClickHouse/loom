@@ -18,6 +18,7 @@ import pytest
 
 from server.auth import bot_flags
 from server.code.app import repo_admin
+from server.code.domain import inheritance
 from server.core import governance_fields as gf
 from server.core import pg_grants
 from server.core.governance_fields import classify
@@ -458,6 +459,33 @@ def test_a_rate_limit_compares_its_capacity_and_its_rate(
         }
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "restrictive", "widening"),
+    [
+        ({"rate_per_s": 2}, {"rate_per_s": 2, "burst": 100}, False, True),  # a burst raised
+        ({"rate_per_s": 2, "burst": 100}, {"rate_per_s": 2}, True, False),  # back to 2
+        ({"rate_per_s": 2}, {"rate_per_s": 4}, False, True),  # its unset burst follows
+        ({"daily_requests": 5}, {"daily_requests": 5, "rate_per_s": 1}, True, False),
+    ],
+)
+def test_a_bot_quota_compares_the_sizes_its_buckets_hold(
+    old: dict[str, Any], new: dict[str, Any], restrictive: bool, widening: bool
+) -> None:
+    """A rate's unset burst is stored as the bucket's size (`BotQuota.stored`), so a burst
+    set above one second's calls reads as the widening it is."""
+    from server.core.bot_quota import parse_quota
+
+    def quota(sent: dict[str, Any]) -> dict[str, Any]:
+        parsed = parse_quota(sent)
+        assert parsed is not None
+        row = _override("ratelimit.subject", json.dumps(parsed.stored()))
+        return {**row, "key": '["acme", "b1"]'}
+
+    found = classify("loom.runtime_overrides", quota(old), quota(new))
+    assert (bool(found.restrictive), bool(found.widening)) == (restrictive, widening)
+    assert set(found.filed_on.values()) == {"org"}
+
+
 def _setting(name: str, value: Any) -> dict[str, Any]:
     return {"kind": "setting", "key": json.dumps([name]), "value": json.dumps(value), "deleted": 0}
 
@@ -698,7 +726,7 @@ def test_a_new_row_a_row_rule_does_not_record_still_counts_a_value_no_rule_lists
         assert not classify(table, None, row(state=listed)).unlisted, table
 
 
-def _written() -> dict[tuple[str, str], Collection[str]]:
+def _written() -> dict[tuple[str, str], Collection[str | int]]:
     """Every value each `per_value` column's writers commit, from their own constants."""
     invite = Invite("acme", "team", "inv-1", "ada@example.com", "viewer", "user:bo", NOW, 0)
     return {
@@ -710,6 +738,11 @@ def _written() -> dict[tuple[str, str], Collection[str]]:
         ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
         ("loom.code_repos", "classification"): repo_admin._CLASSIFICATIONS,
         ("loom.code_repos", "join_policy"): repo_admin._JOIN_POLICIES,
+        ("loom.code_repos", "inherits_trunk_access"): (
+            inheritance.NO,
+            inheritance.YES,
+            inheritance.UNDECIDED,
+        ),
         ("loom.namespace_invites", "state"): (
             invite.state,
             invite.accepted("user:cy").state,
@@ -732,6 +765,23 @@ def test_every_value_a_writer_commits_is_listed() -> None:
     for key, values in written.items():
         missing = sorted(set(values) - set(gf.GOVERNED_FIELDS[key].values))
         assert not missing, f"{key}: list {missing} with their effects"
+
+
+def test_a_branch_taking_its_trunks_readers_widens_and_leaving_them_restricts() -> None:
+    """Fails when a branch's `inherits_trunk_access` changes with no record: 1 lets the
+    trunk's readers read the branch, 0 takes them away, and undecided (read as no) records
+    nothing until the refresher decides it."""
+    key = {"org": "acme", "namespace": "acme-api-dev"}
+    undecided = {**key, "inherits_trunk_access": inheritance.UNDECIDED}
+    yes = {**key, "inherits_trunk_access": inheritance.YES}
+    no = {**key, "inherits_trunk_access": inheritance.NO}
+    table = "loom.code_repos"
+    assert set(classify(table, undecided, yes).widening) == {"inherits_trunk_access"}
+    assert set(classify(table, None, yes).widening) == {"inherits_trunk_access"}
+    assert set(classify(table, yes, no).restrictive) == {"inherits_trunk_access"}
+    assert set(classify(table, undecided, no).restrictive) == {"inherits_trunk_access"}
+    new = classify(table, None, undecided)
+    assert not new.widening and not new.restrictive and not new.unlisted
 
 
 def test_a_paused_assignment_restricts_and_names_the_assignment_key() -> None:

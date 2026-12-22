@@ -1,0 +1,134 @@
+"""The config file is refused at load on each static error, with the key and never a value."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from loom_chat_app import cli
+from loom_chat_app.config import ConfigError, load
+
+
+@pytest.fixture
+def files(tmp_path: Path) -> dict[str, str]:
+    paths = {"token": tmp_path / "token", "key": tmp_path / "key.pem"}
+    for path in paths.values():
+        path.write_text("secret")
+    return {name: str(path) for name, path in paths.items()}
+
+
+def valid(files: dict[str, str]) -> dict[str, Any]:
+    return {
+        "loom": {
+            "url": "https://loom.example.com",
+            "org": "acme",
+            "namespace": "handbook",
+            "token_file": files["token"],
+        },
+        "platform": {"adapter": "testing"},
+    }
+
+
+def write(tmp_path: Path, data: Any) -> Path:
+    path = tmp_path / "config.yaml"
+    path.write_text(data if isinstance(data, str) else yaml.safe_dump(data))
+    return path
+
+
+def refused(tmp_path: Path, data: Any) -> ConfigError:
+    with pytest.raises(ConfigError) as caught:
+        load(write(tmp_path, data))
+    return caught.value
+
+
+def test_a_valid_file_loads_with_the_defaults(tmp_path: Path, files: dict[str, str]) -> None:
+    cfg = load(write(tmp_path, valid(files)))
+    assert str(cfg.store.embedded_file) == "/var/lib/chat-app/turns.db"
+    assert cfg.store.dsn_file is None
+    assert (cfg.store.lease_ttl_s, cfg.limits.inflight_per_replica) == (30, 8)
+
+
+def test_a_repeated_key_is_refused_by_its_path(tmp_path: Path, files: dict[str, str]) -> None:
+    text = yaml.safe_dump(valid(files)) + "store:\n  retention_days: 7\n  retention_days: 8\n"
+    error = refused(tmp_path, text)
+    assert (error.code, error.path) == ("duplicate_key", "store.retention_days")
+
+
+@pytest.mark.parametrize(
+    ("change", "code", "path"),
+    [
+        ({"store": {"lease_ttl_s": 2}}, "out_of_bounds", "store.lease_ttl_s"),
+        ({"ui": {}}, "unknown_key", "ui"),
+        ({"platform": {"adapter": "nope"}}, "unknown_adapter", "platform.adapter"),
+        ({"loom": {"consumer": "Not A Label"}}, "invalid_value", "loom.consumer"),
+        ({"loom": {"url": "https://bot:pw@loom.example.com"}}, "invalid_value", "loom.url"),
+        ({"loom": {"url": "https://loom.example.com/a@b"}}, "invalid_value", "loom.url"),
+        ({"loom": {"org": "a" * 129}}, "out_of_bounds", "loom.org"),
+        # Sent as a header: printable ASCII with no space at either end, as the SDK sends.
+        ({"loom": {"namespace": "handbook "}}, "invalid_value", "loom.namespace"),
+        ({"loom": {"namespaces": ["eng", "h\u00e9"]}}, "invalid_value", "loom.namespaces.1"),
+    ],
+)
+def test_a_wrong_value_is_refused_by_its_code_and_path(
+    tmp_path: Path, files: dict[str, str], change: dict[str, Any], code: str, path: str
+) -> None:
+    data = valid(files)
+    for section, values in change.items():
+        data[section] = {**data.get(section, {}), **values}
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == (code, path)
+
+
+def test_a_missing_key_and_a_list_are_refused(tmp_path: Path, files: dict[str, str]) -> None:
+    data = valid(files)
+    del data["loom"]["url"]
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("missing_key", "loom.url")
+    assert refused(tmp_path, [valid(files)]).code == "not_a_mapping"
+    assert refused(tmp_path, "loom: [unclosed").code == "unreadable"
+
+
+@pytest.mark.parametrize(
+    ("credential", "code", "path"),
+    [
+        ({}, "missing_key", "loom.client_id"),
+        ({"client_id": "bot-1", "token_file": "token"}, "invalid_value", "loom.token_file"),
+        ({"client_id": "bot-1"}, "invalid_value", "loom.key_file"),
+        ({"key_file": "key"}, "invalid_value", "loom.client_id"),
+    ],
+)
+def test_the_credential_is_one_of_two_forms(
+    tmp_path: Path, files: dict[str, str], credential: dict[str, str], code: str, path: str
+) -> None:
+    data = valid(files)
+    del data["loom"]["token_file"]
+    data["loom"].update({k: files.get(v, v) for k, v in credential.items()})
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == (code, path)
+
+
+def test_a_bot_key_loads(tmp_path: Path, files: dict[str, str]) -> None:
+    data = valid(files)
+    del data["loom"]["token_file"]
+    data["loom"].update({"client_id": "bot-1", "key_file": files["key"]})
+    assert load(write(tmp_path, data)).loom.client_id == "bot-1"
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_the_command_exits_2_and_never_prints_the_value(
+    tmp_path: Path, files: dict[str, str], capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    data = valid(files)
+    data["store"] = {"lease_ttl_s": "/run/secrets/do-not-print"}
+    path = write(tmp_path, data)
+    argv = ["--config", str(path), *(["--json"] if as_json else []), "replay", "--list"]
+    assert cli.main(argv) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and "do-not-print" not in err
+    if as_json:
+        assert json.loads(err) == {"refused": "invalid_value", "key": "store.lease_ttl_s"}
+    else:
+        assert err.startswith("config refused: invalid_value at store.lease_ttl_s: ")
