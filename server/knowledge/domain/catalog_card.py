@@ -727,12 +727,14 @@ class Viewer:
         return self.namespace_admin or self.platform_admin
 
 
-def private_item(*, mirrored: bool, private_source: bool, pending: bool) -> bool:
+def private_item(*, mirrored: bool, private_source: bool, held: bool) -> bool:
     """Whether some reader of a source's namespace is kept from an item (`visible_item`'s
     `item_private`): every item of a mirrored source, whose copies each admit their own
-    list, and a channel a source of private channels waits to read until its members are
-    told (`pending`), which admits no reader before then."""
-    return mirrored or (private_source and pending)
+    list, and on a source of private channels each channel whose copies it does not keep
+    (`held` false: a followed channel waiting for its notice, left out by the follow limit
+    before it was read, read by an older source, or stopped), which it does not read for
+    the namespace's readers."""
+    return mirrored or (private_source and not held)
 
 
 def visible_item(

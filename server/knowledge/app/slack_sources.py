@@ -39,7 +39,6 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.clients import slack
 from server.core.ch import sequential_reads
@@ -55,7 +54,6 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name
-from server.core.request_work import mark_mirrored
 from server.core.ttl_cache import TtlCache
 from server.identity.app import namespace_classification, registration
 from server.knowledge.api.models_sources import (
@@ -68,7 +66,6 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     mirrors,
-    source_access,
     source_controls,
     source_gates,
     source_items_view,
@@ -874,23 +871,6 @@ async def listed(
     }
 
 
-async def _update_view(
-    src: KnowledgeSource, channels: list[KnowledgeSourceChannel]
-) -> source_items_view.ItemsView:
-    """What the admin who sent an update is shown of `src`'s `channels` and the items that
-    name them, as list and inspect show them to an admin (`source_items_view`): as one
-    where an admin may read a listing at all (`source_access.admin_reads_listing`), on a
-    request that can be marked."""
-
-    async def admin(s: KnowledgeSource) -> bool:
-        return source_access.admin_reads_listing(current_auth(), s) and mark_mirrored()
-
-    seen = await source_items_view.read(
-        src.org, src.namespace, [src], admin=admin, op="knowledge.source.update"
-    )
-    return seen.view(src, channels)
-
-
 def follow_answer(
     src: KnowledgeSource,
     detail: dict[str, Any],
@@ -1401,7 +1381,7 @@ async def _confirm(
     stored = channels_answer(
         fresh, detail, backfill_days=backfill, retention_days=retention, notice=notice
     )
-    view = await _update_view(fresh, stored)
+    view = await source_items_view.update_view(fresh, stored)
     return KnowledgeSourceUpdateOutput(
         name=fresh.name,
         items=source_items_view.apply_items(fresh.items, view),
@@ -1526,14 +1506,16 @@ async def update(
     channels = channels_answer(
         updated, detail, backfill_days=backfill, retention_days=retention, notice=notice
     )
-    view = await _update_view(updated, channels)
+    # The channels the call removed are judged as their items were, by id.
+    judged = [*channels, *source_items_view.item_channels(change.removed)]
+    view = await source_items_view.update_view(updated, judged)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         items=source_items_view.apply_items(updated.items, view),
         include=[],
         config={},
         added=source_items_view.apply_items(shown, view),
-        removed=change.removed,
+        removed=source_items_view.apply_items(change.removed, view),
         probe=change.probe,
         repo=updated.repo,
         **source_ops.options_shown(updated),

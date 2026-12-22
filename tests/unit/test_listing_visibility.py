@@ -55,19 +55,19 @@ def test_name_only_shows_an_item_by_type_and_id() -> None:
 
 
 @pytest.mark.parametrize(
-    ("mirrored", "private_source", "pending", "private"),
+    ("mirrored", "private_source", "held", "private"),
     [
-        (True, True, False, True),  # each copy admits its own list
-        (True, False, False, True),
-        (False, True, True, True),  # waiting for its notice on a source of private channels
-        (False, True, False, False),  # read for every reader of the namespace
-        (False, False, True, False),  # a public channel waits in the open
-        (False, False, False, False),
+        (True, True, True, True),  # each copy admits its own list
+        (True, False, True, True),
+        # A followed channel a source of private channels does not read: waiting for its
+        # notice, left out by the follow limit before it was read, an older source's, stopped.
+        (False, True, False, True),
+        (False, True, True, False),  # read for every reader of the namespace
+        (False, False, False, False),  # a public channel is in the open, read or not
+        (False, False, True, False),
     ],
 )
 def test_which_items_are_judged_per_viewer(
-    mirrored: bool, private_source: bool, pending: bool, private: bool
+    mirrored: bool, private_source: bool, held: bool, private: bool
 ) -> None:
-    assert (
-        private_item(mirrored=mirrored, private_source=private_source, pending=pending) is private
-    )
+    assert private_item(mirrored=mirrored, private_source=private_source, held=held) is private

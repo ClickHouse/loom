@@ -4443,8 +4443,10 @@ copies allow ([a private container in listings](../architecture/document-sources
 | Anyone else                                 | Nothing: neither the channel nor its id                                                                                                    |
 
 A source with member access (`members`) shows each channel this way; one whose copies
-every reader of the namespace reads (`namespace`) shows each reader its channels with
-their counts, but a channel waiting for its notice, which only an admin sees, by name.
+every reader of the namespace reads (`namespace`) shows each reader the channels it reads,
+with their counts, and a followed channel it does not read (waiting for its notice, past
+the follow limit before it was read, read by an older source, or stopped) only to an
+admin, by name.
 A channel with no copy yet admits no member. `listing_state` says whether a member-access
 source's access lists are current: `fresh`, `stale` (past
 `knowledge_source_acl_stale_seconds`, so the copies admit nobody until the next listing)

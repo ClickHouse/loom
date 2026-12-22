@@ -3547,11 +3547,14 @@ export function channelLabel(c: Pick<KnowledgeSourceChannel, "id" | "name">): st
   return c.name ? `#${c.name} (${c.id})` : c.id;
 }
 
-/** What a private channel's listing state says, in words. */
+/** What a private channel's listing state says, in words: `stale` also stands for a source
+ *  whose first listing has not completed, and `unknown` for a state the server could not
+ *  read, as `evidenceWords` words them. */
 export const CONTAINER_STATE_WORDS: Readonly<Record<string, string>> = {
   fresh: "Access list current",
-  stale: "Access list out of date: nobody is admitted to these copies until it is read again",
-  unknown: "Access list not read yet",
+  stale:
+    "Access list not current or not listed yet: nobody is admitted to these copies until a sync completes their listing",
+  unknown: "Access list state could not be read. Open the source again in a moment.",
 };
 
 /** A listing state in words; a code this build does not know shows as it is. */

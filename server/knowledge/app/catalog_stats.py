@@ -111,6 +111,9 @@ class Item:
     content_at: datetime | None = None
     confirmation: str = catalog_card.CONFIRMED
     pending_since: datetime | None = None
+    # Whether the source keeps the item's copies: false for a followed channel it does not
+    # read (`slack_follow.holds_copies`), which `catalog_card.private_item` judges.
+    held: bool = True
 
 
 def items_of(
@@ -153,7 +156,8 @@ def followed_items(
     reader of them applies: its patterns still match and no confirmation of the current
     notice, `notice_sha256`, was given since it began to wait), with when it began. A
     confirmed one is read from the next sync turn on, so it waits no longer here; one the
-    patterns no longer match is dropped by the next resolution, nothing of it read."""
+    patterns no longer match is dropped by the next resolution, nothing of it read. Only
+    a read one, and one the limit left out after it was read, keep their copies (`held`)."""
     rule = slack_follow.FollowItem.of(follow)
     given = slack_follow.confirmations(confirmed)
     out: list[Item] = []
@@ -171,6 +175,7 @@ def followed_items(
                         follow_state=state,
                         confirmation=catalog_card.PENDING_NOTICE,
                         pending_since=parse_iso_aware(entry["pending_since"]),
+                        held=False,
                     )
                 )
                 continue
@@ -182,6 +187,9 @@ def followed_items(
                 entry["name"] or cid,
                 follow_state=state if state == "follow_capped" else entry["status"],
                 content_at=slack.parse_ts(entry["since"]),
+                # A waiting one past this point is confirmed: it is read from its
+                # confirmation, as list and inspect show it.
+                held=state == catalog_card.PENDING_NOTICE or slack_follow.holds_copies(entry),
             )
         )
     return out
@@ -800,9 +808,7 @@ async def refresh(
             item_key=i.key,
             item_name=i.name,
             item_private=catalog_card.private_item(
-                mirrored=mirrored,
-                private_source=private_source,
-                pending=i.confirmation == catalog_card.PENDING_NOTICE,
+                mirrored=mirrored, private_source=private_source, held=i.held
             ),
             follow_state=i.follow_state,
             confirmation=i.confirmation,

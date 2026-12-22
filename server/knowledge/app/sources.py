@@ -3405,12 +3405,19 @@ def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[st
 
 async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
     """What a card update answers of the registration it leaves as it was: all of it for a
-    shared source, whose details are the namespace's (`_source_access`), and only the
-    repository of a connected, crawl or worker source, whose details are its owner's,
-    operator's or worker's."""
-    if src.credential_mode == "shared" and not domain.is_worker_source(src):
-        return _registration_answer(src, await recording_links_in_force(src))
-    return {"repo": src.repo}
+    shared source, whose details are the namespace's (`_source_access`), a chat source's
+    channel items as list and inspect show them to the admin who sent it
+    (`source_items_view.update_view`); and only the repository of a connected, crawl or
+    worker source, whose details are its owner's, operator's or worker's."""
+    if src.credential_mode != "shared" or domain.is_worker_source(src):
+        return {"repo": src.repo}
+    answer = _registration_answer(src, await recording_links_in_force(src))
+    if src.kind == domain.CHAT_KIND:
+        from server.knowledge.app import source_items_view  # it imports this module
+
+        view = await source_items_view.update_view(src, source_items_view.item_channels(src.items))
+        answer["items"] = source_items_view.apply_items(src.items, view)
+    return answer
 
 
 async def recording_links_in_force(src: KnowledgeSource) -> bool:

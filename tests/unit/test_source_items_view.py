@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
+from server.core import ch
 from server.knowledge.api.models_sources import KnowledgeSourceChannel
 from server.knowledge.app import catalog, mirrors, source_access, source_items_view
 from server.knowledge.app.source_items_view import ItemsView
@@ -20,7 +21,7 @@ from server.settings import settings
 
 ORG, NS, MIRROR = "acme", "team", "acl-" + "a" * 24
 SID = "22222222-2222-4222-8222-222222222222"
-SECRET, QUIET, WAITING = "G0SEEDED01", "G0SEEDED02", "G0SEEDED03"
+SECRET, QUIET, WAITING, CAPPED = "G0SEEDED01", "G0SEEDED02", "G0SEEDED03", "G0SEEDED04"
 MEMBER = to_json(AccessList(emails=("member@example.com",)))
 OTHER = to_json(AccessList(emails=("other@example.com",)))
 
@@ -68,6 +69,7 @@ class _Plan:
 
     async def admits(self, sets: Sequence[tuple[str, str, str]]) -> frozenset[Any]:
         self.asked.append(list(sets))
+        ch.set_query_tag("knowledge.mirror.check")  # as the evidence read tags its statements
         return frozenset(s for s in sets if s[2] in self.lists)
 
 
@@ -96,14 +98,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "prepared": 0,
     }
 
-    async def counted_rows(org: str, namespace: str, ids: Sequence[str]) -> dict[str, Any]:
-        if not ids:
-            return {}
+    async def read_stats(
+        org: str, namespace: str, ids: Sequence[str], kinds: Sequence[str], pin: Any
+    ) -> Any:
+        assert SID in ids and (tuple(kinds), pin) == (("count",), None)
         state["read"].append(namespace)
         found = state["rows"][namespace]
         if isinstance(found, Exception):
             raise found
-        return {SID: list(found)}
+        return catalog._StatsRead({SID: catalog._Stats(counts=list(found), counted=True)})
 
     async def prepare(org: str, namespaces: list[str]) -> Any:
         assert (org, namespaces) == (ORG, [NS])
@@ -113,7 +116,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def live_mirror(org: str, namespace: str) -> str:
         return MIRROR
 
-    monkeypatch.setattr(catalog, "counted_rows", counted_rows)
+    monkeypatch.setattr(catalog, "_read_stats", read_stats)
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
     monkeypatch.setattr(authz, "is_platform_admin", lambda auth: state["platform"])
@@ -223,22 +226,70 @@ async def test_a_private_channel_with_no_copies_is_hidden_from_a_member(world) -
     assert view.visibility[QUIET] == "hidden" and QUIET not in view.documents
 
 
-async def test_an_attested_source_shows_every_reader_its_channels_but_a_waiting_one(
-    world,
+CONFIRMED_AT = "2026-11-01T00:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "followed",
+    [
+        {"follow": "pending_notice"},
+        {"follow": "follow_capped"},  # left out by the follow limit before it was read
+        {"follow": "overlap"},  # read by an older source, maybe one for its members alone
+        {"follow": "stopped", "confirmed_at": CONFIRMED_AT},
+    ],
+    ids=["waiting", "capped-unread", "overlap", "stopped"],
+)
+async def test_an_attested_source_shows_every_reader_the_channels_it_reads_alone(
+    world, followed: dict[str, str]
 ) -> None:
-    """Every reader of the namespace reads an attested source's copies, so each sees its
-    channels counted over every copy; a channel waiting for its notice admits no reader
-    until its members are told, so only an admin sees it, by name."""
-    waiting = KnowledgeSourceChannel(id=WAITING, name="seeded-waiting", follow="pending_notice")
-    channels = [*CHANNELS, waiting]
+    """Every reader of the namespace reads an attested source's copies, so each sees the
+    channels it reads counted over every copy, one the follow limit left out after it
+    was read included. A followed channel it does not read was never shown to them,
+    and may be another source's private channel, so only an admin sees it, by name."""
+    unread = KnowledgeSourceChannel(id=WAITING, name="seeded-waiting", **followed)
+    capped = KnowledgeSourceChannel(
+        id=CAPPED, name="seeded-capped", follow="follow_capped", confirmed_at=CONFIRMED_AT
+    )
+    channels = [*CHANNELS, unread, capped]
     reader = await _view(ATTESTED, channels=channels)
-    assert reader.visibility == {SECRET: "full", QUIET: "full", WAITING: "hidden"}
-    assert reader.documents == {SECRET: 4, QUIET: 1}
+    assert reader.visibility == {SECRET: "full", QUIET: "full", WAITING: "hidden", CAPPED: "full"}
+    assert reader.documents == {SECRET: 4, QUIET: 1, CAPPED: 0}
     assert (reader.listing_state, reader.names) == ("", False)
     admin = await _view(ATTESTED, admin=True, channels=channels)
     assert admin.visibility[WAITING] == "name_only" and WAITING not in admin.documents
+    world["platform"] = True
+    assert (await _view(ATTESTED, channels=channels)).visibility[WAITING] == "full"
     # No mirror holds its copies: no plan is prepared and no mirror is read.
-    assert world["prepared"] == 0 and world["read"] == [NS, NS]
+    assert world["prepared"] == 0 and world["read"] == [NS, NS, NS]
+
+
+async def test_a_mirrored_count_read_keeps_the_answer_s_query_tag(world) -> None:
+    """Fails when the statements an answer runs after judging a member's access lists
+    are tagged as the mirror check's rather than the answer's own op."""
+    ch.set_query_tag("knowledge.source.list")
+    view = await _view(MEMBERS)
+    assert view.documents == {SECRET: 2} and world["plan"].asked
+    assert ch.current_query_tag() == "knowledge.source.list"
+
+
+async def test_channel_items_alone_are_judged_by_their_id(world) -> None:
+    """An answer naming channel items with no entry of their own (a card update's, an
+    update's removed ones) judges each as list judges the channel: one whose copies admit
+    the admin in full, another by its id alone."""
+    world["plan"] = _Plan(lists=[MEMBER])
+    items = [
+        {"type": "channel", "id": SECRET, "read_from": CONFIRMED_AT},
+        {"type": "channel", "id": QUIET, "read_from": CONFIRMED_AT},
+        {"type": "follow", "include": ["seeded-*"]},
+    ]
+    channels = source_items_view.item_channels(items)
+    assert [c.id for c in channels] == [SECRET, QUIET]
+    view = await _view(MEMBERS, admin=True, channels=channels)
+    assert source_items_view.apply_items(items, view) == [
+        items[0],
+        {"type": "channel", "id": QUIET},
+        items[2],
+    ]
 
 
 async def test_a_public_source_asks_no_admin_and_prepares_no_plan(world) -> None:

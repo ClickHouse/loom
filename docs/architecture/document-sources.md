@@ -2321,8 +2321,9 @@ gate still refuses every mirror name; the cleanup only deletes.
 ### A private container in listings
 
 A chat source's channel is a container: its id and its name tell of it as its copies do.
-`knowledge.source.list`, `inspect` and the channels and items an `update` answers judge each
-channel by `catalog_card.visible_item`, the catalogue's rule, through `source_items_view`:
+`knowledge.source.list`, `inspect` and the channels and items an `update` answers, whatever
+it changes, its added and removed items included, judge each channel by
+`catalog_card.visible_item`, the catalogue's rule, through `source_items_view`:
 
 | Viewer                                                    | What it sees of a private channel                                                                                                                                            |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2331,29 +2332,34 @@ channel by `catalog_card.visible_item`, the catalogue's rule, through `source_it
 | A platform admin                                          | Everything, with every copy counted                                                                                                                                          |
 | Anyone else                                               | Nothing: neither the channel nor its id, in `channels` or in `items`                                                                                                         |
 
-Every channel of a mirrored source (`access: "members"`) is private, and so is a channel
-that a source of private channels read by the whole namespace (`access: "namespace"`)
-waits to read until its members are told; every other channel shows to every reader of
-the namespace, counted over every copy (`catalog_card.private_item`, which the
-catalogue's item rows take too). A private channel with no copies yet admits no member,
-so only the two kinds of administrator see it. The administrator's fields are an
-allow-list (`listing_visibility.NAME_ONLY_FIELDS`): a field added to a channel's entry
-later reaches that administrator only once the list names it. The follow item, and the
-follow block's patterns and channel names, of a source of private channels go to the two
-kinds of administrator alone; a member of one of its channels gets the counts.
+Every channel of a mirrored source (`access: "members"`) is private, and so is each
+followed channel whose copies a source of private channels read by the whole namespace
+(`access: "namespace"`) does not keep (`slack_follow.holds_copies`): one it waits to read
+until its members are told, one the follow limit left out before it was read, one an
+older source reads, which may be a channel that source's members alone read, and one
+stopped. Every other channel shows to every reader of the namespace, counted over every
+copy (`catalog_card.private_item`, which the catalogue's item rows take too). A private
+channel with no copies yet admits no member, so only the two kinds of administrator see
+it. The administrator's fields are an allow-list (`listing_visibility.NAME_ONLY_FIELDS`):
+a field added to a channel's entry later reaches that administrator only once the list
+names it. The follow item, and the follow block's patterns and channel names, of a source
+of private channels go to the two kinds of administrator alone; a member of one of its
+channels gets the counts.
 
 The counts are the catalogue's count rows: a namespace-wide source's from the namespace, a
 mirrored source's from its mirror, read once per answer after the request's mirror plan is
 prepared, which marks the request, only for a platform admin or a source the plan binds,
-in the private scope, each access list judged by `ReadPlan.admits`. A listing past
-`knowledge_source_acl_stale_seconds` binds no source, so its copies admit nobody and the
-channel's `listing_state` reads `stale`. A count that cannot be read, or an access list
-the plan fails to judge, admits nobody and counts nothing (`container_counts_unread`). A
-mirrored source's state that cannot be read fails no answer: its channels show as its
-items name them, with no followed channel (`container_state_unread`). With sign-in off no
-caller is such an administrator and no list admits anyone, so every private channel is
-hidden. An agent that calls these ops through `loom_op` gets the answer the same caller
-gets over HTTP: the handlers apply the view, and the transport adds and removes nothing.
+in the private scope, each access list judged by `ReadPlan.admits`; the mirror's rows are
+read as the catalogue reads them (`catalog.read_mirrored`), and the answer's later
+statements keep its op's query tag. A listing past `knowledge_source_acl_stale_seconds`
+binds no source, so its copies admit nobody and the channel's `listing_state` reads
+`stale`. A count that cannot be read, or an access list the plan fails to judge, admits
+nobody and counts nothing (`container_counts_unread`). A mirrored source's state that
+cannot be read fails no answer: its channels show as its items name them, with no
+followed channel (`container_state_unread`). With sign-in off no caller is such an
+administrator and no list admits anyone, so every private channel is hidden. An agent
+that calls these ops through `loom_op` gets the answer the same caller gets over HTTP: the
+handlers apply the view, and the transport adds and removes nothing.
 
 ### The mirror
 

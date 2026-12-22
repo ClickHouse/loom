@@ -2488,7 +2488,8 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     config: dict[str, Any] = Field(default_factory=dict)
     # The items this call added, a Slack source's channel items as its channels are shown.
     added: list[dict[str, Any]] = Field(default_factory=list)
-    # The items this call removed, as the source held them.
+    # The items this call removed, as the source held them, a Slack source's channel items
+    # as its channels are shown.
     removed: list[dict[str, Any]] = Field(default_factory=list)
     # Slack only: the channels confirm_channels started reading; [] otherwise.
     confirmed: list[str] = Field(default_factory=list)

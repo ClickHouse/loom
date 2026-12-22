@@ -2209,6 +2209,11 @@ describe("a private channel's listing state", () => {
     }
   });
 
+  it("words a state the server could not read, and a source not listed yet, as the source's evidence does", () => {
+    expect(containerStateWords("unknown")).toMatch(/could not be read/);
+    expect(containerStateWords("stale")).toMatch(/not listed yet/);
+  });
+
   it("shows a code this build does not know as it is", () => {
     expect(containerStateWords("withheld")).toBe("withheld");
   });

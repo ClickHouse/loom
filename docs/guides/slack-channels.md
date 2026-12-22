@@ -559,8 +559,10 @@ confirmed, as for a public channel.
   and the items with each channel's id alone. Anyone else sees neither the channel nor
   its id, and the follow item's counts without its patterns or the names of the channels
   past the follow limit or read by an older source. With namespace access every reader
-  of the namespace sees the channels it reads, and only an admin sees a channel waiting
-  for its notice ([channels per viewer](../features/knowledge.md#channels-per-viewer)).
+  of the namespace sees the channels it reads, and only an admin sees a followed channel
+  it does not read: one waiting for its notice, past the follow limit before it was read,
+  read by an older source, or stopped
+  ([channels per viewer](../features/knowledge.md#channels-per-viewer)).
 - The work list names a private source's waiting channels to the namespace's admins, as
   for a public source.
 - The incident for a private channel waiting for its notice names the source and how long

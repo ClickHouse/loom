@@ -15336,8 +15336,13 @@ in ClickHouse as before.
      full only to a platform admin and by name only to a namespace admin, so neither
      build shows a caller more than N does: until every replica runs N, a member sees the
      channel on N's replicas alone. N-1 neither sends nor reads `documents` and
-     `listing_state`, and an older SDK ignores them. Nothing is stored, so a rollback
-     leaves nothing behind. `tests/unit/test_source_items_view.py` and
+     `listing_state`, and an older SDK ignores them. N's catalogue refresh also marks
+     private, in the `item_private` column it already writes, a followed channel that a
+     namespace-read source of private channels left out at the follow limit before it read
+     it; N-1's refresh marks it public, as before, so until every replica runs N a reader
+     may see that channel's name on a card N-1 refreshed last, as on N-1 alone. Nothing
+     else is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_source_items_view.py` and
      `tests/unit/test_slack_private_listing.py` check N's side, and the mixed-version gate
      checks that N-1's answer to a platform admin and to a namespace admin is within N's
      and that neither shows a viewer the channel (`private_channels_across`).
