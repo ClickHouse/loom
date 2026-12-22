@@ -315,25 +315,69 @@ async def test_a_postgres_restore_deletes_again_the_rows_of_deleted_revoked_owne
     assert directory.sources_erased == directory.erased
 
 
+async def test_a_postgres_restore_records_each_owners_deletion_before_it_deletes_again(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The outbox was restored with the rows, so it holds no record of a deletion made
+    after the recovery point: each owner's deletion is recorded again, by the owner and
+    the cutoff, before its rows go, and a refused record deletes nothing."""
+    import json
+
+    from server.core.errors import GovernanceOutboxUnavailable
+    from server.core.store import governance_outbox
+
+    directory = _Directory(monkeypatch)
+    # Each record's kind and body, and the owners deleted when it was written.
+    seen: list[tuple[str, dict[str, Any], list[tuple[str, str, int | None]]]] = []
+
+    async def refused(rows: list[dict[str, Any]], **_: Any) -> None:
+        raise OSError("down")
+
+    async def written(rows: list[dict[str, Any]], **_: Any) -> None:
+        seen.extend((r["kind"], json.loads(r["body"]), list(directory.erased)) for r in rows)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(governance_outbox, "insert_pg", refused)
+    with pytest.raises(GovernanceOutboxUnavailable):
+        await world.run("postgres", apply=True)
+    assert directory.erased == directory.sources_erased == []
+
+    monkeypatch.setattr(governance_outbox, "insert_pg", written)
+    await world.run("postgres", apply=True)
+    kind = "source_worker.owner_delete"
+    assert seen == [
+        (kind, {"owner": "outright", "before": None}, []),
+        (kind, {"owner": "cutoff", "before": 700}, [(ORG, "outright", None)]),
+        (
+            kind,
+            {"owner": "spelled", "before": None},
+            [(ORG, "outright", None), (ORG, "cutoff", 700)],
+        ),
+    ]
+    assert directory.sources_erased == directory.erased
+
+
 @pytest.mark.usefixtures("census_guard")
 @pytest.mark.parametrize("watched", [None, "loom.knowledge_sources"], ids=["all", "worker sources"])
 async def test_a_postgres_restore_deletes_a_deleted_owners_rows_inside_the_deletions_journal_path(
     world: _World, monkeypatch: pytest.MonkeyPatch, watched: str | None
 ) -> None:
-    """The rows the restore brought back are deleted again on the path the owner's
-    deletion deleted them on: the owner's Postgres worker rows, then the worker source
-    rows of the registry's Postgres head and of the ClickHouse copy. With the registry
-    watched alone, its deletes are held to the path on their own."""
+    """The rows the restore brought back are deleted again inside the removal the owner's
+    deletion deleted them in, as quorum writes: the owner's Postgres worker rows, then the
+    worker source rows of the registry's Postgres head and of the ClickHouse copy. With
+    the registry watched alone, its deletes are held to the path on their own."""
     erase_subject, erase_sources = worker_accounts.erase_subject, accounts.erase_worker_sources
     directory = _Directory(monkeypatch)
     directory.identities = [(ORG, "outright")]
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
     monkeypatch.setattr(accounts, "erase_worker_sources", erase_sources)
     deletes: list[tuple[str, str, frozenset[str]]] = []
+    quorum: list[bool] = []
 
     def deleted(store: str, sql: str) -> None:
         table = sql.split("DELETE FROM ")[1].split()[0]
         deletes.append((store, table, governance_journal.scope_tables()))
+        quorum.append(ch_module.quorum_writes_var.get())
 
     class _Pooled:
         """The restored Postgres. Each statement is shown to the guard, as the pool's
@@ -396,7 +440,8 @@ async def test_a_postgres_restore_deletes_a_deleted_owners_rows_inside_the_delet
         ("postgres", "loom.knowledge_sources", path.tables),
         ("clickhouse", "loom.knowledge_sources", path.tables),
     ]
-    # Outside the path the guard refuses the same deletes.
+    assert path.cls == "removal" and all(quorum)
+    # Outside the removal the guard refuses the same deletes.
     with pytest.raises(governance_journal.GovernanceBypass):
         await accounts.erase_worker_sources(ORG, "outright", None)
     if not watched:

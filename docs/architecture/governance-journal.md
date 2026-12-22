@@ -55,10 +55,17 @@ the call's write deadline, since each branch records its own removal under the s
 locks once those checks pass; a ClickHouse `memory.demote` of a key with no live shared
 row and a ClickHouse blacklist sweep that matched nothing. A connected account's stop
 records once the stop is allowed, before its fence moves and before its row and its
-sources stop. A removal whose read runs inside its own write records even when it finds
-nothing: a working-memory block delete and a blacklist sweep's Postgres pages. An allowed
-`knowledge.bulk_delete` records every source it names, found or not. Replaying such a
-record removes nothing.
+sources stop. A directory's delete of an owner records the removal of the owner's source
+worker accounts, enrollment challenges, reader links and worker source rows
+(`source_worker.owner_delete`) once the owner is found revoked, before a worker is asked
+to delete a token and before a row goes: the record is filed on the org and names the
+owner and the revocation's cutoff, which are what the deletes take. `loom reconcile`
+records it again for each owner whose rows it deletes after a Postgres restore, since the
+outbox was restored with those rows. A removal whose read runs inside its own write
+records even when it finds nothing: a working-memory block delete, a blacklist sweep's
+Postgres pages and the delete of a revoked owner's source worker rows, which records for
+an owner that holds none. An allowed `knowledge.bulk_delete` records every source it
+names, found or not. Replaying such a record removes nothing.
 
 The identity columns of a record name the scope the removal was asked for. A
 `memory.clear` stores `*` on each open axis, in its body and its identity columns alike:
@@ -292,8 +299,12 @@ ClickHouse write site that runs outside `governed_write`
 The two scopes are kept apart. A governance table is covered inside `governed_write` of
 that table, inside `ungoverned`, and inside a removal path that names it
 (`PathRule.governance`: an erasure, an org deletion and the erasure fence, whose writes
-reach governance rows under their own record). A path over every content
-table covers removals from the erasure census's tables and no governance write.
+reach governance rows under their own record). A removal that deletes rows of one
+governance table names it among its tables and records before the delete: a source's
+removal and retirement, a connected account's stop and a directory's delete of an owner's
+source worker rows each delete `loom.knowledge_sources` rows under their own record. A
+path over every content table covers removals from the erasure census's tables and no
+governance write.
 
 `ungoverned(reason)` writes governance rows with no record when the write changes no value:
 a one-time step that copies rows between stores, a mirror of a Postgres head, the

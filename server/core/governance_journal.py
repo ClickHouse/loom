@@ -273,6 +273,22 @@ _PATHS: dict[str, PathRule] = {
     "connected_account.remove": _removal(
         frozenset({"loom.connected_accounts", "loom.knowledge_sources"})
     ),
+    # The source worker accounts, enrollment challenges, reader links and worker source
+    # rows a revoked owner held before the revocation's cutoff, deleted when the directory
+    # deletes the owner and again by `loom reconcile` after a Postgres restore; recorded
+    # by the owner and the cutoff. Not `connected_account.remove`, whose record names one
+    # account's connection.
+    "source_worker.owner_delete": _removal(
+        frozenset(
+            {
+                "loom.knowledge_sources",
+                "pg:loom.mcp_worker_accounts",
+                "pg:loom.mcp_worker_enrollment_challenges",
+                "pg:loom.mcp_worker_source_readers",
+            }
+        ),
+        "route",
+    ),
     "blacklist.sweep": _removal(frozenset({"loom.memory", "pg:loom.memory_current"})),
     "facts.expire_by_adapter": _removal(
         frozenset({"loom.entity_triples", "loom.entity_triple_memories"})
@@ -684,28 +700,6 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "removes the decisions mined from a document a recorded removal or erasure took "
             "out, as that removal's cascade"
-        ),
-    ),
-    # An owner's worker rows (`connected_accounts._erase_worker_owners`). Not on
-    # `connected_account.remove`, whose record names one account's connection: what goes
-    # here is set by the owner's revocation alone, a governed write with its own record.
-    "source_worker.owner_delete": PathRule(
-        "housekeeping",
-        frozenset(
-            {
-                "loom.knowledge_sources",
-                "pg:loom.mcp_worker_accounts",
-                "pg:loom.mcp_worker_enrollment_challenges",
-                "pg:loom.mcp_worker_source_readers",
-            }
-        ),
-        "route",
-        reason=(
-            "deletes the source worker accounts, enrollment challenges, reader links and "
-            "worker source rows a revoked owner held before the revocation's cutoff, when "
-            "the directory deletes the owner; the revocation and the directory's delete "
-            "are recorded, and `loom reconcile` deletes the rows again after a Postgres "
-            "restore"
         ),
     ),
     "erasure.fence": PathRule(

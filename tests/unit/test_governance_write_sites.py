@@ -49,7 +49,8 @@ JOURNALLED_ELSEWHERE = {
     "server.knowledge.store.source_rules.delete_namespaces": _ERASURE,
     "server.knowledge.store.sources.erase_connected_owner": _ERASURE,
     "server.knowledge.store.sources.erase_worker_owner": (
-        "an owner's deletion of its worker sources, under `source_worker.owner_delete`"
+        "an owner's deletion of its worker sources, which the `source_worker.owner_delete` "
+        "removal records"
     ),
     "server.knowledge.store.sources.erase_worker_accounts": (
         "an offline restore's removal of the worker sources it restored, under `ungoverned`"

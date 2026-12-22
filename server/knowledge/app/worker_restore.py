@@ -167,8 +167,9 @@ async def restore_all(
             return
         rows = 0
         for org, owner, before in owners:
-            # The path of the owner's deletion, which these deletes run again.
-            with governance_journal.not_journalled("source_worker.owner_delete"):
+            # Recorded again: the outbox was restored with the rows, so it holds no record
+            # of a deletion made after the recovery point.
+            async with accounts.worker_owner_removal(org, owner, before):
                 rows += await worker_accounts.erase_subject(org, owner, before=before)
                 # The registry is a Postgres table too: the owner's worker sources came back.
                 await accounts.erase_worker_sources(org, owner, before)
