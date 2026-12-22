@@ -3963,7 +3963,12 @@ async def test_a_live_sources_schema_card_is_left_out_and_counted(
         return False
 
     async def upsert(
-        body: Any, *, review_route: str = "", hidden: Any = None, rewrite: bool = False
+        body: Any,
+        *,
+        review_route: str = "",
+        hidden: Any = None,
+        rewrite: bool = False,
+        author_kind: str | None = None,
     ) -> None:
         landed.append(body.source_uri)
 
