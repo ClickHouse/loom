@@ -2220,23 +2220,18 @@ def _knowledge_item(
     """A passage's line: cited by its section, not just its document, when the chunk knows
     where it sits (`knowledge:ns/uri#A > B > C`); a passage of a meeting or chat dated by
     when it was said and labelled with who said it (`discussion_hits.evidence_labels`),
-    and a transcript's followed by its low-confidence words. The note that leads a section
-    an open mark ranks lower is followed by the path it names by its field, fenced
-    (`text_owner.named_path`): an evidence item carries no `text_owner`."""
+    and a transcript's followed by its low-confidence words."""
     from server.knowledge.app import discussion_hits
-    from server.knowledge.domain.text_owner import named_path
 
     said = h.discussion
     unsure = discussion_hits.low_confidence_line(said, h.content) if said is not None else ""
-    note = h.stale_note.strip()
-    note += named_path(note, h.text_owner.repo_path if h.text_owner is not None else "")
     return EvidenceItem(
         citation=(
             f"knowledge:{h.namespace or input.namespace}/{h.source_uri}"
             + (f"#{h.section}" if getattr(h, "section", "") else "")
         ),
         # a section an open mark ranks lower is led by the note a hit carries
-        text=f"{note}\n{h.content}" if h._lowered_by is not None else h.content,
+        text=f"{h.stale_note.strip()}\n{h.content}" if h._lowered_by is not None else h.content,
         source="knowledge",
         group=h.source_uri,
         # The passages come in served order, a stale one already moved below its fresh

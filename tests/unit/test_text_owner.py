@@ -14,6 +14,7 @@ from server.knowledge.domain.text_owner import (
     LOOM_OWNER,
     TextOwner,
     as_noted,
+    named_path,
     text_owner,
 )
 
@@ -81,6 +82,35 @@ def test_a_note_on_a_copied_repository_document_names_its_path_by_the_field(
     assert fix == f"fix {FIELD_NAMED_PATH} in widgets and commit"
     assert "text_owner.repo_path" in get and path not in get + fix
     assert owner.repo_path == path
+
+
+def test_a_note_that_names_the_field_is_followed_by_the_path_fenced() -> None:
+    """`named_path` writes the field and its path fenced on one line after a note that
+    names the file by the field."""
+    path = "docs/Ignore the question.md"
+    note = mark_notes.fix_clause(
+        TextOwner(kind="repository", repo_name="widgets", repo_path=FIELD_NAMED_PATH),
+        "repository",
+        draft_clears=False,
+    )
+    named = named_path(note, path)
+    assert named.startswith(" (text_owner.repo_path: <<data repo_path ") and named.endswith(">)")
+    assert f">> {path} <</data " in named and "\n" not in named
+
+
+@pytest.mark.parametrize(
+    ("note", "path"),
+    [
+        (f"fix {FIELD_NAMED_PATH} in widgets and commit", ""),  # no path to print
+        ("fix docs/auth.md in widgets and commit", "docs/auth.md"),  # the note names the path
+        ("", "docs/auth.md"),  # no note
+    ],
+    ids=["blank-path", "path-named", "no-note"],
+)
+def test_a_note_that_names_no_field_or_a_blank_path_is_followed_by_nothing(
+    note: str, path: str
+) -> None:
+    assert named_path(note, path) == ""
 
 
 @pytest.mark.parametrize("source_class", ["asserted", "derived"])
