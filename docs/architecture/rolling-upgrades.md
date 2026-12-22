@@ -14489,7 +14489,84 @@ in ClickHouse as before.
      `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the
      mixed-version gate does not check this rule.
 
-645. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+645. **A session whose stored identity provider token does not open ends at its
+     refresh, and with single sign-on off so does one that carries a verified email**
+     (`oauth._refresh_session`, `oauth.issue_first_tokens`; no migration, no stored
+     form): on N a refresh of a session whose stored identity provider refresh token
+     opens with neither `LOOM_JWT_SECRET` nor `LOOM_JWT_SECRET_PREVIOUS` is refused and
+     its refresh token retired, so no build serves that token again, and a code or a
+     device grant whose token does not open is refused at its exchange and stays spent.
+     With single sign-on off, N refuses the refresh of a grant that came through no org
+     connection and carries a verified email as it refuses one that holds a token, and
+     retires its refresh token the same way. On N a sign-in in flight whose record holds
+     a token that does not open starts again at the account link, the org-host hand-off
+     and the org chooser, and its connect approval mints no code. A device approval in
+     flight when the root secret is replaced answers the expired page on both builds,
+     since the user code that finds its record is keyed with that secret, and its device
+     code lapses; N saves an approval whose record it finds with a token that does not
+     open as a denial, which every build answers `access_denied`. A call is answered by
+     the build of the replica it reaches, so each holds for every call once every replica
+     runs N. A refresh grant, a code, a device grant and a sign-in record are the same on
+     both builds, and the mark of a token that does not open is computed at each read
+     and stored nowhere, so a rollback needs no step. `tests/unit/test_device_login.py`,
+     `tests/unit/test_platform_signin.py` and `tests/unit/test_secrets_at_rest.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+646. **Snippets, a field projection and a table form on search replies** (no migration;
+     wire change; `search_pages.store_page`). N's `knowledge.search` and `search.query`
+     take `snippet_chars`, `fields` and `format`, and N's `knowledge.get` takes `fields`.
+     N-1 names each in `ignored_args`, pairs `format` with the document filter `formats`
+     in `did_you_mean`, which the call did not mean, and answers whole passages as
+     objects with every field: the same hits in the same order, larger. Over MCP, N-1's
+     `loom_search` lists none of the three and names them in its text's ignored-arguments
+     line. A cut N parks keeps the call's arguments in the list, `snippet_chars` among
+     them, and its `cut.next`, like a section's next page, sends `fields` and `format`
+     again. N-1 serves such a page as objects with every field and names `fields` and
+     `format` in `ignored_args`, so a client that reads one answer's pages can get a
+     table page from N and then an objects page from N-1. N-1 reads a parked list's
+     arguments without checking for unknown keys, so it drops the stored `snippet_chars`
+     without a word: that page's passages come whole and no `ignored_args` names it. A
+     `knowledge.get` `cut.next` that N names carries `fields`, and N-1 serves that page
+     with every field. N serves a list N-1 parked as N-1 does: its arguments hold none of
+     the three. The Python SDK's `knowledge.search` and `search_page` raise before they
+     send `fields` or a table `format`, so neither reaches either build; `snippet_chars`
+     through `**extra`, `get(fields=)` and `get_pages(fields=)` read N-1's whole answer
+     without raising, since the SDK does not check that any of the three was applied.
+     The typed results of the other SDKs hold the objects N-1 answers, and their untyped
+     call returns whichever form the replica sent. `loom docs search` refuses an answer
+     that names a token it sent in `ignored_args`, and prints a table page and an
+     objects page alike (`answer_hits`). N's `loom.agent_events` rows hold
+     `snippet_chars` and `format` in the `args` map and count `fields` there, keys of the
+     existing map with no DDL, which N-1 does not read. A rollback leaves N's parked
+     lists, which N-1 serves as above until they expire after `search_page_ttl_s`.
+     `tests/unit/test_reply_shaping.py`, `tests/unit/test_cli_docs_search.py`,
+     `tests/unit/test_sdk_knowledge_search_shaping.py` and
+     `tests/integration/test_reply_budget.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+647. **Scheduled probes of failed sources, and a failed live registration** (no
+     migration; the `knowledge_source_probes` worker; the sync-state key `probe` and
+     `KnowledgeSourceSync.probe`; the catalogue `state` `failed`). N probes each document
+     source in `failed` or `upstream_disabled` on the probe schedule and writes the
+     outcome as the source's `probe`; N-1 has no such worker, so while both serve only
+     N's replicas probe, and each probe runs under the source's turn lease, which both
+     builds' turns take. N-1's native turn and worker commit carry `probe` through their
+     merge (rule 643); N shows it as `sync.probe` and N-1 shows nothing of it. A passing
+     probe that releases a turned-off API leaves the status `""` and a sync request,
+     which N-1 reads as a requested source not synced since (rule 643). N answers a live
+     registration's catalogue card, and its operations' search hits, with `state`
+     `failed` while one of its operations counts three failing probes in a row; N-1
+     answers `current` from the same rows. The Python, TypeScript and Go clients read the
+     value as a string. N-1's Rust crate has closed `CatalogCardState` and
+     `CatalogSearchHitState` enums, so it fails to parse a `knowledge.catalog` answer or
+     a search answer that carries a `failed` card or hit: upgrade Rust clients together
+     with the server; N's crate reads a state it does not know as `Unknown`. A rollback
+     leaves the `probe` records, which N-1 carries and does not show, and stops the
+     probes. `tests/unit/test_scheduled_probes.py` checks the writes and
+     `tests/unit/test_live_cards_probe.py` the card; the mixed-version gate does not
+     check this rule.
+
+648. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
      `344_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `149_absorb_copies.sql`; the transfer kind `absorb`; the op

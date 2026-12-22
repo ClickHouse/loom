@@ -1236,10 +1236,13 @@ type CatalogSearchHit struct {
 
 // CatalogSearchSection is a model used by Loom operations.
 type CatalogSearchSection struct {
-	Results *[]CatalogSearchHit `json:"results,omitempty"`
-	Error   *string             `json:"error,omitempty"`
-	Skipped *string             `json:"skipped,omitempty"`
-	CutOff  *string             `json:"cut_off,omitempty"`
+	Results   *[]CatalogSearchHit         `json:"results,omitempty"`
+	Error     *string                     `json:"error,omitempty"`
+	Skipped   *string                     `json:"skipped,omitempty"`
+	CutOff    *string                     `json:"cut_off,omitempty"`
+	Columns   *[]string                   `json:"columns,omitempty"`
+	Rows      *[][]json.RawMessage        `json:"rows,omitempty"`
+	Constants *map[string]json.RawMessage `json:"constants,omitempty"`
 }
 
 // CatalogTable is a model used by Loom operations.
@@ -10906,6 +10909,7 @@ type KnowledgeGetInput struct {
 	Lines             Optional[LineRange] `json:"lines,omitempty"`
 	Chars             Optional[CharRange] `json:"chars,omitempty"`
 	ReplyUnit         Optional[string]    `json:"reply_unit,omitempty"`
+	Fields            Optional[[]string]  `json:"fields,omitempty"`
 	IncludeHidden     *bool               `json:"include_hidden,omitempty"`
 	IncludeTurns      *bool               `json:"include_turns,omitempty"`
 	TurnsCursor       Optional[string]    `json:"turns_cursor,omitempty"`
@@ -11430,9 +11434,12 @@ type KnowledgeLiveHit struct {
 
 // KnowledgeLiveResults is a model used by Loom operations.
 type KnowledgeLiveResults struct {
-	Results *[]KnowledgeLiveHit  `json:"results,omitempty"`
-	Sources *[]LiveSourceOutcome `json:"sources,omitempty"`
-	Reason  *string              `json:"reason,omitempty"`
+	Results   *[]KnowledgeLiveHit                  `json:"results,omitempty"`
+	Sources   *[]LiveSourceOutcome                 `json:"sources,omitempty"`
+	Reason    *string                              `json:"reason,omitempty"`
+	Columns   Optional[[]string]                   `json:"columns,omitempty"`
+	Rows      Optional[[][]json.RawMessage]        `json:"rows,omitempty"`
+	Constants Optional[map[string]json.RawMessage] `json:"constants,omitempty"`
 }
 
 // KnowledgeMediaParticipant is a model used by Loom operations.
@@ -12002,27 +12009,30 @@ type KnowledgeSearchInput struct {
 
 // KnowledgeSearchOutput is the response from knowledge.search.
 type KnowledgeSearchOutput struct {
-	IgnoredArgs        *[]string                      `json:"ignored_args,omitempty"`
-	DidYouMean         *map[string]string             `json:"did_you_mean,omitempty"`
-	Mirrored           *bool                          `json:"mirrored,omitempty"`
-	Degraded           *[]string                      `json:"degraded,omitempty"`
-	Results            []SearchHit                    `json:"results"`
-	RerankedBy         *string                        `json:"reranked_by,omitempty"`
-	EmbeddingModel     string                         `json:"embedding_model"`
-	NamespacesSkipped  *[]string                      `json:"namespaces_skipped,omitempty"`
-	StaleDropped       *int64                         `json:"stale_dropped,omitempty"`
-	VectorMethods      *[]string                      `json:"vector_methods,omitempty"`
-	VectorIndexSkipped *[]VectorIndexSkip             `json:"vector_index_skipped,omitempty"`
-	LexicalMethods     *[]string                      `json:"lexical_methods,omitempty"`
-	TieShortlistedLegs *[]string                      `json:"tie_shortlisted_legs,omitempty"`
-	NextCursor         Optional[string]               `json:"next_cursor,omitempty"`
-	Live               Optional[KnowledgeLiveResults] `json:"live,omitempty"`
-	Coverage           Optional[Coverage]             `json:"coverage,omitempty"`
-	CodeNote           *string                        `json:"code_note,omitempty"`
-	Glossary           Optional[GlossaryResult]       `json:"glossary,omitempty"`
-	Applied            *[]Applied                     `json:"applied,omitempty"`
-	DedupeCollapsed    *map[string]int64              `json:"dedupe_collapsed,omitempty"`
-	AbstainCode        Optional[string]               `json:"abstain_code,omitempty"`
+	IgnoredArgs        *[]string                            `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string                   `json:"did_you_mean,omitempty"`
+	Mirrored           *bool                                `json:"mirrored,omitempty"`
+	Degraded           *[]string                            `json:"degraded,omitempty"`
+	Results            []SearchHit                          `json:"results"`
+	RerankedBy         *string                              `json:"reranked_by,omitempty"`
+	EmbeddingModel     string                               `json:"embedding_model"`
+	NamespacesSkipped  *[]string                            `json:"namespaces_skipped,omitempty"`
+	StaleDropped       *int64                               `json:"stale_dropped,omitempty"`
+	VectorMethods      *[]string                            `json:"vector_methods,omitempty"`
+	VectorIndexSkipped *[]VectorIndexSkip                   `json:"vector_index_skipped,omitempty"`
+	LexicalMethods     *[]string                            `json:"lexical_methods,omitempty"`
+	TieShortlistedLegs *[]string                            `json:"tie_shortlisted_legs,omitempty"`
+	NextCursor         Optional[string]                     `json:"next_cursor,omitempty"`
+	Live               Optional[KnowledgeLiveResults]       `json:"live,omitempty"`
+	Coverage           Optional[Coverage]                   `json:"coverage,omitempty"`
+	CodeNote           *string                              `json:"code_note,omitempty"`
+	Glossary           Optional[GlossaryResult]             `json:"glossary,omitempty"`
+	Applied            *[]Applied                           `json:"applied,omitempty"`
+	DedupeCollapsed    *map[string]int64                    `json:"dedupe_collapsed,omitempty"`
+	AbstainCode        Optional[string]                     `json:"abstain_code,omitempty"`
+	Columns            Optional[[]string]                   `json:"columns,omitempty"`
+	Rows               Optional[[][]json.RawMessage]        `json:"rows,omitempty"`
+	Constants          Optional[map[string]json.RawMessage] `json:"constants,omitempty"`
 }
 
 // KnowledgeSourceAccessRule is a model used by Loom operations.
@@ -12826,6 +12836,7 @@ type KnowledgeSourceSync struct {
 	HeldNow                       Optional[int64]                     `json:"held_now,omitempty"`
 	DependencyHold                Optional[DependencyHoldOut]         `json:"dependency_hold,omitempty"`
 	Disabled                      Optional[KnowledgeSourceDisabled]   `json:"disabled,omitempty"`
+	Probe                         Optional[ProbeOut]                  `json:"probe,omitempty"`
 	FailedCounts                  Optional[FailedCountsOut]           `json:"failed_counts,omitempty"`
 	CutReason                     *string                             `json:"cut_reason,omitempty"`
 	PendingExtract                *int64                              `json:"pending_extract,omitempty"`
@@ -14238,9 +14249,12 @@ type LiveSearchHit struct {
 
 // LiveSearchResults is a model used by Loom operations.
 type LiveSearchResults struct {
-	Live    *bool            `json:"live,omitempty"`
-	Results *[]LiveSearchHit `json:"results,omitempty"`
-	Rows    *[]LiveRowHit    `json:"rows,omitempty"`
+	Live      *bool                                `json:"live,omitempty"`
+	Results   *[]LiveSearchHit                     `json:"results,omitempty"`
+	OpResults *[]LiveRowHit                        `json:"op_results,omitempty"`
+	Columns   Optional[[]string]                   `json:"columns,omitempty"`
+	Rows      Optional[[][]json.RawMessage]        `json:"rows,omitempty"`
+	Constants Optional[map[string]json.RawMessage] `json:"constants,omitempty"`
 }
 
 // LiveSourceAddInput is the request to live.source.add.
@@ -21078,6 +21092,14 @@ type Principal struct {
 	Listed         *bool            `json:"listed,omitempty"`
 }
 
+// ProbeOut is a model used by Loom operations.
+type ProbeOut struct {
+	Status   string  `json:"status"`
+	At       string  `json:"at"`
+	Failures *int64  `json:"failures,omitempty"`
+	Reason   *string `json:"reason,omitempty"`
+}
+
 // ProbeView is a model used by Loom operations.
 type ProbeView struct {
 	RanAt    string            `json:"ran_at"`
@@ -23661,6 +23683,7 @@ type SearchHit struct {
 	SpanEnd            *int64                               `json:"span_end,omitempty"`
 	SpanSimilarity     *float64                             `json:"span_similarity,omitempty"`
 	SiblingsFolded     *int64                               `json:"siblings_folded,omitempty"`
+	SnippetTruncated   *bool                                `json:"snippet_truncated,omitempty"`
 	Alternates         *[]Alternate                         `json:"alternates,omitempty"`
 	Agent              *string                              `json:"agent,omitempty"`
 	SessionID          *string                              `json:"session_id,omitempty"`
@@ -23792,6 +23815,9 @@ type SearchInput struct {
 	IncludeTurns      *bool              `json:"include_turns,omitempty"`
 	Sections          Optional[[]string] `json:"sections,omitempty"`
 	Coverage          *string            `json:"coverage,omitempty"`
+	SnippetChars      Optional[int64]    `json:"snippet_chars,omitempty"`
+	Fields            Optional[[]string] `json:"fields,omitempty"`
+	Format            *string            `json:"format,omitempty"`
 	Lifecycle         *string            `json:"lifecycle,omitempty"`
 	Exclude           *[]string          `json:"exclude,omitempty"`
 	Dedupe            *bool              `json:"dedupe,omitempty"`
