@@ -105,9 +105,10 @@ def account_address_refusal(address: str) -> str | None:
     spelling of its owner, so never a string no token subject may spell
     (`subject_refusal`), nor one that is no person's spelling in any case
     (`has_aliases`: a service account's subject, `sa:`). The rule of the link, of an
-    identity provider's address and of the readers that tie a stored address. `public`
-    is reserved for writes alone: an address of that spelling an account took before
-    stays its owner's, so every reader of the directory's tie reads it as before."""
+    identity provider's address and of the readers that tie a stored address. An address
+    `public` an account took before stays its owner's for erasure, revocation and the
+    readers of the directory's tie, while a grant row under `public` is the public
+    principal's (`server/auth/sharing.py`, `grant_cache._read`)."""
     refusal = subject_refusal(address)
     if refusal == RESERVED_SUBJECT and address.lower().rpartition("/")[2] == PUBLIC:
         refusal = None
@@ -120,6 +121,12 @@ def is_principal(subject: str) -> bool:
     """True for `everyone`, and a `user:`, `group:` or `agent:` subject with a
     well-formed id."""
     return subject == EVERYONE or any(principal_id(subject, p) for p in PRINCIPAL_PREFIXES)
+
+
+def is_public(subject: str) -> bool:
+    """Whether `subject` spells the public principal, in any case and with any whitespace
+    around it."""
+    return subject.strip().lower() == PUBLIC
 
 
 # A collection's name starts with this (server/auth/sharing.py).

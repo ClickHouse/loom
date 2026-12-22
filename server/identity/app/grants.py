@@ -16,7 +16,7 @@ from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import GrantBusyError, ValidationError
 from server.core.listed_names import quoted_name
-from server.core.principals import PUBLIC
+from server.core.principals import PUBLIC, is_public
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
@@ -69,7 +69,7 @@ async def adopt_namespace(
     from server.auth.sharing import is_collection
     from server.core.ch import get_client
 
-    if new_admin.strip().lower() == PUBLIC:
+    if is_public(new_admin):
         raise _public_reserved(f"{PUBLIC_RESERVED}: name the person who adopts the namespace")
     if is_collection(namespace):
         raise ValidationError("a collection is not adopted; a platform admin can grant on it")
@@ -177,7 +177,7 @@ def enforce_principal_target(namespace: str, subject: str, *, public_grant: bool
     from server.core.principals import AGENT, EVERYONE, GROUP, is_principal, is_reserved_subject
 
     # Before the principal check, which would refuse it in its own words.
-    if subject.strip().lower() == PUBLIC:
+    if is_public(subject):
         if not public_grant:
             raise _public_reserved()
         if not sharing.is_collection(namespace) or sharing.is_personal(namespace):
@@ -279,7 +279,7 @@ async def _create_grant(
     from server.auth.aliases import canonical_subject
 
     subject = await canonical_subject(input.org, input.subject)
-    if "@" in input.subject and subject.lower() == PUBLIC:
+    if "@" in input.subject and is_public(subject):
         # An account made before `public` was reserved may hold it as its login handle.
         raise _public_reserved(
             f"the account of {input.subject!r} signs in under the reserved name public, "
@@ -513,10 +513,10 @@ async def _live_grant_rows(
     `public` leaves them."""
     from server.auth.aliases import spellings, verified_tie
 
-    if subject.strip().lower() == PUBLIC:
+    if is_public(subject):
         return await _rows_under(org, namespace, [PUBLIC]), False
     verified, held = await verified_tie(org, subject)
-    verified = [s for s in verified if s.lower() != PUBLIC]
+    verified = [s for s in verified if not is_public(s)]
     # A verified account holding the address is the person (by its verified email,
     # or a handle that is the address): an unverified account naming it too is
     # someone else, whose rows and tokens stay.
@@ -528,7 +528,7 @@ async def _live_grant_rows(
         return [], unheld  # revoked already: a retry takes nothing more
     seen = {s.lower() for s in verified}
     others = [
-        s for s in await spellings(org, subject) if s.lower() not in seen and s.lower() != PUBLIC
+        s for s in await spellings(org, subject) if s.lower() not in seen and not is_public(s)
     ]
     return await _rows_under(org, namespace, others), unheld
 

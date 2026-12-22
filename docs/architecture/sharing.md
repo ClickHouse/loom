@@ -251,7 +251,11 @@ per request from the cached grant maps, never per namespace. Each search leg an 
 cut answers `partial` with reason `audience`, so the answer never reads as complete, and
 the answer echoes the audience sent (`audience`, left out when none was). An authority
 Loom keeps for an owner, such as a source's registration, is decided for that owner
-alone, never for the audience of the request that reads it.
+alone, never for the audience of the request that reads it. Over MCP, a token bound to an
+audience gets its `initialize` and `server/discover` instructions without the caller's
+profile, and the primer's other surfaces (the `loom` prompt, `resources/read` and the
+`loom_activate` tool) refuse it with `audience_unsupported`: the primer is the caller's
+own.
 
 | Refusal                              | When                                                                                                               |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |

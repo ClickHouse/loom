@@ -129,7 +129,11 @@ from server.transport.mcp_outcome import (
     _span_identity,
     _success_response,
 )
-from server.transport.mcp_primer import _render_primer_and_emit
+from server.transport.mcp_primer import (
+    _render_primer_and_emit,
+    audience_bound,
+    audience_refusal,
+)
 from server.transport.mcp_refusals import refusal_result, refusal_text, server_failure
 from server.transport.mcp_schemas import compact_shapes, resolve_schema_profile
 from server.transport.mcp_tools import (
@@ -898,8 +902,11 @@ async def _resolve_tool(
     whole JSON-RPC response when the call ends here (`loom_activate` ran,
     or the tool is unknown / hidden)."""
     # loom_activate is answered before the registry lookup (it is no op); it
-    # still emits observability so its calls aren't invisible.
+    # still emits observability so its calls aren't invisible. It serves the primer the
+    # `loom` prompt does, so it refuses an audience-bound token as the prompt does.
     if name == _LOOM_ACTIVATE_TOOL_NAME:
+        if audience_bound(auth):
+            return _ok(req_id, refusal_result(audience_refusal()))
         primer = await _render_primer_and_emit(
             auth, client_name, "loom_activate", toolset, schema_profile
         )

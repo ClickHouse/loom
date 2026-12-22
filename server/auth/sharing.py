@@ -34,6 +34,7 @@ from server.core.principals import (
     PERSONAL_PREFIX,
     PUBLIC,
     USER,
+    is_public,
     personal_name,
     principal_id,
 )
@@ -228,18 +229,14 @@ def _best(
     return rank_role(max(inherited, min(direct, grant_rank("viewer"))))
 
 
-def _is_public(subject: str) -> bool:
-    return subject.strip().lower() == PUBLIC
-
-
 async def _subject_maps(
     org: str, subjects: Sequence[str]
 ) -> tuple[list[grant_cache.GrantMap], list[grant_cache.GrantMap]]:
     """`_grant_maps(org, subjects)` with the public principal's map apart: (the others,
     [the public principal's]). A subject is told by its name, wherever it sits."""
     maps = await _grant_maps(org, list(subjects))
-    shared = [m for s, m in zip(subjects, maps, strict=True) if not _is_public(s)]
-    own = [m for s, m in zip(subjects, maps, strict=True) if _is_public(s)]
+    shared = [m for s, m in zip(subjects, maps, strict=True) if not is_public(s)]
+    own = [m for s, m in zip(subjects, maps, strict=True) if is_public(s)]
     return shared, own
 
 

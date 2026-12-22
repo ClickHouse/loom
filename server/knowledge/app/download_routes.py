@@ -31,6 +31,7 @@ from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.documents import text_download_filename
 from server.knowledge.store import documents as documents_repo
 from server.memory.domain import review_policy
+from server.observability.metrics import record_auth_refusal
 from server.operations.base import Role
 from server.settings import settings
 
@@ -76,72 +77,70 @@ async def knowledge_download(
         raise missing_bearer()
     # The reach covers the gate and the read of the document.
     with ExitStack() as scope:
-        return await _admitted(request, scope, auth, org, namespace, source_uri, inline=inline)
+        # knowledge.get's org and credential buckets, once per download, before anything
+        # is read; the org's held slot until the stream ends.
+        cls = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
+        with ratelimit.charged(ratelimit.charge_route("knowledge.get", auth, traffic_class=cls)):
+            token_org = ratelimit.caller_org(auth)
+            tenant_slots.hold_until_answered(token_org)
+            try:
+                if auth is not None:
+                    auth = effective_auth(auth, request.headers.get("X-Loom-On-Behalf-Of") or "")
+                set_current_auth(auth)  # the reader (the audit row's token), as an op binds it
+                # The peer, as the HTTP op transport binds it: whether the single user reads.
+                bind_http_peer(request.client.host if request.client else "")
+                namespace = personal_namespace(auth, org, namespace)
+                await check_acted_for(auth, org)  # what the op gate checks before it authorizes
+                bound = await _reach(request, auth, org)
+                scope.enter_context(reach.bound(bound))
+                await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
+            except LoomServerError:
+                raise  # an audience refusal keeps its status and reason
+            except ValueError as e:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "VALIDATION_FAILED", "message": str(e)},
+                ) from e
+            except PermissionError as e:
+                raise HTTPException(
+                    status_code=403,
+                    detail={"code": "AUTH_INSUFFICIENT", "message": str(e)},
+                ) from e
+            if not token_org:
+                tenant_slots.hold_until_answered(org)  # a wildcard-org token's, once authorized
+            ratelimit.admit_route(
+                "knowledge.get",
+                namespace,
+                org=token_org or org,
+                actor=getattr(auth, "subject", None),
+                label="knowledge.download",
+                traffic_class=cls,
+                org_tier=not ratelimit.org_charged(),
+            )
+            await note_restricted_access(
+                auth, op="knowledge.download", org=org, namespace=namespace, transport="http"
+            )
+            ratelimit.keep_charge()
 
+        from server.knowledge.app import source_downloads
 
-async def _admitted(
-    request: Request,
-    scope: ExitStack,
-    auth: AuthInfo | None,
-    org: str,
-    namespace: str,
-    source_uri: str,
-    *,
-    inline: bool,
-) -> Response:
-    # knowledge.get's org and credential buckets, once per download, before anything is
-    # read; the org's held slot until the stream ends.
-    cls = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
-    with ratelimit.charged(ratelimit.charge_route("knowledge.get", auth, traffic_class=cls)):
-        token_org = ratelimit.caller_org(auth)
-        tenant_slots.hold_until_answered(token_org)
-        try:
-            if auth is not None:
-                auth = effective_auth(auth, request.headers.get("X-Loom-On-Behalf-Of") or "")
-            set_current_auth(auth)  # the reader (the audit row's token), as an op binds it
-            # The peer, as the HTTP op transport binds it: whether the single user reads.
-            bind_http_peer(request.client.host if request.client else "")
-            namespace = personal_namespace(auth, org, namespace)
-            await check_acted_for(auth, org)  # what the op gate checks before it authorizes
-            header = request.headers.get(reach.AUDIENCE_HEADER)
-            bound = await reach.resolve(auth, org, field=None, header=header, content=True)
-            scope.enter_context(reach.bound(bound))
-            await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
-        except LoomServerError:
-            raise  # an audience refusal keeps its status and reason
-        except ValueError as e:
-            raise HTTPException(
-                status_code=400,
-                detail={"code": "VALIDATION_FAILED", "message": str(e)},
-            ) from e
-        except PermissionError as e:
-            raise HTTPException(
-                status_code=403,
-                detail={"code": "AUTH_INSUFFICIENT", "message": str(e)},
-            ) from e
-        if not token_org:
-            tenant_slots.hold_until_answered(org)  # a wildcard-org token's, once authorized
-        ratelimit.admit_route(
-            "knowledge.get",
-            namespace,
-            org=token_org or org,
-            actor=getattr(auth, "subject", None),
-            label="knowledge.download",
-            traffic_class=cls,
-            org_tier=not ratelimit.org_charged(),
-        )
-        await note_restricted_access(
-            auth, op="knowledge.download", org=org, namespace=namespace, transport="http"
-        )
-        ratelimit.keep_charge()
-
-    from server.knowledge.app import source_downloads
-
-    with source_downloads.download_request(org, namespace):
-        answer = await _download(org, namespace, source_uri, inline=inline)
+        with source_downloads.download_request(org, namespace):
+            answer = await _download(org, namespace, source_uri, inline=inline)
     if echo := bound.audience.echo():
         answer.headers[reach.AUDIENCE_HEADER] = echo
     return answer
+
+
+async def _reach(request: Request, auth: AuthInfo | None, org: str) -> reach.Reach:
+    """The download's reach: the audience the `X-Loom-Audience` header or the token's
+    claim names. An `audience_bound` refusal is counted in `loom.auth.refusals`, as the
+    op endpoint counts it."""
+    header = request.headers.get(reach.AUDIENCE_HEADER)
+    try:
+        return await reach.resolve(auth, org, field=None, header=header, content=True)
+    except AuthInsufficientError as e:
+        record_auth_refusal(e, transport="http")
+        raise
 
 
 async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) -> Response:

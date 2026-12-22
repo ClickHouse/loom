@@ -88,3 +88,33 @@ def test_a_namespace_the_audience_does_not_read_is_refused(
     assert r.status_code == 403, r.text
     assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
     assert reach.AUDIENCE_HEADER not in r.headers
+
+
+def test_a_bound_token_sent_for_another_audience_is_refused_and_counted(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """403 `audience_bound` before any read, counted in `loom.auth.refusals` as the op
+    endpoint counts it."""
+    from server.knowledge.app import download_routes
+    from server.observability.metrics import auth_refusal_reason
+    from tests.unit.principals import principal
+
+    bound = principal("viewer", org="acme", namespaces=("team-alerts",), aud_principal="group:g")
+
+    async def verify(*_: Any, **__: Any) -> Any:
+        return bound
+
+    counted: list[str] = []
+    monkeypatch.setattr(download_routes, "verify_bearer_header", verify)
+    monkeypatch.setattr(
+        download_routes,
+        "record_auth_refusal",
+        lambda error, **_: counted.append(auth_refusal_reason(error)),
+    )
+    _serve(monkeypatch, None)
+
+    r = client.get(URL, headers={reach.AUDIENCE_HEADER: "everyone"})
+
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["reason"] == "audience_bound"
+    assert counted == ["audience_bound"]

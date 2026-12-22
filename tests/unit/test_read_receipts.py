@@ -2716,6 +2716,29 @@ def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPa
     assert len(asked) == 2
 
 
+def test_a_receipt_names_the_bot_and_the_audience_of_the_request() -> None:
+    """From the request's bound reach: the bot it ran as and the audience its answer was
+    served for, a person by login handle as the ledger records it, never the spelling the
+    answer echoes. A caller reading for itself, and a read outside a bound request, name
+    no audience."""
+    from server.auth import reach
+
+    def reader_of(bound: reach.Reach | None) -> tuple[str, tuple[str, ...]]:
+        with reach.bound(bound) if bound is not None else contextlib.nullcontext():
+            got = rr._request_reader(SimpleNamespace(org="o"))
+        return got.bot, got.audience
+
+    group = reach.parse_audience("Group:Support")
+    person = reach.Audience("user", name="ana", sent="user:ana@example.com")
+    assert reader_of(reach.Reach(org="o", bot="sa:helper", audience=group)) == (
+        "sa:helper",
+        ("group:support",),
+    )
+    assert reader_of(reach.Reach(org="o", audience=person)) == ("", ("user:ana",))
+    assert reader_of(reach.Reach(org="o", bot="sa:helper")) == ("sa:helper", ())
+    assert reader_of(None) == ("", ())
+
+
 # ------------------------------------------------------------------- under a reply budget
 
 

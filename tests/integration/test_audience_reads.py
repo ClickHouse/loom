@@ -2,10 +2,11 @@
 
 A read names who will read its answer (`audience`: the field, the `X-Loom-Audience`
 header or a token's `aud_principal` claim), and the server serves only what both the
-caller and that audience may read, echoes the audience, records it on the ledger, and
-answers a namespace the audience does not read as one the caller cannot read. The org is
-`_audience_world`'s: the caller `ana` reads the collections K, S, P and J; the group `g`
-reads K, everyone reads P, the group `h` reads J, and no one but ana reads S.
+caller and that audience may read, echoes the audience, records it on the ledger and
+the read receipts, and answers a namespace the audience does not read as one the caller
+cannot read. The org is `_audience_world`'s: the caller `ana` reads the collections K,
+S, P and J; the group `g` reads K, everyone reads P, the group `h` reads J, and no one
+but ana reads S.
 """
 
 from __future__ import annotations
@@ -149,20 +150,51 @@ def test_the_rows_of_one_user_never_reach_an_audience(world: World) -> None:
     assert world.user_word in mine.text, "the control"
 
 
-def test_the_ledger_records_the_audience(world: World, ch_client: Any) -> None:
-    answer = _search(world, audience=f"group:{world.group}")
-    assert answer.status_code == 200, answer.text[:300]
+@pytest.mark.parametrize(
+    ("op", "extra"),
+    [
+        ("knowledge.search", {}),
+        ("search.query", {"query": PHRASE}),
+        ("knowledge.get", {}),
+        ("memory.search", {"agent": "a", "query": PHRASE}),
+    ],
+)
+def test_the_answer_the_ledger_and_the_receipts_record_the_audience(
+    world: World, ch_client: Any, op: str, extra: dict[str, Any]
+) -> None:
+    """Each read of K for the group echoes the audience; its ledger row names it, and so
+    does every receipt of the items its answer carried."""
+    group = f"group:{world.group}"
+    if op == "knowledge.search":
+        answer = _search(world, audience=group)
+    else:
+        body = {"namespace": world.k, **extra}
+        if op == "knowledge.get":
+            body["source_uri"] = f"doc/{world.tag}"
+        answer = world.post(op, body, audience=group)
+    assert world.words[world.k] in answer.text, answer.text[:400]
+    assert answer.json()["audience"] == group
     request_id = answer.headers["X-Request-Id"]
 
-    def recorded() -> bool:
-        rows = ch_client.query(
-            "SELECT audience FROM loom.agent_events"
-            " WHERE org = {org:String} AND request_id = {rid:String}",
-            parameters={"org": world.org, "rid": request_id},
-        ).result_rows
-        return f"group:{world.group}" in {r[0] for r in rows}
+    def named(table: str) -> list[Any]:
+        return [
+            row[0]
+            for row in ch_client.query(
+                f"SELECT audience FROM {table}"
+                " WHERE org = {org:String} AND request_id = {rid:String}",
+                parameters={"org": world.org, "rid": request_id},
+            ).result_rows
+        ]
 
-    wait_until(recorded, description="the read's ledger row names its audience")
+    def receipted() -> bool:
+        receipts = named("loom.read_receipts")
+        return bool(receipts) and all(list(r) == [group] for r in receipts)
+
+    wait_until(
+        lambda: group in named("loom.agent_events"),
+        description=f"the ledger row of {op} names its audience",
+    )
+    wait_until(receipted, description=f"the receipts of {op} name its audience")
 
 
 def test_the_assistant_refuses_an_audience(world: World) -> None:

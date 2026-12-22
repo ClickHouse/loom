@@ -13071,7 +13071,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a `knowledge.search` sent with `audience` in the field or the `X-Loom-Audience`
   header is served by a base build without the audience gate for the caller alone, with
   no echo and the field in `ignored_args`, while this build narrows it, refuses the
-  namespace as one the caller cannot read and reports `audience: pending`
+  namespace as one that does not exist and reports `audience: pending`
   (`audience_across`, rule 594; skipped where the base build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build

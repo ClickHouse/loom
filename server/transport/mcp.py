@@ -124,6 +124,8 @@ from server.transport.mcp_primer import (
     _prompts_descriptor,
     _read_resource,
     _resources_descriptor,
+    audience_bound,
+    audience_refusal,
     inlines_profile,
 )
 from server.transport.mcp_refusals import (
@@ -350,9 +352,13 @@ async def _dispatch_request(
             # row like `loom_activate` does, and the Profile page's "read by"
             # chip stops saying "never read" to a client that reads it on
             # every connect. Anonymous probes carry no profile and no row, and neither
-            # does a primer that inlines none: the assistant toolset's, and a
-            # plugin's in code mode.
-            if auth is not None and inlines_profile(toolset, schema_profile):
+            # does a primer that inlines none: the assistant toolset's, a plugin's in
+            # code mode, and an audience-bound token's.
+            if (
+                auth is not None
+                and not audience_bound(auth)
+                and inlines_profile(toolset, schema_profile)
+            ):
                 await _emit_initialize_event(auth, client_name)
         return _ok(req_id, result)
 
@@ -388,7 +394,7 @@ async def _dispatch_request(
 
     if method in ("prompts/get", "resources/read") and auth and auth.bot_flags.grants_only:
         return _grants_only_err(req_id)
-    if method in ("prompts/get", "resources/read") and auth and auth.aud_principal:
+    if method in ("prompts/get", "resources/read") and audience_bound(auth):
         return _audience_err(req_id)
 
     if method == "prompts/get":
@@ -419,14 +425,8 @@ def _grants_only_err(req_id: Any) -> dict[str, Any]:
 
 
 def _audience_err(req_id: Any) -> dict[str, Any]:
-    """An audience-bound token's refusal of a prompt or a resource, which render the
-    caller's own profile and routing and cannot keep to the audience: the HTTP routes'
-    403 `audience_unsupported`, counted alike."""
-    from server.auth.bearer import audience_unsupported
-    from server.observability.metrics import record_auth_refusal
-
-    refused = audience_unsupported()
-    record_auth_refusal(refused, transport="mcp")
+    """An audience-bound token's refusal of a prompt or a resource (`audience_refusal`)."""
+    refused = audience_refusal()
     return _err(req_id, SERVER_ERROR, refused.message, classified(refused.to_detail(), 403))
 
 

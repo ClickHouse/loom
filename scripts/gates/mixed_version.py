@@ -78,7 +78,7 @@ Then it writes from each build and reads from the other, and checks:
 - a content read sent with `audience`, in the field or the `X-Loom-Audience` header, is
   served by N-1 for the caller alone, with no echo and the field in `ignored_args`; N
   narrows it to the audience, which reads no ordinary namespace, and answers the
-  namespace as one the caller cannot read; while N-1 serves, N reports
+  namespace as one that does not exist; while N-1 serves, N reports
   `audience: pending` (rule 594; skipped where N-1 carries the audience gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
@@ -1495,13 +1495,15 @@ class Scenario:
             "N serves the facts of a capture N-1 did not hold",
         )
 
-    def answer(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    def answer(
+        self, build: str, op: str, body: dict[str, Any], headers: dict[str, str] | None = None
+    ) -> tuple[int, dict[str, Any]]:
         """The status `build` answers `op` with, and the detail of its refusal: empty for
-        an answer that carries none."""
+        an answer that carries none. `headers` are sent beside the token."""
         r = httpx.post(
             f"{self.builds[build].url}/v1/{op}",
             json=body,
-            headers={"Authorization": f"Bearer {self.token}"},
+            headers={**(headers or {}), "Authorization": f"Bearer {self.token}"},
             timeout=CALL_TIMEOUT_S,
         )
         detail: Any = None
@@ -1918,8 +1920,9 @@ class Scenario:
         """A `knowledge.search` sent for the audience `everyone`, in the field or the
         `X-Loom-Audience` header. N-1 serves it for the caller alone: the field is named
         in `ignored_args`, the header is not read, and neither answer echoes an audience.
-        N narrows it: `everyone` reads no ordinary namespace, so the gate's namespace is
-        refused as one the caller cannot read. While N-1 serves, N reports
+        N narrows it: `everyone` reads no ordinary namespace, so N refuses the gate's
+        namespace in the words it refuses a namespace that does not exist, apart from the
+        request id and the name. While N-1 serves, N reports
         `audience: pending` (rule 594 of `docs/architecture/rolling-upgrades.md`). A base
         build that carries the gate migration is no such replica."""
         if any((self.builds["N-1"].tree / "schemas" / "migrations").glob("*_audience_gate.sql")):
@@ -1947,16 +1950,28 @@ class Scenario:
             bool(header) and "audience" not in header,
             "N-1 serves a read sent with X-Loom-Audience for the caller alone",
         )
+        absent = f"absent-{uuid.uuid4().hex[:8]}"
+
+        def refused(
+            namespace: str, extra: dict[str, Any], headers: dict[str, str] | None
+        ) -> tuple[int, str]:
+            """N's status, and its refusal without the request id, `absent` read as the
+            gate's namespace."""
+            sent_body = {**body, **extra, "namespace": namespace}
+            status, detail = self.answer("N", "knowledge.search", sent_body, headers=headers)
+            words = json.dumps({k: v for k, v in detail.items() if k != "request_id"})
+            return status, words.replace(absent, body["namespace"])
+
         for how, extra, headers in (
             ("field", {"audience": "everyone"}, None),
             ("header", {}, sent),
         ):
-            try:
-                self.new.call(self.token, "knowledge.search", {**body, **extra}, headers=headers)
-                refused = False
-            except AssertionError as e:
-                refused = "knowledge.search: 403 " in str(e)
-            self.check(refused, f"N narrows a read sent with the audience in the {how}")
+            status, words = refused(body["namespace"], extra, headers)
+            self.check(
+                status == 403 and (status, words) == refused(absent, extra, headers),
+                f"N narrows a read sent with the audience in the {how}, refusing the "
+                "namespace as one that does not exist",
+            )
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its

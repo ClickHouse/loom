@@ -1,6 +1,7 @@
 """An audience-bound token (`aud_principal`) outside the op endpoint: a route that cannot
 keep its answer to the audience refuses it 403 `audience_unsupported`, counted once, and
-so do MCP's prompts and resources, before anything is rendered."""
+so do MCP's prompts, resources and `loom_activate`, before anything is rendered; MCP's
+startup instructions leave the caller's profile out for it."""
 
 from __future__ import annotations
 
@@ -72,4 +73,75 @@ async def test_mcp_prompts_and_resources_refuse_the_token_before_rendering(
     request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {"name": "x", "uri": "x"}}
     answer = await mcp._dispatch_request(request, principal("viewer", aud_principal="group:g"))
     assert answer is not None and answer["error"]["data"]["reason"] == "audience_unsupported"
+    assert refusals == ["audience_unsupported"]
+
+
+@pytest.fixture
+def primer_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A caller with a default workspace whose profile renders `PROFILE`; yields each
+    profile render and `initialize` profile-read row, in order."""
+    from types import SimpleNamespace
+
+    from server.transport import mcp_primer
+
+    reads: list[str] = []
+
+    async def defaults(*_: Any, **__: Any) -> dict[str, str]:
+        return {"org": "acme", "namespace": "notes", "agent": "a"}
+
+    async def render(_input: Any) -> Any:
+        reads.append("render")
+        return SimpleNamespace(section_count=1, rendered="PROFILE")
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return ""
+
+    async def row(*_: Any, **__: Any) -> None:
+        reads.append("row")
+
+    monkeypatch.setattr(mcp_primer, "_caller_defaults", defaults)
+    monkeypatch.setattr("server.memory.app.profile.handle_profile_render", render)
+    monkeypatch.setattr("server.identity.app.namespace_classification.is_restricted", nothing)
+    monkeypatch.setattr(mcp_primer, "_mentor_line", nothing)
+    monkeypatch.setattr(mcp_primer, "_caller_default_context", nothing)
+    monkeypatch.setattr(mcp, "_emit_initialize_event", row)
+    return reads
+
+
+@pytest.mark.parametrize("method", ["initialize", "server/discover"])
+async def test_mcp_startup_instructions_leave_the_profile_out_for_the_token(
+    primer_reads: list[str], method: str
+) -> None:
+    """The handshake still answers, with the routing and without the caller's profile,
+    which the audience may not read; it renders none and records no profile read."""
+    request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}
+    bound = await mcp._dispatch_request(request, principal("viewer", aud_principal="group:g"))
+    assert bound is not None and "Loom" in bound["result"]["instructions"]
+    assert "PROFILE" not in bound["result"]["instructions"]
+    assert primer_reads == []
+    plain = await mcp._dispatch_request(request, principal("viewer"))
+    assert plain is not None and "PROFILE" in plain["result"]["instructions"], "the control"
+    # `initialize` records the profile read; `server/discover` records none.
+    assert primer_reads == (["render", "row"] if method == "initialize" else ["render"])
+
+
+async def test_mcp_loom_activate_refuses_the_token_before_rendering(
+    monkeypatch: pytest.MonkeyPatch, refusals: list[str]
+) -> None:
+    from server.transport import mcp_call
+
+    async def rendered(*_: Any, **__: Any) -> str:
+        raise AssertionError("no primer is rendered for an audience-bound token")
+
+    monkeypatch.setattr(mcp_call, "_render_primer_and_emit", rendered)
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_activate"},
+    }
+    answer = await mcp._dispatch_request(request, principal("viewer", aud_principal="group:g"))
+    assert answer is not None and answer["result"]["isError"] is True
+    said = answer["result"]["structuredContent"]
+    assert (said["status"], said["reason"]) == (403, "audience_unsupported")
     assert refusals == ["audience_unsupported"]
