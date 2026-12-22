@@ -412,8 +412,8 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
         return "hash"
 
     monkeypatch.setattr(cf, "check_on_commit", _check)
-    monkeypatch.setattr("server.memory.app.provenance.evidence_stored", _stored)
     monkeypatch.setattr(cf, "mark_peers_conflicted", _none)
+    monkeypatch.setattr("server.memory.app.provenance.evidence_stored", _stored)
     monkeypatch.setattr("server.observability.audit.emit", _audit)
     monkeypatch.setattr("server.observability.audit.emit_strict", _audit)
     monkeypatch.setattr(mr, "record_usage_event", _none)

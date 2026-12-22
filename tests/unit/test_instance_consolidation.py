@@ -2777,7 +2777,8 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
     """Two source namespaces merged into one target both hold an address: the first copy
     lands and the second is counted as present, as a key both hold would be. An address
     the target's owners write while the run goes on is read just before its write. A
-    document committed with its publication owed counts as written, and the run goes on."""
+    document committed with its publication owed counts as written, and the run goes on.
+    Each write carries its document's writer kind, '' for one from a build before it."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -2796,7 +2797,7 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
             kind = {"author_kind": "agent"} if uri == "new.md" else {}
             sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "content": ns} | kind)
     _finish(w, {"source": {"deployment_id": SOURCE}})
-    landed: list[tuple[str, str]] = []
+    landed: list[tuple[str, str | None]] = []
     counted: list[str] = []
 
     async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
@@ -2808,7 +2809,7 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
         review_route: str = "",
         hidden: Any = None,
         rewrite: bool = False,
-        author_kind: str = "",
+        author_kind: str | None = None,
     ) -> None:
         # a stored text: screened under its source's policy, masked where it refuses
         assert review_route == "instance.import" and rewrite
@@ -3916,7 +3917,7 @@ async def test_a_document_a_required_suite_holds_is_counted_and_the_import_goes_
         review_route: str = "",
         hidden: Any = None,
         rewrite: bool = False,
-        author_kind: str = "",
+        author_kind: str | None = None,
     ) -> None:
         assert review_route == "instance.import"
         if body.source_uri == "policy.md":
@@ -3970,7 +3971,7 @@ async def test_a_held_document_leaves_its_address_to_a_later_copy(
         review_route: str = "",
         hidden: Any = None,
         rewrite: bool = False,
-        author_kind: str = "",
+        author_kind: str | None = None,
     ) -> None:
         assert review_route == "instance.import"
         if body.content == "notes":

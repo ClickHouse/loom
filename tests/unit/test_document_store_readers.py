@@ -639,7 +639,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/pg_documents.py": "store",
     "server/knowledge/store/restore.py": "writer",
     "server/knowledge/store/retired_purge.py": "retirement and sync",
-    # the addresses whose chunks outlived a rolling source's window, which its sweep removes
+    # A rolling source's sweep reads the addresses whose chunks outlived its window, a
+    # withheld copy's too, to remove them.
     "server/knowledge/store/rolling.py": "retirement and sync",
     # Explain reads the namespace's own document at the item's address beside its mirrored
     # copies, and drops the rows a read withholds.
