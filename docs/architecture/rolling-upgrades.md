@@ -13407,7 +13407,7 @@ in ClickHouse as before.
      `tests/unit/test_sdk_assistant_client.py` check that an answer from an older server
      reads as empty and null, and the mixed-version gate does not check this rule.
 
-608. **A person's consent to a bot reading as them** (`328_delegation_consents.sql`;
+610. **A person's consent to a bot reading as them** (`328_delegation_consents.sql`;
      `consent.DELEGATION_CONSENTS_MIGRATION`): the migration adds
      `loom.delegation_consents`, which no earlier build reads or writes. N answers
      `delegation.consent_link` and `delegation.grant` with 503 `OVERLOADED`
