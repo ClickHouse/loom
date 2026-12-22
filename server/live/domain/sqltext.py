@@ -14,7 +14,8 @@ The `postgres` dialect reads text as Postgres does: standard strings (a backslas
 character), `E''` strings with backslash escapes, dollar quoting, nested block comments
 and `$n` placeholders. Its check is minimal, since the role and the read-only transaction
 each call runs in are the boundary: one statement that starts with SELECT, WITH, VALUES or
-TABLE, with no placeholder.
+TABLE, with no placeholder and no name that reaches the role's other sessions or runs a
+query written in a string.
 
 No I/O; each function is linear in the text.
 """
@@ -210,6 +211,29 @@ _PG_LEADING: Final[Mapping[str, Leading]] = {
     "VALUES": "values",
     "TABLE": "table",
 }
+# What an ad hoc Postgres statement may not name, since every reader of a source shares
+# its role: the view and functions that show the statements of the role's other sessions
+# or end them, which a role may do to its own without a grant, and the functions that run
+# a query written in a string, or read a table or schema named in one, which the guard
+# cannot read.
+_PG_REFUSED_NAMES: Final = frozenset(
+    {
+        "pg_stat_activity",
+        "pg_stat_get_activity",
+        "pg_cancel_backend",
+        "pg_terminate_backend",
+        "ts_stat",
+        "ts_rewrite",
+    }
+)
+_PG_REFUSED_PREFIXES: Final = (
+    "pg_stat_get_backend_",
+    "query_to_xml",
+    "table_to_xml",
+    "cursor_to_xml",
+    "schema_to_xml",
+    "database_to_xml",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -861,12 +885,52 @@ def postgres_form(tokens: Sequence[Token]) -> Leading | None:
     return _PG_LEADING.get(tokens[at].upper)
 
 
+def _pg_unescaped(m: re.Match[str]) -> str:
+    if m.group(1):
+        return m.group(1)
+    code = int(m.group(2) or m.group(3), 16)
+    return chr(code) if code <= 0x10FFFF else "\ufffd"
+
+
+def _pg_name(tokens: Sequence[Token], at: int) -> str:
+    """The name the word or quoted name at `at` stands for, as Postgres reads it: a word
+    in lower case, and a `U&"…"` name with its Unicode escapes read: the escape character
+    (a backslash, or the one `UESCAPE` gives) then 4 hex digits, a `+` and 6, or itself."""
+    t = tokens[at]
+    if t.kind == "word":
+        return t.text.lower()
+    name = name_of(t)
+    # `U&` right before the opening quote.
+    if at < 2 or (tokens[at - 2].upper, tokens[at - 1].text) != ("U", "&"):
+        return name
+    if tokens[at - 2].pos + 2 != t.pos:
+        return name
+    escape = "\\"
+    if at + 2 < len(tokens) and tokens[at + 1].upper == "UESCAPE":
+        escape = tokens[at + 2].text[1:-1]
+    if len(escape) != 1:
+        return name  # the server refuses the statement
+    e = re.escape(escape)
+    return re.sub(rf"{e}(?:({e})|\+([0-9A-Fa-f]{{6}})|([0-9A-Fa-f]{{4}}))", _pg_unescaped, name)
+
+
+def _pg_refused_name(tokens: Sequence[Token]) -> GuardRefusal | None:
+    """The first name the statement holds, wherever it stands, that shows or ends the
+    role's sessions or runs a query written in a string (`_PG_REFUSED_NAMES`)."""
+    for i, t in enumerate(tokens):
+        if t.kind in _NAMES:
+            name = _pg_name(tokens, i)
+            if name in _PG_REFUSED_NAMES or name.startswith(_PG_REFUSED_PREFIXES):
+                return GuardRefusal("pg_refused_name", name, pos=t.pos)
+    return None
+
+
 def _check_postgres(
     text: str, tokens: tuple[Token, ...] | GuardRefusal | None
 ) -> Lexed | GuardRefusal:
     """`text` as one ad hoc Postgres statement, or the first rule it breaks: more than one
     statement (one trailing `;` is allowed), a form other than SELECT, WITH, VALUES and
-    TABLE, or a placeholder."""
+    TABLE, a placeholder, or a name it may not hold (`_pg_refused_name`)."""
     found = one_statement(text, tokens, "postgres")
     if isinstance(found, GuardRefusal):
         return found
@@ -878,6 +942,8 @@ def _check_postgres(
     for t in tokens:
         if t.kind == "param":
             return GuardRefusal("parameter", t.text, pos=t.pos)
+    if (refusal := _pg_refused_name(tokens)) is not None:
+        return refusal
     statement = text[:end]
     return Lexed(tokens, leading, None, statement, statement)
 

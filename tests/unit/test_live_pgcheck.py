@@ -368,6 +368,25 @@ def test_a_long_list_names_ten_then_how_many_more() -> None:
     )
 
 
+def test_item_13_s_fix_grants_each_table_its_subject_names_and_their_schema_once() -> None:
+    """Tables of one schema share its USAGE grant: the fix holds it once, then the SELECT
+    grant of every unreadable table the subject names, after any it names as not found."""
+    names = [f"t{i:02}" for i in range(12)]
+    tables = [_table(n, schema_usage=False, table_select=False) for n in names]
+    objects = [f"public.{n}" for n in names]
+    usage = 'GRANT USAGE ON SCHEMA "public" TO "loom_reader";'
+
+    def selects(count: int) -> list[str]:
+        return [f'GRANT SELECT ON "public"."{n}" TO "loom_reader";' for n in names[:count]]
+
+    found, _ = pgcheck.objects_result(objects, tables, [], LOGIN)
+    assert found.subject.endswith("public.t09 (no USAGE on its schema, no SELECT) and 2 more")
+    assert found.fix == " ".join([usage, *selects(10)])
+    found, _ = pgcheck.objects_result(["public.gone", *objects], tables, [], LOGIN)
+    assert found.subject.startswith("public.gone (not found), public.t00 ")
+    assert found.fix == " ".join([usage, *selects(9)])
+
+
 @pytest.mark.parametrize(("version", "switch"), [(150013, "'MEMBER'"), (160004, "'SET'")])
 def test_item_6_lists_every_role_the_login_can_switch_to(version: int, switch: str) -> None:
     """A role reached by `SET ROLE` lends its privileges and attributes without the login

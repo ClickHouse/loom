@@ -20,8 +20,9 @@ resolves to, retires the older pool, which closes once the calls on it end. A po
 connections as calls need them, up to the registration's `max_in_flight`, and closes one
 idle for `IDLE_S`. The role's connection limit bounds what every process's pool holds
 together: a call it refuses reads `skipped: budget`, which says nothing of the database's
-health, and a check it refuses borrows an idle connection to the same address of this
-process's pool for the same login, which judges the role but not the login.
+health, and a check it refuses borrows an idle connection of this process's pool for the
+same login, at an address the host still resolves to, which judges the role but not the
+login.
 
 The password is unsealed only to build a pool, which keeps it for its connections, or to
 open a checklist connection, and no statement, parameter or server message is logged or
@@ -85,9 +86,6 @@ IDLE_S: Final = 60.0
 CLOSE_GRACE_S: Final = 5.0
 # not a setting: a protocol bound, alike on every deployment
 CONNECT_S: Final = 10.0
-# not a setting: how long before the leg's deadline a call stops, so the runner answers
-# its cut before the broker cuts the leg at that same deadline
-_STOP_EARLY_S: Final = 0.05
 # The rows one fetch of a call's cursor reads.
 _PREFETCH: Final = 256
 # What the server's activity view and logs name Loom's connections by.
@@ -224,16 +222,16 @@ class _Pools(PinnedClients[_Pool]):
             client.pool.terminate()
 
     def lend(
-        self, target: Candidate | SourceRow, password: str, address: str
+        self, target: Candidate | SourceRow, password: str, pinned: Pinned
     ) -> Held[_Pool] | None:
-        """A pool of this process with an idle connection to `address` that logs in as
-        `target` does, with `password`, the most recently used first, with one more user;
-        None when no pool does."""
+        """A pool of this process with an idle connection that logs in as `target` does,
+        with `password`, at an address `pinned` admits, as a call's pool is kept at, the
+        most recently used first, with one more user; None when no pool does."""
         login = _login_of(target)
 
         def fits(held: Held[_Pool]) -> bool:
             return (
-                held.address == address
+                pinned.admits(held.address)
                 and held.client.login == login
                 and held.client.pool.get_idle_size() > 0
                 and hmac.compare_digest(held.client.password.encode(), password.encode())
@@ -352,19 +350,16 @@ def _identifier(exc: BaseException, row: SourceRow, op: Operation | None) -> str
     return next((n for n in found if n and n in names), "")
 
 
-def _failure(e: BaseException, row: SourceRow, op: Operation | None, *, cut: bool) -> LegFailure:
-    """The leg's failure for what its call raised: a call stopped at the leg's deadline
-    (`cut`) is cut there, the role's connection limit is a skip on the budget, a dropped
-    connection or a closing pool runs once more, a connection that did not open in time
-    is a `timeout`, and anything else is an `upstream_error` of its class.
+def _failure(e: BaseException, row: SourceRow, op: Operation | None) -> LegFailure:
+    """The leg's failure for what its call raised: the role's connection limit is a skip
+    on the budget, a dropped connection or a closing pool runs once more, a connection
+    that did not open in time is a `timeout`, and anything else is an `upstream_error` of
+    its class.
 
-    An ad hoc statement's error that the server answered with a SQLSTATE, and its cut at
-    the deadline, are the statement's own and free the breaker's probe: a reader's
-    statements never open the breaker that the source's named operations share. A
-    dropped connection, or one that did not open, still counts."""
-    own = False if op is None else None
-    if cut:
-        return LegFailure("cut_off", "deadline", breaker=own)
+    An ad hoc statement's error that the server answered with a SQLSTATE is the
+    statement's own and frees the breaker's probe, as its cut at the deadline does
+    (`broker`): a reader's statements never open the breaker that the source's named
+    operations share. A dropped connection, or one that did not open, still counts."""
     if isinstance(e, LegFailure):
         return e
     if isinstance(e, asyncpg.TooManyConnectionsError):
@@ -391,7 +386,7 @@ def _failure(e: BaseException, row: SourceRow, op: Operation | None, *, cut: boo
         "unavailable",
         "upstream_error",
         detail={"class": error_class(e), "identifier": _identifier(e, row, op)},
-        breaker=own if state else None,
+        breaker=False if op is None and state else None,
     )
 
 
@@ -452,13 +447,12 @@ async def _rollback(tr: Any) -> None:
 
 async def run(leg: Leg, ctx: LegContext) -> EngineAnswer:
     """Run the leg's approved operation with its parameters in declared order, or its ad
-    hoc statement, until `_STOP_EARLY_S` before the leg's deadline, waiting for a
-    connection included, so that the runner answers its own cut (`_failure`). A call for
-    its estimate alone answers `Estimate.unestimated` before anything is drawn or sent,
-    as every answer carries it. One draw from the leg's budget precedes the pool and its
-    connection. Cut, here or by the broker, the call is left to its own task, which holds
-    the pool: the driver cancels the statement and the pool resets or terminates its
-    connection, and the leg answers at once."""
+    hoc statement. A call for its estimate alone answers `Estimate.unestimated` before
+    anything is drawn or sent, as every answer carries it. One draw from the leg's budget
+    precedes the pool and its connection. A Postgres leg has no cancel window, so the
+    broker cuts it at its deadline, a wait for a connection included: the call is left to
+    its own task, which holds the pool, the driver cancels the statement and the pool
+    resets or terminates its connection, and the leg answers at once."""
     row = await registrations.leg_row(leg.registration)
     op = leg.operation
     shown = Estimate.unestimated(estimate_ceiling(op, row.limits))
@@ -477,16 +471,14 @@ async def run(leg: Leg, ctx: LegContext) -> EngineAnswer:
         raise LegFailure("rate_limited", None, retry_after_s=e.retry_after_s, breaker=False) from e
     started = time.monotonic()
     call = asyncio.ensure_future(_read(row, pinned, leg, sql, args))
-    stop = asyncio.timeout_at(ctx.deadline - _STOP_EARLY_S)
     try:
-        async with stop:
-            read = await asyncio.shield(call)
+        read = await asyncio.shield(call)
+    except asyncio.CancelledError:
+        call.cancel()
+        call.add_done_callback(retrieve_task)
+        raise
     except Exception as e:  # noqa: BLE001 — every driver failure becomes a fixed class, never its text
-        raise _failure(e, row, op, cut=stop.expired()) from None
-    finally:
-        if not call.done():
-            call.cancel()
-            call.add_done_callback(retrieve_task)
+        raise _failure(e, row, op) from None
     stats = LegStats(elapsed_ms=int((time.monotonic() - started) * 1000), upstream_calls=1)
     return read.builder.answer(stats=stats, as_of=read.as_of, estimate=shown)
 
@@ -534,12 +526,12 @@ async def _close(con: asyncpg.Connection) -> None:
 
 
 async def _borrow(
-    stack: AsyncExitStack, target: Candidate | SourceRow, password: str, address: str
+    stack: AsyncExitStack, target: Candidate | SourceRow, password: str, pinned: Pinned
 ) -> asyncpg.Connection:
-    """An idle connection to `address` of a pool this process holds for `target`'s login
-    and `password` (`_Pools.lend`), given back to the pool, which resets it, when `stack`
-    closes. Raises `ConnectionsInUse` when no pool has one."""
-    held = _POOLS.lend(target, password, address)
+    """An idle connection, at an address `pinned` admits, of a pool this process holds for
+    `target`'s login and `password` (`_Pools.lend`), given back to the pool, which resets
+    it, when `stack` closes. Raises `ConnectionsInUse` when no pool has one."""
+    held = _POOLS.lend(target, password, pinned)
     if held is None:
         raise checklist.ConnectionsInUse()
     stack.callback(_POOLS.release, held)
@@ -551,22 +543,23 @@ async def _borrow(
 
 @asynccontextmanager
 async def _session(
-    target: Candidate | SourceRow, host: str, address: str, password: str
+    target: Candidate | SourceRow, pinned: Pinned, password: str
 ) -> AsyncIterator[tuple[asyncpg.Connection | str, bool]]:
-    """A connection for a check, closed or given back to its pool after the block, or the
-    login's refusal in fixed words (`_connect`), and whether the connection is borrowed.
-    A login the role's connection limit refused borrows an idle connection to the same
-    address of this process's pool for the same login instead (`_borrow`): Loom's own
-    pools are what fill that limit. Such a connection reads the catalog, the role's stored
-    settings among it, as a new login would, but proves nothing of a new login: the role
-    may since have lost the right to log in, or its password may have changed. Raises
-    `ConnectionsInUse` when there is none."""
+    """A connection for a check to `pinned`'s address, closed or given back to its pool
+    after the block, or the login's refusal in fixed words (`_connect`), and whether the
+    connection is borrowed. A login the role's connection limit refused borrows an idle
+    connection of this process's pool for the same login, at an address the host still
+    resolves to, instead (`_borrow`): Loom's own pools are what fill that limit. Such a
+    connection reads the catalog, the role's stored settings among it, as a new login
+    would, but proves nothing of a new login: the role may since have lost the right to
+    log in, or its password may have changed. Raises `ConnectionsInUse` when there is
+    none."""
     async with AsyncExitStack() as stack:
         borrowed = False
         try:
-            con = await _connect(target, host, address, password)
+            con = await _connect(target, pinned.host, pinned.address, password)
         except checklist.ConnectionsInUse:
-            con, borrowed = await _borrow(stack, target, password, address), True
+            con, borrowed = await _borrow(stack, target, password, pinned), True
         else:
             if not isinstance(con, str):
                 stack.push_async_callback(_close, con)
@@ -627,10 +620,10 @@ async def check(
     borrow, or a borrowed connection that fails, raises `ConnectionsInUse`: nothing was
     judged.
     `principal` is unused: Postgres counts a role's statements, never a principal's."""
-    results, address = await checklist.reach(c)
-    if not address:
+    results, pinned = await checklist.reach(c)
+    if pinned is None:
         return results, "", "[]"
-    async with _session(c, c.host, address, password) as (con, borrowed):
+    async with _session(c, pinned, password) as (con, borrowed):
         if isinstance(con, str):
             return [*results, checks.result("login", False, detail=con)], "", "[]"
         try:
@@ -707,7 +700,7 @@ async def check_spec(
     async with AsyncExitStack() as stack:
         try:
             async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
-                session = _session(row, pinned.host, pinned.address, password)
+                session = _session(row, pinned, password)
                 con, _ = await stack.enter_async_context(session)
         except TimeoutError:
             return checks.result("login", False, detail=checks.LOGIN_UNREACHABLE)

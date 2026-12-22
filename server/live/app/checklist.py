@@ -50,6 +50,7 @@ from server.core.datetimes import utc_now
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.secrets_at_rest import unseal
 from server.live.app import registrations
+from server.live.app.registrations import Pinned
 from server.live.domain import checks, digests
 from server.live.domain.checks import CheckResult
 from server.live.domain.model import Limits, Operation, SourceRow, Spec
@@ -164,23 +165,24 @@ def _login_refusal(e: BaseException) -> str:
     return checks.LOGIN_FAILED
 
 
-async def _vetted(org: str, hosts: Sequence[str]) -> tuple[str, list[str]]:
-    """Item 1 on `hosts`: (the first refusal in host order, "" when none; each host's
-    vetted address, the first it resolved to). The hosts are vetted at once, so a slow
+async def _vetted(org: str, hosts: Sequence[str]) -> tuple[str, list[tuple[str, ...]]]:
+    """Item 1 on `hosts`: (the first refusal in host order, "" when none; every address
+    each host resolved to, the one to pin first). The hosts are vetted at once, so a slow
     resolver costs the slowest lookup."""
     vetted = await asyncio.gather(*(registrations.vet(org, h) for h in hosts))
-    return next((r for r, _ in vetted if r), ""), [found[0] if found else "" for _, found in vetted]
+    return next((r for r, _ in vetted if r), ""), [found for _, found in vetted]
 
 
-async def reach(c: Candidate) -> tuple[list[CheckResult], str]:
-    """Items 1 and 2: (results, the vetted address the login goes to, "" when one failed)."""
-    refusal, addresses = await _vetted(c.org, (c.host, *c.replica_hosts))
+async def reach(c: Candidate) -> tuple[list[CheckResult], Pinned | None]:
+    """Items 1 and 2: (results, the host the login goes to, pinned to its first vetted
+    address; None when one failed)."""
+    refusal, found = await _vetted(c.org, (c.host, *c.replica_hosts))
     if refusal:
-        return [checks.result("host", False, detail=refusal)], ""
+        return [checks.result("host", False, detail=refusal)], None
     results = [checks.result("host", True)]
-    if not (c.secure or all(ipaddress.ip_address(a).is_loopback for a in addresses)):
-        return [*results, checks.result("tls", False)], ""
-    return [*results, checks.result("tls", True)], addresses[0]
+    if not (c.secure or all(ipaddress.ip_address(f[0]).is_loopback for f in found)):
+        return [*results, checks.result("tls", False)], None
+    return [*results, checks.result("tls", True)], Pinned(c.host, found[0][0], "", found[0])
 
 
 async def run_full(
@@ -191,13 +193,15 @@ async def run_full(
     connection: a target lost after the login fails the items it no longer answers, each
     in its fixed words. `principal`: the principal set the run is for, whose tag the
     target counts its statements under."""
-    results, address = await reach(c)
-    if not address:
+    results, pinned = await reach(c)
+    if pinned is None:
         return results, "", "[]"
     async with AsyncExitStack() as stack:
         try:
             client = await stack.enter_async_context(
-                remote_clickhouse.connection(c.connection(), password=password, address=address)
+                remote_clickhouse.connection(
+                    c.connection(), password=password, address=pinned.address
+                )
             )
             answer = await remote_clickhouse.query(client, "SELECT version() AS v")
         except (DatabaseError, TimeoutError) as e:

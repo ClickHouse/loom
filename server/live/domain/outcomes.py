@@ -392,8 +392,8 @@ def reduce_whole_text(field: str) -> str:
 # ---- ad hoc SQL: why a statement was refused, and the sentence that says so
 
 # The rule an ad hoc statement broke: one the statement's text shows (the first seven and
-# `syntax`, and a table function, by-name lookup, connection detail or subquery the text
-# holds), or one the target's plan of it shows.
+# `syntax`, and a table function, by-name lookup, connection detail, subquery or Postgres
+# name the text holds), or one the target's plan of it shows.
 GuardRule = Literal[
     "multiple_statements",
     "leading_keyword",
@@ -407,6 +407,7 @@ GuardRule = Literal[
     "by_name_lookup",
     "connection_detail",
     "subquery",
+    "pg_refused_name",
     "table_not_allowed",
     "table_not_attested",
     "required_filter",
@@ -461,6 +462,11 @@ GUARD_SENTENCES: Final[Mapping[GuardRule, str]] = {
         "A scalar or EXISTS subquery, or an EXPLAIN in brackets, runs while the source plans "
         "the statement, before its plan is checked, so it is not sent. Put a subquery right "
         "after FROM, JOIN or IN, or name it in WITH name AS (…)."
+    ),
+    "pg_refused_name": (
+        "{subject} is not run on a Postgres source: it shows or ends sessions of the "
+        "source's role, which other callers share, or runs a query written in a string. "
+        "Query an allowed table instead."
     ),
     "table_not_allowed": "{subject} is not one of this live source's tables. Allowed: {allowed}.",
     "table_not_attested": (

@@ -3,7 +3,8 @@ built once however many calls ask at once and kept while its host still resolves
 address; a newer generation, or an address the host no longer resolves to, retires the
 older pool, which closes once the calls on it end, as does the least recently used past
 the bound; a build that fails keeps nothing; and a check borrows a connection only of a
-pool that logs in as it would, at the address it vetted, and has one idle."""
+pool that logs in as it would, at an address the host still resolves to, and has one
+idle."""
 
 from __future__ import annotations
 
@@ -175,18 +176,19 @@ async def test_a_check_borrows_only_from_a_pool_of_its_login_with_an_idle_connec
     pool = await _get(pools, ROW, HERE)
     target = checklist.candidate_of(ROW)
     # Every connection of the pool is in use.
-    assert pools.lend(target, "secret", HERE.address) is None
+    assert pools.lend(target, "secret", HERE) is None
     pool.idle = 1
-    for other, password, address in (
-        (target, "another", HERE.address),
-        (replace(target, database="reports"), "secret", HERE.address),
-        (replace(target, login="someone_else"), "secret", HERE.address),
-        (replace(target, org="globex"), "secret", HERE.address),
-        # The check vetted another address than the pool's, though the host still
-        # resolves to the pool's too.
-        (target, "secret", ROTATED.address),
+    for other, password, pinned in (
+        (target, "another", HERE),
+        (replace(target, database="reports"), "secret", HERE),
+        (replace(target, login="someone_else"), "secret", HERE),
+        (replace(target, org="globex"), "secret", HERE),
+        # The host no longer resolves to the pool's address.
+        (target, "secret", MOVED),
     ):
-        assert pools.lend(other, password, address) is None
-    held = pools.lend(target, "secret", HERE.address)
-    assert held is not None and held.client.pool is pool and held.users == 1
-    pools.release(held)
+        assert pools.lend(other, password, pinned) is None
+    # A resolver that rotates its answer still admits the pool's address, as for a call.
+    for pinned in (HERE, ROTATED):
+        held = pools.lend(target, "secret", pinned)
+        assert held is not None and held.client.pool is pool and held.users == 1
+        pools.release(held)

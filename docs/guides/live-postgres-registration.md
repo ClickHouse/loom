@@ -43,24 +43,25 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
   source's `max_in_flight`, so that the processes' pools together leave one connection
   free for a check's login: a rotate logs in with the new password, and no pooled
   connection can stand in for it. A call the limit refuses reads `skipped: budget`, and
-  the source's breaker stays closed. A check whose login the limit refuses runs on an
-  idle connection of its process's pool for the same login, password and address, when
-  the process holds one. That connection judges the role but not its login: a failing
-  item refuses as usual, a scheduled check keeps the login's last passing result and
-  does not renew the passing check, or stores nothing when the login has no passing
-  result, and an add or a rotate stores nothing and answers 503 with `reason`
-  `connections_in_use`. With no idle connection, the check does not run: an add, a
-  rotate, an approval or `live.source.check` answers 503 with `reason`
+  the source's breaker stays closed. A check whose login the limit refuses runs on an idle
+  connection of its process's pool for the same login and password, at an address the host
+  still resolves to, when the process holds one. That connection judges the role but not
+  its login: a failing item refuses as usual, a scheduled check keeps the login's last
+  passing result and does not renew the passing check, or stores nothing when the login
+  has no passing result, and an add or a rotate stores nothing and answers 503 with
+  `reason` `connections_in_use`. With no idle connection, the check does not run: an add,
+  a rotate, an approval or `live.source.check` answers 503 with `reason`
   `connections_in_use` and stores nothing, and the scheduled check tries again on the
   worker's next pass.
 - Set `default_transaction_read_only` and `statement_timeout` on the role, on the role in
   the database (`ALTER ROLE ... IN DATABASE ...`) or on the database. The checklist reads
   them from what is stored there, the most specific first, as every new login applies
-  them, so a default set only in the server's configuration does not count, and a change
-  counts at once, even for connections that logged in before it. The timeout must be
-  above 0 and at most the source's `limits.max_execution_s`. A session can turn the
-  read-only default off: what refuses writes is the role's privileges and the
-  `BEGIN READ ONLY` every call runs in.
+  them, so a default set only in the server's configuration does not count, and the
+  checklist judges a change at once, even on a pooled connection that logged in before it.
+  That connection keeps its own login's values until it closes, which a pool that stays
+  busy does not do. The timeout must be above 0 and at most the source's
+  `limits.max_execution_s`. A session can turn the read-only default off: what refuses
+  writes is the role's privileges and the `BEGIN READ ONLY` every call runs in.
 - The role holds none of `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` and
   `REPLICATION`, and is a member of none of `pg_read_server_files`,
   `pg_write_server_files`, `pg_execute_server_program`, `pg_read_all_data`,
@@ -185,6 +186,18 @@ statement (one trailing `;` is allowed) that starts with `SELECT`, `WITH`, `VALU
 The role and the read-only transaction are the boundary: a `WITH` that deletes passes the
 guard, and the server refuses it (`upstream_error`, class `access_denied`). A Postgres
 call has no estimate (`estimable: false`), and nothing checks the statement's plan.
+
+Every ad hoc reader of a source shares its one role, and a role may read the statements
+of its own sessions in `pg_stat_activity`, with their values, and end those sessions,
+without any grant. A reader could read other callers' statements, or end every Loom
+session of the role, the checks and the named operations' calls included. The guard
+refuses, as `pg_refused_name`, a statement that names `pg_stat_activity`,
+`pg_stat_get_activity`, a `pg_stat_get_backend_` function, `pg_cancel_backend` or
+`pg_terminate_backend`, or a function that runs a query written in a string or reads a
+table named in one (`query_to_xml`, `table_to_xml`, `cursor_to_xml`, `schema_to_xml` and
+`database_to_xml` with their variants, `ts_stat` and `ts_rewrite`). That list is a
+second line, not a boundary: turn ad hoc SQL on only for readers trusted with the other
+callers' statements and the source's availability.
 
 ## Each call
 

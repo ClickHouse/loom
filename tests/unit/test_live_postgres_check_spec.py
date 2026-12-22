@@ -4,8 +4,8 @@ declared columns, then run with its golden parameters. It runs no leg, so it dra
 budget and holds no result bytes. A plain connection to an address that is not loopback
 is refused before any login, a deadline met once the login succeeded fails the golden
 item, and a login refused at the role's connection limit runs on an idle connection of
-this process's pool for the login at the vetted address, or, with none, runs no check at
-all."""
+this process's pool for the login at an address the host still resolves to, or, with
+none, runs no check at all."""
 
 from __future__ import annotations
 
@@ -214,10 +214,19 @@ async def test_a_login_at_the_connection_limit_runs_on_an_idle_pooled_connection
     with pytest.raises(checklist.ConnectionsInUse):
         await _check(_spec(pg_operation()))
     assert pool.lent == ["acquire", "release"]
-    # A pool built at an address other than the one the check vetted is another server's.
+    # A pool built at an address the host no longer resolves to is another server's.
     monkeypatch.setattr(postgres, "unseal", lambda purpose, sealed: "secret")
     elsewhere = IdlePool(con)
     await hold_idle(monkeypatch, ROW, elsewhere, address="203.0.113.10")
     with pytest.raises(checklist.ConnectionsInUse):
         await _check(_spec(pg_operation()))
     assert elsewhere.lent == []
+
+    # A resolver that rotates its answer still holds the pool's address, as for a call.
+    async def rotated(row: Any, host: str | None = None) -> Pinned:
+        return Pinned(row.host, "203.0.113.9", "", ("203.0.113.9", "203.0.113.10"))
+
+    monkeypatch.setattr(registrations, "pin", rotated)
+    result = await _check(_spec(pg_operation()))
+    assert (result.code, result.ok) == ("golden", True)
+    assert elsewhere.lent == ["acquire", "release"]

@@ -2,7 +2,8 @@
 which a backslash is a character, `E''` strings with backslash escapes, dollar quotes and
 nested block comments are found first, so a `;` inside one is never the statement's own.
 The guard is minimal, since the role and the read-only transaction are the boundary: one
-statement that starts with SELECT, WITH, VALUES or TABLE, with no placeholder. A spec's
+statement that starts with SELECT, WITH, VALUES or TABLE, with no placeholder and no name
+that reaches the role's other sessions or runs a query written in a string. A spec's
 operation holds one such statement, its placeholders `$1` to `$n` its parameters in
 declared order."""
 
@@ -74,6 +75,42 @@ def test_a_statement_that_breaks_a_rule_is_refused(sql: str, rule: str, subject:
     found = _check(sql)
     assert isinstance(found, GuardRefusal)
     assert (found.rule, found.subject) == (rule, subject)
+
+
+@pytest.mark.parametrize(
+    ("sql", "subject"),
+    [
+        ("SELECT pg_terminate_backend(pid) FROM pg_stat_activity", "pg_terminate_backend"),
+        ("SELECT PG_CANCEL_BACKEND(1)", "pg_cancel_backend"),
+        ('SELECT query FROM pg_catalog."pg_stat_activity"', "pg_stat_activity"),
+        ("SELECT pg_stat_get_backend_activity(1)", "pg_stat_get_backend_activity"),
+        ("SELECT query_to_xml('SELECT 1', true, false, '')", "query_to_xml"),
+        ("SELECT ts_stat('SELECT v FROM t')", "ts_stat"),
+        # A name written with Unicode escapes is read as Postgres reads it.
+        ('SELECT * FROM U&"pg_s\\0074at_activity"', "pg_stat_activity"),
+        ("SELECT * FROM U&\"pg_s!+000074at_activity\" UESCAPE '!'", "pg_stat_activity"),
+    ],
+)
+def test_a_name_that_reaches_the_roles_sessions_or_runs_a_string_is_refused(
+    sql: str, subject: str
+) -> None:
+    """Every reader of a source shares its role, which may read and end its own sessions
+    without a grant; a query written in a string is one the guard cannot read."""
+    found = _check(sql)
+    assert isinstance(found, GuardRefusal)
+    assert (found.rule, found.subject) == ("pg_refused_name", subject)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 'pg_stat_activity' AS t",
+        'SELECT 1 FROM "PG_STAT_ACTIVITY"',
+        'SELECT * FROM U & "pg_s\\0074at_activity"',
+    ],
+)
+def test_a_string_or_a_name_postgres_reads_as_another_passes(sql: str) -> None:
+    assert isinstance(_check(sql), sqltext.Lexed)
 
 
 def test_the_refusal_sentence_names_the_postgres_forms() -> None:

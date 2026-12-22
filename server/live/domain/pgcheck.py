@@ -228,7 +228,8 @@ def _subject(entries: Sequence[str], *, capped: bool = False) -> str:
 
 
 def _fix(statements: Sequence[str]) -> str:
-    return " ".join(dict.fromkeys(statements[:_SUBJECT_ENTRIES]))
+    """The statements of the entries a subject names, one each."""
+    return " ".join(statements[:_SUBJECT_ENTRIES])
 
 
 def _result(code: CheckCode, ok: bool, *, subject: str = "", fix: str = "") -> CheckResult:
@@ -416,10 +417,14 @@ def objects_result(
     and `columns` `COLUMNS_SQL`'s; a column read that stopped at `COLUMNS_READ_MAX` marks
     the tables it cut."""
     found = {f"{t['schema']}.{t['name']}": t for t in tables}
-    missing = {o: _missing_grants(found[o], login) for o in objects if o in found}
-    entries = [f"{o} (not found)" for o in objects if o not in found]
-    entries += [f"{o} ({', '.join(w for w, _ in m)})" for o, m in missing.items() if m]
-    fix = _fix([grant for m in missing.values() for _, grant in m])
+    absent = [o for o in objects if o not in found]
+    missing = {o: m for o in objects if o in found and (m := _missing_grants(found[o], login))}
+    entries = [f"{o} (not found)" for o in absent]
+    entries += [f"{o} ({', '.join(w for w, _ in m)})" for o, m in missing.items()]
+    # The grants of the tables the subject names, each once: the tables of one schema
+    # share its USAGE grant.
+    named = list(missing.values())[: max(0, _SUBJECT_ENTRIES - len(absent))]
+    fix = " ".join(dict.fromkeys(grant for m in named for _, grant in m))
     described_tables = [
         {
             "database": t["schema"],

@@ -565,8 +565,9 @@ is. A `DESCRIBE` or `SHOW` form has no plan and runs as written. A call with
 nothing.
 
 On a Postgres source the guard reads the text as Postgres reads it, and the statement
-must start with `SELECT`, `WITH`, `VALUES` or `TABLE`. It runs as written in a read-only
-transaction, with no plan statement and no estimate
+must start with `SELECT`, `WITH`, `VALUES` or `TABLE` and name nothing that shows or ends
+the sessions of the source's role or runs a query written in a string. It runs as written
+in a read-only transaction, with no plan statement and no estimate
 ([Postgres ad hoc SQL](../guides/live-postgres-registration.md#ad-hoc-sql)).
 
 The guard is defence in depth. The database user stays the boundary: its grants decide
@@ -607,6 +608,7 @@ leaves out its second table.
 | `by_name_lookup`      | calls a function that reaches a table, dictionary or setting by name.   |
 | `connection_detail`   | calls a function that answers the source's login, host or port.         |
 | `subquery`            | holds a subquery the source runs while it plans the statement.          |
+| `pg_refused_name`     | on a Postgres source, shows or ends sessions, or runs SQL in a string.  |
 | `table_not_allowed`   | reads a table that is not one of the source's `objects`.                |
 | `table_not_attested`  | asks `EXPLAIN ESTIMATE` over a table that is not in `attested_objects`. |
 | `required_filter`     | reads a table without its required filter.                              |

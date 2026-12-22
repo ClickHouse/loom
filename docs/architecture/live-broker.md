@@ -740,8 +740,9 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
   session's are never judged. A failing item names up to 10 of what it found and the
   statements that fix them, every name quoted. A catalog read that fails fails its item
   as unread. A login the role's connection limit refuses runs the check on an idle
-  connection of the process's pool for the same login, password and address, which is
-  reset on its return: Loom's own pools are what fill that limit. That connection judges
+  connection of the process's pool for the same login and password, at an address the
+  host still resolves to, as a call's pool is kept at, which is reset on its return:
+  Loom's own pools are what fill that limit. That connection judges
   items 4 to 13 but not the login, which the checklist answers as not judged, since no
   new login ran: a failing item refuses as on a new login, a re-check keeps the stored
   passing login result and does not renew `check_ok_at`, or writes nothing when none is
@@ -764,13 +765,15 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
   operation's header against its declared columns, reads 256 rows at a time and rolls
   back. The released connection runs `DISCARD ALL`, or is terminated when that fails.
   Every connection starts with `standard_conforming_strings` on, so the server reads a
-  string as the guard did. A call stops just before its leg's deadline, so the runner
-  answers its own cut before the broker's at that deadline, and the leg answers at once
-  while the driver cancels the statement behind it (`cancel_confirmed` null). The role's
-  connection limit reads `skipped: budget` and counts no breaker failure; a failure is
-  classed by its SQLSTATE alone, and no server message is logged or answered. An ad hoc
-  statement's error that carries a SQLSTATE, and its cut, free the breaker's probe, as
-  on ClickHouse.
+  string as the guard did. A Postgres leg has no cancel window: the broker cuts it at its
+  deadline, and the leg answers at once while the driver cancels the statement behind it
+  (`cancel_confirmed` null). The role's connection limit reads `skipped: budget` and
+  counts no breaker failure; a failure is classed by its SQLSTATE alone, and no server
+  message is logged or answered. An ad hoc statement's error that carries a SQLSTATE,
+  and its cut, free the breaker's probe, as on ClickHouse. Every ad hoc reader shares the
+  source's role, which may read and end its own sessions without a grant, so the guard
+  refuses a statement that names the session view or functions, or a function that runs
+  a query written in a string (`pg_refused_name`).
 - **Golden check.** Each operation, bound to its golden parameters, is prepared in one
   read-only transaction on one connection; the attributes the server describes must
   equal the declared columns, one row is fetched, and the transaction rolls back. The
