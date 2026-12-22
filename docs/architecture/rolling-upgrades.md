@@ -13444,8 +13444,9 @@ in ClickHouse as before.
      cause `rolling_expired`. Each is safe beside N-1: N-1 mines a Drive source N stopped
      mining, which N's next turn does not undo, and N-1 ignores the two metadata keys.
      What moves the clock or deletes waits for `machines.fleet_at` on the migration,
-     read once a sync pass: a source's `rolling_since`, the re-derivation of due copies
-     and the purge of the versions below them. Until then
+     which a sync turn reads through the process's cache (`fleet_at_cached`, 30
+     seconds): a source's `rolling_since`, the re-derivation of due copies and the purge
+     of the versions below them. Until then
      `kind_options.rolling_days` and `rolling_rederive` answer 503 `OVERLOADED`
      (`reason: "rollout_incomplete"`) and write nothing. No build writes the cause
      before the same gate, so every live process reads it once one does. The purge
@@ -13660,8 +13661,10 @@ in ClickHouse as before.
      ([rolling sources](source-governance.md#rolling-sources)): a copy, a retired copy
      or a version below a newer head not derived again by its expire age, privacy-removed
      with cause `rolling_expired`, and, once a window, the stamp of that cause on the
-     extractor's edges citing the source. The leg, the stamp and a strict turn's skip of
-     a removed revision wait for `machines.fleet_at` on migration 328, read once a pass:
+     extractor's edges citing the source. The leg and the stamp wait for
+     `machines.fleet_at` on migration 328, read once a governance pass, and a strict
+     turn's skip of a removed revision for the same answer, which a sync turn reads
+     through the process's cache (`fleet_at_cached`, 30 seconds), as rule 610 says:
      from then every live process is N or later and types the cause and the stamp,
      which `set_edge_state` writes as the decision cascade's own phase 1 does, with no
      new column or state value. The leg's sync-state keys are read only by it, and the
@@ -14565,6 +14568,33 @@ in ClickHouse as before.
      probes. `tests/unit/test_scheduled_probes.py` checks the writes and
      `tests/unit/test_live_cards_probe.py` the card; the mixed-version gate does not
      check this rule.
+
+648. **Sync turns on every workers pod** (no migration, no stored form; a setting
+     renamed). Under the Postgres authority N runs `knowledge_source_sync` on every
+     workers pod, up to `knowledge_source_sync_concurrency` turns at once on each, while
+     an N-1 leader runs its own pass. Every turn of either build takes its source's turn
+     lease (`turn_lease_name`) without waiting and skips a source another process holds,
+     so the fleet never runs two turns of one source at once. An N pod also leaves a
+     source whose last turn, by the `last_synced_at` both builds write, ended within half
+     the sync interval, unless a sync was asked for, that turn ended `dependency_hold`,
+     or it was an N prompt turn, which writes `prompt_synced_at` equal to
+     `last_synced_at`. N-1 neither writes nor reads that key: its prompt turns count as
+     recent turns during the rollout, and its pass turn after an N prompt turn writes a
+     newer `last_synced_at`, which counts as recent. Under ClickHouse-only N runs the
+     sync on the leader alone, as N-1 does. The retirements of removed sources and the
+     mirrored sources run only in the process that holds a fresh deployment lease (or
+     where the sync is not sharded), so N pods that do not lead run neither beside an N-1
+     leader. N reads `knowledge_source_sync_documents_per_turn` and N-1
+     `knowledge_source_sync_documents_per_pass`, each its own name alone, and each logs
+     the other as unknown, so a deployment that changed the bound sets both names until
+     every replica runs N. N adds `changes_from`, `first_full_at` and `prompt_synced_at`
+     to a source's sync state, times N-1 keeps as they are and does not read. No gate
+     holds the rollout. `tests/unit/test_knowledge_source_sync_order.py` checks that a
+     turn takes `turn_lease_name` without waiting.
+     `tests/integration/test_source_sync_pods.py` runs each pass in a process of its own
+     against Postgres: two workers pods turn every source once, eight turns at once
+     between them, and a leader-mode pass beside a pod never turns a source while the pod
+     does. The mixed-version gate does not check this rule.
 
 ## What checks them
 
