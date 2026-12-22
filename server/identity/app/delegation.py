@@ -129,17 +129,23 @@ async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
     if auth is None or not is_primary_session(auth):
         raise AuthInsufficientError(_NOT_THE_PERSON)
 
-    async def shown(m: machines.Machine) -> list[str]:
+    async def shown(m: machines.Machine) -> list[tuple[str, str]]:
         # The transport bound the caller, whose own reach `consent.offered` reads.
-        namespaces = [ns for ns, _ in await consent.offered(m, auth)]
-        if not namespaces:
+        roles = await consent.offered(m, auth)
+        if not roles:
             raise _nothing_to_approve()
-        return namespaces
+        return roles
 
     try:
         link = consent.read_link(input.state, now=datetime.now(UTC))
+        await machines.require_fleet(ch.get_client(), consent.DELEGATION_CONSENTS_MIGRATION)
         approved, url = await consent.approve(
-            link, person=auth.subject, org=auth.org, verified_email="", shown=shown
+            link,
+            person=auth.subject,
+            org=auth.org,
+            verified_email="",
+            signed_in_at=auth.issued_at or 0,  # none known: every cutoff is later
+            shown=shown,
         )
     except consent.LinkInvalid as e:
         raise ValidationError("state: not a consent link", field="state") from e
@@ -151,6 +157,10 @@ async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
         raise PreconditionFailedError(
             "this approval link was used already; ask the bot for a new one",
             reason="link_spent",
+        ) from e
+    except consent.SignInRevoked as e:
+        raise AuthInsufficientError(
+            "your sign-in is revoked; nothing was recorded", reason="revoked"
         ) from e
     except consent.WrongAccount as e:
         metrics.record_delegation(outcome="hint_mismatch")

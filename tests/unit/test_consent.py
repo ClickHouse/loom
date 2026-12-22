@@ -12,7 +12,16 @@ from unittest.mock import AsyncMock
 import pydantic
 import pytest
 
-from server.auth import aliases, authz, consent, fail_closed, machines, reader_identity, tenancy
+from server.auth import (
+    aliases,
+    authz,
+    consent,
+    fail_closed,
+    machines,
+    reader_identity,
+    revocation,
+    tenancy,
+)
 from server.auth.jwt import AuthInfo, TokenError, sign_artifact, verify_token
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, governance_journal
@@ -36,6 +45,11 @@ CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _iat() -> int:
+    """A sign-in made just now, in unix seconds."""
+    return int(_now().timestamp())
 
 
 def _link(now: datetime | None = None, *, hint: str = "ada@example.com") -> str:
@@ -161,6 +175,23 @@ def _on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def revoked(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The people revoked outright (`outright`) and the cutoffs of others (`cutoffs`, unix
+    seconds), as the store reads them."""
+    seen: dict[str, Any] = {"outright": set(), "cutoffs": {}}
+
+    async def revoked_outright(subject: str) -> bool:
+        return subject in seen["outright"]
+
+    async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
+        return any(issued_at < seen["cutoffs"].get(s, 0) for s in subjects)
+
+    monkeypatch.setattr(revocation, "revoked_outright", revoked_outright)
+    monkeypatch.setattr(revocation, "subjects_revoked", subjects_revoked)
+    return seen
+
+
+@pytest.fixture(autouse=True)
 def _live_roles(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every namespace a bot names is active."""
 
@@ -214,7 +245,7 @@ def _code() -> str:
         consent_id="c" * 32,
         kind="person",
         group="",
-        namespaces=("support",),
+        roles=(("support", "viewer"),),
         audiences=(),
         client_kind="confidential",
         granted_at=_now(),
@@ -324,18 +355,28 @@ async def test_only_the_person_of_the_links_org_opens_it(
 ) -> None:
     monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
     link = consent.read_link(_link(), now=_now())
-    m = await consent.opened_by(link, person="ada", org="acme", verified_email="", now=_now())
+    m = await consent.opened_by(
+        link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), now=_now()
+    )
     assert m["name"] == "helpdesk"
     with pytest.raises(consent.WrongAccount):
-        await consent.opened_by(link, person="bob", org="acme", verified_email="", now=_now())
+        await consent.opened_by(
+            link, person="bob", org="acme", verified_email="", signed_in_at=_iat(), now=_now()
+        )
     with pytest.raises(consent.WrongAccount):
-        await consent.opened_by(link, person="ada", org="other", verified_email="", now=_now())
+        await consent.opened_by(
+            link, person="ada", org="other", verified_email="", signed_in_at=_iat(), now=_now()
+        )
     later = link.expires_at + timedelta(seconds=1)
     with pytest.raises(consent.LinkExpired):
-        await consent.opened_by(link, person="ada", org="acme", verified_email="", now=later)
+        await consent.opened_by(
+            link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), now=later
+        )
     monkeypatch.setattr(settings, "auth_delegation_enabled", False)
     with pytest.raises(consent.DelegationDisabled):
-        await consent.opened_by(link, person="ada", org="acme", verified_email="", now=_now())
+        await consent.opened_by(
+            link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), now=_now()
+        )
 
 
 @pytest.mark.parametrize(
@@ -347,7 +388,9 @@ async def test_a_bot_that_does_not_read_as_people_opens_nothing(
     monkeypatch.setattr(machines, "get", AsyncMock(return_value=row))
     link = consent.read_link(_link(), now=_now())
     with pytest.raises(consent.BotNotConsented):
-        await consent.opened_by(link, person="ada", org="acme", verified_email="", now=_now())
+        await consent.opened_by(
+            link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), now=_now()
+        )
 
 
 async def test_a_link_whose_return_url_the_bot_dropped_is_refused_and_left_unspent(
@@ -360,14 +403,18 @@ async def test_a_link_whose_return_url_the_bot_dropped_is_refused_and_left_unspe
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
     moved = _bot(redirect_uris=["https://helpdesk.example.com/elsewhere"])
     monkeypatch.setattr(machines, "get", AsyncMock(return_value=moved))
-    shown = AsyncMock(return_value=["support"])
+    shown = AsyncMock(return_value=[("support", "viewer")])
     link = consent.read_link(_link(), now=_now())
     with pytest.raises(consent.BotNotConsented, match="return URL"):
-        await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
+        await consent.approve(
+            link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), shown=shown
+        )
     assert store.rows == [] and not shown.await_count
     # The link was not spent: once the bot registers the URI again, it approves.
     monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
-    await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
+    await consent.approve(
+        link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), shown=shown
+    )
     assert len(store.rows) == 1
 
 
@@ -433,9 +480,7 @@ async def test_an_offer_whose_reads_fail_is_unavailable(
 async def test_every_version_is_a_whole_row(store: Store) -> None:
     """A consent's row carries every column of the table, so FINAL never serves a column's
     default over what an earlier version held."""
-    await consent.grant(
-        "acme", "helpdesk", "ada", namespaces=["support"], audiences=[], days=90, by="ada"
-    )
+    await consent.grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada")
     assert sorted(store.rows[0]) == sorted(column_names("delegation_consents"))
 
 
@@ -443,7 +488,7 @@ async def test_a_grant_writes_its_row_then_its_widening_record_then_its_audit_ro
     store: Store,
 ) -> None:
     c = await consent.grant(
-        "acme", "helpdesk", "ada", namespaces=["support"], audiences=[], days=90, by="ada"
+        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada"
     )
     assert [step for step, _ in store.log] == ["write", "widening", "auth.delegation_granted"]
     row = store.log[0][1]
@@ -453,7 +498,7 @@ async def test_a_grant_writes_its_row_then_its_widening_record_then_its_audit_ro
         "person",
         "ada",
     )
-    assert row["namespaces"] == ["support"] and row["revoked"] == 0
+    assert row["ns_roles"] == [("support", "viewer")] and row["revoked"] == 0
     record = store.log[1][1]
     assert record.kind == "delegation_consents" and record.org == "acme"
     audited = store.log[2][1]["subject"]
@@ -463,10 +508,10 @@ async def test_a_grant_writes_its_row_then_its_widening_record_then_its_audit_ro
 
 async def test_a_second_grant_keeps_the_consent_id_at_a_higher_version(store: Store) -> None:
     first = await consent.grant(
-        "acme", "helpdesk", "ada", namespaces=["support"], audiences=[], days=90, by="ada"
+        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada"
     )
     second = await consent.grant(
-        "acme", "helpdesk", "ada", namespaces=["faq"], audiences=[], days=90, by="ada"
+        "acme", "helpdesk", "ada", roles=[("faq", "viewer")], days=90, by="ada"
     )
     assert second.consent_id == first.consent_id
     v1, v2 = (r["version"] for r in store.rows)
@@ -485,7 +530,7 @@ async def test_a_grant_whose_widening_record_fails_keeps_its_row(
 
     monkeypatch.setattr(governance_journal, "record", refuse)
     c = await consent.grant(
-        "acme", "helpdesk", "ada", namespaces=["support"], audiences=[], days=90, by="ada"
+        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada"
     )
     assert [r["consent_id"] for r in store.rows] == [c.consent_id]
 
@@ -494,7 +539,7 @@ async def test_a_revoke_ends_the_tokens_then_records_then_writes_its_tombstone(
     store: Store,
 ) -> None:
     c = await consent.grant(
-        "acme", "helpdesk", "ada", namespaces=["support"], audiences=[], days=90, by="ada"
+        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada"
     )
     del store.log[:]
     await consent.revoke("acme", _key(c), by="admin", reason="test")
@@ -518,7 +563,7 @@ async def test_a_revoke_whose_record_fails_leaves_the_revocation_and_no_tombston
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     c = await consent.grant(
-        "acme", "helpdesk", "ada", namespaces=["support"], audiences=[], days=90, by="ada"
+        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada"
     )
 
     async def refuse(changes: Any, *, pg_conn: Any = None) -> list[str]:
@@ -539,9 +584,7 @@ async def test_two_approvals_at_once_write_versions_of_one_consent(store: Store)
     store.slow_reads = True
     first, second = await asyncio.gather(
         *(
-            consent.grant(
-                "acme", "helpdesk", "ada", namespaces=[ns], audiences=[], days=90, by="ada"
-            )
+            consent.grant("acme", "helpdesk", "ada", roles=[(ns, "viewer")], days=90, by="ada")
             for ns in ("support", "faq")
         )
     )
@@ -555,7 +598,7 @@ async def test_a_renewal_beside_a_revoke_never_writes_the_consent_live_again(
     """Fails when a renewal that read the live consent writes its version after a revoke's
     tombstone: the consent would be live again under an id whose revocation lapses."""
     c = await consent.grant(
-        "acme", "helpdesk", "ada", namespaces=["support"], audiences=[], days=90, by="ada"
+        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada"
     )
     read = store.query_all
     revoking: list[asyncio.Task[None]] = []
@@ -569,9 +612,7 @@ async def test_a_renewal_beside_a_revoke_never_writes_the_consent_live_again(
         return answer
 
     monkeypatch.setattr(store, "query_all", query_all)
-    await consent.grant(
-        "acme", "helpdesk", "ada", namespaces=["faq"], audiences=[], days=90, by="ada"
-    )
+    await consent.grant("acme", "helpdesk", "ada", roles=[("faq", "viewer")], days=90, by="ada")
     await revoking[0]
     newest = await consent._by_key("acme", _key(c))
     assert newest is not None and newest.revoked and newest.namespaces == ("faq",)
@@ -584,13 +625,11 @@ async def test_a_bot_s_consents_are_revoked_while_a_token_minted_under_one_may_l
     may outlive it by `TOKEN_TTL_MAX_S`, or touches another bot's."""
     people = ("ada", "bob", "cy", "dee")
     given = {
-        p: await consent.grant(
-            "acme", "helpdesk", p, namespaces=["support"], audiences=[], days=90, by=p
-        )
+        p: await consent.grant("acme", "helpdesk", p, roles=[("support", "viewer")], days=90, by=p)
         for p in people
     }
     other = await consent.grant(
-        "acme", "triage", "ada", namespaces=["support"], audiences=[], days=90, by="ada"
+        "acme", "triage", "ada", roles=[("support", "viewer")], days=90, by="ada"
     )
     now = datetime.now(UTC).replace(tzinfo=None)
     for person, ago in (("cy", timedelta(minutes=1)), ("dee", timedelta(hours=1))):
@@ -613,7 +652,7 @@ async def test_a_consent_read_by_its_key_answers_revoked_and_expired_ones(
     store: Store,
 ) -> None:
     c = await consent.grant(
-        "acme", "helpdesk", "ada", namespaces=["support"], audiences=[], days=1, by="ada"
+        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=1, by="ada"
     )
     await consent.revoke("acme", _key(c), by="admin", reason="test")
     found = await consent._by_key("acme", _key(c))
@@ -667,27 +706,35 @@ async def test_an_approval_checks_once_then_spends_the_link_once_and_answers_a_c
     monkeypatch.setattr(machines, "get", bot)
     asked: list[str] = []
 
-    async def shown(m: machines.Machine) -> list[str]:
+    async def shown(m: machines.Machine) -> list[tuple[str, str]]:
         asked.append(m["name"])
-        return ["support"]
+        return [("support", "viewer")]
 
     link = consent.read_link(_link(), now=_now())
-    c, url = await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
+    c, url = await consent.approve(
+        link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), shown=shown
+    )
     assert c.namespaces == ("support",) and url.startswith(f"{RETURN}?code=")
     assert url.endswith("&state=s-1")
     # The bot is read by the checks, and again under its claim, and what was shown is
     # asked for the bot the checks read.
     assert asked == ["helpdesk"] and bot.await_count == 2
     with pytest.raises(consent.LinkSpent):
-        await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
+        await consent.approve(
+            link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), shown=shown
+        )
     assert len(store.rows) == 1
     # Another person is refused before anything is shown or the link spent.
     fresh = consent.read_link(_link(), now=_now())
     asked.clear()
     with pytest.raises(consent.WrongAccount):
-        await consent.approve(fresh, person="bob", org="acme", verified_email="", shown=shown)
+        await consent.approve(
+            fresh, person="bob", org="acme", verified_email="", signed_in_at=_iat(), shown=shown
+        )
     assert asked == [] and len(store.rows) == 1
-    await consent.approve(fresh, person="ada", org="acme", verified_email="", shown=shown)
+    await consent.approve(
+        fresh, person="ada", org="acme", verified_email="", signed_in_at=_iat(), shown=shown
+    )
     assert len(store.rows) == 2
 
 
@@ -724,18 +771,25 @@ async def test_an_approval_reads_the_bot_again_under_its_claim(
 
     monkeypatch.setattr(consent, "bot_change", bot_change)
 
-    async def shown(m: machines.Machine) -> list[str]:
+    async def shown(m: machines.Machine) -> list[tuple[str, str]]:
         rows.append(changed)  # the save or disable lands while the page is open
-        return ["support"]
+        return [("support", "viewer")]
 
     link = consent.read_link(_link(), now=_now())
     with pytest.raises(consent.BotNotConsented):
-        await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
+        await consent.approve(
+            link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), shown=shown
+        )
     assert claimed == ["helpdesk", "released"] and store.rows == []
     # Nothing was spent: once the bot reads as people again, the link approves.
     rows.append(_bot())
     c, _ = await consent.approve(
-        link, person="ada", org="acme", verified_email="", shown=AsyncMock(return_value=["faq"])
+        link,
+        person="ada",
+        org="acme",
+        verified_email="",
+        signed_in_at=_iat(),
+        shown=AsyncMock(return_value=[("faq", "viewer")]),
     )
     assert c.namespaces == ("faq",)
 
@@ -752,12 +806,14 @@ async def test_an_approval_records_only_what_the_bot_still_holds(
     monkeypatch.setattr(machines, "get", AsyncMock(side_effect=lambda *_a, **_k: rows[-1]))
     narrowed = _bot(ns_roles=[("support", "writer")])
 
-    async def shown(m: machines.Machine) -> list[str]:
+    async def shown(m: machines.Machine) -> list[tuple[str, str]]:
         rows.append(narrowed)
-        return ["support", "faq"]
+        return [("support", "writer"), ("faq", "viewer")]
 
     link = consent.read_link(_link(), now=_now())
-    c, _ = await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
+    c, _ = await consent.approve(
+        link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), shown=shown
+    )
     assert c.namespaces == ("support",)
     # None left: nothing is recorded and the link is left unspent.
     rows.append(_bot(ns_roles=[("other", "viewer")]))
@@ -768,14 +824,137 @@ async def test_an_approval_records_only_what_the_bot_still_holds(
             person="ada",
             org="acme",
             verified_email="",
-            shown=AsyncMock(return_value=["faq"]),
+            signed_in_at=_iat(),
+            shown=AsyncMock(return_value=[("faq", "viewer")]),
         )
     assert len(store.rows) == 1
     rows.append(_bot())
     await consent.approve(
-        fresh, person="ada", org="acme", verified_email="", shown=AsyncMock(return_value=["faq"])
+        fresh,
+        person="ada",
+        org="acme",
+        verified_email="",
+        signed_in_at=_iat(),
+        shown=AsyncMock(return_value=[("faq", "viewer")]),
     )
     assert len(store.rows) == 2
+
+
+async def test_an_approval_records_each_namespace_at_the_role_shown(
+    store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a consent keeps the namespaces alone: the token exchange would read the
+    bot's current role as what the person approved, so a replace that raises it would
+    raise what the bot does as the person."""
+    from server.auth import oauth
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    shown = AsyncMock(return_value=[("support", "writer"), ("faq", "viewer")])
+    link = consent.read_link(_link(), now=_now())
+    c, _ = await consent.approve(
+        link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), shown=shown
+    )
+    assert c.roles == (("support", "writer"), ("faq", "viewer"))
+    assert store.rows[0]["ns_roles"] == [("support", "writer"), ("faq", "viewer")]
+    found = await consent.live("acme", "helpdesk", "ada")
+    assert found is not None and found.roles == c.roles
+
+
+def _given(*roles: tuple[str, str]) -> consent.Consent:
+    return consent.Consent(
+        org="acme",
+        bot="helpdesk",
+        person="ada",
+        consent_id="c" * 32,
+        kind="person",
+        group="",
+        roles=roles,
+        audiences=(),
+        client_kind="confidential",
+        granted_at=_now(),
+        expires_at=_now() + timedelta(days=1),
+        revoked=False,
+    )
+
+
+async def test_a_replace_that_raises_a_role_or_drops_read_only_never_widens_a_consent(
+    gate: dict[str, bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a token minted under a consent takes the bot's current role, or the
+    person's, past the role the person approved: a replace that raises the bot's role or
+    drops read-only while the consent is in force would raise what it does as them."""
+    ada = principal("writer", subject="ada", service_account=False)
+    # Approved while the bot was read-only on faq: viewer, though ada is admin there.
+    approved = _given(("faq", "viewer"), ("support", "viewer"))
+    raised = _bot(ns_roles=[("support", "admin"), ("faq", "admin")], read_only=False)
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=raised))
+    assert await consent.delegated_roles(approved, ada) == [
+        ("faq", "viewer"),
+        ("support", "viewer"),
+    ]
+    # Approved at writer: the bot raised to admin and ada an admin herself, still writer.
+    assert await consent.delegated_roles(_given(("faq", "writer")), ada) == [("faq", "writer")]
+    # The person's own role, and the bot's current one, cut it too; a namespace either
+    # lost is gone, and one the bot gained since is not added.
+    lowered = _bot(ns_roles=[("support", "admin"), ("faq", "viewer"), ("secret", "admin")])
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=lowered))
+    wide = _given(("support", "admin"), ("faq", "admin"), ("gone", "viewer"))
+    assert await consent.delegated_roles(wide, ada) == [("support", "viewer"), ("faq", "viewer")]
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot(delegation="")))
+    with pytest.raises(consent.BotNotConsented):
+        await consent.delegated_roles(approved, ada)
+
+
+@pytest.mark.parametrize("how", ["outright", "cutoff"])
+async def test_a_revoked_person_opens_no_link(
+    how: str,
+    revoked: dict[str, Any],
+    directory: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a person revoked outright, or whose sign-in predates a cutoff of theirs,
+    approves a bot: their sign-in no longer stands for them."""
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    link = consent.read_link(_link(), now=_now())
+    signed_in = _iat() - 60
+    if how == "outright":
+        revoked["outright"].add("ada")
+    else:
+        revoked["cutoffs"]["ada"] = signed_in + 1
+    with pytest.raises(consent.SignInRevoked):
+        await consent.opened_by(
+            link,
+            person="ada",
+            org="acme",
+            verified_email="",
+            signed_in_at=signed_in,
+            now=_now(),
+        )
+    if how == "cutoff":  # a sign-in after the cutoff stands
+        m = await consent.opened_by(
+            link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), now=_now()
+        )
+        assert m["name"] == "helpdesk"
+
+
+@pytest.mark.parametrize("state", ["unloaded", "stale"])
+async def test_a_revocation_list_not_read_opens_no_link(
+    state: str, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a process that has not read the revocation list, or read it too long
+    ago, lets a person approve: a revoked person would pass."""
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    if state == "unloaded":
+        monkeypatch.setattr(revocation, "_loaded", False)
+    else:
+        stale = settings.jwt_revocation_max_stale_seconds + 1
+        monkeypatch.setattr(revocation, "snapshot_age_seconds", lambda: stale)
+    link = consent.read_link(_link(), now=_now())
+    with pytest.raises(consent.ConsentUnavailable):
+        await consent.opened_by(
+            link, person="ada", org="acme", verified_email="", signed_in_at=_iat(), now=_now()
+        )
 
 
 # -- the link's length and the bot's op -----------------------------------------------------

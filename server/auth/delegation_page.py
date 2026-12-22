@@ -1,19 +1,20 @@
 """The authorization page a bot's consent link opens (`server.auth.consent`): the person signs
-in, sees the bot, the namespaces and roles it would read as them, the audiences and the
-expiry, and approves or denies.
+in, sees the bot, the namespaces and the role it would hold as them on each, the audiences
+and the expiry, and approves or denies.
 
 1. `GET /oauth/delegate?state=` reads the link and starts a sign-in of its own kind,
    `delegation`, at the identity provider, or shows the password form, which posts to
    `POST /oauth/delegate`. The sign-in names the link's org, so only that org's accounts
    are read.
 2. `consent_page` runs once the person is signed in (`oauth._signed_in_as`, or after the
-   password post): the link again, the person the one it was made for, the bot consented,
-   and `consent.offered`, the bot's roles on what the person reads themself. What it shows
-   is saved in a single-use ticket, which the page's form posts back.
+   password post): the link again, the person not revoked and the one it was made for, the
+   bot consented, and `consent.offered`, the bot's roles on what the person reads themself.
+   What it shows is saved in a single-use ticket, which the page's form posts back.
 3. `POST /oauth/delegate/decide` approves through `consent.approve`, with the namespaces
-   the ticket holds less any the bot no longer holds a role on, and sends the browser to
-   the bot with a code and its state; or denies through `consent.deny`, recording no
-   consent, with `error=access_denied`. Either spends the link, so it gets one answer.
+   and roles the ticket holds less any namespace the bot no longer holds a role on, and
+   sends the browser to the bot with a code and its state; or denies through
+   `consent.deny`, recording no consent, with `error=access_denied`. Either spends the
+   link, so it gets one answer.
 
 Every page after the sign-in says who is signed in. A page that refuses records nothing. The
 link's state is never logged: it names the person's address.
@@ -121,6 +122,15 @@ def _bot_gone(shown: str) -> Response:
         "This bot cannot read as you from this link",
         "It is no longer registered to ask for consent here, or no longer at the address "
         "this link returns to. Ask the bot for a new link.",
+        403,
+        shown=shown,
+    )
+
+
+def _revoked(shown: str) -> Response:
+    return _said(
+        "Your sign-in is revoked",
+        "Loom has revoked this account's sign-in, so it approves nothing for a bot.",
         403,
         shown=shown,
     )
@@ -262,8 +272,16 @@ async def consent_page(
     if isinstance(link, Response):
         return link
     now = datetime.now(UTC)
+    signed_in_at = int(now.timestamp())  # the sign-in that brought the person here
     try:
-        m = await consent.opened_by(link, person=subject, org=org, verified_email=email, now=now)
+        m = await consent.opened_by(
+            link,
+            person=subject,
+            org=org,
+            verified_email=email,
+            signed_in_at=signed_in_at,
+            now=now,
+        )
         person = _person(identity, now)
         set_current_auth(person)  # the page is no registry op: no transport binds the caller
         roles = await consent.offered(m, person)
@@ -271,6 +289,8 @@ async def consent_page(
         return _expired(shown)
     except consent.DelegationDisabled:
         return _turned_off(shown)
+    except consent.SignInRevoked:
+        return _revoked(shown)
     except consent.WrongAccount:
         metrics.record_delegation(outcome="hint_mismatch")
         return _wrong_account(shown)
@@ -289,7 +309,8 @@ async def consent_page(
                 "identity": list(identity),
                 "email": email,
                 "link": str(pending.get("link", "")),
-                "namespaces": [ns for ns, _ in roles],
+                "roles": [list(pair) for pair in roles],
+                "signed_in_at": signed_in_at,
             },
         )
     except claims.Busy:
@@ -299,11 +320,14 @@ async def consent_page(
         f"<tr><td>{html.escape(ns)}</td><td>{html.escape(role)}</td></tr>" for ns, role in roles
     )
     bot = html.escape(link.bot)
+    # Read, while every role it lists is viewer; a writer or admin role acts.
+    verb = "read" if all(role == "viewer" for _, role in roles) else "act"
     return _page(
-        f"""<h2>Let <b>{bot}</b> read as you?</h2>
-<p><b>{bot}</b> of {html.escape(link.org)} asks to read Loom as you, on these namespaces:</p>
+        f"""<h2>Let <b>{bot}</b> {verb} as you?</h2>
+<p><b>{bot}</b> of {html.escape(link.org)} asks to {verb} as you in Loom, with these roles:</p>
 <table><tr><th>Namespace</th><th>Role</th></tr>{rows}</table>
-<p>It reads for you only what you can read yourself.</p>
+<p>On each namespace it does no more than the role shown, nor more than you can do
+yourself.</p>
 <p>Audiences: only you</p>
 <p>Until: {until.strftime("%Y-%m-%d")}</p>
 <p>Loom sends your answer to <b>{html.escape(oauth.destination(link.return_url))}</b>.</p>
@@ -328,7 +352,8 @@ async def _take(tid: str) -> None:
 @router.post(f"{PATH}/decide")
 async def decide(request: Request) -> Response:
     """Approve or deny what the ticket's page showed. Approve records the consent through
-    `consent.approve` with the ticket's namespaces; Deny records none (`consent.deny`).
+    `consent.approve` with the ticket's namespaces and roles; Deny records none
+    (`consent.deny`).
     Both spend the link, and then the ticket."""
     rid = _bound(request)
     f = await oauth.form_body(request)
@@ -357,9 +382,9 @@ async def decide(request: Request) -> Response:
         await _take(tid)
         metrics.record_delegation(outcome="denied")
         return RedirectResponse(denied, 303)
-    held = [str(ns) for ns in ticket["namespaces"]]
+    held = [(str(ns), str(role)) for ns, role in ticket["roles"]]
 
-    async def on_the_page(_: machines.Machine) -> list[str]:
+    async def on_the_page(_: machines.Machine) -> list[tuple[str, str]]:
         return held  # what the page showed, less what the bot no longer holds
 
     # The consent's journal records name the writing principal: the person.
@@ -370,6 +395,7 @@ async def decide(request: Request) -> Response:
             person=str(identity[0]),
             org=str(identity[1]),
             verified_email=str(ticket.get("email") or ""),
+            signed_in_at=int(ticket["signed_in_at"]),
             shown=on_the_page,
         )
     except consent.LinkExpired:
@@ -378,6 +404,8 @@ async def decide(request: Request) -> Response:
         return _used(shown)
     except consent.DelegationDisabled:
         return _turned_off(shown)
+    except consent.SignInRevoked:
+        return _revoked(shown)
     except consent.WrongAccount:
         metrics.record_delegation(outcome="hint_mismatch")
         return _wrong_account(shown)

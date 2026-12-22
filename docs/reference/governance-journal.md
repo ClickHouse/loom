@@ -129,7 +129,7 @@ burst raised with the rate cut records both.
 | `loom.delegation_consents` | the row | `presence` (set widens) | org | `delegation.grant` | 326 |
 | `loom.delegation_consents` | `audiences` | `set_diff` (an added item widens) | org | `delegation.grant` | 326 |
 | `loom.delegation_consents` | `expires_at` | `limit` (lower restricts) | org | `delegation.grant` | 326 |
-| `loom.delegation_consents` | `namespaces` | `set_diff` (an added item widens) | org | `delegation.grant` | 326 |
+| `loom.delegation_consents` | `ns_roles` | `set_diff` (an added item widens) | org | `delegation.grant` | 326 |
 | `loom.delegation_consents` | `revoked` | `flag_on_restrictive` | org | `delegation.grant` | 326 |
 | `loom.knowledge_group_members` | `deleted` | `flag_on_restrictive` | namespace | `knowledge.source.sync_now` | 279 |
 | `loom.knowledge_group_members` | `members` | `set_diff` (an added item widens) | namespace | `knowledge.source.sync_now` | 279 |

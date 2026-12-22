@@ -289,7 +289,7 @@ async def _rows(w: World, bot: str = "") -> list[dict[str, Any]]:
     """Every stored version of the bot's consents in the org, oldest first."""
     with sequential_reads():
         rows = await w.ch.query_all(
-            "SELECT consent_id, person_id, namespaces, audiences, revoked, version"
+            "SELECT consent_id, person_id, ns_roles, audiences, revoked, version"
             " FROM loom.delegation_consents"
             " WHERE org = {org:String} AND bot_id = {bot:String} ORDER BY version",
             params={"org": w.org, "bot": bot or w.bot},
@@ -333,7 +333,8 @@ async def test_a_person_approves_on_the_page_and_one_consent_is_recorded(world: 
     assert back["state"] == ["cs-1"] and back["code"][0], back
     rows = await _rows(w)
     assert len(rows) == 1, rows
-    assert (rows[0]["person_id"], list(rows[0]["namespaces"])) == (w.ada, [w.ordinary])
+    roles = [tuple(pair) for pair in rows[0]["ns_roles"]]
+    assert (rows[0]["person_id"], roles) == (w.ada, [(w.ordinary, "viewer")])
     assert (list(rows[0]["audiences"]), rows[0]["revoked"]) == ([], 0)
 
 
@@ -405,7 +406,7 @@ async def test_delegation_grant_approves_once_from_the_persons_own_session(
     back = _query(answer["redirect_url"])
     assert back["state"] == ["cs-2"] and back["code"][0], back
     rows = await _rows(w)
-    assert [(row["consent_id"], list(row["namespaces"])) for row in rows] == [
+    assert [(row["consent_id"], [pair[0] for pair in row["ns_roles"]]) for row in rows] == [
         (answer["consent_id"], [w.ordinary])
     ]
 

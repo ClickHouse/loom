@@ -5682,7 +5682,7 @@ export interface DelegationGrantOutput {
   consent_id: string;
   /** When the consent ends (UTC). */
   expires_at: string; // date-time
-  /** What the consent records: the namespaces the bot holds a role on that the person reads themself. */
+  /** The namespaces the consent records, each at the role the person was shown: the bot's role there, cut to what the person does there themself. */
   namespaces: string[];
 }
 

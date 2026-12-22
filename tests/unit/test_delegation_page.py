@@ -7,6 +7,7 @@ refuses another person, a stale link and a ticket of another kind."""
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -30,10 +31,11 @@ from tests.unit.test_consent import (  # noqa: F401 — the fixtures
     _bot,
     _link,
     directory,
+    revoked,
     store,
 )
 
-pytestmark = pytest.mark.usefixtures("subjects_not_revoked", "auth_attempts")
+pytestmark = pytest.mark.usefixtures("revoked", "auth_attempts")
 
 BASE = "https://loom.example.com"
 PEOPLE = {"ada": ("ada", "acme", ["ada"], ["writer"]), "bob": ("bob", "acme", ["bob"], ["writer"])}
@@ -162,9 +164,62 @@ def test_the_page_names_the_bot_what_it_reads_the_audiences_and_the_expiry(
     text = page.text
     assert "Signed in as <b>ada</b>" in text and "helpdesk" in text
     assert "<td>support</td><td>writer</td>" in text and "<td>faq</td><td>viewer</td>" in text
-    assert "It reads for you only what you can read yourself." in text
+    # It lists a writer role, so it asks to act, not to read.
+    assert "Let <b>helpdesk</b> act as you?" in text and "asks to act as you" in text
+    assert "no more than the role shown, nor more than you can do" in text
     assert "Audiences: only you" in text and "Until: " in text
     assert "helpdesk.example.com" in text
+    assert store.rows == []
+
+
+def test_a_page_that_lists_viewer_roles_alone_asks_to_read(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot(read_only=True)))
+    text = _sign_in(_client(), _link()).text
+    assert "<td>support</td><td>viewer</td>" in text
+    assert "Let <b>helpdesk</b> read as you?" in text and "asks to read as you" in text
+
+
+@pytest.mark.parametrize("how", ["outright", "cutoff"])
+def test_a_revoked_person_signing_in_with_a_password_is_refused(
+    how: str, site: dict[str, Any], store: Store, revoked: dict[str, Any]
+) -> None:
+    """Fails when the password form signs in a person revoked outright, or one a cutoff
+    covers, and the page records their approval: the page mints no token, so no token
+    check refuses them."""
+    if how == "outright":
+        revoked["outright"].add("ada")
+    else:
+        revoked["cutoffs"]["ada"] = int(time.time()) + 60
+    page = _sign_in(_client(), _link())
+    assert page.status_code == 403 and "Your sign-in is revoked" in page.text
+    assert 'name="ticket"' not in page.text and "support" not in page.text
+    assert store.rows == []
+
+
+async def test_a_revoked_person_signing_in_at_the_identity_provider_is_refused(
+    site: dict[str, Any], store: Store, revoked: dict[str, Any]
+) -> None:
+    revoked["outright"].add("ada")
+    pending = {"kind": "delegation", "link": _link(), "org": "acme"}
+    identity = ("ada", "acme", ["ada"], ["writer"])
+    page = await oauth._signed_in_as(pending, identity, "", "ada@example.com")
+    body = page.body.decode()
+    assert page.status_code == 403 and "Your sign-in is revoked" in body
+    assert 'name="ticket"' not in body and store.rows == []
+
+
+def test_a_cutoff_after_the_page_was_shown_refuses_its_approval(
+    site: dict[str, Any], store: Store, revoked: dict[str, Any]
+) -> None:
+    """Fails when Approve checks only the sign-in's moment on the page: a cutoff written
+    while the page was open would leave the approval standing."""
+    client = _client()
+    ticket = _ticket(_sign_in(client, _link()))
+    revoked["cutoffs"]["ada"] = int(time.time()) + 60
+    r = _decide(client, ticket, "approve")
+    assert r.status_code == 403 and "Your sign-in is revoked" in r.text
     assert store.rows == []
 
 
@@ -180,11 +235,11 @@ async def test_a_namespace_the_person_cannot_read_is_never_shown_nor_recorded(
     assert "secret" not in page.text
     ticket = _ticket(page)
     held = await oauth.store.pending(token_id(ticket))
-    assert held is not None and held["namespaces"] == ["support", "faq"]
+    assert held is not None and held["roles"] == [["support", "writer"], ["faq", "viewer"]]
     r = _decide(client, ticket, "approve")
     assert r.status_code == 303
     (row,) = store.rows
-    assert row["namespaces"] == ["support", "faq"]
+    assert row["ns_roles"] == [("support", "writer"), ("faq", "viewer")]
 
 
 def test_a_read_of_what_the_person_reads_that_fails_saves_no_ticket(
@@ -215,7 +270,7 @@ async def test_approve_records_only_what_the_bot_still_holds(
     monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot(ns_roles=[("faq", "viewer")])))
     assert _decide(client, ticket, "approve").status_code == 303
     (row,) = store.rows
-    assert row["namespaces"] == ["faq"]
+    assert row["ns_roles"] == [("faq", "viewer")]
     # None of them left: nothing to approve, nothing recorded, and the link unspent.
     ticket = _ticket(_sign_in(client, state := _link()))
     monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot(ns_roles=[("x", "viewer")])))

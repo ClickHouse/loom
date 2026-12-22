@@ -296,14 +296,14 @@ def test_an_erasure_revokes_a_consent_that_expired_a_moment_ago(tmp_path: Path) 
 
     def version(cid: str, expires_at: str, revoked: int = 0) -> str:
         return (
-            f"('acme', 'helpdesk', 'ada', '{cid}', ['support'], 'ada', now64(3) - INTERVAL 90 "
+            f"('acme', 'helpdesk', 'ada', '{cid}', [('support', 'viewer')], 'ada', now64(3) - INTERVAL 90 "
             f"DAY, {expires_at}, {revoked}, 1)"
         )
 
     ch = KeptCH(
         tmp_path,
         ddl("delegation_consents"),
-        "INSERT INTO loom.delegation_consents (org, bot_id, person_id, consent_id, namespaces,"
+        "INSERT INTO loom.delegation_consents (org, bot_id, person_id, consent_id, ns_roles,"
         " granted_by, granted_at, expires_at, revoked, version) VALUES "
         + ", ".join(
             [
@@ -339,14 +339,14 @@ def test_a_user_erasure_ends_the_consents_the_user_revoked_for_others(tmp_path: 
     def version(cid: str, person: str, revoked_by: str = "", n: int = 1) -> str:
         revoked = int(bool(revoked_by))
         return (
-            f"('acme', 'helpdesk', '{person}', '{cid}', ['support'], '{person}', now64(3), "
+            f"('acme', 'helpdesk', '{person}', '{cid}', [('support', 'viewer')], '{person}', now64(3), "
             f"now64(3) + INTERVAL 1 DAY, {revoked}, '{revoked_by}', {n})"
         )
 
     ch = KeptCH(
         tmp_path,
         ddl("delegation_consents"),
-        "INSERT INTO loom.delegation_consents (org, bot_id, person_id, consent_id, namespaces,"
+        "INSERT INTO loom.delegation_consents (org, bot_id, person_id, consent_id, ns_roles,"
         " granted_by, granted_at, expires_at, revoked, revoked_by, version) VALUES "
         + ", ".join(
             [
@@ -383,14 +383,14 @@ def test_a_user_erasure_finds_the_consents_under_each_of_the_users_spellings(
     def version(cid: str, person: str, revoked_by: str = "") -> str:
         revoked = int(bool(revoked_by))
         return (
-            f"('acme', 'helpdesk', '{person}', '{cid}', ['support'], '{person}', now64(3), "
+            f"('acme', 'helpdesk', '{person}', '{cid}', [('support', 'viewer')], '{person}', now64(3), "
             f"now64(3) + INTERVAL 1 DAY, {revoked}, '{revoked_by}', 1)"
         )
 
     ch = KeptCH(
         tmp_path,
         ddl("delegation_consents"),
-        "INSERT INTO loom.delegation_consents (org, bot_id, person_id, consent_id, namespaces,"
+        "INSERT INTO loom.delegation_consents (org, bot_id, person_id, consent_id, ns_roles,"
         " granted_by, granted_at, expires_at, revoked, revoked_by, version) VALUES "
         + ", ".join(
             [

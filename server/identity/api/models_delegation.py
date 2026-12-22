@@ -2,8 +2,8 @@
 
 A bot registered with `delegation: consented` asks for a person's consent link, which opens
 an authorization page; the person approves there, or with `delegation.grant` from their own
-sign-in session. A consent lets the bot read as the person, within the bot's ceiling and the
-person's own reach, until it expires.
+sign-in session. A consent lets the bot act as the person until it expires, on each
+namespace at the lowest of the role the person approved, the bot's role and the person's own.
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ class DelegationGrantOutput(BaseModel):
     expires_at: datetime = Field(description="When the consent ends (UTC).")
     namespaces: list[str] = Field(
         description=(
-            "What the consent records: the namespaces the bot holds a role on that the person"
-            " reads themself."
+            "The namespaces the consent records, each at the role the person was shown: the"
+            " bot's role there, cut to what the person does there themself."
         )
     )

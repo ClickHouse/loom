@@ -403,7 +403,7 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         ("loom.delegation_consents", field): FieldRule(
             "set_diff", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
         )
-        for field in ("namespaces", "audiences")
+        for field in ("ns_roles", "audiences")
     },
     ("loom.delegation_consents", "expires_at"): FieldRule(
         "limit", "org", _CONSENT_REDO, since=_CONSENTS_SINCE

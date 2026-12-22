@@ -1252,13 +1252,18 @@ A bot registered with `--delegation consented`
 ([Bots that read as a person](../operations/sso.md#bots-that-read-as-a-person)) asks each
 person for consent before it reads as them. It sends the person a link it gets from
 `delegation.consent_link`; the person signs in on the page the link opens, sees the bot, the
-namespaces and roles it would read as them, and the expiry, and approves or denies. What the
-page lists is the bot's roles on the namespaces the person reads themself, through their
-own grants, each at the lower of the bot's role and the person's: a namespace the person
-cannot read is not named, even to an org admin, whose role reaches past their grants. The consent lasts `LOOM_AUTH_DELEGATION_MAX_DAYS` (90
-days by default), and the link `LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s). The feature is off
-until `LOOM_AUTH_DELEGATION_ENABLED` is on. No endpoint exchanges the approval's code for a
-token: Loom records the consent, and the bot reads with its own roles.
+namespaces and the role it would hold as them on each, and the expiry, and approves or
+denies. What the page lists is the bot's roles on the namespaces the person reads themself,
+through their own grants, each at the lower of the bot's role and the person's: a namespace
+the person cannot read is not named, even to an org admin, whose role reaches past their
+grants. The consent records each namespace at the role shown. Under it the bot holds, on
+each namespace, the lowest of that role, the bot's role then and the person's role then
+(`consent.delegated_roles`), so a later replace that raises the bot's roles or drops its
+read-only flag gives it no more as the person. The consent lasts
+`LOOM_AUTH_DELEGATION_MAX_DAYS` (90 days by default), and the link
+`LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s). The feature is off until
+`LOOM_AUTH_DELEGATION_ENABLED` is on. No endpoint exchanges the approval's code for a token:
+Loom records the consent, and the bot reads with its own roles.
 
 ```bash
 # the bot, with its own token
@@ -1272,7 +1277,9 @@ loom call delegation.grant state=<state>
 403 `AUTH_INSUFFICIENT`. An expired link answers 409 `PRECONDITION_FAILED` with `reason:
 link_expired`, one approved already `reason: link_spent`, and a bot that reads nothing the
 person can read 422 with `reason: nothing_to_approve`. The person must be the one the link
-was made for: their verified email, an alias of theirs or their login name. A link's state
+was made for: their verified email, an alias of theirs or their login name. A person whose
+sign-in Loom has revoked, outright or by a cutoff after the sign-in, gets 403 with
+`reason: revoked`, and nothing is recorded. A link's state
 is at most 2048 characters, which a sign-in at an identity provider can carry, and the
 `platform_user_hint`, the return URL and the `client_state` share it:
 `delegation.consent_link` answers 422 with `reason: link_too_long` when the three make it

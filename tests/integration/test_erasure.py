@@ -608,16 +608,15 @@ async def test_an_erasure_revokes_then_deletes_the_consents_of_its_scope(
 
     async def given(person: str, namespaces: list[str]) -> str:
         async with _in_process.stores():
-            made = await consent.grant(
-                org, bot, person, namespaces=namespaces, audiences=[], days=30, by=person
-            )
+            roles = [(n, "viewer") for n in namespaces]
+            made = await consent.grant(org, bot, person, roles=roles, days=30, by=person)
         return made.consent_id
 
     def naming(cid: str) -> int:
         return int(
             ch_client.query(
                 "SELECT count() FROM loom.delegation_consents WHERE org = {org:String}"
-                " AND consent_id = {cid:String} AND has(namespaces, {ns:String})",
+                " AND consent_id = {cid:String} AND arrayExists(p -> p.1 = {ns:String}, ns_roles)",
                 parameters={"org": org, "cid": cid, "ns": ns},
             ).result_rows[0][0]
         )

@@ -321,7 +321,7 @@ CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 
 # A consent that names the namespace, written around `namespace = {ns:String}` so a list
 # scope's rewrite (`ns_list_predicate`) applies to it too.
-CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, namespaces)"
+CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, arrayMap(pair -> pair.1, ns_roles))"
 
 
 # The kinds of principal that stand for a user, as `label_actors` lists them: a person,
