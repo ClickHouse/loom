@@ -14446,11 +14446,11 @@ in ClickHouse as before.
      its own repository's paths and documents alone, so the other's are not retried,
      while a link of the reader on a path the row holds reads as not current in its
      guidance.
-     Rolled back, N-1 reads its own keys of such an org again: it rechecks what N did
-     since, counts the wait of a gate it had left held from that time, as above, and
-     does not retry the paths and documents N parked until their file changes. N's
-     keys of the org stay unread, and N-1's code-link pass deletes those under `seq/`
-     and `rescan/`.
+     Rolled back, N-1 reads its own keys of such an org again and may recheck what N
+     did since. It counts the wait of a gate it had left held from that time, as
+     above, and does not retry the paths and documents N parked until their file
+     changes. N's keys of the org stay unread, and N-1's code-link pass deletes those
+     under `seq/` and `rescan/`.
      An erasure reaches the keys of an org whose name holds neither character as
      before, whichever build runs it. For an org whose name holds `/` or `%`, the
      erasure steps read one spelling of its keys in each family, not both: their
