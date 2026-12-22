@@ -14373,7 +14373,7 @@ in ClickHouse as before.
      the runs and `tests/unit/test_live_sources.py` the remove; the mixed-version gate does
      not check this rule.
 
-634. **A trunk access change's audit row names every branch it wrote** (no migration; the
+641. **A trunk access change's audit row names every branch it wrote** (no migration; the
      subject of a `loom.audit_log` row): N stores in a `code.repo.set_access` row's
      `applied_to` every branch that a call on a trunk wrote with it, and its `audit.list`,
      `erasure.export` and `namespace.snapshot` audit tail name to each reader only the
