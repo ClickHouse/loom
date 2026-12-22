@@ -799,7 +799,7 @@ async def _source_or_404(org: str, namespace: str, name: str) -> KnowledgeSource
     return src
 
 
-async def _fresh_under_lease(src: KnowledgeSource, op: str) -> KnowledgeSource:
+async def fresh_under_lease(src: KnowledgeSource, op: str) -> KnowledgeSource:
     """`src` read again under the sources lease its caller holds. A source removed and
     added again under its name since `src` was read raises SourceReplacedError, so a
     change meant for `src` is never written to another source: the caller calls `op`
@@ -2220,8 +2220,10 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         return await _add(input)
     # Checked before the source is stored: a refused profile stores no source, so its
     # retry is no duplicate name. The apply after the store checks again under the lease.
+    # A dry run writes no profile row, so it does not wait for the gate.
     await require_source_admin(input.org, input.namespace, source_profile.ADMIN_REASON)
-    await source_profile.require_open()
+    if not input.dry_run:
+        await source_profile.require_open()
     await source_profile.validate_all(
         input.org, input.namespace, profiles.merge(profiles.SourceProfile(), input.profile)
     )
@@ -3336,7 +3338,7 @@ async def _set_screening(
     for p in patterns or ():
         compile_caller_regex(p, match_only=True, max_mem=screening.ALLOW_PATTERN_MAX_MEM)
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         stored = await source_controls.stored_controls(fresh)
         now = stored.controls
         after = dataclasses.replace(
@@ -3376,7 +3378,7 @@ async def _set_rate_budget(
         await _require_rate_owner(src)
     await require_source_admin(input.org, input.namespace, refused=_RATE_ADMIN)
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         if fresh.rate_budget != budget:
             await store.insert_source(dataclasses.replace(fresh, rate_budget=budget))
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
@@ -3412,7 +3414,7 @@ async def _set_discovery(
         await set_discovery(src, on)
         return KnowledgeSourceUpdateOutput(name=src.name, **await card_update_registration(src))
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         if fresh.discover_org_wide != on:
             await store.insert_source(dataclasses.replace(fresh, discover_org_wide=on))
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
@@ -3449,7 +3451,7 @@ async def _set_reads_as(
         await _refuse_persons(input.org, added)
         return await _reads_as_preview(src, mapping, added)
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         _require_mappable(fresh)
         added = domain.reads_as_added(mapping, fresh.reads_as)
         await _refuse_persons(input.org, added)
@@ -3621,7 +3623,7 @@ async def _set_recheck_age(
     if seconds:
         await source_gates.require_fleet(domain.RECHECK_AGE_MIGRATION)
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         if fresh.recheck_after_s != seconds:
             await store.insert_source(dataclasses.replace(fresh, recheck_after_s=seconds))
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
@@ -3657,7 +3659,7 @@ async def _set_worker_rate_budget(src: KnowledgeSource, budget: dict[str, Any]) 
     null, which reads as none, and an equal value writes nothing. A source with no state
     gets one holding the key alone, which reads as a source never turned."""
     async with sources_lease(src.org, src.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         state = await _read_state(fresh)
         detail = domain.json_object(state.get("detail", ""))
         if rate_budget.parsed(detail.get(rate_budget.DETAIL_KEY)) != budget:
@@ -3929,7 +3931,7 @@ async def _set_paused(
 
     await require_operator(src)
     async with sources_lease(src.org, src.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         await require_operator(fresh)
         config, selection = _registered(fresh)
         if config.paused != paused:
@@ -4827,7 +4829,7 @@ async def handle_knowledge_source_sync_now(
     async with sources_lease(input.org, input.namespace):
         # A request meant for the source this call read must not be recorded on another
         # source added under the name meanwhile.
-        fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
+        fresh = await fresh_under_lease(src, "knowledge.source.sync_now")
         await _require_syncable(fresh)
         # Only an assigned source holds a retirement, so here `accept_absent` asks for a
         # full pass.
@@ -4947,7 +4949,7 @@ async def _request_assigned_sync(
     turn already running started before that stamp, so only a turn claimed after the
     acceptance retires under it, and it ends with that turn (`schedule.ended`)."""
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
+        fresh = await fresh_under_lease(src, "knowledge.source.sync_now")
         if input.accept_absent:
             _require_registrant_or_operator(fresh, "accepts its held retirement")
         try:
@@ -5006,7 +5008,7 @@ async def _request_qualification(
             reason="qualify_alone",
         )
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
+        fresh = await fresh_under_lease(src, "knowledge.source.sync_now")
         try:
             config, _items = decode_assigned_source(fresh)
         except AssignedSourceRefused:
@@ -5057,7 +5059,7 @@ async def _request_worker_refresh(src: KnowledgeSource) -> KnowledgeSourceSyncNo
     await _require_source_namespace(src.org, src.namespace)
     _refreshable(src)
     async with sources_lease(src.org, src.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
+        fresh = await fresh_under_lease(src, "knowledge.source.sync_now")
         await require_operator(fresh)
         _refreshable(fresh)
         state = await _read_state(fresh)

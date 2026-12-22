@@ -14,7 +14,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from itertools import batched
 from typing import Any, Final
@@ -246,7 +246,7 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
     async with source_ops.sources_lease(src.org, src.namespace):
         # A source removed while this waited for the lease has its profile rows dropped:
         # none is written back for it, or for a later source of its name.
-        src = await source_ops._fresh_under_lease(src, "knowledge.source.update")
+        src = await source_ops.fresh_under_lease(src, "knowledge.source.update")
         with query_tag("knowledge.source.profile"):
             rows, before = await _stored(src)
             p = profiles.merge(before.profile, sent)
@@ -335,7 +335,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         sample = _Sample()
         namespace = await item_links_write.home_of(src)
         if namespace:
-            for rows in await _readable(src, namespace):
+            async for rows in _readable(src, namespace):
                 p = await item_links_write.preview_plan(src.namespace, rows, stored)
                 for row, o in zip(rows, p.owners, strict=True):
                     sample.add(strip_mirror(row.source_uri, row.tags), row.title, o)
@@ -348,11 +348,13 @@ def _tag(src: KnowledgeSource) -> str:
     return domain.source_tag(src.name)
 
 
-async def _readable(src: KnowledgeSource, namespace: str) -> list[list[DocumentRow]]:
-    """The first PREVIEW_ITEMS stored items of the source the caller may read, in chunks:
-    those a read of the namespace serves (`copy_freshness.served`), by the one
-    visibility check of a links read (`item_links_read.visible`), an ordinary item by the
-    caller's reach and labels, a mirrored copy by its access list."""
+async def _readable(src: KnowledgeSource, namespace: str) -> AsyncIterator[list[DocumentRow]]:
+    """The first PREVIEW_ITEMS stored items of the source the caller may read, a chunk at a
+    time, so a preview plans each chunk before it reads the next text: those a read of the
+    namespace serves (`copy_freshness.served`), by the one visibility check of a links
+    read (`item_links_read.visible`), an ordinary item by the caller's reach and labels, a
+    mirrored copy by its access list. The heads and visibility of the whole sample take
+    one read each; only the texts are read a chunk at a time."""
     # Imported here: the links read reaches the source access module, whose write path
     # imports this one.
     from server.knowledge.app import item_links_read
@@ -363,29 +365,23 @@ async def _readable(src: KnowledgeSource, namespace: str) -> list[list[DocumentR
         await sources_store.sample_source_uris(src.org, namespace, _tag(src), 2 * PREVIEW_ITEMS),
     )
     if not uris:
-        return []
+        return
     scope = await item_links_read.scope_for(src.org, src.namespace)
-    out: list[list[DocumentRow]] = []
+    heads = await documents_store.head_columns(src.org, namespace, uris, (), deleted=False)
+    seen = await item_links_read.visible(src.org, scope, heads.values())
     kept = 0
-    for chunk in batched(uris, _PREVIEW_CHUNK):
-        heads = await documents_store.head_columns(
-            src.org, namespace, list(chunk), (), deleted=False
-        )
-        seen = await item_links_read.visible(src.org, scope, heads.values())
-        wanted = [u for u in chunk if (namespace, u) in seen][: PREVIEW_ITEMS - kept]
-        if not wanted:
-            continue
+    for chunk in batched([u for u in uris if (namespace, u) in seen], _PREVIEW_CHUNK):
+        wanted = list(chunk[: PREVIEW_ITEMS - kept])
         got = {
             r.source_uri: r
             for r in await documents_store.get_many_by_uris(src.org, namespace, wanted)
         }
         rows = [got[u] for u in wanted if u in got]
         if rows:
-            out.append(rows)
             kept += len(rows)
+            yield rows
         if kept >= PREVIEW_ITEMS:
-            break
-    return out
+            return
 
 
 def _link(a: LinkAssertion | LiveRow) -> PreviewLink:

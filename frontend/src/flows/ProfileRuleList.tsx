@@ -20,8 +20,9 @@ interface Draft {
 /** A rule's JSON as the dialog shows it. */
 const shown = (rule: ProfileRule) => JSON.stringify(rule, null, 2);
 
-/** The rule a dialog's text holds, or the error its field shows. Nothing past the parse is
- *  checked here: the dry run validates, so the server's rules have one home. */
+/** The rule a dialog's text holds, or the error its field shows. Past the parse only the
+ *  string `id` the list names a row by is checked here: the dry run validates the rest, so
+ *  the server's rules have one home. */
 function parsed(text: string): ProfileRule | string {
   let value: unknown;
   try {
@@ -29,7 +30,8 @@ function parsed(text: string): ProfileRule | string {
   } catch (e) {
     return `Not valid JSON: ${e instanceof Error ? e.message : String(e)}`;
   }
-  return isRecord(value) ? (value as ProfileRule) : "Not valid JSON: a rule is one JSON object";
+  if (!isRecord(value)) return "Not valid JSON: a rule is one JSON object";
+  return typeof value.id === "string" ? (value as ProfileRule) : "A rule needs an id";
 }
 
 export interface ProfileRuleListProps {

@@ -16569,8 +16569,12 @@ in ClickHouse as before.
      add stores the source without the profile, which
      `loom knowledge source add --profile-file` reports with exit 1. A rollback leaves the
      profile rows, which the earlier build skips, and the links and `moved` aliases
-     written, which it reads, retracts and erases as any link row
-     ([links](links.md#profiles-and-trust)).
+     written, which it reads and erases as any link row and retracts with their item's
+     deletion or its source's removal. Since its derive owns no `field:` or `stated:`
+     link, the links N derived stop following their items' edits: a URL taken out of a
+     text, or a changed field value, keeps its link until the item is deleted, its source
+     is removed, or N serves again, when `behind` derives again every copy whose record
+     holds no digest ([links](links.md#profiles-and-trust)).
      `tests/unit/test_profile_mixed_version.py` checks both builds' derives over each
      other's rows; the mixed-version gate does not check this rule.
 

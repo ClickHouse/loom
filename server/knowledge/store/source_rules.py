@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from itertools import batched
 from typing import Any
 
 from server.core import ch_params, governance_journal
@@ -15,7 +16,7 @@ from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.source_controls import utc_instant
-from server.knowledge.domain.source_profile import PROFILE_RULE_KINDS
+from server.knowledge.domain.source_profile import PROFILE_ROWS_MAX, PROFILE_RULE_KINDS
 from server.knowledge.domain.source_rules import MAX_RULES, Rule
 from server.knowledge.domain.sources import KnowledgeSource
 
@@ -25,6 +26,9 @@ NIL_SOURCE_ID = "00000000-0000-0000-0000-000000000000"
 # cap bounds.
 _READ = 10_000  # not a setting: MAX_RULES per source, so 100 sources a statement
 _FLEET_READ = 100_000  # not a setting: one row per ruled source of the deployment
+# The sources one profile read takes, so their rows never pass _READ: a cut would decode
+# a partial profile. A source name is at most 32 characters, so the list fits a parameter.
+_PROFILE_NAMES = _READ // PROFILE_ROWS_MAX
 _COLUMNS = (
     "source_name, rule_id, toString(source_id) AS source_id, kind, value, match_keys, note, "
     "state, created_by, created_at, reason, requester, version"
@@ -72,11 +76,11 @@ async def profile_rows(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live profile rows of `kinds` of the sources among `names`: one statement for
-    each list of names a parameter carries, over the table key's (org, namespace,
-    source_name) prefix."""
+    each _PROFILE_NAMES of them, over the table key's (org, namespace, source_name)
+    prefix."""
     client = ch or _default_client()
     out: list[dict[str, Any]] = []
-    for part in ch_params.chunks(sorted(set(names))):
+    for part in batched(sorted(set(names)), _PROFILE_NAMES):
         rows = await client.query_all(
             "SELECT source_name, kind, rule_id, value, state, version, created_by, created_at "
             f"FROM {TABLE} FINAL "
@@ -84,7 +88,7 @@ async def profile_rows(
             "AND source_name IN {names:Array(String)} AND kind IN {kinds:Array(String)} "
             "AND state = 'active' "
             f"ORDER BY source_name, rule_id LIMIT {_READ}",
-            params={"org": org, "ns": namespace, "names": part, "kinds": list(kinds)},
+            params={"org": org, "ns": namespace, "names": list(part), "kinds": list(kinds)},
         )
         out += [dict(r) for r in rows]
     return out

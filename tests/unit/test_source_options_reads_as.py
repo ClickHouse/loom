@@ -116,7 +116,7 @@ def test_an_empty_mapping_clears_a_stored_one_that_does_not_read(
     written: list[KnowledgeSource] = []
     monkeypatch.setattr(source_ops, "require_source_admin", AsyncMock())
     monkeypatch.setattr(source_ops, "sources_lease", lambda org, ns: contextlib.nullcontext())
-    monkeypatch.setattr(source_ops, "_fresh_under_lease", AsyncMock(side_effect=lambda s, op: s))
+    monkeypatch.setattr(source_ops, "fresh_under_lease", AsyncMock(side_effect=lambda s, op: s))
     monkeypatch.setattr(source_ops.store, "insert_source", AsyncMock(side_effect=written.append))
     sent = KnowledgeSourceUpdateInput(org="acme", namespace="docs", name="drive", reads_as={})
 

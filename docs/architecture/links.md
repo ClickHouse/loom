@@ -504,18 +504,19 @@ A derive reads each written source item's stored row, never a fetch: its contrib
 (`Contributor`) read the stored text, tags and fields with the source's profile, and a
 text step over 16,384 characters runs off the event loop (`anchoring.off_loop`). Two are
 registered, both of the `links` class: field rules (`field:` asserters) and URLs in the
-text (`stated:`), as [profiles and trust](#profiles-and-trust) says. A derive also writes
-the item's lookup alias and its derivation record. The lookup alias maps the canonical
-form of the item's address to its stored address, so a link that names the canonical
-form finds a mirrored copy. A derive never fails the document write it follows: a failed wave is logged and counted (`loom.links.derive_deferred`),
-and its items' records read `pending`. The next sync turn the server runs for the source
-that wrote an item takes its `pending` record up again (`catch_up`, below): it derives a
-live item from its stored text and retracts a deleted one by its record. A source
-assigned to a worker subject has no such turn, since its turns run through the worker's
-ops (`source_worker_turns`). Its live item is derived again at its next write, and a
-deleted one keeps its rows until its address is written again or purged. A document no
-source wrote gets its lookup alias and record at its next write; one deleted in a failed
-wave, like a deleted document whose `pending` mark failed too, keeps its rows until its
+text (`stated:`), as [profiles and trust](#profiles-and-trust) says. A derive also
+writes the item's lookup alias and its derivation record. The lookup alias maps the
+canonical form of the item's address to its stored address, so a link that names the
+canonical form finds a mirrored copy. A derive never fails the document write it
+follows: a failed wave is logged and counted (`loom.links.derive_deferred`), and its
+items' records read `pending`. The next sync turn the server runs for the source that
+wrote an item takes its `pending` record up again (`catch_up`, below): it derives a live
+item from its stored text and retracts a deleted one by its record. A source assigned to
+a worker subject has no such turn, since its turns run through the worker's ops
+(`source_worker_turns`). Its live item is derived again at its next write, and a deleted
+one keeps its rows until its address is written again or purged. A document no source
+wrote gets its lookup alias and record at its next write; one deleted in a failed wave,
+like a deleted document whose `pending` mark failed too, keeps its rows until its
 address is written again or purged.
 
 A written document that no source sync wrote takes the unsourced route: it owns its
@@ -714,9 +715,9 @@ run; `trust` lists the origins whose links are strong. The guide is
 stored metadata, at most 100 a rule, and asserts one link a value under `field:<name>`,
 from the item to the value's address (`reverse`: the other way). A value that is not
 text or a number, names no valid address or holds a contact is counted (`field_value`,
-`address_invalid`, `contact_dropped`), never asserted, so no entity address holds a
-contact in clear. `declared_links.stated` asserts one `references` link under
-`stated:text` to each absolute URL of the item's prose (fenced code and frontmatter
+`address_invalid`, `contact_dropped`), never asserted, whatever the rule's `to`, so no
+link end holds a contact in clear. `declared_links.stated` asserts one `references` link
+under `stated:text` to each absolute URL of the item's prose (fenced code and frontmatter
 skipped), at most 500: each address once over the stored forms a person may paste of the
 same document (`document_addresses`), and none to the item's own address. Both read the
 stored row only.
@@ -782,14 +783,19 @@ pending item with no stored row, and the source's removal retracts them with its
 items; the next pass that meets the move writes them again.
 
 **Gate.** A profile write waits for the link writers' gate (`links_open`) and answers
-`rollout_incomplete` (503) before it, so every live replica's exclusion reader skips
-the profile rows; a refused profile on `knowledge.source.add` stores no source.
-A dry run writes nothing and runs before the gate. A build that predates `profile` writes
-nothing for a profile update: its transport refuses a dry run, whose `dry_run` it has no
-field for (422 `UNKNOWN_ARGUMENT`), and its handler reads an apply as an update that
-names no change (403 for a writer, 422 `BAD_CONFIG` for an administrator). On
-`knowledge.source.add` it stores the source without the profile and names `profile` in
-`ignored_args`.
+`rollout_incomplete` (503) before it, so every live replica's exclusion reader skips the
+profile rows; a refused profile on `knowledge.source.add` stores no source. A dry run,
+of an update or an add, writes nothing and runs before the gate. A build that predates
+`profile` writes nothing for a profile update: its transport refuses a dry run, whose
+`dry_run` it has no field for (422 `UNKNOWN_ARGUMENT`), and its handler reads an apply
+as an update that names no change (403 for a writer, 422 `BAD_CONFIG` for an
+administrator). On `knowledge.source.add` it stores the source without the profile and
+names `profile` in `ignored_args`. After a rollback the earlier build reads and erases
+the links and `moved` aliases written, and retracts them with their item's deletion or
+its source's removal, but its derive owns no `field:` or `stated:` link: those links
+stop following their items' edits, so a URL taken out of a text or a changed field value
+keeps its link until the item is deleted, its source is removed, or this build serves
+again and derives every copy whose record holds no digest.
 
 ## Reading links
 

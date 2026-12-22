@@ -77,6 +77,9 @@ def test_every_field_an_entry_sets_must_match() -> None:
         (OWNER, True),
         ("https://tracker.example.com/other/", False),
         ("tracker.example.com/acme", False),
+        ("https://Tracker.Example.com/acme/", True),
+        (" HTTPS://TRACKER.EXAMPLE.COM/acme/#top", True),
+        ("https://tracker.example.com/ACME/", False),
     ],
 )
 def test_a_container_is_a_prefix_of_the_owning_items_address(container: str, strong: bool) -> None:
@@ -98,6 +101,14 @@ def test_the_author_is_case_folded_from_the_item_or_given() -> None:
 def test_a_trust_entry_sets_one_field_at_least() -> None:
     with pytest.raises(ValueError, match="at least one"):
         TrustEntry.model_validate({"id": "none"})
+
+
+def test_a_container_is_kept_in_canonical_form() -> None:
+    entry = _entry("home", container="HTTPS://Tracker.Example.com/acme/")
+    assert entry.container == "https://tracker.example.com/acme/"
+    assert TrustEntry.model_validate(entry.model_dump()) == entry
+    with pytest.raises(ValueError, match="address prefix"):
+        _entry("home", container="entity:person/")
 
 
 def test_a_lead_relation_stays_a_lead_whatever_the_policy_said(

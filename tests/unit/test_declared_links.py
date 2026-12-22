@@ -144,6 +144,14 @@ def test_person_rule_drops_a_contact() -> None:
     assert got.links == () and got.counts == {"contact_dropped": 1}
 
 
+def test_address_rule_drops_a_contact() -> None:
+    rule = {"id": "reporter", "field": "reporter", "relation": "references"}
+    got = declared(
+        _input(metadata={"reporter": ["ada@example.com", "<Bo@Example.com>"]}, links=[rule])
+    )
+    assert got.links == () and got.counts == {"contact_dropped": 2}
+
+
 def test_a_trusted_rule_is_strong_with_its_entry() -> None:
     rule = {"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"}
     trust = [{"id": "own", "rule": "fixed_by"}, {"id": "ada", "author": "ADA"}]

@@ -798,7 +798,7 @@ class Contributor:
     it writes and the pure step that reads an item. A derive owns only its contributors'
     prefixes, so a build never tombstones rows another build's contributors wrote."""
 
-    cls: str
+    digest_class: str
     asserters: tuple[str, ...]
     run: Callable[[DeriveInput], Contribution]
 

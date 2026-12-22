@@ -12,6 +12,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
+from server.core.keyed_hash import contains_contact
 from server.knowledge.domain.addresses import canonical, entity_address, person_address
 from server.knowledge.domain.item_links import (
     STATED_ASSERTER,
@@ -51,8 +52,11 @@ def _values(metadata: Mapping[str, Any], path: str) -> list[Any]:
 
 def _target(rule: LinkFieldRule, value: str) -> str:
     """The address a field value names under `rule`. ValueError("contact_in_clear") for a
-    contact-shaped entity key or person, ValueError("address_invalid") for another key no
-    entity address takes."""
+    value holding a contact, whatever the rule's `to`: an address keeps its value in clear,
+    so no link may carry one. ValueError("address_invalid") for a key no entity address
+    takes."""
+    if contains_contact(value):
+        raise ValueError("contact_in_clear")
     if rule.to == "person":
         return person_address(value)
     filled = rule.template.replace("{value}", value)

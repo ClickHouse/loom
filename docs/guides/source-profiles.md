@@ -72,7 +72,7 @@ one of:
 | ----------- | ---------------------------------------------------------------- |
 | `rule`      | The field rule's id, or `text` for a URL link                    |
 | `field`     | The metadata field                                               |
-| `container` | A prefix of the item's address                                   |
+| `container` | A prefix of the item's address, its scheme and host without case |
 | `author`    | The item's author as the source stored it, compared without case |
 
 An entry matches when every field it sets does, so `{"id": "own", "rule": "parent",
@@ -97,11 +97,11 @@ compare its stored copies, which derive unchanged copies again from their stored
 to 2,000 a turn.
 
 A profile is written once every replica runs the link writers. Before that, an apply,
-and an add that carries a profile, are refused with `rollout_incomplete` (503,
-retryable); a dry run, which writes nothing, still answers. A server that cannot read a
-row of the stored profile, which a later release wrote, refuses both a dry run and an
-apply with `profile_unreadable` (409, naming the `row`): change the profile from a server
-of that release.
+and an add that stores a profile, are refused with `rollout_incomplete` (503,
+retryable); a dry run of an update or an add, which writes nothing, still answers. A
+server that cannot read a row of the stored profile, which a later release wrote,
+refuses both a dry run and an apply with `profile_unreadable` (409, naming the `row`):
+change the profile from a server of that release.
 
 ## On the dashboard
 
@@ -131,7 +131,8 @@ stores a profile with a new source; a refused profile stores no source.
 ## Over HTTP
 
 ```bash
-curl -s "$LOOM_URL/v1/knowledge.source.update" -H "Authorization: Bearer $LOOM_TOKEN" \
+curl -fsS -X POST "$LOOM_BASE_URL/v1/knowledge.source.update" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "eng", "name": "tickets", "dry_run": true,
        "profile": {"links": [{"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"}]}}'
 ```

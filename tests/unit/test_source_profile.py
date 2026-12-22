@@ -345,9 +345,12 @@ def test_profile_with_the_defaults_of_other_fields_is_not_refused() -> None:
     )
 
 
-def test_read_profile_rows_reads_40_sources_in_one_statement(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("sources", "statements"), [(40, 1), (200, 2)])
+def test_read_profile_rows_bounds_the_sources_a_statement_takes(
+    monkeypatch: pytest.MonkeyPatch, sources: int, statements: int
 ) -> None:
+    """A statement takes as many sources as can hold no more rows than it reads, so no
+    profile is cut short."""
     sent: list[tuple[str, dict[str, Any]]] = []
 
     class Client:
@@ -362,9 +365,11 @@ def test_read_profile_rows_reads_40_sources_in_one_statement(
 
     monkeypatch.setattr(rules_store, "profile_rows", REAL_PROFILE_ROWS)
     monkeypatch.setattr(rules_store, "_default_client", Client)
-    names = [f"source-{i:02d}" for i in range(40)]
+    names = [f"source-{i:03d}" for i in range(sources)]
     got = asyncio.run(source_profile.read_profile_rows("acme", "eng", names))
-    assert len(sent) == 1 and sorted(got) == names
+    assert len(sent) == statements and sorted(got) == names
+    limit = int(sent[0][0].rsplit("LIMIT ", 1)[1])
+    assert all(len(p["names"]) * profiles.PROFILE_ROWS_MAX <= limit for _, p in sent)
     sql, params = sent[0]
     assert "source_name IN {names:Array(String)}" in sql and params["kinds"] == ["profile", "trust"]
 
@@ -559,6 +564,36 @@ async def test_preview_writes_nothing_and_hides_unreadable_items(
     assert hidden not in got.model_dump_json()
 
 
+async def test_preview_plans_each_chunk_before_reading_the_next(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sample's heads and visibility take one read each, and each chunk of texts is
+    planned before the next is read, so a preview holds one chunk's texts at a time."""
+    rows = [
+        _ticket(f"https://tracker.example.com/acme/{n}", "no URL", parent="40")
+        for n in range(100, 145)
+    ]
+    _sampling(monkeypatch, rows)
+    events: list[str] = []
+
+    def spy(owner: Any, name: str) -> None:
+        inner = getattr(owner, name)
+
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            events.append(name)
+            return await inner(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, call)
+
+    spy(source_profile.documents_store, "head_columns")
+    spy(source_profile.item_links_read, "visible")
+    spy(source_profile.documents_store, "get_many_by_uris")
+    spy(item_links_write, "preview_plan")
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 45 and got.totals["added"] == 45
+    assert events == ["head_columns", "visible", *["get_many_by_uris", "preview_plan"] * 3]
+
+
 async def test_a_trust_change_lists_the_links_it_rewrites_apart_from_new_ones(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -623,11 +658,12 @@ async def test_refused_add_profile_stores_no_source(
     with pytest.raises(OverloadedError):
         await sources.handle_knowledge_source_add(adding(profile={"links": [FIXED_BY]}))
     assert added == [] and profile_world.rows == []
-    profile_world.gate = True
+    # A dry run writes no profile row: it does not wait for the gate.
     dry = await sources.handle_knowledge_source_add(
         adding(profile={"links": [FIXED_BY]}, dry_run=True)
     )
     assert dry.profile is None and profile_world.rows == []
+    profile_world.gate = True
     out = await sources.handle_knowledge_source_add(adding(profile={"links": [FIXED_BY]}))
     assert out.profile is not None and out.profile.profile_version == 1
     assert "profile" in out.model_dump() and "profile" not in dry.model_dump()

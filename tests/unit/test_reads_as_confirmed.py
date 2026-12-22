@@ -94,7 +94,7 @@ class _World:
 
         monkeypatch.setattr(source_ops, "require_source_admin", admin)
         monkeypatch.setattr(source_ops, "sources_lease", lease)
-        monkeypatch.setattr(source_ops, "_fresh_under_lease", fresh)
+        monkeypatch.setattr(source_ops, "fresh_under_lease", fresh)
         monkeypatch.setattr(source_ops.store, "insert_source", insert)
         monkeypatch.setattr(reader_identity, "resolve_reader", resolve)
         monkeypatch.setattr(source_ops, "items_named", items_named)

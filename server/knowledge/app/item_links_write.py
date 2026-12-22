@@ -165,7 +165,7 @@ def derive_classes() -> tuple[str, ...]:
     record must hold at the profile's digests to be current to this build. A class
     another build reads is not compared, so builds that run different contributors
     never mark each other's records behind."""
-    return tuple(dict.fromkeys(c.cls for c in _CONTRIBUTORS))
+    return tuple(dict.fromkeys(c.digest_class for c in _CONTRIBUTORS))
 
 
 async def links_open() -> bool:
@@ -1084,8 +1084,7 @@ async def behind(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
         )
         classes = derive_classes()
         # the profile a derive applies (`source_profile.for_sources`), as `_derive` reads it
-        profile = (await source_profile.read(src)).profile if classes else None
-        wanted = class_digests(profile, classes) if profile is not None else {}
+        wanted = class_digests((await source_profile.read(src)).profile, classes) if classes else {}
     except Exception as e:  # noqa: BLE001 — unread records mark nothing; the next pass reads them again
         log.warning("derivation records of a source in %s unread: %s", src.org, type(e).__name__)
         return

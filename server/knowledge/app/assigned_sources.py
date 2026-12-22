@@ -787,7 +787,7 @@ async def set_discovery(src: KnowledgeSource, on: bool) -> None:
     async with source_ops.sources_lease(src.org, src.namespace):
         with sequential_reads():
             await _require_fleet()
-        held = await source_ops._fresh_under_lease(src, "knowledge.source.update")
+        held = await source_ops.fresh_under_lease(src, "knowledge.source.update")
         try:
             decode_assigned_source(held)
         except AssignedSourceRefused:

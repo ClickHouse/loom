@@ -3,7 +3,9 @@ writer calls in this process (`tests/integration/_in_process.py`), with the name
 own relation registry: a profile change needs a namespace admin and audits each rule's
 id, hash and length and never its text, and an unchanged one audits nothing; a refused
 profile on an add stores no source and no rule row; a ticket that cites a change's
-address in two forms stores one link; a move writes `moved` aliases with the old copy's
+address in two forms stores one link, which a search hit's `expand.links` serves once; a
+link to an item's old address reads, through `knowledge.get` with `links`, as the item
+at its new address with `moved_from`; a move writes `moved` aliases with the old copy's
 identity and a pending record, so the source's removal retracts them before the item is
 written; a user's erasure leaves no link, end or alias row of the person; and a speaker
 erasure, run by the server under test, leaves no row of any version of a link only the
@@ -12,7 +14,8 @@ removed speaker's turn stated, while the other speaker's link stays live.
 A defect these fail on: a statement of `source_rules.profile_rows` that ClickHouse
 refuses or that misses a live row; an audit row that holds a template or a principal;
 a refused add that stores the source first; a stated link keyed by the form its text
-holds; a moved alias without the item's user, or one no record names; a person end the
+holds; a moved alias the read path does not resolve to the new address; a moved alias
+without the item's user, or one no record names; a person end the
 user's erasure misses; a speaker rewrite that keeps a removed turn's link, or a purge
 that leaves its tombstone or an older version below the rewritten head. The ops' wire
 and a mirrored source's preview are the unit tests' (`test_source_profile.py`), with
@@ -34,9 +37,18 @@ from server.auth.jwt import AuthInfo
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.erasure.store import census, steps_item_links
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.knowledge.api.models_links import ExpandLinks, ExpandRequest, LinkedItem, LinksRequest
 from server.knowledge.api.models_sources import KnowledgeSourceAddInput
-from server.knowledge.app import item_links_write, source_profile, sources
+from server.knowledge.app import (
+    item_links_read,
+    item_links_write,
+    links_expand,
+    source_profile,
+    sources,
+)
 from server.knowledge.app.document_effects import WriteContext
+from server.knowledge.app.document_reads import handle_knowledge_get
 from server.knowledge.domain.addresses import canonical, person_address
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.source_profile import SourceProfile, merge
@@ -86,13 +98,15 @@ NOTES = "https://docs.example.com/acme/notes"
 
 @pytest.fixture
 def gate_open(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Every live replica runs the link writers."""
+    """Every live replica runs the link writers and reads the link tables."""
 
-    async def opened() -> bool:
+    async def opened(*_: Any) -> bool:
         return True
 
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
+    monkeypatch.setattr(item_links_read, "fleet_at_cached", opened)
+    monkeypatch.setattr(links_expand, "fleet_at_cached", opened)
     yield
 
 
@@ -166,6 +180,41 @@ async def _source(ch_client: Any, org: str) -> KnowledgeSource:
     return src
 
 
+async def _stored(org: str, uri: str, content: str, *, synced: bool = True) -> WriteContext:
+    """`uri` stored in NS with `content` for Ada, as the source's sync writes it when
+    `synced`, and the write its links are derived from."""
+    tags = (f"source:{NAME}",) if synced else ()
+    await document(
+        org,
+        NS,
+        uri,
+        content,
+        title="Item",
+        tags=tags,
+        actor=SYNC_WORKER_ACTOR,
+        source_class="imported",
+        user_id="ada@example.com",
+    )
+    return _item(org, uri, content, user_id="ada@example.com")
+
+
+def _reader(org: str) -> AuthInfo:
+    return _caller(org, "bo@example.com", Role.VIEWER)
+
+
+async def _expanded(org: str, uri: str) -> list[LinkedItem]:
+    """The linked items a search answer serves under a hit on `uri` with
+    `expand: {links: {authority: "all"}}`: the expansion it runs once its hits are
+    ranked."""
+    expanding = await links_expand.prepare(
+        org, NS, ExpandRequest(links=ExpandLinks(authority="all"))
+    )
+    hit: dict[str, Any] = {"namespace": NS, "source_uri": uri}
+    leg = await links_expand.decorate(org, NS, expanding, [hit])
+    assert leg is not None and leg.state == "searched", leg
+    return list(hit.get("linked") or [])
+
+
 async def test_profile_change_needs_namespace_admin_and_is_audited(
     ch_client: Any, gate_open: None
 ) -> None:
@@ -237,7 +286,7 @@ async def test_a_refused_add_profile_stores_no_source(
     assert _rule_rows(ch_client, org) == []
 
 
-async def test_ticket_citing_a_change_in_two_forms_stores_one_link(
+async def test_ticket_citing_a_change_reads_one_link_on_expansion(
     ch_client: Any, gate_open: None
 ) -> None:
     org = unique_org("profile-stated")
@@ -245,15 +294,46 @@ async def test_ticket_citing_a_change_in_two_forms_stores_one_link(
     text = f"Fixed by {CHANGE}. The review is at {CHANGE}/ too."
     async with stores():
         await _source(ch_client, org)
-        await item_links_write.on_wave([_item(org, ticket, text, user_id="ada@example.com")])
+        await _stored(org, CHANGE, "Fix the retry.", synced=False)
+        await item_links_write.on_wave([await _stored(org, ticket, text)])
         owned = (await store.live_owned(org, NS, [ticket]))[ticket]
         records = await store.derivation_records(org, NS, [ticket])
+        linked = await _as(_reader(org), lambda: _expanded(org, ticket))
     live = [r for r in owned.values() if not r.removed]
     assert [(r.asserter, r.relation, r.to_address) for r in live] == [
         ("stated:text", "references", canonical(CHANGE))
     ]
     assert records[ticket].state == "current"
     assert records[ticket].profile_digest.startswith("links=")
+    assert [(i.node.address, i.edge.relation, i.edge.authority) for i in linked] == [
+        (canonical(CHANGE), "references", "lead")
+    ]
+
+
+async def test_link_to_old_address_resolves_to_moved_item(ch_client: Any, gate_open: None) -> None:
+    """A ticket links to a page at its old address. The page moves upstream: the sync
+    records the move, then writes the page at its new address. The ticket's link reads
+    as the page at its new address, naming the address the link holds as `moved_from`."""
+    org = unique_org("profile-moved")
+    old, new = "https://docs.example.com/acme/spec", "https://docs.example.com/acme/specs/v2"
+    ticket = "https://tracker.example.com/acme/41"
+    async with stores():
+        src = await _source(ch_client, org)
+        await _stored(org, old, "The spec.")
+        await item_links_write.on_wave([await _stored(org, ticket, f"Built to {old}.")])
+        await item_links_write.record_move(src, old, new)
+        await item_links_write.on_wave([await _stored(org, new, "The spec.")])
+        got = await _as(
+            _reader(org),
+            lambda: handle_knowledge_get(
+                KnowledgeGetInput(
+                    org=org, namespace=NS, source_uri=ticket, links=LinksRequest(authority="all")
+                )
+            ),
+        )
+    assert got.graph is not None
+    assert [(n.address, n.moved_from, n.state) for n in got.graph.nodes[1:]] == [(new, old, "live")]
+    assert [(e.from_, e.to, e.relation) for e in got.graph.edges] == [(ticket, new, "references")]
 
 
 async def test_a_move_writes_aliases_a_removal_retracts_before_the_item_is_written(

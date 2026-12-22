@@ -12,16 +12,17 @@ as stored. Pure: no I/O."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Final, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
+from server.core.hashing import sha256_text
 from server.core.input_bounds import ClosedModel
+from server.knowledge.domain.addresses import canonical
 from server.knowledge.domain.item_links import RelationName
 
 # Never joins source_rules.RULE_KINDS: a rule of that list deletes the items it matches
@@ -44,6 +45,9 @@ PROFILE_ROW_ID: Final = "p_profile"
 RESERVED_RULE_IDS: Final = frozenset({"text"})
 LINK_FIELD_RULES_MAX: Final = 64  # not a setting: the rules one profile row holds
 TRUST_ENTRIES_MAX: Final = 64  # not a setting: the trust rows of one source
+# The live rows of the kinds this build runs that one source holds: its profile row and
+# one row a trust entry.
+PROFILE_ROWS_MAX: Final = 1 + TRUST_ENTRIES_MAX
 FIELD_VALUES_MAX: Final = 100  # not a setting: the values one field rule reads of one item
 # The keys of the profile row beside the profile's own: its version and digest.
 _ROW_KEYS: Final = ("profile_version", "digest")
@@ -109,10 +113,21 @@ class TrustEntry(ClosedModel):
     rule: str | None = Field(None, min_length=1, max_length=64)
     # A metadata field name.
     field: str | None = Field(None, min_length=1, max_length=128)
-    # A prefix of the owning item's canonical address.
+    # A prefix of the owning item's canonical address, kept in canonical form (a web
+    # address's scheme and host lower-cased), so it matches however its host was typed.
     container: str | None = Field(None, min_length=1, max_length=512)
     # The item's author, matched case-folded.
     author: str | None = Field(None, min_length=1, max_length=256)
+
+    @field_validator("container")
+    @classmethod
+    def _canonical_container(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        try:
+            return canonical(v)
+        except ValueError as e:
+            raise ValueError("container: an address prefix of an item") from e
 
     @model_validator(mode="after")
     def _matches_something(self) -> Self:
@@ -168,10 +183,6 @@ def canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
 def list_keys(p: SourceProfile) -> list[str]:
     """The profile's rule lists, by field name: every list field of the model."""
     return [name for name in type(p).model_fields if isinstance(getattr(p, name), list)]
@@ -188,7 +199,7 @@ def entry_id(entry: Any) -> str:
 
 def digest(p: SourceProfile) -> str:
     """The whole profile's SHA-256 hex over its canonical JSON."""
-    return _sha256(canonical_json(p.model_dump(mode="json")))
+    return sha256_text(canonical_json(p.model_dump(mode="json")))
 
 
 def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
@@ -202,7 +213,7 @@ def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
             out[c] = ""
             continue
         covered = {f: dump[f] for f in (*fields, "trust")}
-        out[c] = _sha256(canonical_json(covered))[:_CLASS_DIGEST_CHARS]
+        out[c] = sha256_text(canonical_json(covered))[:_CLASS_DIGEST_CHARS]
     return out
 
 
@@ -236,7 +247,7 @@ def audit_summary(p: SourceProfile) -> list[dict[str, Any]]:
             "kind": kind,
             "id": rule_id,
             "version": version,
-            "sha256": _sha256(text),
+            "sha256": sha256_text(text),
             "length": len(text),
         }
 

@@ -55,7 +55,7 @@ describe("ProfileRuleList", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  it("adds a rule from the template and keeps the dialog open on JSON that does not parse", async () => {
+  it("adds a rule from the template and keeps the dialog open on JSON that is no rule", async () => {
     const changed = vi.fn();
     render(<Held initial={[]} onChange={changed} />);
     expect(screen.getByText("No rules.")).toBeInTheDocument();
@@ -65,6 +65,9 @@ describe("ProfileRuleList", () => {
     typeJson("{not json");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(screen.getByRole("textbox", { name: "Rule JSON" })).toHaveAccessibleDescription(/^Not valid JSON: /);
+    typeJson(JSON.stringify({ ...FIXED, id: 7 }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.getByRole("textbox", { name: "Rule JSON" })).toHaveAccessibleDescription("A rule needs an id");
     expect(changed).not.toHaveBeenCalled();
     typeJson(JSON.stringify(FIXED));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
