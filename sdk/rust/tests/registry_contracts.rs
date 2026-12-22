@@ -6390,6 +6390,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:reads_as_person"
     );
     assert_eq!(
+        encoded["reads_as_unchecked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:reads_as_unchecked"
+    );
+    assert_eq!(
         encoded["repo"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:repo"

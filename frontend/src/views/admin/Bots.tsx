@@ -20,6 +20,7 @@ import {
   type AdminBotRow,
   type AdminBotsPage,
   type BotReadsAsPreview,
+  type BotReadsAsTarget,
   type WhoAmI,
 } from "../../api";
 import { ApiError } from "../../lib/errors";
@@ -349,9 +350,22 @@ function ReadsAs({ bot, page, platform }: { bot: AdminBotRow; page: AdminBotsPag
   );
 }
 
+/** Why the dry run counts no copy for a principal, by its `refused`: it admits nothing. */
+const REFUSED: Record<NonNullable<BotReadsAsTarget["refused"]>, string> = {
+  reads_as_person: "a person: admits nothing",
+  unchecked: "couldn't be checked: admits nothing for now",
+};
+
+/** A principal with its copies, or why it has none or was not counted. */
+function targetCount(t: BotReadsAsTarget): string {
+  if (t.refused) return `${t.target} (${REFUSED[t.refused]})`;
+  if (t.items === null) return `${t.target} (not counted: its mirror holds too many copies)`;
+  return `${t.target} (${t.items} items)`;
+}
+
 /** Each label with each source that maps it, and there each principal with how many of the
  *  source's copies hold a list naming it: the dry run `loom bot create --reads-as … --dry-run`
- *  prints. A principal Loom knows as a person admits nothing. */
+ *  prints. A principal Loom knows as a person, or could not check, admits nothing. */
 function ReadsAsCounts({ preview }: { preview: BotReadsAsPreview }) {
   return (
     <div className="space-y-1">
@@ -363,12 +377,7 @@ function ReadsAsCounts({ preview }: { preview: BotReadsAsPreview }) {
               <ul className="ml-4 space-y-1">
                 {m.sources.map((s) => (
                   <li key={`${s.namespace}/${s.name}`}>
-                    {s.namespace}/{s.name}:{" "}
-                    {s.targets
-                      .map((t) =>
-                        t.refused ? `${t.target} (a person: admits nothing)` : `${t.target} (${t.items} items)`,
-                      )
-                      .join(", ")}
+                    {s.namespace}/{s.name}: {s.targets.map(targetCount).join(", ")}
                   </li>
                 ))}
               </ul>

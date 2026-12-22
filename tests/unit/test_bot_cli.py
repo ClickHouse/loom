@@ -533,9 +533,18 @@ def test_a_dry_run_prints_what_the_labels_read_as_and_saves_nothing(
             "targets": [
                 {"target": "group:support-team", "items": 12},
                 {"target": "user:lee@acme.example.com", "items": 0, "refused": "reads_as_person"},
+                {"target": "user:desk@acme.example.com", "items": 0, "refused": "unchecked"},
             ],
         }
-        rows = [{"label": "support-desk", "sources": [desk]}, {"label": "billing", "sources": []}]
+        wide = {
+            "namespace": "archive",
+            "name": "drive",
+            "targets": [{"target": "group:support-team", "items": None}],
+        }
+        rows = [
+            {"label": "support-desk", "sources": [desk, wide]},
+            {"label": "billing", "sources": []},
+        ]
         return rows, False
 
     monkeypatch.setattr(source_reads_as, "preview", preview)
@@ -549,6 +558,8 @@ def test_a_dry_run_prints_what_the_labels_read_as_and_saves_nothing(
     out = capsys.readouterr().out
     assert "  support-desk:\n    support/desk\n      group:support-team  12 items\n" in out
     assert "user:lee@acme.example.com  a person: admits nothing" in out
+    assert "user:desk@acme.example.com  not checked: admits nothing until its lookup answers" in out
+    assert "    archive/drive\n      group:support-team  not counted: its mirror holds" in out
     assert "  billing: mapped on no source" in out
     assert "more sources map these labels than this lists" in out
     args.reads_as = []

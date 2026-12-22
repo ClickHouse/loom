@@ -1854,6 +1854,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `discover_org_wide` | `bool` | Whether search and listing show the source's org-wide and link-shared copies to every reader their access list admits (`discover_org_wide`); false while they show them only to a reader the list names. |
 | `reads_as` | `dict[str, list[str]] \| None` | The bot identity labels the source maps to principals its lists name (`reads_as`), answered to a namespace administrator alone; None for a source that maps none, and to anyone else. |
 | `reads_as_person` | `list[str] \| None` | The `user:` targets of `reads_as` Loom now knows as a person, which admit no bot: a person is read as only through their own consented delegation. |
+| `reads_as_unchecked` | `list[str] \| None` | The `user:` targets of `reads_as` whose lookup failed, which admit no bot until a lookup answers; none of them is known as a person. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
@@ -2314,7 +2315,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `contract` | `ContractView \| None` | The source's contract after the call; null when the call set no contract field. |
 | `reads_as` | `dict[str, list[str]] \| None` | The source's reads_as mapping as stored after a call that sent it, or as a dry run would store it; null for any other call. |
 | `labels_without_bot` | `list[str] \| None` | The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. |
-| `reads_as_preview` | `list[ReadsAsLabel] \| None` | A reads_as dry run: each label of the mapping, each target with the source's copies whose access list names it, and a user the source already maps that Loom now knows as a person refused reads_as_person with none; null for any other call. |
+| `reads_as_preview` | `list[ReadsAsLabel] \| None` | A reads_as dry run: each label of the mapping, each target with the source's copies whose access list names it (null when the source's mirror holds more copies than one dry run counts), and a user the source already maps that admits… |
 | `preview_sha256` | `str` | A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. |
 
 ## `knowledge.source.worker.claim`

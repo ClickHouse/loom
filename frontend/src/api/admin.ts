@@ -793,12 +793,13 @@ export async function adminListBots({ signal }: { signal?: AbortSignal } = {}): 
 }
 
 /** A principal a source maps a bot's label to, with how many of the source's copies hold a
- *  list naming it; `refused` (`reads_as_person`) when Loom knows it as a person, whom it
- *  admits nothing as. */
+ *  list naming it: `items` is null when the source's mirror holds more copies than one dry
+ *  run counts. `refused` says why it admits nothing: `reads_as_person` when Loom knows it as
+ *  a person, `unchecked` when its lookup failed. */
 export interface BotReadsAsTarget {
   target: string;
-  items: number;
-  refused?: string;
+  items: number | null;
+  refused?: "reads_as_person" | "unchecked";
 }
 
 /** What one identity label of a bot reads as: each source within the reader's view that maps

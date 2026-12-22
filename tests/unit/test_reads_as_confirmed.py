@@ -54,6 +54,8 @@ class _World:
         self.counted: list[Mapping[tuple[str, str], Any]] = []
         self.resolved: list[str] = []
         self.directory_down = False
+        # Whether the copies are counted, or the mirror is past what one count reads.
+        self.counts = True
 
         async def admin(org: str, namespace: str, **_: Any) -> None:
             return None
@@ -78,9 +80,10 @@ class _World:
 
         async def items_named(
             org: str, targets_of: Mapping[tuple[str, str], Sequence[str]]
-        ) -> dict[tuple[str, str], dict[str, int]]:
+        ) -> dict[tuple[str, str], dict[str, int | None]]:
             self.counted.append(targets_of)
-            return {key: {t: 7 for t in named} for key, named in targets_of.items()}
+            n = 7 if self.counts else None
+            return {key: {t: n for t in named} for key, named in targets_of.items()}
 
         async def without_bot(org: str, mapping: Mapping[str, Sequence[str]]) -> list[str]:
             return []
@@ -160,7 +163,8 @@ async def test_the_dry_run_counts_no_copy_for_a_kept_target_that_admits_nothing(
 ) -> None:
     """Fails when the dry run counts copies for a target the source maps that Loom now
     knows as a person, or could not read: a bot reads nothing through it, so the count
-    would claim copies no bot reads."""
+    would claim copies no bot reads. Fails too when a target it could not read is called
+    a person."""
     world.held = _source(reads_as={"desk": (f"user:{PERSON}",)})
     out = await world.update({"desk": ["group:eng", f"user:{PERSON}"]}, dry_run=True)
     assert out.reads_as_preview == [
@@ -173,15 +177,38 @@ async def test_the_dry_run_counts_no_copy_for_a_kept_target_that_admits_nothing(
         )
     ]
     assert world.counted == [{("docs", SID): {"group:eng"}}]
-    # A kept target whose read fails admits nothing either; the dry run still answers.
+    # A kept target whose read fails admits nothing either, and is marked as unchecked;
+    # the dry run still answers.
     world.held = _source(reads_as={"desk": (f"user:{SERVICE}",)})
     world.directory_down = True
     out = await world.update({"desk": ["group:eng", f"user:{SERVICE}"]}, dry_run=True)
     assert out.reads_as_preview is not None
     assert out.reads_as_preview[0].targets[1] == ReadsAsTarget(
-        target=f"user:{SERVICE}", items=0, refused="reads_as_person"
+        target=f"user:{SERVICE}", items=0, refused="unchecked"
     )
     assert world.written == []
+
+
+async def test_a_mirror_past_the_count_bound_answers_no_count_and_still_confirms(
+    world: _World,
+) -> None:
+    """Fails when a source whose mirror is too large to count gets no hash, so no mapping
+    that adds a target could ever be stored on it, or when its counts read as 0."""
+    mapping = {"desk": ["group:eng", "group:support"]}
+    world.counts = False
+    out = await world.update(mapping, dry_run=True)
+    assert out.reads_as_preview == [
+        ReadsAsLabel(
+            label="desk",
+            targets=[
+                ReadsAsTarget(target="group:eng", items=None),
+                ReadsAsTarget(target="group:support", items=None),
+            ],
+        )
+    ]
+    await world.update(mapping, preview_sha256=out.preview_sha256)
+    [written] = world.written
+    assert written.reads_as == {"desk": ("group:eng", "group:support")}
 
 
 async def test_the_dry_run_counts_each_target_and_answers_the_hash_writing_nothing(

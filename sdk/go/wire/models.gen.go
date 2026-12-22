@@ -12677,6 +12677,7 @@ type KnowledgeSourceInspectOutput struct {
 	DiscoverOrgWide         *bool                                `json:"discover_org_wide,omitempty"`
 	ReadsAs                 Optional[map[string][]string]        `json:"reads_as,omitempty"`
 	ReadsAsPerson           Optional[[]string]                   `json:"reads_as_person,omitempty"`
+	ReadsAsUnchecked        Optional[[]string]                   `json:"reads_as_unchecked,omitempty"`
 	Repo                    *string                              `json:"repo,omitempty"`
 	KindOptions             Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
 	AuthorTagTypes          Optional[[]string]                   `json:"author_tag_types,omitempty"`
@@ -22719,7 +22720,7 @@ type ReadsAsLabel struct {
 // ReadsAsTarget is a model used by Loom operations.
 type ReadsAsTarget struct {
 	Target  string           `json:"target"`
-	Items   int64            `json:"items"`
+	Items   *int64           `json:"items"`
 	Refused Optional[string] `json:"refused,omitempty"`
 }
 

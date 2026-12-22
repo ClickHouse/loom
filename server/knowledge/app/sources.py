@@ -53,7 +53,7 @@ from server.auth import authz, machines
 from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
-from server.auth.reader_identity import persons_among
+from server.auth.reader_identity import check_persons, persons_among
 from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients import _vendor
@@ -154,7 +154,7 @@ from server.knowledge.app import (
     sync_health,
 )
 from server.knowledge.app.code_readers import readable_repo
-from server.knowledge.app.source_reads_as import READS_AS_PERSON, items_named
+from server.knowledge.app.source_reads_as import READS_AS_PERSON, items_named, refusal
 from server.knowledge.domain import failures, kinds, rate_budget, recording_scope, rolling
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
@@ -1472,19 +1472,21 @@ async def _admin_reads(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
 
 async def _reads_as_shown(src: KnowledgeSource, viewer: _WorkerViewer) -> dict[str, Any]:
     """The source's `reads_as` mapping as inspect answers it, with the `user:` targets
-    Loom now knows as a person, which admit nothing (`reads_as_person`): to an
-    administrator of its namespace, since its principals name people its lists name, on a
-    deployment that requires sign-in and a call that carries a principal (with sign-in off
-    the grant check passes any role). Nothing for a source that maps no label, which reads
-    no role, and for anyone else."""
+    that admit nothing: those Loom now knows as a person (`reads_as_person`) and those
+    whose lookup failed (`reads_as_unchecked`). To an administrator of its namespace,
+    since its principals name people its lists name, on a deployment that requires sign-in
+    and a call that carries a principal (with sign-in off the grant check passes any
+    role). Nothing for a source that maps no label, which reads no role, and for anyone
+    else."""
     if not src.reads_as or not settings.auth_actually_required() or current_auth() is None:
         return {}
     if not await viewer.admin(src):
         return {}
-    persons = await persons_among(src.org, domain.mapped_users(src.reads_as))
+    checked = await check_persons(src.org, domain.mapped_users(src.reads_as))
     return {
         "reads_as": {label: list(named) for label, named in src.reads_as.items()},
-        "reads_as_person": [f"user:{e}" for e in sorted(persons)],
+        "reads_as_person": [f"user:{e}" for e in sorted(checked.persons)],
+        "reads_as_unchecked": [f"user:{e}" for e in sorted(checked.unread)],
     }
 
 
@@ -3402,15 +3404,17 @@ async def _reads_as_preview(
 ) -> KnowledgeSourceUpdateOutput:
     """The dry run of `mapping` on `src`, which `added` widens: each label, each target with
     the source's copies whose list names it, and the hash that confirms the mapping. A
-    user target the source already maps that Loom now knows as a person (`persons_among`,
-    cached, as a read checks it) admits nothing, so it is marked `reads_as_person` and not
-    counted; one `added` names was just read as no person. The copies are counted on a
-    request marked as reading a mirror (503 otherwise, which no op call meets)."""
+    user target the source already maps that Loom now knows as a person, or could not look
+    up (`check_persons`, cached, as a read checks it), admits nothing, so it is marked with
+    its `refusal` and not counted; one `added` names was just read as no person. The
+    copies are counted on a request marked as reading a mirror (503 otherwise, which no op
+    call meets); a mirror past what one count reads answers each count None, and the hash
+    confirms the mapping all the same."""
     if not request_work.mark_mirrored():
         raise BackendUnavailableError("the source's copies cannot be counted here")
     kept = domain.mapped_users(mapping) - domain.mapped_users(added)
-    persons = await persons_among(src.org, kept)
-    targets = {t for named in mapping.values() for t in named if domain.user_of(t) not in persons}
+    checked = await check_persons(src.org, kept)
+    targets = {t for named in mapping.values() for t in named if not refusal(t, checked)}
     key = (src.namespace, src.source_id)
     counts = (await items_named(src.org, {key: targets}))[key] if targets else {}
     return KnowledgeSourceUpdateOutput(
@@ -3421,9 +3425,9 @@ async def _reads_as_preview(
             ReadsAsLabel(
                 label=label,
                 targets=[
-                    ReadsAsTarget(target=t, items=counts[t])
-                    if t in counts
-                    else ReadsAsTarget(target=t, items=0, refused=READS_AS_PERSON)
+                    ReadsAsTarget(target=t, items=0, refused=refused)
+                    if (refused := refusal(t, checked))
+                    else ReadsAsTarget(target=t, items=counts[t])
                     for t in named
                 ],
             )

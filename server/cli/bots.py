@@ -322,13 +322,28 @@ def _dry_run(args: argparse.Namespace) -> int:
             for src in row["sources"]:
                 print(f"    {src['namespace']}/{src['name']}")
                 for t in src["targets"]:
-                    said = "a person: admits nothing" if t.get("refused") else f"{t['items']} items"
-                    print(f"      {t['target']}  {said}")
+                    print(f"      {t['target']}  {_counted(t)}")
         if not complete:
             print("  ! more sources map these labels than this lists")
         return 0
 
     return run_connected(_run, orgs=(args.org,))
+
+
+# Why a dry run counts no copy for a target, by its `refused`: it admits nothing.
+_REFUSED = {
+    "reads_as_person": "a person: admits nothing",
+    "unchecked": "not checked: admits nothing until its lookup answers",
+}
+
+
+def _counted(target: dict[str, Any]) -> str:
+    """A dry run's target as printed: its copies, or why it has none or was not counted."""
+    if refused := target.get("refused"):
+        return _REFUSED[refused]
+    if target["items"] is None:
+        return "not counted: its mirror holds more copies than a dry run reads"
+    return f"{target['items']} items"
 
 
 def _drop(key_file: str | None) -> None:

@@ -272,8 +272,10 @@ describe("Bots detail", () => {
               targets: [
                 { target: "group:support", items: 12 },
                 { target: "user:ann@example.com", items: 0, refused: "reads_as_person" },
+                { target: "user:desk@example.com", items: 0, refused: "unchecked" },
               ],
             },
+            { namespace: "archive", name: "drive", targets: [{ target: "group:support", items: null }] },
           ],
         },
         { label: "ops", sources: [] },
@@ -288,6 +290,9 @@ describe("Bots detail", () => {
     await userEvent.click(within(reads).getByRole("button", { name: "Count items" }));
     expect(await within(reads).findByText(/group:support \(12 items\)/)).toBeInTheDocument();
     expect(reads).toHaveTextContent("user:ann@example.com (a person: admits nothing)");
+    // A lookup that failed admits nothing too, but is not called a person.
+    expect(reads).toHaveTextContent("user:desk@example.com (couldn't be checked: admits nothing for now)");
+    expect(reads).toHaveTextContent("archive/drive: group:support (not counted: its mirror holds too many copies)");
     expect(reads).toHaveTextContent("ops: mapped on no source");
     expect(api.previewBotReadsAs).toHaveBeenCalledWith({ org: "acme", name: "b1", labels: ["support", "ops"] });
   });

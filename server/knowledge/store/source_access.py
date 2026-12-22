@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import pg
+from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.assigned_source import ASSIGNMENT
 from server.knowledge.domain.serving import Serving
@@ -231,6 +232,12 @@ async def group_members(
     )
 
 
+# Rows one count of the mirrors' copies reads at most: a copy's id is a suffix of its URI,
+# so the statement reads each mirror whole, about 260 bytes a row.
+# not a setting: bounds one on-request dry run, which answers its copies as not counted
+COUNT_MAX_ROWS = 5_000_000
+
+
 async def count_named(
     org: str,
     copies: Sequence[tuple[str, str]],
@@ -238,39 +245,47 @@ async def count_named(
     groups: Sequence[str],
     *,
     ch: _CHClient | None = None,
-) -> dict[tuple[str, str], dict[str, int]]:
+) -> dict[tuple[str, str], dict[str, int]] | None:
     """For each (mirror, source id) of `copies`, how many of the source's live copies hold
     an access list naming each of `emails` (`user:<email>`) or `groups` (`group:<name>`),
     each named as a `reads_as` mapping names it; a pair or a principal no copy names is
     absent. One statement over the mirrors' key ranges, whose `access_keys` keep the copies
     whose list names one of the emails or any group before a list is read. A count for a
-    preview, from the rows ClickHouse holds under either authority."""
+    preview, from the rows ClickHouse holds under either authority. None when the mirrors
+    hold more than COUNT_MAX_ROWS rows to read: ClickHouse refuses the statement from the
+    parts' index, before it reads, and nothing is counted."""
     if not copies or not (emails or groups):
         return {}
     email_keys = [f"e:{e}" for e in sorted(set(emails))]
-    rows = await (ch or _default_client()).query_all(
-        "SELECT namespace, source_id, named, count() AS n FROM ("
-        "SELECT namespace, right(source_uri, 36) AS source_id, arrayJoin(arrayConcat("
-        "arrayMap(k -> concat('user:', substring(k, 3)), "
-        "arrayFilter(k -> has({email_keys:Array(String)}, k), access_keys)), "
-        "arrayMap(g -> concat('group:', g), arrayFilter(g -> has({groups:Array(String)}, g), "
-        "arrayDistinct(JSONExtract(access_json, 'groups', 'Array(String)')))))) AS named "
-        "FROM loom.documents FINAL WHERE org = {org:String} "
-        "AND namespace IN {mirrors:Array(String)} AND superseded_at IS NULL "
-        "AND length(source_uri) > 37 AND substring(source_uri, -37, 1) = '#' "
-        "AND (namespace, right(source_uri, 36)) IN {copies:Array(Tuple(String, String))} "
-        "AND hasAny(access_keys, {keys:Array(String)})"
-        ") GROUP BY namespace, source_id, named LIMIT {limit:UInt32}",
-        params={
-            "org": org,
-            "mirrors": sorted({mirror for mirror, _ in copies}),
-            "copies": sorted(set(copies)),
-            "email_keys": email_keys,
-            "groups": sorted(set(groups)),
-            "keys": email_keys + ["group"] * bool(groups),
-            "limit": len(set(copies)) * (len(email_keys) + len(set(groups))),
-        },
-    )
+    try:
+        rows = await (ch or _default_client()).query_all(
+            "SELECT namespace, source_id, named, count() AS n FROM ("
+            "SELECT namespace, right(source_uri, 36) AS source_id, arrayJoin(arrayConcat("
+            "arrayMap(k -> concat('user:', substring(k, 3)), "
+            "arrayFilter(k -> has({email_keys:Array(String)}, k), access_keys)), "
+            "arrayMap(g -> concat('group:', g), arrayFilter(g -> has({groups:Array(String)}, g), "
+            "arrayDistinct(JSONExtract(access_json, 'groups', 'Array(String)')))))) AS named "
+            "FROM loom.documents FINAL WHERE org = {org:String} "
+            "AND namespace IN {mirrors:Array(String)} AND superseded_at IS NULL "
+            "AND length(source_uri) > 37 AND substring(source_uri, -37, 1) = '#' "
+            "AND (namespace, right(source_uri, 36)) IN {copies:Array(Tuple(String, String))} "
+            "AND hasAny(access_keys, {keys:Array(String)})"
+            ") GROUP BY namespace, source_id, named LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "mirrors": sorted({mirror for mirror, _ in copies}),
+                "copies": sorted(set(copies)),
+                "email_keys": email_keys,
+                "groups": sorted(set(groups)),
+                "keys": email_keys + ["group"] * bool(groups),
+                "limit": len(set(copies)) * (len(email_keys) + len(set(groups))),
+            },
+            settings={"max_rows_to_read": COUNT_MAX_ROWS, "read_overflow_mode": "throw"},
+        )
+    except Exception as e:
+        if error_code(e) != TOO_MANY_ROWS_CODE:
+            raise
+        return None
     counted: dict[tuple[str, str], dict[str, int]] = {}
     for r in rows:
         counted.setdefault((str(r["namespace"]), str(r["source_id"])), {})[str(r["named"])] = int(

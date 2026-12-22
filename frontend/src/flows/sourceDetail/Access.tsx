@@ -129,6 +129,13 @@ export function Access({
   const cascade = cascadeLine(detail.cascade);
   const mapped = Object.entries(detail.reads_as ?? {});
   const persons = new Set(detail.reads_as_person ?? []);
+  const unchecked = new Set(detail.reads_as_unchecked ?? []);
+  const targetLine = (t: string) =>
+    persons.has(t)
+      ? `${t} (a person: admits nothing)`
+      : unchecked.has(t)
+        ? `${t} (couldn't be checked: admits nothing for now)`
+        : t;
   return (
     <div className="space-y-4">
       <MetaList>
@@ -163,13 +170,13 @@ export function Access({
             <div key={line}>{line}</div>
           ))}
         </MetaRow>
-        {/* Answered to a namespace admin alone: a person target admits no bot. */}
+        {/* Answered to a namespace admin alone: a person target, or one that could not be
+            checked, admits no bot. */}
         {mapped.length > 0 && (
           <MetaRow label="Bots read as">
             {mapped.map(([label, targets]) => (
               <div key={label}>
-                <span className="font-mono text-xs">{label}</span>:{" "}
-                {targets.map((t) => (persons.has(t) ? `${t} (a person: admits nothing)` : t)).join(", ")}
+                <span className="font-mono text-xs">{label}</span>: {targets.map(targetLine).join(", ")}
               </div>
             ))}
           </MetaRow>

@@ -2,7 +2,8 @@
 an account's verified email or handle, or a verified alias, read through `resolve_reader`
 and kept per process under the org's alias generation for `grant_cache_ttl_seconds`. A
 link, an unlink or an alias change in this process misses the cache at once, the TTL bounds
-every other process's, and a read that fails answers True and is not kept. The directory
+every other process's, and a read that fails answers True and is not kept, while
+`check_persons` answers it apart from a person for a surface that shows it. The directory
 reads are fakes."""
 
 from __future__ import annotations
@@ -13,7 +14,14 @@ from typing import Any
 import pytest
 
 from server.auth import alias_rows, aliases, reader_identity
-from server.auth.reader_identity import ReaderIdentity, is_person, names_person, persons_among
+from server.auth.reader_identity import (
+    PersonCheck,
+    ReaderIdentity,
+    check_persons,
+    is_person,
+    names_person,
+    persons_among,
+)
 from server.core import ttl_cache
 
 PERSON = "ann@example.com"
@@ -137,28 +145,35 @@ async def test_the_persons_among_addresses_are_read_once_each(directory: _Direct
     assert await persons_among("acme", []) == frozenset()
 
 
-async def test_cached_answers_start_no_read(
-    directory: _Directory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a call whose addresses are all kept still starts a read per address:
+async def test_kept_answers_are_not_read_again(directory: _Directory) -> None:
+    """Fails when a call reads the directory again for an address whose answer is kept:
     every bot request checks the users its mappings name."""
     assert await persons_among("acme", [PERSON, "svc@example.com"]) == frozenset({PERSON})
-    gathered: list[int] = []
-    gather = reader_identity.bounded_gather
-
-    async def counted(limit: int, aws: Any) -> list[bool]:
-        aws = list(aws)
-        gathered.append(len(aws))
-        return await gather(limit, aws)
-
-    monkeypatch.setattr(reader_identity, "bounded_gather", counted)
+    read = len(directory.reads)
     assert await persons_among("acme", ["Ann@Example.com", "svc@example.com"]) == frozenset(
         {"Ann@Example.com"}
     )
-    assert gathered == []
+    assert len(directory.reads) == read
     # Only a miss is read.
     assert await persons_among("acme", [PERSON, "new@example.com"]) == frozenset({PERSON})
-    assert gathered == [1] and directory.reads[-1] == "new@example.com"
+    assert directory.reads[read:] == ["new@example.com"]
+
+
+async def test_an_unread_address_is_answered_apart_from_a_person(directory: _Directory) -> None:
+    """Fails when an address whose read failed is reported as a person, so a surface would
+    call a service mailbox a person's address during a directory outage, or when the read
+    path admits through it."""
+    assert await persons_among("acme", ["svc@example.com"]) == frozenset()
+    directory.down = True
+    found = await check_persons("acme", [PERSON, "svc@example.com", "new@example.com"])
+    # A kept answer still holds; the miss could not be read.
+    assert found == PersonCheck(persons=frozenset(), unread=frozenset({PERSON, "new@example.com"}))
+    # The read path admits through no unread address.
+    assert await persons_among("acme", [PERSON, "svc@example.com"]) == frozenset({PERSON})
+    # Not kept: the next read answers.
+    directory.down = False
+    found = await check_persons("acme", [PERSON, "new@example.com"])
+    assert found == PersonCheck(persons=frozenset({PERSON}), unread=frozenset())
 
 
 async def test_a_fresh_read_skips_the_cache_and_raises_when_it_fails(

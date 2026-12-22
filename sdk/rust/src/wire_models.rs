@@ -67223,6 +67223,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub reads_as: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_knowledge_source_inspect_output_reads_as_person")]
     pub reads_as_person: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_inspect_output_reads_as_unchecked")]
+    pub reads_as_unchecked: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_inspect_output_repo")]
     pub repo: String,
     #[serde(default = "default_knowledge_source_inspect_output_kind_options")]
@@ -69383,13 +69385,23 @@ impl KnowledgeSourceSyncNowInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ReadsAsTargetRefused {
+    #[serde(rename = "reads_as_person")]
+    ReadsAsPerson,
+    #[serde(rename = "unchecked")]
+    Unchecked,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ReadsAsTarget {
     pub target: String,
-    pub items: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub items: Option<Integer>,
     #[serde(default = "default_reads_as_target_refused")]
-    pub refused: Option<String>,
+    pub refused: Option<ReadsAsTargetRefused>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -150813,6 +150825,9 @@ fn default_knowledge_source_inspect_output_reads_as(
 fn default_knowledge_source_inspect_output_reads_as_person() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_reads_as_unchecked() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_repo() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -151731,7 +151746,7 @@ fn default_knowledge_source_update_output_reads_as(
 fn default_knowledge_source_update_output_labels_without_bot() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_reads_as_target_refused() -> Option<String> {
+fn default_reads_as_target_refused() -> Option<ReadsAsTargetRefused> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_reads_as_preview() -> Option<Vec<ReadsAsLabel>> {

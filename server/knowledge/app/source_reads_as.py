@@ -2,7 +2,7 @@
 shows them: each by namespace and name, never the principals it maps, and only in the
 namespaces and collections the reader's org-wide view reaches. A dry run of a mapping, a
 source's or a bot's labels', adds each principal with how many of the source's copies hold
-a list naming it."""
+a list naming it, or why it admits none."""
 
 from __future__ import annotations
 
@@ -10,14 +10,17 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from server.auth.reader_identity import persons_among
+from server.auth.reader_identity import PersonCheck, check_persons
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
+from server.knowledge.api.models_sources import ReadsAsRefusal
 from server.knowledge.domain.sources import MappedSource, mapped_groups, mapped_users, user_of
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as sources_store
 
-READS_AS_SOURCES_MAX: Final = 1000  # not a setting: bounds one org's mapping read for a listing
+# not a setting: bounds one org's mapping read, for the bots listing and a bot's dry run,
+# and so the sources that dry run counts
+READS_AS_SOURCES_MAX: Final = 1000
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,18 +95,30 @@ async def _mapping_rows(
     return rows[:READS_AS_SOURCES_MAX], len(rows) <= READS_AS_SOURCES_MAX
 
 
-# The refusal a stored target Loom now knows as a person carries: it admits nothing.
+# Why a stored user target admits nothing, so a dry run counts no copy for it: Loom knows
+# it as a person, or could not look it up.
 READS_AS_PERSON: Final = "reads_as_person"
+READS_AS_UNCHECKED: Final = "unchecked"
+
+
+def refusal(target: str, checked: PersonCheck) -> ReadsAsRefusal | None:
+    """Why `target` admits nothing by `checked` (`check_persons` of the mapping's users);
+    None for a group and a user that admits."""
+    user = user_of(target)
+    if user in checked.persons:
+        return READS_AS_PERSON
+    return READS_AS_UNCHECKED if user in checked.unread else None
 
 
 async def items_named(
     org: str, targets_of: Mapping[tuple[str, str], Collection[str]]
-) -> dict[tuple[str, str], dict[str, int]]:
+) -> dict[tuple[str, str], dict[str, int | None]]:
     """For each (namespace, source id) of `targets_of`, each of its targets with how many
     of the source's copies in the namespace's live mirror hold an access list naming it;
     0 where none does, and for every target of a namespace with no mirror, which holds no
     copy. One read of the mirrors and one statement over their copies, as private work:
-    the counts leave it, never a copy or its list."""
+    the counts leave it, never a copy or its list. None for each target of a mirror when
+    the mirrors hold more rows than one count reads (`access_store.COUNT_MAX_ROWS`)."""
     from server.knowledge.app.mirrors import live_mirrors  # it imports the sources handler
 
     homes = await live_mirrors(org, sorted({ns for ns, _ in targets_of}))
@@ -114,8 +129,14 @@ async def items_named(
             sorted(mapped_users(targets_of)),
             sorted(mapped_groups(targets_of)),
         )
+
+    def count(ns: str, sid: str, target: str) -> int | None:
+        if ns not in homes:
+            return 0
+        return None if counted is None else counted.get((homes[ns], sid), {}).get(target, 0)
+
     return {
-        (ns, sid): {t: counted.get((homes.get(ns, ""), sid), {}).get(t, 0) for t in targets}
+        (ns, sid): {t: count(ns, sid, t) for t in targets}
         for (ns, sid), targets in targets_of.items()
     }
 
@@ -130,10 +151,10 @@ async def preview(
 ) -> tuple[list[dict[str, Any]], bool]:
     """The dry run of a bot's `labels`: each, in its order, with each source within the
     reader's view that maps it, and there each principal it maps to with how many of the
-    source's copies hold a list naming it (`items_named`); a user Loom knows as a person is
-    marked `reads_as_person` with no copy, since it admits none. The sources and their
-    mappings come from the one statement `mapped_sources` reads, with whether it held them
-    all."""
+    source's copies hold a list naming it (`items_named`); a user Loom knows as a person, or
+    could not look up, is marked with its `refusal` and no copy, since it admits none. The
+    sources and their mappings come from the one statement `mapped_sources` reads, with
+    whether it held them all."""
     rows, complete = await _mapping_rows(
         org, labels, hidden=hidden, scope=scope, scope_params=scope_params
     )
@@ -141,17 +162,17 @@ async def preview(
         (r.namespace, r.source_id): {t for label in labels for t in r.reads_as.get(label, ())}
         for r in rows
     }
-    persons = await persons_among(org, mapped_users(targets_of))
+    checked = await check_persons(org, mapped_users(targets_of))
     counts = await items_named(
         org,
-        {key: [t for t in named if user_of(t) not in persons] for key, named in targets_of.items()},
+        {key: [t for t in named if not refusal(t, checked)] for key, named in targets_of.items()},
     )
 
     def targets(row: MappedSource, label: str) -> list[dict[str, Any]]:
         counted = counts[(row.namespace, row.source_id)]
         return [
-            {"target": t, "items": 0, "refused": READS_AS_PERSON}
-            if t not in counted
+            {"target": t, "items": 0, "refused": refused}
+            if (refused := refusal(t, checked))
             else {"target": t, "items": counted[t]}
             for t in row.reads_as[label]
         ]

@@ -225,6 +225,11 @@ async def is_person(org: str, address: str) -> bool:
     org's alias generation (`aliases.generation`), so a link, an unlink or an alias change
     this process makes misses at once and another process's within the TTL. A failed read
     answers True and is not kept: the address admits nothing until it reads."""
+    return await _kept_person(org, address) is not False
+
+
+async def _kept_person(org: str, address: str) -> bool | None:
+    """`is_person`'s answer, None for a read that failed, which is not kept."""
     key = _person_key(org, address, aliases.generation(org))
     hit = _PERSONS.get(key)
     if hit is not None:
@@ -234,7 +239,7 @@ async def is_person(org: str, address: str) -> bool:
         found = await _reads_person(org, address)
     except Exception as e:  # noqa: BLE001 — an unread address must admit nothing
         log.warning("reader identity: an address could not be read: %s", type(e).__name__)
-        return True
+        return None
     _PERSONS.put(key, found, started=started)
     return found
 
@@ -251,22 +256,43 @@ async def _reads_person(org: str, address: str) -> bool:
         return names_person(await resolve_reader(org, address))
 
 
+@dataclass(frozen=True, slots=True)
+class PersonCheck:
+    """Of the addresses checked, those that name a person and those whose read failed.
+    Neither admits a bot, but only the first are known as persons."""
+
+    persons: frozenset[str]
+    unread: frozenset[str]
+
+
+async def check_persons(org: str, addresses: Iterable[str]) -> PersonCheck:
+    """Each of `addresses` as `is_person` reads it: answered from its cache where it holds
+    them and the rest read at most `_PERSON_READS_AT_ONCE` at a time, a failed read
+    answered in `unread` and not kept."""
+    asked = set(addresses)
+    generation = aliases.generation(org)
+    known: dict[str, bool | None] = {}
+    for a in asked:
+        if (hit := _PERSONS.get(_person_key(org, a, generation))) is not None:
+            known[a] = hit
+    if missed := sorted(asked.difference(known)):
+        found = await bounded_gather(_PERSON_READS_AT_ONCE, (_kept_person(org, a) for a in missed))
+        known.update(zip(missed, found, strict=True))
+    return PersonCheck(
+        persons=frozenset(a for a, person in known.items() if person),
+        unread=frozenset(a for a, person in known.items() if person is None),
+    )
+
+
 async def persons_among(
     org: str, addresses: Iterable[str], *, fresh: bool = False
 ) -> frozenset[str]:
-    """Those of `addresses` that name a person of `org`: answered from `is_person`'s
-    cache where it holds them and the rest read at most `_PERSON_READS_AT_ONCE` at a
-    time, or with `fresh` all read uncached, where a failed read raises, for a write that
-    refuses a person."""
-    asked = set(addresses)
-    known: dict[str, bool] = {}
+    """Those of `addresses` that admit no bot: each that names a person of `org` or whose
+    read failed (`check_persons`), for a read; or with `fresh` each that names a person,
+    all read uncached, where a failed read raises, for a write that refuses a person."""
     if not fresh:
-        generation = aliases.generation(org)
-        for a in asked:
-            if (hit := _PERSONS.get(_person_key(org, a, generation))) is not None:
-                known[a] = hit
-    if missed := sorted(asked.difference(known)):
-        check = _reads_person if fresh else is_person
-        found = await bounded_gather(_PERSON_READS_AT_ONCE, (check(org, a) for a in missed))
-        known.update(zip(missed, found, strict=True))
-    return frozenset(a for a, person in known.items() if person)
+        found = await check_persons(org, addresses)
+        return found.persons | found.unread
+    asked = sorted(set(addresses))
+    named = await bounded_gather(_PERSON_READS_AT_ONCE, (_reads_person(org, a) for a in asked))
+    return frozenset(a for a, person in zip(asked, named, strict=True) if person)

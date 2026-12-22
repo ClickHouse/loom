@@ -3114,24 +3114,33 @@ time; an address it cannot resolve to one account counts as a person, and a dire
 cannot read refuses the call. A target the source already maps is not read again, so a
 change that only removes targets reads no directory. A target that becomes a person
 after it was mapped admits nothing: the read path asks `reader_identity.is_person` for
-each mapped email (a fresh read only for those the item's list names), cached per
-process for `LOOM_GRANT_CACHE_TTL_SECONDS` under the org's alias generation, which a
-link, an unlink or an alias change bumps; a failed lookup counts as a person and is not
-cached. `knowledge.source.inspect` lists such targets in `reads_as_person`, and the
-source's details in the dashboard mark them.
+each mapped email, on a fresh read of a copy only for the mapped emails its list names,
+cached per process for `LOOM_GRANT_CACHE_TTL_SECONDS` under the org's alias generation,
+which a link, an unlink or an alias change bumps. A failed lookup admits nothing and is
+not cached, but is not taken for a person: `reader_identity.check_persons` answers it
+apart. `knowledge.source.inspect` lists the targets Loom knows as persons in
+`reads_as_person` and those it could not look up in `reads_as_unchecked`, and the
+source's details in the dashboard mark both.
 
 Each mapping that adds a target is a confirmed widening. A dry run (`dry_run`) writes
 nothing and answers, for each label, each target with the number of the source's copies
 in the namespace's live mirror whose list names it, counted in one statement over
 `loom.documents`, and a `preview_sha256` that hashes the source's identity (org,
-namespace, name and source id) with the mapping. The call that stores a mapping adding
+namespace, name and source id) with the mapping. A target the source already maps that
+admits nothing counts no copy and is marked `refused`: `reads_as_person`, or `unchecked`
+when its lookup failed. A copy's source id is a suffix of its URI, so the statement reads
+each mirror whole, about 260 bytes a row; it reads at most
+`source_access.COUNT_MAX_ROWS` (5,000,000) rows, and past them ClickHouse refuses it from
+the parts' index before reading, and each count is `null`. The hash does not depend on
+the counts, so it confirms the mapping all the same. The call that stores a mapping adding
 a target must carry that hash: without it it answers 409 `preview_required`, and with a
 hash of another mapping, or of a source removed and added again since, 409
 `preview_changed`. A change that only removes targets needs no dry run, though a hash
 sent with it is still checked. The governance journal records each `<label>:<target>`
 pair added as widening and each removed as restrictive. `bots.create` with `dry_run`
 (`loom bot create --dry-run`) answers the same counts for each source that maps the bot's
-labels within the caller's org-wide view, marking a person target as admitting nothing,
+labels within the caller's org-wide view, at most `READS_AS_SOURCES_MAX` (1,000) of them
+in one statement under the same bound, marks the targets that admit nothing the same way,
 and saves nothing; Users → Bots counts them for a platform admin who asks.
 
 A replica of a build that stores `reads_as` but does not know `dry_run` stores a mapping

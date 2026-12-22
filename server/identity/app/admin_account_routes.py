@@ -419,9 +419,10 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
 async def _reads_as_dry_run(info: AuthInfo | None, input: BotInput) -> dict[str, Any]:
     """Each of the bot's `reads_as` labels, in its order, with each source within the
     caller's org-wide view that maps it, and there each principal it maps to with how many
-    of the source's copies hold an access list naming it; a principal Loom knows as a
-    person is marked `reads_as_person`, as it admits nothing. `reads_as_complete` is false
-    when more sources map the labels than the answer lists, as `bots.list` tells it.
+    of the source's copies hold an access list naming it (`source_reads_as.preview`); a
+    principal Loom knows as a person, or could not look up, is marked `refused`, as it
+    admits nothing. `reads_as_complete` is false when more sources map the labels than the
+    answer lists, as `bots.list` tells it.
     Labels that are no identity labels answer 422, and nothing is saved either way."""
     try:
         labels = account_admin.labels_checked(input.reads_as)

@@ -707,18 +707,22 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText(/read this destination/)).toBeNull();
   });
 
-  it("lists each label the source's bot mapping reads as, a person target marked as admitting nothing", async () => {
+  it("lists each label the source's bot mapping reads as, a target that admits nothing marked", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       access: "mirrored",
-      reads_as: { desk: ["group:support", "user:ann@example.com"], ops: ["user:svc@example.com"] },
+      reads_as: {
+        desk: ["group:support", "user:ann@example.com"],
+        ops: ["user:svc@example.com", "user:desk@example.com"],
+      },
       reads_as_person: ["user:ann@example.com"],
+      reads_as_unchecked: ["user:desk@example.com"],
     });
     collection();
     await screen.findByText("Runbook");
     expect(rowLines("Bots read as")).toEqual([
       "desk: group:support, user:ann@example.com (a person: admits nothing)",
-      "ops: user:svc@example.com",
+      "ops: user:svc@example.com, user:desk@example.com (couldn't be checked: admits nothing for now)",
     ]);
     cleanup();
     // A source that maps no label, or a reader the server answers no mapping, shows no row.

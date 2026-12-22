@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.auth.org_view import OrgWideView
+from server.auth.reader_identity import PersonCheck
 from server.core import pg
 from server.core.ch_params import FIELD_BYTES
 from server.core.principals import COLLECTION_PREFIX
@@ -265,6 +266,33 @@ async def test_the_count_reads_each_sources_live_copies_naming_each_principal(
     }
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_count_past_its_row_bound_answers_none(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the count scans mirrors of any size on request, or answers a partial
+    count past its bound: ClickHouse refuses it from the parts' index, and nothing is
+    counted."""
+    from server.knowledge.store import source_access as access_store
+
+    listed = json.dumps({"unread": False, "emails": ["svc@example.com"]})
+    ch = KeptCH(
+        tmp_path,
+        ddl("documents"),
+        *(
+            "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
+            f"access_json) VALUES ('acme', '{MIRROR}', 'gdrive:{i}#{SID}', 'x', 1, '{listed}')"
+            for i in range(3)
+        ),
+    )
+    asked = ("acme", [(MIRROR, SID)], ["svc@example.com"], [])
+    assert await access_store.count_named(*asked, ch=ch) == {
+        (MIRROR, SID): {"user:svc@example.com": 3}
+    }
+    monkeypatch.setattr(access_store, "COUNT_MAX_ROWS", 2)
+    assert await access_store.count_named(*asked, ch=ch) is None
+
+
 async def test_the_count_asks_nothing_without_a_copy_or_a_principal() -> None:
     from server.knowledge.store import source_access as access_store
 
@@ -298,12 +326,15 @@ class _Counted:
 
         self.homes = {"docs": MIRROR}
         self.asked: list[tuple[Any, ...]] = []
+        self.past_bound = False
 
         async def live_mirrors(org: str, namespaces: Any) -> dict[str, str]:
             return {ns: m for ns, m in self.homes.items() if ns in namespaces}
 
         async def count_named(org: str, copies: Any, emails: Any, groups: Any) -> Any:
             self.asked.append((copies, emails, groups))
+            if self.past_bound:
+                return None
             return {(MIRROR, SID): {"user:svc@example.com": 4, "group:support": 9}}
 
         monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
@@ -326,24 +357,47 @@ async def test_each_target_counts_in_its_namespaces_mirror_and_none_without_one(
         ("unmirrored", OTHER_SID): {"group:support": 0},
     }
     assert counted.asked == [([(MIRROR, SID)], ["svc@example.com"], ["ops", "support"])]
+    # Past the count's bound a mirror's targets are not counted; a namespace with no mirror
+    # still holds no copy.
+    counted.past_bound = True
+    found = await source_reads_as.items_named(
+        "acme", {("docs", SID): ["group:support"], ("unmirrored", OTHER_SID): ["group:support"]}
+    )
+    assert found == {
+        ("docs", SID): {"group:support": None},
+        ("unmirrored", OTHER_SID): {"group:support": 0},
+    }
 
 
 async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_person(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a principal that admits nothing is counted, or when one whose lookup
+    failed is marked as a person."""
     counted = _Counted(monkeypatch)
-    mapping = {"support": ("group:support", "user:ann@example.com", "user:svc@example.com")}
+    mapping = {
+        "support": (
+            "group:support",
+            "user:ann@example.com",
+            "user:svc@example.com",
+            "user:desk@example.com",
+        )
+    }
     read: list[dict[str, Any]] = []
 
     async def reads_as_rows(org: str, labels: Any, **cut: Any) -> list[MappedSource]:
         read.append(cut)
         return [MappedSource("docs", "drive", SID, mapping)]
 
-    async def persons(org: str, addresses: Any) -> frozenset[str]:
-        return frozenset(a for a in addresses if a == "ann@example.com")
+    async def check_persons(org: str, addresses: Any) -> PersonCheck:
+        asked = set(addresses)
+        return PersonCheck(
+            persons=frozenset(asked & {"ann@example.com"}),
+            unread=frozenset(asked & {"desk@example.com"}),
+        )
 
     monkeypatch.setattr(sources_store, "reads_as_rows", reads_as_rows)
-    monkeypatch.setattr(source_reads_as, "persons_among", persons)
+    monkeypatch.setattr(source_reads_as, "check_persons", check_persons)
     rows, complete = await source_reads_as.preview("acme", ["support", "ops"], view=VIEW)
     # One registry read, cut to the view: the mapping it answers is what is counted.
     assert read == [
@@ -365,12 +419,17 @@ async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_per
                             "refused": "reads_as_person",
                         },
                         {"target": "user:svc@example.com", "items": 4},
+                        {
+                            "target": "user:desk@example.com",
+                            "items": 0,
+                            "refused": "unchecked",
+                        },
                     ],
                 }
             ],
         },
         {"label": "ops", "sources": []},
     ]
-    # The person is never counted.
+    # Neither the person nor the unread address is counted.
     [(copies, emails, groups)] = counted.asked
     assert emails == ["svc@example.com"] and groups == ["support"]

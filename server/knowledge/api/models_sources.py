@@ -2487,15 +2487,24 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     )
 
 
+# Why a user target the source already maps admits nothing: Loom knows it as a person
+# (`reads_as_person`), or its lookup failed (`unchecked`) and it admits nothing until a
+# lookup answers.
+ReadsAsRefusal = Literal["reads_as_person", "unchecked"]
+
+
 class ReadsAsTarget(BaseModel):
     # A principal the label maps to: user:<email> or group:<name>.
     target: str
     # The source's copies whose access list names the target, as of the dry run; a bot
-    # declaring the label reads those whose list is current. 0 for a refused target.
-    items: int
-    # `reads_as_person` for a user the source already maps that Loom now knows as a person,
-    # which admits nothing; None for a target that admits the copies counted.
-    refused: str | None = None
+    # declaring the label reads those whose list is current. 0 for a refused target; None
+    # when the copies were not counted, since the source's mirror holds more of them than
+    # one dry run reads.
+    items: int | None
+    # Why a user the source already maps admits nothing: `reads_as_person` for one Loom now
+    # knows as a person, `unchecked` for one whose lookup failed. None for a target that
+    # admits the copies counted.
+    refused: ReadsAsRefusal | None = None
 
 
 class ReadsAsLabel(BaseModel):
@@ -2586,9 +2595,10 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     reads_as_preview: list[ReadsAsLabel] | None = Field(
         default=None,
         description="A reads_as dry run: each label of the mapping, each target with the "
-        "source's copies whose access list names it, and a user the source already maps that "
-        "Loom now knows as a person refused reads_as_person with none; null for any other "
-        "call.",
+        "source's copies whose access list names it (null when the source's mirror holds more "
+        "copies than one dry run counts), and a user the source already maps that admits "
+        "nothing refused with none: reads_as_person for one Loom now knows as a person, "
+        "unchecked for one whose lookup failed. Null for any other call.",
     )
     preview_sha256: str = Field(
         default="",
@@ -2815,6 +2825,10 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # a person is read as only through their own consented delegation. Answered with
     # `reads_as`; None where it is.
     reads_as_person: list[str] | None = None
+    # The `user:` targets of `reads_as` whose lookup failed, which admit no bot until a
+    # lookup answers; none of them is known as a person. Answered with `reads_as`; None
+    # where it is.
+    reads_as_unchecked: list[str] | None = None
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)

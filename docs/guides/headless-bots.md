@@ -590,26 +590,30 @@ read more:
 
   The dry run answers, in `reads_as_preview`, each label's targets with how many of the
   source's copies each one's list names, and the `preview_sha256` that confirms the
-  mapping. A target the source already maps that has since become a person counts no
-  copy and is marked `refused: reads_as_person`, since it admits nothing. A mapping that adds a target needs it: without one the call answers 409
-  `preview_required`, and with a hash of another mapping, or of a source added again
+  mapping. A mapping that adds a target needs that hash: without one the call answers
+  409 `preview_required`, and with a hash of another mapping, or of a source added again
   since, 409 `preview_changed`, so run the dry run again. A mapping that only removes
-  targets needs no dry run. Map a service user, a shared mailbox or a group: a `user:`
-  target the mapping adds that is a person's account email, login handle or verified
-  alias is refused with 422 `reads_as_person`.
+  targets needs no dry run. A target the source already maps counts no copy when it
+  admits nothing: it is marked `refused: reads_as_person` when it has since become a
+  person, and `refused: unchecked` when Loom could not look it up, until a lookup
+  answers. When the namespace's mirror holds more copies than one dry run counts, each
+  count is `null` and the hash still confirms the mapping. Map a service user, a shared
+  mailbox or a group: a `user:` target the mapping adds that is a person's account
+  email, login handle or verified alias is refused with 422 `reads_as_person`.
 
   The answer names, in `labels_without_bot`, each label no active bot of the org
   declares, so a typo shows at once; the mapping is stored either way. Send `reads_as`
   alone, with its `dry_run` or `preview_sha256`, and `{}` to clear it.
-  `knowledge.source.inspect` shows the mapping to the namespace's admins, and lists in
-  `reads_as_person` a target that has become a person since it was mapped, which admits
-  nothing.
+  `knowledge.source.inspect` shows the mapping to the namespace's admins, and lists the
+  targets that admit nothing: in `reads_as_person` a target that has become a person
+  since it was mapped, and in `reads_as_unchecked` one Loom could not look up.
 
   The operator sees what a bot's labels read as before saving it:
   `loom bot create --name triage-bot --org acme --reads-as support-desk --dry-run` prints
   each source that maps the label, its targets and the copies each one's list names, and
-  saves nothing. Users → Bots in the dashboard counts the same for a platform admin who
-  asks.
+  saves nothing. It counts the copies of every such source in one read, with the same
+  limit: past it, each target prints `not counted`. Users → Bots in the dashboard counts
+  the same for a platform admin who asks.
 
 The bot's own token then reads a copy of that source whose list names a mapped email or
 a mapped group, within the bot's roles: a namespace it holds no role on is never read. A

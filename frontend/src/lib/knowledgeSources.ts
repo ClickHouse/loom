@@ -991,6 +991,9 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
   /** The `user:` targets of `reads_as` Loom now knows as a person, which admit no bot;
    *  answered with `reads_as`. */
   reads_as_person?: string[] | null;
+  /** The `user:` targets of `reads_as` whose lookup failed, which admit no bot until a lookup
+   *  answers; answered with `reads_as`, absent from an older server. */
+  reads_as_unchecked?: string[] | null;
 }
 
 export interface KnowledgeSourceList {

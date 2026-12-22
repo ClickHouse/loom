@@ -25451,6 +25451,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     discover_org_wide: NotRequired[bool]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     reads_as_person: NotRequired[Optional[list[str]]]
+    reads_as_unchecked: NotRequired[Optional[list[str]]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
@@ -26582,8 +26583,8 @@ class ReadsAsLabel(TypedDict, total=False):
 
 class ReadsAsTarget(TypedDict, total=False):
     target: Required[str]
-    items: Required[int]
-    refused: NotRequired[Optional[str]]
+    items: Required[Optional[int]]
+    refused: NotRequired[Optional[Literal["reads_as_person", "unchecked"]]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):

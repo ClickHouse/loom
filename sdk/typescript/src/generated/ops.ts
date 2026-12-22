@@ -12639,6 +12639,7 @@ export interface KnowledgeSourceInspectOutput {
   discover_org_wide?: boolean;
   reads_as?: Record<string, string[]> | null;
   reads_as_person?: string[] | null;
+  reads_as_unchecked?: string[] | null;
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -13436,8 +13437,8 @@ export interface ReadsAsLabel {
 
 export interface ReadsAsTarget {
   target: string;
-  items: number;
-  refused?: string | null;
+  items: number | null;
+  refused?: "reads_as_person" | "unchecked" | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -13478,7 +13479,7 @@ export interface KnowledgeSourceUpdateOutput {
   reads_as?: Record<string, string[]> | null;
   /** The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. */
   labels_without_bot?: string[] | null;
-  /** A reads_as dry run: each label of the mapping, each target with the source's copies whose access list names it, and a user the source already maps that Loom now */
+  /** A reads_as dry run: each label of the mapping, each target with the source's copies whose access list names it (null when the source's mirror holds more copies  */
   reads_as_preview?: ReadsAsLabel[] | null;
   /** A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. It covers the source and the mapping, never the counts. */
   preview_sha256?: string;
