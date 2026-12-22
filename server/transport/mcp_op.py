@@ -54,7 +54,7 @@ from server.operations.toolsets import (
     toolset_parts,
 )
 from server.transport.mcp_config import _TRANSPORT_ERROR_ID, _ok
-from server.transport.mcp_descriptions import EMPTY_RESULT_RULE
+from server.transport.mcp_descriptions import EMPTY_RESULT_RULE, HELP_ONLY_ARGS, TOOL_DESCRIPTIONS
 from server.transport.mcp_ledger import emit_token_refusal
 
 LOOM_OP_TOOL_NAME = "loom_op"
@@ -79,8 +79,6 @@ def _stray(args: dict[str, Any], reads: frozenset[str]) -> list[str]:
 def _purpose(op: Any) -> str:
     """The catalog's line for an op: the first sentence of its MCP description, which is
     written for an agent, else of its input model's docstring, else of its handler's."""
-    from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
-
     text = TOOL_DESCRIPTIONS.get(op.name, "")
     if not text:
         for doc in (op.input_model.__doc__, op.handler.__doc__):
@@ -107,7 +105,6 @@ def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     The row names every arg the listed schema has, then the hidden ones
     `HELP_ONLY_ARGS` names, so the call after a help call needs no second help."""
     from server.transport.arg_feedback import optional_args, shaped
-    from server.transport.mcp_descriptions import HELP_ONLY_ARGS
 
     model = op.input_model
     row: dict[str, Any] = {"op": op.name, "required": [shaped(model, n) for n in _required(op)]}
