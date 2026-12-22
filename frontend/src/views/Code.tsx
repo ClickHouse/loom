@@ -1367,6 +1367,14 @@ const PRODUCERS: ReadonlyArray<{ value: Producer; label: string }> = [
   { value: "jvm", label: "Java / Kotlin / Scala (scip-java)" },
 ];
 
+/** Whether `value` names a checkout on the server's disk: an absolute path or a file:///
+ *  URL, sent as typed. The server takes one from the one user of a single-user server
+ *  alone, so for anyone else no value names one and the form offers none. */
+function namesCheckout(value: string): boolean {
+  const v = value.trim();
+  return isSingleUser() && (v.startsWith("/") || /^file:\/\/\//i.test(v));
+}
+
 /** Two questions a person keeps apart: whether the Git host lets the indexer fetch the source
  *  (public: no token; private: a fine-grained token with read access to Contents), and
  *  who may READ the index in Loom (open / restricted). The token is asked for only after
@@ -1425,10 +1433,7 @@ export function AddRepositoryDialog({
     setError(null);
   };
   const cleanRepo = repo.trim();
-  // A checkout on the server's disk, written as an absolute path or a file:/// URL and
-  // sent as typed. The server takes one from the one user of a single-user server alone,
-  // so the form offers it to nobody else.
-  const isPath = isSingleUser() && (cleanRepo.startsWith("/") || /^file:\/\/\//i.test(cleanRepo));
+  const isPath = namesCheckout(repo);
   const repoValid =
     isPath ||
     /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanRepo) ||
@@ -1436,6 +1441,7 @@ export function AddRepositoryDialog({
     /^[A-Za-z0-9_.-]+@[^\s:]+:.+/.test(cleanRepo);
   // A path takes no token, and the server refuses one sent with it: the token step is
   // closed while the value is a path, and a token typed for an earlier value is not sent.
+  // A step a remote's refusal opened ends there (the Repository field's change handler).
   const tokenStep = isPath ? "no" : tokenNeeded;
   const showToken = tokenStep !== "no";
   const sentToken = isPath ? "" : token.trim();
@@ -1569,7 +1575,13 @@ export function AddRepositoryDialog({
       open={open}
       onOpenChange={close}
       title="Add a repository"
-      description={`One branch of a Git repository becomes a read-only index in ${org}. You become its maintainer. Two separate questions below: whether the Git host lets Loom fetch the source, and who may read the index.`}
+      // The one user reads of both sources before typing: a text that changed with the
+      // value would move the field under the cursor.
+      description={
+        isSingleUser()
+          ? `One branch of a Git repository becomes a read-only index in ${org}. You become its maintainer. Two separate questions below: whether Loom can get the source, from a Git host that lets it fetch or from a checkout on this machine under a listed directory, and who may read the index.`
+          : `One branch of a Git repository becomes a read-only index in ${org}. You become its maintainer. Two separate questions below: whether the Git host lets Loom fetch the source, and who may read the index.`
+      }
       className="max-w-[540px] w-full"
     >
       <form onSubmit={submit}>
@@ -1588,6 +1600,15 @@ export function AddRepositoryDialog({
                     setRepo(v);
                     setRemote(null);
                     setPicked(new Set());
+                    // A token step that a remote's refusal opened ends where the value
+                    // becomes a path or stops being one. Kept, its field would mount
+                    // again at the keystroke that makes the value a remote, take the focus
+                    // from this field and collect the rest of what is typed as a token.
+                    // The next remote is asked without a token first.
+                    if (tokenNeeded === "refused" && (isPath || namesCheckout(v))) {
+                      setTokenNeeded("no");
+                      setToken("");
+                    }
                   }}
                   onBlur={() => {
                     if (repoValid && !remote) void lookup();
@@ -1616,8 +1637,8 @@ export function AddRepositoryDialog({
               <div id="add-repo-hint" className="col-span-2 text-xs text-text-muted mt-1">
                 {isSingleUser() ? (
                   <>
-                    owner/name, an HTTPS/SSH Git URL, or the absolute path of a checkout on this machine under a
-                    directory <Mono>LOOM_CODE_LOCAL_ROOTS</Mono> lists
+                    owner/name, an HTTPS/SSH Git URL, or the absolute path of a checkout on this machine. For a path,
+                    first list a directory that holds it in <Mono>LOOM_CODE_LOCAL_ROOTS</Mono> and restart the server.
                   </>
                 ) : (
                   "owner/name, or paste an HTTPS/SSH Git URL"
@@ -1792,18 +1813,21 @@ export function AddRepositoryDialog({
             value={rule}
             onChange={setRule}
             options={[
+              // The server registers a path with approval whatever the form sends, so for one
+              // the two choices differ only in the restriction.
               {
                 value: "open",
                 label: "Open",
-                // The server registers a path with approval whatever the form sends.
                 hint: isPath
-                  ? "A checkout on this machine is registered with approval: a maintainer approves each reader, and nobody joins at once."
+                  ? "A checkout on this machine is registered with approval, not open: a maintainer approves each reader, and nobody joins at once."
                   : "Anyone in the org joins as a reader at once.",
               },
               {
                 value: "restricted",
                 label: "Restricted",
-                hint: "You approve each reader. Access is per person; the source's own visibility does not change this.",
+                hint: isPath
+                  ? "A maintainer approves each reader here too. Restricted adds that a reader's token must name the index, and that it is never open to the whole org."
+                  : "You approve each reader. Access is per person; the source's own visibility does not change this.",
               },
             ]}
           />
