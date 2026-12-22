@@ -1287,44 +1287,7 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="s",
     )
 
-    meter.create_observable_gauge(
-        name="loom.knowledge.revocation_purge_overdue",
-        callbacks=[_revocation_overdue_entries],
-        description="Rolling sources whose credential was revoked and whose copies are not "
-        "all purged by their rolling_revocation_purge_s bound, as the "
-        "knowledge_source_governance pass last counted them. Reported for an hour after "
-        "that pass, by its process.",
-        unit="{source}",
-    )
-
-    meter.create_observable_gauge(
-        name="loom.source.tags_pending",
-        callbacks=[_tags_pending_owners],
-        description="Sources and repository document sets whose copies do not all carry "
-        "their card's tags yet, as the knowledge_source_governance pass last left them; "
-        "mirrored sources are not counted. Reported for an hour after that pass, by its "
-        "process.",
-        unit="{owner}",
-    )
-
-    meter.create_observable_gauge(
-        name="loom.catalog.cards_probe_failing",
-        callbacks=[_cards_probe_failing_sources],
-        description="Active sources whose card's examples last failed or rely on a field "
-        "their last complete listing lacked, as the knowledge_source_governance pass "
-        "last counted them. Reported for an hour after that pass, by its process.",
-        unit="{source}",
-    )
-
-    meter.create_observable_gauge(
-        name="loom.knowledge.rolling_overdue_sources",
-        callbacks=[_rolling_overdue_sources],
-        description="Active rolling sources whose oldest copy waits past its re-derive age, "
-        "as the knowledge_source_governance pass last counted them; each such copy is "
-        "removed at its window less a day. Reported for an hour after that pass, by its "
-        "process.",
-        unit="{source}",
-    )
+    _register_governance_gauges(meter)
 
     meter.create_observable_gauge(
         name="loom.quota.orgs_near",
@@ -1438,6 +1401,50 @@ def _register_worker_gauges(meter: Any) -> None:
         callbacks=[_breaker],
         description="Langfuse score-POST breaker: 0=closed 1=half-open 2=open",
         unit="1",
+    )
+
+
+def _register_governance_gauges(meter: Any) -> None:
+    """What the `knowledge_source_governance` pass last counted, each reported for an hour
+    after that pass by its process."""
+
+    meter.create_observable_gauge(
+        name="loom.knowledge.revocation_purge_overdue",
+        callbacks=[_revocation_overdue_entries],
+        description="Rolling sources whose credential was revoked and whose copies are not "
+        "all purged by their rolling_revocation_purge_s bound, as the "
+        "knowledge_source_governance pass last counted them. Reported for an hour after "
+        "that pass, by its process.",
+        unit="{source}",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.source.tags_pending",
+        callbacks=[_tags_pending_owners],
+        description="Sources and repository document sets whose copies do not all carry "
+        "their card's tags yet, as the knowledge_source_governance pass last left them; "
+        "mirrored sources are not counted. Reported for an hour after that pass, by its "
+        "process.",
+        unit="{owner}",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.catalog.cards_probe_failing",
+        callbacks=[_cards_probe_failing_sources],
+        description="Active sources whose card's examples last failed or rely on a field "
+        "their last complete listing lacked, as the knowledge_source_governance pass "
+        "last counted them. Reported for an hour after that pass, by its process.",
+        unit="{source}",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.knowledge.rolling_overdue_sources",
+        callbacks=[_rolling_overdue_sources],
+        description="Active rolling sources whose oldest copy waits past its re-derive age, "
+        "as the knowledge_source_governance pass last counted them; each such copy is "
+        "removed at its window less a day. Reported for an hour after that pass, by its "
+        "process.",
+        unit="{source}",
     )
 
 

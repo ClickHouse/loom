@@ -9,8 +9,8 @@ source that is not rolling keeps its copies; a pause after the revocation still 
 and a source whose worker reads its upstream again after being assigned again cancels its
 purge; and an older build's retirement page never reads the entry.
 
-A Drive source read through a connected account computes `rolling(30)` from its kind's
-terms, and an assigned source whose stored report proves `listing` and `service_auth`
+A Drive source read through a connected account computes `rolling(28)`, its default window
+within its kind's terms, and an assigned source whose stored report proves `listing` and `service_auth`
 alone computes `rolling`. A connected source's copies are written in this process as the
 sync worker writes them, an assigned source's by its worker's uploads, and the leg runs in
 this process over this test's entry alone (`_leg`: the entry walked, the pass's records
@@ -174,7 +174,7 @@ def _access_revoked(url: str, mint: Any, worker: str, org: str) -> None:
 
 async def _rolling_source(org: str, ns: str, *, mode: str = "connected") -> KnowledgeSource:
     """A Drive source of `ns` read through OWNER's connected account, as stored: its card
-    computes `rolling(30)`; with `mode` "shared" it computes no rung that keeps copies."""
+    computes `rolling(28)`; with `mode` "shared" it computes no rung that keeps copies."""
     await source_store.insert_source(
         KnowledgeSource(
             org=org,

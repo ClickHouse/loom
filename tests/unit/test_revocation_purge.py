@@ -21,7 +21,7 @@ from server.core.datetimes import UNIX_EPOCH
 from server.knowledge.app import catalog, document_removals, mirrors
 from server.knowledge.app import revocation_purge as rp
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain import removals
+from server.knowledge.domain import modes, removals
 from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Removal
@@ -392,7 +392,7 @@ async def test_queue_writes_an_entry_due_by_the_setting_once(
     """Fails when the due time is not the learned time plus the setting, when a second
     trigger moves an entry still pending, or when the learned row is not written by the
     trigger's principal, with times to the second as every answer gives them."""
-    caller = SimpleNamespace(subject="ada", is_service_account=False)
+    caller = SimpleNamespace(subject="ada", is_service_account=False, act=None)
     monkeypatch.setattr(auth_context, "current_auth", lambda: caller)
     world.copies = {NS: ["drive/a"]}
     assert await rp.queue(
@@ -1147,6 +1147,34 @@ async def test_is_rolling_reads_the_computed_rung(monkeypatch: pytest.MonkeyPatc
     assert await rp.is_rolling(_src()) is False
     rung = ""
     assert await rp.is_rolling(_src()) is None
+
+
+async def test_the_computed_rung_is_the_index_lines_over_the_cards_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rung a deleting path decides by is not the one the source's index
+    line shows: a connected Drive source's default window, a shared one's rung that keeps
+    no copy, and the terms an admin stored on the card, read by the source's id."""
+    cards: dict[tuple[str, str], dict[str, Any]] = {}
+    asked: list[Sequence[tuple[str, str]]] = []
+
+    async def shown_cards(
+        org: str, namespace: str, keys: Sequence[tuple[str, str]], **_: Any
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        asked.append(keys)
+        return {k: cards[k] for k in keys if k in cards}
+
+    async def states_of(org: str, keys: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(catalog.catalog_store, "read_shown_cards", shown_cards)
+    monkeypatch.setattr(catalog.source_store, "read_states_of", states_of)
+    assert await catalog.computed_rung(_src()) == modes.Rung("rolling", days=28)
+    assert asked == [[("notes", "s-1")]]
+    shared = _src(credential_mode="shared", owner_subject="")
+    assert (await catalog.computed_rung(shared)).name == "none"
+    cards[("notes", "s-1")] = {"terms_override": json.dumps({"storage": "forbidden"})}
+    assert (await catalog.computed_rung(_src())).name == "none"
 
 
 async def test_a_released_deferral_is_removed_unless_its_source_read_again(
