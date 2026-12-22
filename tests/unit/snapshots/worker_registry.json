@@ -950,6 +950,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 900.0,
    "name": "code_paths_apply",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.paths_apply:run_pass"
@@ -4222,6 +4223,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 900.0,
    "name": "code_paths_apply",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.paths_apply:run_pass"
