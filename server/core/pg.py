@@ -9,9 +9,9 @@ the server's standby configuration allows (`server.core.pg_profile` checks that 
 boot): the statement timeout does not cover its standby wait, which ends at the
 standbys' flush or at the client's command timeout, a cancel that leaves the commit on
 the primary alone and raises. `transaction` reports it `outcome_unknown`; a single
-statement outside one reports it as not committed, so it writes only what a failover
-may lose: a lease, a claim, a counter. A setting, a credential, a grant or a record
-belongs in a `transaction`, one statement alone through `execute_in_transaction`.
+statement outside one reports it as not committed, which suits what a failover may
+lose: a lease, a claim, a counter. A setting, a credential, a grant or a record belongs
+in a `transaction`, one statement alone through `execute_in_transaction`.
 
 A failure to reach Postgres answers 503 POSTGRES_UNAVAILABLE: with the authority
 down, writes and authoritative reads fail closed, never fall back to ClickHouse.

@@ -288,9 +288,10 @@ async def test_a_set_whose_answer_cannot_be_read_is_reported_as_in_force(
         raise unread
 
     monkeypatch.setattr(pg, "fetch", no_answer)
-    with pytest.raises(pg.PostgresUnavailableError) as raised:
+    with pytest.raises(type(unread)) as raised:
         await org_sso.handle_set(_set())
-    assert raised.value.extra["outcome_unknown"] is True
+    # The read's own error, with its code and retry hint, marked as a write that landed.
+    assert raised.value is unread and unread.extra["outcome_unknown"] is True
     assert [row["issuer"] for row in table.rows.values()] == [ISSUER]
 
 

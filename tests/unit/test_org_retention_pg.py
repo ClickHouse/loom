@@ -521,14 +521,13 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
 
 @pytest.fixture
 def clickhouse_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def refused(*args: Any) -> Any:
+    # Raised by the call itself, which `async with pg.transaction()` never awaits.
+    def refused(*args: Any) -> Any:
         raise AssertionError("a Postgres statement under ClickHouse-only")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    for name in (
-        *("fetch", "fetchval", "fetchrow", "fetch_rows"),
-        *("execute", "execute_in_transaction", "transaction"),
-    ):
+    names = ("fetch", "fetchval", "fetchrow", "fetch_rows", "execute", "execute_in_transaction")
+    for name in (*names, "transaction"):
         monkeypatch.setattr(pg, name, refused)
 
 

@@ -300,14 +300,13 @@ def test_clickhouse_only_reads_and_writes_clickhouse_and_no_postgres(
 ) -> None:
     from tests.unit.test_model_calls_switch import _DropCH
 
-    async def refused(*args: Any) -> Any:
+    # Raised by the call itself, which `async with pg.transaction()` never awaits.
+    def refused(*args: Any) -> Any:
         raise AssertionError("a Postgres statement under ClickHouse-only")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    for name in (
-        *("fetch", "fetchval", "fetchrow", "fetch_rows"),
-        *("execute", "execute_in_transaction", "transaction"),
-    ):
+    names = ("fetch", "fetchval", "fetchrow", "fetch_rows", "execute", "execute_in_transaction")
+    for name in (*names, "transaction"):
         monkeypatch.setattr(pg, name, refused)
     ch = _DropCH([])
     asyncio.run(q.drop_waiting(frozenset({"acme"}), older_than_days=7, ch=ch))

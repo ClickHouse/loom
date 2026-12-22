@@ -282,7 +282,7 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
         # marks from its COMMIT on.
         if e.__cause__ is not None and pg.may_have_committed(e.__cause__):
             raise BackendUnavailableError(
-                f"the change to {what} was cut off at its commit and may be in force; "
+                f"the change to {what} was cut off at a commit and may be in force; "
                 "read it before sending it again",
                 operation="grant_change",
                 outcome_unknown=True,

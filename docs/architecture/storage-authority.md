@@ -3268,18 +3268,21 @@ cannot tell it from a statement that never ran, and the call answers 503
 `POSTGRES_UNAVAILABLE` with `outcome_unknown: false`. That suits what a failover may lose:
 a lease, a claim, the state of a job or a delivery, a counter, a cursor, a sweep's
 deletion. A write in a transaction (`pg.transaction()`, or `pg.execute_in_transaction` for
-one statement) answers a lost commit with `outcome_unknown: true`.
+one statement) answers a lost commit with `outcome_unknown: true`. Some writes a failover
+must not lose are sent alone too, among them a signing key, a service account, a governance
+record and the OAuth store's rows: for those, `outcome_unknown: false` does not say that
+nothing was written.
 
 The settings an org's admin writes commit in a transaction: `org.sso.set`, `org.sso.delete`,
 `org.issuers.set`, `org.issuers.delete`, `org.scim.issue`, `org.scim.revoke`,
 `org.set_retention` and `org.set_model_calls`. Their lost commit answer is 503 with
-`outcome_unknown: true`: `POSTGRES_UNAVAILABLE`, or `BACKEND_UNAVAILABLE` when the bound of
-the claim `org.set_retention` and `org.set_model_calls` write under cut the commit's wait.
-`org.sso.set` and `org.issuers.set` answer the same 503 `POSTGRES_UNAVAILABLE` when the read
-that builds their answer fails after the commit. The change may then be in force with no
-audit row, since only a call that answers writes one. Read the setting (`org.sso.get`,
-`org.issuers.get`, `org.retention`, `org.model_calls`) and send the call again: it runs
-again, with the same idempotency key too, and a call that answers writes its audit row.
+`outcome_unknown: true`: `POSTGRES_UNAVAILABLE`, or `BACKEND_UNAVAILABLE` when the bound of the
+claim `org.set_retention` and `org.set_model_calls` write under cut the commit's wait. When the
+read that builds the answer of `org.sso.set` or `org.issuers.set` answers 503 after the commit,
+that 503 keeps its own code and carries `outcome_unknown: true`. The change may then be in force
+with no audit row, since only a call that answers writes one. Read the setting (`org.sso.get`,
+`org.issuers.get`, `org.retention`, `org.model_calls`) and send the call again: it runs again,
+with the same idempotency key too, and a call that answers writes its audit row.
 
 - `org.issuers.set`, `org.set_model_calls` and a change of a sign-in connection write the
   same values again.
