@@ -566,14 +566,17 @@ def test_a_document_read_names_the_reader_the_request_named(
 
 
 @pytest.mark.parametrize("private", [False, True])
-def test_a_receipt_made_under_private_work_takes_nothing_from_the_transports_identity(
+def test_a_receipt_made_under_private_work_names_the_reader_the_request_named(
     written: list[list[dict[str, Any]]],
     private_written: list[list[dict[str, Any]]],
     private: bool,
 ) -> None:
-    """A receipt held under a reply budget is written at the flush, once the private work
-    has ended, as the row a direct answer writes: it names no one from the transport's
-    identity either, and goes to the same store."""
+    """An op run whole under private work, as a tool call of the assistant's answer on a
+    namespace with a mirrored source is, files its receipt under the agent, user and
+    session its request named: private work keeps a read out of logs, spans and metrics,
+    not out of its receipt. A receipt held under a reply budget is written at the flush,
+    once the private work has ended, as the row a direct answer writes, in the same
+    store."""
     from server.core.logging_config import request_id_var
     from server.observability import genai
 
@@ -610,12 +613,41 @@ def test_a_receipt_made_under_private_work_takes_nothing_from_the_transports_ide
     assert (written if private else private_written) == []
     [direct], [held] = stored
     reader = ("operation", "request_id", "agent", "user_id", "session_id")
-    named = ("-", "-", "-") if private else ("planner", "carol", "s1")
-    assert tuple(direct[c] for c in reader) == ("knowledge.get", "req-1", *named)
+    assert tuple(direct[c] for c in reader) == ("knowledge.get", "req-1", "planner", "carol", "s1")
     own = {"receipt_id", "ts"}  # each row's id, and the second it was built in
     assert {c: v for c, v in held.items() if c not in own} == {
         c: v for c, v in direct.items() if c not in own
     }
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_a_receipt_made_in_a_worker_pass_takes_no_reader_from_the_pass_identity(
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    private: bool,
+) -> None:
+    """A worker pass's identity names the row it last worked on, not a reader: a receipt
+    made under it names no agent, user or session from it, under private work or not."""
+    from server.observability import genai
+
+    async def _go() -> None:
+        genai.set_identity(
+            org="o",
+            namespace="n",
+            agent="planner",
+            user_id="carol",
+            session_id="s1",
+            operation="worker.source_sync",
+        )
+        with private_work() if private else contextlib.nullcontext():
+            await _op(lambda: rr.note_document("n", "doc://a", revision=1))(
+                SimpleNamespace(org="o", namespace="n")
+            )
+        await after_write.drain()
+
+    asyncio.run(_go())
+    [[row]] = private_written if private else written
+    assert (row["agent"], row["user_id"], row["session_id"]) == ("-", "-", "-")
 
 
 def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
