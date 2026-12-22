@@ -76,7 +76,10 @@ def held_sql(held: HeldRoutes, lane: Lane, alias: str, params: dict[str, Any]) -
         held_kept=list(held.kept),
     )
     fmt, a = route_column(lane, alias), f"{alias}." if alias else ""
-    pair = f"concat({fmt}, ' ', lower(trimBoth(splitByChar(';', {a}content_type)[1])))"
+    # The media type as `media_type_of` reads it: no parameters, spaces and tabs trimmed,
+    # ASCII letters lowercased (`lower` lowers no other letter).
+    media = f"lower(trimBoth(splitByChar(';', {a}content_type)[1], ' \\t'))"
+    pair = f"concat({fmt}, ' ', {media})"
     return (
         f"NOT (has({{held_own:Array(String)}}, {fmt})"
         f" OR has({{held_media:Array(String)}}, {pair})"

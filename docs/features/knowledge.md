@@ -7487,26 +7487,28 @@ file's own (a refusal, a broken artifact, a text no extractor reads), `dependenc
 the embedder, an extractor or a store did not answer. A dependency failure is checked
 before it is charged: the worker asks the dependency once (the embedder with a probe,
 the extractor service that failed for its capabilities, ClickHouse, Postgres and the
-document bucket for a trivial answer), and while it does not answer, the job goes back
-to `pending` with its attempt refunded, `error_code` `dependency_hold`, and its next try
-at the hold's end. The hold starts at 30 seconds and doubles to at most 5 minutes while
-the dependency stays down. An embedder or store hold stops the ingest worker until it
-ends, and the transcribe worker goes on. An extractor service that does not answer, a
-document extractor or a transcriber, holds only the jobs and sync files routed to it:
-every other job and sync goes on. The job whose call found it down waits with
-`dependency_hold`. The other jobs routed to it stay `pending` as they were queued, with
-no call and nothing written: the queue leaves them out by the format and media type each
-job was queued with, so however many jobs wait for the service, in one namespace or
-many, a due job routed elsewhere runs at the next pass. Once the hold ends, one job asks
-the service again, and the others wait for its answer. A job held after its call reached
-the service keeps its attempt, since that call may be what knocked the service out, and
-a transcription's may be paid for whatever became of it, so
-`LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` bounds such jobs; one whose service could not be
-reached sent nothing and gets its attempt back. A dependency that answers the check
-charges the attempt as any failure does, so a job that only fails on a working
-dependency still reaches `retries_exhausted`. An extractor that refuses the server's
-credential is the deployment's configuration, not an outage: the job is charged, as for
-a format no extractor takes.
+document bucket for a trivial answer, each but the embedder within 5 seconds), and while
+it does not answer, the job goes back to `pending` with its attempt refunded,
+`error_code` `dependency_hold`, and its next try at the hold's end. The hold starts at
+30 seconds and doubles to at most 5 minutes while the dependency stays down. An embedder
+or store hold stops the ingest worker until it ends, and the transcribe worker goes on.
+An extractor service that does not answer, a document extractor or a transcriber, holds
+only the jobs and sync files routed to it: every other job and sync goes on. The job
+whose call found it down waits with `dependency_hold`. The other jobs routed to it stay
+`pending` as they were queued, with no call and nothing written: the queue leaves them
+out by the format and media type each job was queued with, so however many jobs wait for
+the service, in one namespace or many, a due job routed elsewhere runs at the next pass.
+Once the hold ends, one job asks the service again, and the others wait for any answer
+from it, a refusal or a busy answer included; a service still down, at that job's call
+or at the capabilities read a transcription makes first, is held again for twice as
+long. A job held after its call reached the service keeps its attempt, since that call
+may be what knocked the service out, and a transcription's may be paid for whatever
+became of it, so `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` bounds such jobs; one whose
+service could not be reached sent nothing and gets its attempt back. A dependency that
+answers the check charges the attempt as any failure does, so a job that only fails on a
+working dependency still reaches `retries_exhausted`. An extractor that refuses the
+server's credential is the deployment's configuration, not an outage: the job is
+charged, as for a format no extractor takes.
 
 `knowledge.ingest_retry ingestion_id=<id>` runs a failed job again from its stored
 upload: nothing is uploaded again, the job keeps its id and its writer, and its attempts

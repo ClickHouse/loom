@@ -15,7 +15,7 @@ deleted, which ClickHouse's TTL drops at a later merge.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -164,18 +164,24 @@ async def cancel_requested(org: str, namespace: str, ingestion_id: str) -> bool:
 
 
 async def due(
-    limit: int, *, stale_after_s: float, refused: Sequence[str], lane: Lane = Lane.INGEST
+    limit: int,
+    *,
+    stale_after_s: float,
+    refused: Sequence[str],
+    lane: Lane = Lane.INGEST,
+    probing: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """The `lane`'s queue (`ingestions.due`); under Postgres, Postgres's queue for the org
     in turn (`pg_jobs.due`). One statement either way. Neither offers a job of the
     `refused` orgs (`org_registry.work_refused`), nor one routed to an extractor service
-    whose hold runs in this process (`held_routes`): such a job is left out by the format
-    its route is read by and its media type, after its source's pick, so its namespace
-    offers its next job on a route that is up. Once the hold ends the read offers that
-    route's jobs again, and the first one run asks the service whether it is back. A job
-    an earlier build queued has no route format stored and is not left out: the worker
-    checks each job's route before it leases it (`offered`)."""
-    held = held_routes(lane)
+    whose hold runs in this process (`held_routes`), nor while a run asks it whether it is
+    back one whose hold ran out (`probing`, the routes of the runs in flight): such a job is
+    left out by the format its route is read by and its media type, after its source's
+    pick, so its namespace offers its next job on a route that is up. Once the hold ends the
+    read offers that route's jobs again, and the first one run asks the service whether it
+    is back. A job an earlier build queued has no route format stored and is not left out:
+    the worker checks each job's route before it leases it (`offered`)."""
+    held = held_routes(lane, asking={r for r in probing if dependency_holds.service_released(r)})
     if not pg.enabled():
         return await ingestions.due(
             limit, stale_after_s=stale_after_s, refused=refused, lane=lane, held=held
@@ -193,12 +199,12 @@ async def due(
     return jobs
 
 
-def held_routes(lane: Lane) -> job_routes.HeldRoutes:
+def held_routes(lane: Lane, *, asking: Collection[str] = ()) -> job_routes.HeldRoutes:
     """The formats and media types of `lane` routed to the extractor services whose hold
-    runs in this process (`dependency_holds.held_services`), as the deployment's routes
-    send them."""
+    runs in this process (`dependency_holds.held_services`), or that a run in flight asks
+    whether they are back (`asking`), as the deployment's routes send them."""
     return job_routes.held_routes(
-        dependency_holds.held_services(),
+        dependency_holds.held_services() | frozenset(asking),
         settings.document_extractor_routes(),
         settings.document_extractor_url,
         _LANE_FORMATS[lane],
@@ -224,10 +230,13 @@ async def offered(
     lease, read or write: a job whose route (`route_of`) is held, which the read could not
     leave out (an earlier build queued it, or the hold began after the read), and a job of
     a route whose hold ran out with no answer since (`dependency_holds.service_released`)
-    beyond the first, or any while a run of that route is in flight: `probing` holds those
-    routes, and gains the route of each such first job kept. So a hold's end lets one job
-    ask the service, and the rest wait for its answer or its renewed hold."""
-    jobs = await due(limit, stale_after_s=stale_after_s, refused=refused, lane=lane)
+    past the first one the read offered. `probing` holds the routes of the runs in flight,
+    whose jobs the read leaves out while such a run asks the service whether it is back,
+    and gains the route of each such first job kept. So a hold's end lets one job ask the
+    service, and the rest wait for its answer or its renewed hold."""
+    jobs = await due(
+        limit, stale_after_s=stale_after_s, refused=refused, lane=lane, probing=probing
+    )
     kept: list[dict[str, Any]] = []
     passed: Counter[str] = Counter()
     for job in jobs:

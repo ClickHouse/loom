@@ -935,6 +935,39 @@ def test_a_transcriber_that_cannot_be_reached_holds_the_job_and_gives_its_attemp
     assert dependency_holds.recovered_since(None) == {"extractor"}
 
 
+def test_a_transcriber_still_down_when_its_hold_ends_is_held_again(
+    world: World,  # noqa: F811
+    stt: Transcriber,
+) -> None:
+    """The run after a hold's end finds the transcriber still down before any call: the
+    capabilities the outage check read past their cache cannot be read again. The check
+    confirms the outage, so the service is held again for twice as long and the job waits
+    for that hold with its attempt given back, while the queue read leaves the route's
+    other jobs out until it ends: no run of the route follows a minute later."""
+    assert isinstance(extractors.transport, _Hosts)
+    hosts = extractors.transport.apps
+    job_id = _queued(world)
+    asyncio.run(extractors.capabilities("http://stt"))  # the route, read while it answered
+    hosts.pop("stt")
+    assert _transcribe(world, job_id) == "pending"
+    first = dependency_holds.service_held("http://stt")
+    assert first is not None and first.backoff_s == 30
+    ended = first.until + timedelta(seconds=1)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(dependency_holds, "utc_now", lambda: ended)  # the job's next try
+        assert dependency_holds.service_released("http://stt")
+        assert _transcribe(world, job_id) == "pending"
+        again = dependency_holds.service_held("http://stt")
+        assert again is not None and again.backoff_s == 60
+        assert not dependency_holds.service_released("http://stt")
+        assert set(ingest_jobs.held_routes(Lane.TRANSCRIBE).own) == {"audio", "video"}
+    job = _job(world, job_id)
+    assert (job["error_code"], job["attempts"]) == ("extractor_unavailable", 0)
+    waits = job["next_attempt_at"] - again.until.replace(tzinfo=None)
+    assert abs(waits) < timedelta(milliseconds=1), "it waits for the hold, not a minute"
+    assert stt.calls == []
+
+
 def test_a_cancel_cuts_a_running_call(
     world: World,  # noqa: F811
     stt: Transcriber,

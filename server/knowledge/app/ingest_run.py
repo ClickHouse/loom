@@ -1813,6 +1813,27 @@ def _route_held(job: dict[str, Any]) -> dependency_holds.Hold | None:
 # ---- The transcribe stage of an audio or video job ----
 
 
+async def _route_down_wait(job: dict[str, Any], until: datetime) -> app_media.Wait:
+    """The wait of a job whose transcriber is down until `until`: what `admit` asks with
+    no route first (`app_media.held`: its size, its namespace's quota and cost share), so a
+    job those hold keeps their wait through the outage, else the route's own."""
+    stored = await app_media.stored_upload(job)
+    return await app_media.held(job, size=stored.size) or app_media.Wait(
+        media.Waits.EXTRACTOR_UNAVAILABLE, until
+    )
+
+
+async def _route_unread_until(e: ExtractorUnavailable) -> datetime:
+    """When a job whose transcriber's capabilities could not be read (`e`) asks again: at
+    the end of the service's hold once the outage check confirms it down, which holds it
+    (`dependency_holds.hold_service`, its backoff doubling while the outage lasts), so the
+    queue read leaves the route's other jobs out meanwhile; else once the capabilities'
+    own minute has passed."""
+    if e.url and e.url in await dependency_checks.services_down((e.url,)):
+        return to_naive_utc(dependency_holds.hold_service(e.url).until)
+    return _now() + _ROUTE_WAIT
+
+
 async def _wait(job: dict[str, Any], w: app_media.Wait) -> str:
     """Back to pending until `w.until`, the attempt refunded: a wait is no failure."""
     await _save(
@@ -2073,15 +2094,12 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
             await _refuse_early(job)  # the review and the org's room, before any spend
             if (held := dependency_holds.service_held(route_of(job))) is not None:
                 # Another run of this process found the route's transcriber down: no call.
-                wait = app_media.Wait(media.Waits.EXTRACTOR_UNAVAILABLE, to_naive_utc(held.until))
+                wait = await _route_down_wait(job, to_naive_utc(held.until))
                 return await _wait(job, wait), "waiting", backend
             try:
                 route = await extractors.media_route(str(job["format"]), job["content_type"])
-            except ExtractorUnavailable:  # what `admit` asks with no route, before the wait
-                stored = await app_media.stored_upload(job)
-                wait = await app_media.held(job, size=stored.size) or app_media.Wait(
-                    media.Waits.EXTRACTOR_UNAVAILABLE, _now() + _ROUTE_WAIT
-                )
+            except ExtractorUnavailable as e:
+                wait = await _route_down_wait(job, await _route_unread_until(e))
                 return await _wait(job, wait), "waiting", backend
             if route is None:
                 raise JobFailed("no_extractor", media.CODE_TEXT["no_extractor"])

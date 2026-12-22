@@ -14053,8 +14053,8 @@ in ClickHouse as before.
      `tests/unit/test_parked_refs.py` check N's side; the mixed-version gate does not
      check this rule.
 
-629. **The route format an ingest job is queued with**
-     (`337_ingestion_failure_class_route_format.sql`; additive column). N queues each
+629. **The route format and failure class of an ingest job**
+     (`337_ingestion_failure_class_route_format.sql`; additive columns). N queues each
      ingest job with `route_format`, the format its run routes it by
      (`job_routes.route_format`; '' for a job no extractor service takes), as a
      ClickHouse column and a key of the Postgres row, and its ingest queue read leaves
@@ -14066,10 +14066,16 @@ in ClickHouse as before.
      namespace's jobs on other routes wait behind it until the hold ends, so such rows
      can wait one per namespace behind a held route until they drain. N fills the field
      when it runs or retries such a job. The transcribe lane reads the `format` column,
-     which both builds write, so its jobs are left out under both. Nothing else changes:
-     N-1 reads neither the column nor the key, and a rollback leaves values nothing
-     reads. `tests/unit/test_job_routes.py` and `tests/unit/test_dependency_outage.py`
-     check N's side; the mixed-version gate does not check this rule.
+     which both builds write, so its jobs are left out under both. N-1's saves write
+     `failure_class` the same way, '' under ClickHouse and no key under Postgres, so a
+     held job N-1 saves reads back as `item`. N reads a media type with only spaces and
+     tabs trimmed and only ASCII letters lowercased, as both queue statements do, so a
+     media type padded with other whitespace or holding a non-ASCII capital letter can
+     go to another service on N than on N-1. Nothing else changes: N-1 reads neither the
+     columns nor the keys, and a rollback leaves values nothing reads.
+     `tests/unit/test_job_routes.py`, `tests/unit/test_dependency_outage.py` and
+     `tests/integration/test_knowledge_job_leases_pg.py` check N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

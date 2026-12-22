@@ -344,24 +344,33 @@ format no extractor takes is.
   the queue read leaves out the jobs routed to a held service
   (`ingest_jobs.held_routes`): by that format, or by the job's media type where a route
   keyed by a media type takes a format with no route of its own, as
-  `extractors.endpoint_for` routes it. A pass reads the queue in one statement under
-  either store, the held routes bound as four short lists of formats and format and
-  media type pairs (`ingestions.held_sql`, `pg_jobs._up`), none while no route is held.
-  Such a job is left out after its source's pick, so its source's later jobs still wait
-  behind it, and its namespace offers its next due job on a route that is up, in the
-  same pass however many of its jobs, or of other namespaces', wait for the held one. A
-  job the read could not leave out, one an earlier build queued with no route format
+  `extractors.endpoint_for` routes it; the media type is read as routing reads it
+  (`media_type_of`: parameters dropped, spaces and tabs trimmed, ASCII letters
+  lowercased). A pass reads the queue in one statement under either store, the held
+  routes bound as four short lists of formats and format and media type pairs
+  (`ingestions.held_sql`, `pg_jobs._up`), none while no route is held. Such a job is
+  left out after its source's pick, so its source's later jobs still wait behind it, and
+  its namespace offers its next due job on a route that is up, in the same pass however
+  many of its jobs, or of other namespaces', wait for the held one. A job the read could
+  not leave out, one an earlier build queued with no route format
   ([rolling upgrades](rolling-upgrades.md) rule 629) or one read before the hold began,
   is passed over in memory with no lease, read or write, so it stays `pending` as it was
   (`ingest_jobs.offered`). The pass's outcome counts the jobs passed over
   (`passed_over`) and names the held routes' hosts (`held_route`). Once a hold ends, the
   queue offers the route's jobs again and each process starts one of them, which asks
-  the service: the service answers and the rest follow, or the failed call holds it
-  again for twice as long. The ingest worker runs one job a pass; the transcribe lane,
-  which runs several at once, starts no other job of that route while that one runs,
-  until the service answers or is held again. So a held route costs each process one
-  call to it per hold period. A run that read its job before the hold began puts it back
-  (`dependency_hold` for a document job, `extractor_unavailable` for a transcription).
+  the service. Any answer of the service ends that release and the rest follow: its
+  capabilities, which a transcription reads before its call, an extraction, or a
+  refusal, a busy answer or a refused credential (`extractors._refuse_unless_ok`); a 5xx
+  or a timeout on the way is none. A run that finds the service still down, at its call
+  or at that capabilities read, holds it again for twice as long once the outage check
+  confirms it (`ingest_run._route_unread_until`), and that check gives the service 5 s
+  (`dependency_checks._SERVICE_CHECK_S`). The ingest worker runs one job a pass; the
+  transcribe lane, which runs several at once, leaves the route's jobs out of its queue
+  reads while that one runs (`ingest_jobs.due`'s `probing`), so another route's due job
+  still takes a free slot. So while a service stays down, each process asks it once per
+  hold period: one job's run, then the outage check. A run that read its job before the
+  hold began puts it back (`dependency_hold` for a document job, `extractor_unavailable`
+  for a transcription).
 - **A sync turn** sets a dependency failure aside uncharged. A later item that writes
   shows that the store and the upstream answered, so the failures set aside for those
   are charged; the embedder's and the extractor's wait, since that item may have reused

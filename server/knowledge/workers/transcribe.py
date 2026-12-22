@@ -7,10 +7,11 @@ the deployment's `knowledge_stt_jobs_in_flight` for each (`app_media.take_slots`
 runs them at once, each under its own lease, filling a freed slot from the queue again.
 The queue read leaves out the jobs whose transcriber this process holds
 (`ingest_jobs.due`). Once that hold ends, one job of the route runs and asks the
-transcriber whether it is back; the route's other jobs take no slot until it answers or
-is held again, and a job the read could not leave out is passed over too, with no slot,
-lease or statement (`ingest_jobs.offered`). The pass's outcome counts the jobs passed
-over and names their routes' hosts. Nothing runs until every live replica transcribes
+transcriber whether it is back; until it answers or is held again, the read leaves the
+route's other jobs out too, so they take no slot and another route's job takes a free
+one. A job the read could not leave out is passed over, with no slot, lease or statement
+(`ingest_jobs.offered`). The pass's outcome counts the jobs passed over and names their
+routes' hosts. Nothing runs until every live replica transcribes
 (`media.MEDIA_MIGRATION`), which each fill reads first, so jobs wait rather than run
 once a replica that does not transcribe appears. A deployment that routes no audio or
 video starts nothing: no such job is queued there.
@@ -139,14 +140,15 @@ async def _run_one(slot: leases.Lease, job: dict[str, Any]) -> str | None:
 async def _fill(
     running: dict[asyncio.Task[str | None], dict[str, Any]], passed: Counter[str]
 ) -> int | None:
-    """Start a run for each due job of the lane a free slot takes; how many started, None
-    while a replica that does not transcribe is live (nothing is read past the gate). The
-    gate is read first, then the queue, then a slot for at most each job found: an idle
-    deployment takes no slot lease. A job whose transcriber is held, or one of a route
-    whose hold ended while a job of it runs or past the first such job found, takes no
-    slot and no lease, and is counted in `passed` by its route (`ingest_jobs.offered`). A
-    store that cannot answer starts nothing: the calls running go on, and the next fill
-    asks again."""
+    """Start a run for each due job of the lane a free slot takes; how many started,
+    None while a replica that does not transcribe is live (nothing is read past the
+    gate). The gate is read first, then the queue, then a slot for at most each job
+    found: an idle deployment takes no slot lease. A job whose transcriber is held, or
+    one of a route whose hold ended while a run of it asks the service (the routes of
+    `running`, which the read leaves out) or past the first such job found, takes no
+    slot and no lease; one the read could not leave out is counted in `passed` by its
+    route (`ingest_jobs.offered`). A store that cannot answer starts nothing: the calls
+    running go on, and the next fill asks again."""
     if not await machines.fleet_at(get_client(), media.MEDIA_MIGRATION):
         return None
     refused = await org_registry.work_refused()

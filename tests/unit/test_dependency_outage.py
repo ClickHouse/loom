@@ -10,6 +10,7 @@ import dataclasses
 import functools
 import json
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -402,7 +403,7 @@ def test_an_extractor_service_is_down_when_it_does_not_answer(
     them down, and its type is logged."""
     asked: list[Any] = []
 
-    async def answers(services: Any) -> dict[str, bool]:
+    async def answers(services: Any, **_: Any) -> dict[str, bool]:
         asked.append(set(services))
         if isinstance(answer, Exception):
             raise answer
@@ -423,7 +424,7 @@ def test_an_extractor_service_is_down_when_it_does_not_answer(
 def test_no_extractor_service_is_asked_when_no_failure_names_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def answers(services: Any) -> dict[str, bool]:
+    async def answers(services: Any, **_: Any) -> dict[str, bool]:
         raise AssertionError("nothing to ask")
 
     monkeypatch.setattr(extractors, "answers", answers)
@@ -438,7 +439,7 @@ def test_one_extractor_service_answering_ends_no_other_service_s_hold(
     service's answer, at a check or by serving an extraction, ends its own hold alone."""
     up = {"http://pdf": False, "http://docx": False}
 
-    async def answers(services: Any) -> dict[str, bool]:
+    async def answers(services: Any, **_: Any) -> dict[str, bool]:
         return {u: up[u] for u in services}
 
     monkeypatch.setattr(extractors, "answers", answers)
@@ -503,9 +504,11 @@ def test_an_extractor_check_reads_the_services_named_past_their_cache(
 
     monkeypatch.setattr(extractors, "capabilities", capabilities)
     extractors._declared["http://default"] = (float("inf"), None)  # type: ignore[assignment]
-    assert asyncio.run(extractors.answers({"http://default", ""})) == {"http://default": True}
-    assert asyncio.run(extractors.answers({"http://pdf"})) == {"http://pdf": False}
-    assert asyncio.run(extractors.answers(set())) == {}, "none named: none asked"
+    assert asyncio.run(extractors.answers({"http://default", ""}, timeout_s=5)) == {
+        "http://default": True
+    }
+    assert asyncio.run(extractors.answers({"http://pdf"}, timeout_s=5)) == {"http://pdf": False}
+    assert asyncio.run(extractors.answers(set(), timeout_s=5)) == {}, "none named: none asked"
     assert read == ["http://default", "http://pdf"]
 
 
@@ -1589,6 +1592,22 @@ def test_a_recovery_a_failing_turn_met_is_retried_after_the_next_clean_turn(
     assert (detail["full"], detail["retry_classes"]) == (True, ["dependency"])
 
 
+def test_an_extractor_check_that_gets_no_answer_counts_it_down_within_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A service that never answers its capabilities is down once the check's own bound
+    passes, not the extraction timeout later."""
+
+    async def never(url: str) -> Any:
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(extractors, "capabilities", never)
+    monkeypatch.setattr(dependency_checks, "_SERVICE_CHECK_S", 0.05, raising=False)
+    started = time.monotonic()
+    down = asyncio.run(asyncio.wait_for(dependency_checks.services_down({"http://slow"}), 5))
+    assert down == {"http://slow"} and time.monotonic() - started < 1
+
+
 def test_a_held_pass_reads_no_source_after_its_retirements(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1767,7 +1786,7 @@ def test_an_extractor_service_s_outage_holds_the_jobs_routed_to_it_alone(
 
     url = "http://stt"
 
-    async def answers(services: Any) -> dict[str, bool]:
+    async def answers(services: Any, **_: Any) -> dict[str, bool]:
         return {u: False for u in services}
 
     saved: list[dict[str, Any]] = []

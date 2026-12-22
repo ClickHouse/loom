@@ -252,6 +252,46 @@ async def test_the_open_jobs_with_a_cancel_are_read_on_their_own_index(
     assert '"Index Name": "knowledge_jobs_open"' not in plan
 
 
+# ---- held routes ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lane", ["ingest", "transcribe"])
+async def test_the_queue_leaves_out_the_jobs_routed_to_a_held_service(dsn: str, lane: str) -> None:
+    """Over each deployment of `held_routes_fake.CASES` and every format and media type of
+    the lane, the statement (`pg_jobs._up`, its route lists bound non-empty) leaves out
+    exactly the jobs the router sends to a held service, as the Python reading of the
+    condition does (`held_routes_fake.held_out`, which `tests/unit/test_job_routes.py`
+    checks against the router): the media type read with its parameters dropped, spaces
+    and tabs trimmed and ASCII letters lowercased."""
+    from server.core.document_formats import route_key
+    from server.knowledge.domain import job_routes
+    from server.knowledge.store import pg_jobs
+    from server.knowledge.store.ingestions import Lane
+    from tests.unit.held_routes_fake import CASES, CONTENT_TYPES, LANES, held_out
+
+    the_lane = Lane(lane)
+    combos = [(fmt, ct) for fmt in LANES[the_lane] for ct in CONTENT_TYPES]
+    jobs: dict[str, tuple[str, str]] = {}
+    for n, (fmt, ct) in enumerate(combos):
+        stored = {"format": fmt} if the_lane is Lane.TRANSCRIBE else {"route_format": fmt}
+        row = await _job(
+            "acme", namespace=f"ns{n}", source_uri=f"up://{n}", content_type=ct, **stored
+        )
+        jobs[row["ingestion_id"]] = (fmt, ct)
+    for case, (routes, default, services) in CASES.items():
+        held = job_routes.held_routes(
+            frozenset(services),
+            {route_key(k): url for k, url in routes.items()},
+            default,
+            LANES[the_lane],
+        )
+        rows = await pg_jobs.due(1000, stale_after_s=120, refused=[], lane=the_lane, held=held)
+        offered = {j["ingestion_id"] for j in rows}
+        up = {i for i, (fmt, ct) in jobs.items() if not held_out(held, fmt, ct)}
+        assert offered == up, case
+        assert bool(held) == (len(up) < len(jobs)), case
+
+
 # ---- the transcribe lane --------------------------------------------------------------
 
 

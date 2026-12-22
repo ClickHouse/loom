@@ -162,11 +162,12 @@ def recovered_since(at: datetime | None) -> frozenset[str]:
 
 
 def service_answered(url: str) -> None:
-    """The extractor service at `url` answered, at a check or by serving an extraction or
-    a transcript to any caller: its hold ends. The extractors count as recovered
-    (`recovered_since`) only once no other service's hold is left running: a file given up
-    on an extractor names no service, and one routed to a service still held would be
-    asked for again only to wait for it."""
+    """The extractor service at `url` answered, at a check, with its capabilities, or to
+    an extraction or a transcription call of any caller, a refusal or a busy answer
+    included: its hold ends. The extractors count as recovered (`recovered_since`) only
+    once no other service's hold is left running: a file given up on an extractor names
+    no service, and one routed to a service still held would be asked for again only to
+    wait for it."""
     if _SERVICES.pop(url, None) is not None:
         _ANSWERED_UNDER_HOLD.add(url)
         _extractors_recovered()

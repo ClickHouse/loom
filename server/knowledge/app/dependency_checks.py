@@ -27,6 +27,9 @@ log = logging.getLogger(__name__)
 
 # How long the stores have to answer the check that confirms their outage.
 _STORE_CHECK_S = 5.0  # not a setting: a trivial request; past this the store is not serving
+# How long an extractor service has to answer its capabilities in that check, as a store
+# has: not the extraction timeout, which bounds a whole document's call.
+_SERVICE_CHECK_S = 5.0  # not a setting: a short GET; past this the service is not serving
 # An embedder probe refused for one org (its model calls switched off or held, its identity
 # unread, its key refused): the org's state, not an outage.
 _ORG_REFUSED: tuple[type[Exception], ...] = (*customer.HOLDS, CredentialsRefused)
@@ -71,16 +74,16 @@ async def down(dep: Dependency, *, src: KnowledgeSource | None = None) -> bool:
 
 async def services_down(urls: Collection[str]) -> frozenset[str]:
     """The extractor services among `urls`, the ones failures came from
-    (`ExtractorUnavailable.url`), that do not answer their capabilities now, each read
-    past their cache (`extractors.answers`), so one route down never makes another's
-    failures an outage; nothing is asked for '' or when none is named. One that answers
-    ends its hold (`dependency_holds.service_answered`). A check that raises counts every
-    service named as down, its type logged."""
+    (`ExtractorUnavailable.url`), that do not answer their capabilities within
+    `_SERVICE_CHECK_S` now, each read past their cache (`extractors.answers`), so one route
+    down never makes another's failures an outage; nothing is asked for '' or when none is
+    named. One that answers ends its hold (`dependency_holds.service_answered`). A check
+    that raises counts every service named as down, its type logged."""
     named = {u for u in urls if u}
     if not named:
         return frozenset()
     try:
-        asked = await extractors.answers(named)
+        asked = await extractors.answers(named, timeout_s=_SERVICE_CHECK_S)
     except Exception as e:  # noqa: BLE001 — a check that cannot answer holds; it never charges an item
         log.warning(
             "knowledge passes: the extractor check raised %s; counted down", type(e).__name__

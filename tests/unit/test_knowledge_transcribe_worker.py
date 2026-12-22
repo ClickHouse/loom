@@ -391,6 +391,38 @@ def test_a_route_whose_hold_ended_starts_one_job_until_its_service_answers(
     assert [i for i, _ in fleet.ran][:1] == ["job-0"]
 
 
+def test_a_probe_in_flight_leaves_its_route_out_so_another_transcriber_s_job_starts(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """Nine namespaces' audio jobs wait on the transcriber whose hold just ended, ahead of a
+    video job routed to another. The first fill starts one audio job, which asks the
+    service; while it runs, the next fill's one read leaves the route's jobs out, so the
+    video job, past the first read's eight candidates, starts in the same pass."""
+    from server.knowledge.app import dependency_holds
+
+    settings_override(
+        knowledge_stt_jobs_in_flight=3,
+        knowledge_transcribe_interval_seconds=0.02,
+        document_extractors_json='{"audio": "http://stt-audio", "video": "http://stt-video"}',
+    )
+    ended = dependency_holds.hold_service("http://stt-audio").until
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: ended)
+    video = {**_job(99), "namespace": "calls", "format": "video", "content_type": "video/mp4"}
+    fleet.due = [{**_job(n), "namespace": f"ns{n}"} for n in range(9)] + [video]
+    while_probing: list[str] = []
+
+    async def video_started() -> None:
+        while True:
+            fleet.started.clear()
+            if len(fleet.ran) >= 2:
+                break
+            await fleet.started.wait()
+        while_probing.extend(i for i, _ in fleet.ran)
+
+    _scenario(fleet, lambda: asyncio.wait_for(video_started(), timeout=5))
+    assert while_probing == ["job-0", "job-99"]
+
+
 def test_a_fill_while_the_refused_orgs_are_unknown_reads_no_queue_and_takes_no_slot(
     fleet: Fleet,
 ) -> None:

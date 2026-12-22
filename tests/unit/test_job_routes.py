@@ -12,49 +12,15 @@ from typing import Any
 
 import pytest
 
-from server.core.document_formats import KNOWN_FORMATS, MEDIA_FORMATS
+from server.core.document_formats import KNOWN_FORMATS, media_type_of
 from server.knowledge.app import dependency_holds, extractors, ingest_jobs, ingest_run
 from server.knowledge.domain import job_routes
 from server.knowledge.store import ingestions
 from server.knowledge.store.ingestions import Lane
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.held_routes_fake import held_out
+from tests.unit.held_routes_fake import CASES, CONTENT_TYPES, LANES, held_out
 
 SHA = "a" * 64
-
-# Each case: the deployment's routes, its default extractor and the services held.
-CASES: dict[str, tuple[dict[str, str], str, set[str]]] = {
-    "the default service": ({"pdf": "http://pdf"}, "http://word:9000", {"http://word:9000"}),
-    "a format's own route": ({"pdf": "http://pdf/"}, "http://word", {"http://pdf"}),
-    "a media type's route": ({"text/csv": "http://csv"}, "http://word", {"http://csv"}),
-    "the default, a media type's route up": (
-        {"text/csv": "http://csv"},
-        "http://word",
-        {"http://word"},
-    ),
-    "the default and a format's route": (
-        {"pdf": "http://pdf", "text/csv": "http://csv"},
-        "http://word",
-        {"http://word", "http://pdf"},
-    ),
-    "a transcriber": ({"audio": "http://stt", "video/mp4": "http://vid"}, "", {"http://stt"}),
-    "a media type's transcriber": (
-        {"audio": "http://stt", "video/mp4": "http://vid"},
-        "http://word",
-        {"http://vid"},
-    ),
-}
-CONTENT_TYPES = [
-    "",
-    "text/csv; charset=utf-8",
-    "TEXT/CSV",
-    "application/pdf",
-    "text/plain",
-    "video/mp4",
-    "audio/mpeg",
-    "application/octet-stream",
-]
-LANES = {Lane.INGEST: KNOWN_FORMATS, Lane.TRANSCRIBE: MEDIA_FORMATS}
 
 
 def _held(settings_override: Any, case: str, lane: Lane) -> job_routes.HeldRoutes:
@@ -85,6 +51,22 @@ def test_no_route_held_leaves_out_nothing(settings_override: Any) -> None:
     assert ingest_jobs.held_routes(Lane.TRANSCRIBE) == job_routes.NONE_HELD
     dependency_holds.service_answered("http://word")
     assert not ingest_jobs.held_routes(Lane.INGEST)
+
+
+@pytest.mark.parametrize(
+    ("given", "read"),
+    [
+        ("Text/CSV; charset=utf-8", "text/csv"),
+        ("text/csv\t; charset=utf-8", "text/csv"),  # HTTP whitespace: space and tab
+        (" \ttext/csv \t", "text/csv"),
+        ("\x0btext/csv", "\x0btext/csv"),  # no other whitespace
+        ("TEXT/MAR\u212aDOWN", "text/mar\u212adown"),  # ASCII letters alone lowered
+    ],
+)
+def test_a_media_type_is_read_as_the_queue_statements_read_it(given: str, read: str) -> None:
+    """The router's reading of a media type (`media_type_of`) is the queue statements':
+    its parameters dropped, spaces and tabs trimmed, ASCII letters lowercased."""
+    assert media_type_of(given) == read
 
 
 def _row(n: int, fmt: str, content_type: str, lane: Lane) -> str:

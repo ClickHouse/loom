@@ -289,6 +289,9 @@ async def capabilities(url: str) -> Capabilities:
         ) from e
     _declared[url] = (time.monotonic() + _CAPABILITIES_TTL_S, caps)
     _unreadable.pop(url, None)  # read again (by an ingest, say): the listing counts it
+    # It answered, whoever asked: its hold ends, and a hold that ran out is no longer
+    # waiting for a call to ask whether it is back.
+    dependency_holds.service_answered(url)
     return caps
 
 
@@ -407,21 +410,22 @@ async def configured_services(*, timeout_s: float) -> list[Service]:
     return list(await asyncio.gather(*(read(u, s) for u, s in _setting_names().items())))
 
 
-async def answers(services: Collection[str]) -> dict[str, bool]:
+async def answers(services: Collection[str], *, timeout_s: float) -> dict[str, bool]:
     """Whether each of `services` answers its capabilities now, by its URL, each read past
-    the minute's cache: the check that confirms an extractor outage before a background
-    pass holds on it, asked of the services the failures came from alone, so one route
-    down never makes another's failures an outage. A service that refuses the server's
-    credential answers (`ExtractorRefused`)."""
+    the minute's cache within `timeout_s` (past it, it does not): the check that confirms
+    an extractor outage before a background pass holds on it, asked of the services the
+    failures came from alone, so one route down never makes another's failures an outage.
+    A service that refuses the server's credential answers (`ExtractorRefused`)."""
     urls = sorted({u for u in services if u})
 
     async def answered(url: str) -> bool:
         _declared.pop(url, None)
         try:
-            await capabilities(url)
+            async with asyncio.timeout(timeout_s):
+                await capabilities(url)
         except ExtractorRefused:
             return True  # it answered: the credential is the configuration's to mend
-        except ExtractorUnavailable:
+        except (ExtractorUnavailable, TimeoutError):
             return False
         return True
 
@@ -580,7 +584,11 @@ async def _refuse_unless_ok(r: httpx.Response, url: str) -> None:
     ExtractorUnavailable it raises is `sent`: the service answered the call. ExtractorBusy
     for a 429, the service's refusal of the source for a 4xx other than a refused token or
     a timeout, else ExtractorUnavailable (`_not_ok`): a redirect, another 2xx, a refused
-    token, a 5xx."""
+    token, a 5xx. A 429 or a 4xx other than a timeout on the way is the service's own
+    answer, as the outage check counts one: its hold ends (`service_answered`), so a hold
+    that ran out is no longer waiting for a call to ask whether it is back."""
+    if r.status_code == 429 or (400 <= r.status_code < 500 and r.status_code != 408):
+        dependency_holds.service_answered(url)
     if r.status_code == 429:  # before the unavailable 4xx: the wait is the answer
         wait = _retry_after(r.headers.get("retry-after"))
         raise ExtractorBusy(f"the extractor is busy; it asks for {wait:g} s", wait, url=url)

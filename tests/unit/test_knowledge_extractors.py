@@ -162,7 +162,7 @@ async def test_a_service_that_refuses_the_token_is_unavailable(
     with pytest.raises(extractors.ExtractorRefused, match="401") as e:
         await extractors.extract(b"# a", name="a.md")
     assert failures.dependency_of(e.value) is None
-    assert await extractors.answers({"http://ref"}) == {"http://ref": True}
+    assert await extractors.answers({"http://ref"}, timeout_s=5) == {"http://ref": True}
 
 
 async def test_a_served_extraction_ends_its_service_s_hold_whoever_asked(
@@ -177,6 +177,64 @@ async def test_a_served_extraction_ends_its_service_s_hold_whoever_asked(
     await extractors.extract(b"# a", name="a.md")
     assert dependency_holds.service_held("http://ref") is None
     assert dependency_holds.recovered_since(None) == {"extractor"}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "raised"),
+    [
+        (422, {"error": {"code": "corrupt", "message": "unreadable"}}, extractors.ExtractionFailed),
+        (
+            422,
+            {"error": {"code": "format_unavailable", "message": "no pdf"}},
+            extractors.FormatUnavailable,
+        ),
+        (429, {}, extractors.ExtractorBusy),
+        (401, {}, extractors.ExtractorRefused),
+    ],
+)
+async def test_any_answer_of_the_service_ends_the_release_of_its_hold(
+    hosts: _Hosts,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    body: dict[str, Any],
+    raised: type[Exception],
+) -> None:
+    """Once a hold ran out, a refusal of the source, a busy answer or a refused credential
+    shows the service serving as an extraction does: the next call is no probe."""
+    hosts.apps["ref"] = _stub(lambda r: JSONResponse(body, status_code=status), ["markdown"])
+    await extractors.capabilities("http://ref")  # read before the hold
+    ended = dependency_holds.hold_service("http://ref").until
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: ended)
+    assert dependency_holds.service_released("http://ref")
+    with pytest.raises(raised):
+        await extractors.extract(b"# a", name="a.md")
+    assert not dependency_holds.service_released("http://ref")
+
+
+async def test_an_answer_of_a_proxy_on_the_way_does_not_end_the_release(
+    hosts: _Hosts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 5xx or a timeout on the way is no answer of the service: the run's failure asks
+    the outage check, which holds it again with its backoff doubled."""
+    hosts.apps["ref"] = _stub(lambda r: Response(status_code=503), ["markdown"])
+    await extractors.capabilities("http://ref")
+    ended = dependency_holds.hold_service("http://ref").until
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: ended)
+    with pytest.raises(extractors.ExtractorUnavailable):
+        await extractors.extract(b"# a", name="a.md")
+    assert dependency_holds.service_released("http://ref")
+
+
+async def test_a_capabilities_read_that_answers_ends_the_release(
+    hosts: _Hosts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transcription's run reads its route's capabilities before its call: their answer
+    shows the service back, so the route's other jobs run beside that call."""
+    ended = dependency_holds.hold_service("http://ref").until
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: ended)
+    await extractors.capabilities("http://ref")
+    assert not dependency_holds.service_released("http://ref")
+    assert dependency_holds.service_held("http://ref") is None
 
 
 async def test_an_extraction_says_whether_its_call_reached_the_service(

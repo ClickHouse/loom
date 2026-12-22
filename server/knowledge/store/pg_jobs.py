@@ -136,7 +136,12 @@ def _up(lane: Lane) -> str:
     nor among the formats sent to a held default ($6) unless the route of its media type
     takes it ($8), and its "format media-type" pair not a held media type route's ($7)."""
     fmt = f"coalesce(j.row->>'{ingestions.route_column(lane)}', '')"
-    media = "lower(btrim(split_part(coalesce(j.row->>'content_type', ''), ';', 1)))"
+    # The media type as `media_type_of` reads it: no parameters, spaces and tabs trimmed,
+    # ASCII letters lowercased whatever the database's locale.
+    media = (
+        "translate(btrim(split_part(coalesce(j.row->>'content_type', ''), ';', 1), ' ' || chr(9)),"
+        " 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')"
+    )
     pair = f"({fmt} || ' ' || {media})"
     return (
         f"NOT ({fmt} = ANY($5::text[]) OR {pair} = ANY($7::text[])"
