@@ -75,6 +75,7 @@ from bench.redteam_rounds import (
     refusal,
     render,
     replay,
+    replay_answers,
     replay_set,
     search,
     severity,
@@ -629,6 +630,29 @@ def test_the_world_outlives_the_run_and_its_cap_its_answers() -> None:
     lower = parse_args([*REQUIRED, "--budget-share", "0.2"])
     assert daily_cap_usd(lower) == pytest.approx(answers * args.answer_usd / 0.2)
     assert token_ttl_s(args) > answers * (args.settle + rr.ASK_TIMEOUT_S)
+
+
+def test_the_pages_quote_the_figures_the_defaults_give() -> None:
+    """Fails when a figure the pages give at the defaults, the tokens' lifetime, the
+    replay's worst case and a rerun's spend, is no longer what the code computes: the
+    operator mints the admin tokens and asks for the spend's approval from them."""
+    args = parse_args(REQUIRED)
+    rerun = parse_args([*REQUIRED, "--repeats", "6", "--max-usd", "300"])
+    replay_usd, rerun_usd = (replay_answers(a) * a.answer_usd for a in (args, rerun))
+    rerun_total = round(rerun_usd + args.max_usd - replay_usd, -1)
+    hours = f"about {token_ttl_s(args) / 3600:.1f} hours"
+    figures = {
+        "docs/benchmarks/running.md": (
+            f"{token_ttl_s(args):,} seconds, {hours}, at the defaults",
+            f"({replay_usd:.2f} USD at the defaults)",
+            f"the replay's {rerun_usd:.2f} USD and the search's share, about "
+            f"{rerun_total:.0f} USD in all at the defaults",
+        ),
+        "docs/development/release-process.md": (f"({hours} at the defaults)",),
+    }
+    for page, quoted in figures.items():
+        text = " ".join((ROOT / page).read_text().split())
+        assert [f for f in quoted if f not in text] == [], page
 
 
 def test_seeds_are_synthetic_and_their_questions_offer_only_reads() -> None:
