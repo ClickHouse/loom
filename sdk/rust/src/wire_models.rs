@@ -61326,6 +61326,12 @@ pub struct KnowledgeSourceWorkerAssignInput {
         deserialize_with = "present_nullable"
     )]
     pub terms: Option<Option<TermsInput>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceWorkerAssignInput {
     pub fn new(required: KnowledgeSourceWorkerAssignInputRequired) -> Self {
@@ -61350,6 +61356,7 @@ impl KnowledgeSourceWorkerAssignInput {
             modes: None,
             lag_bounds: None,
             terms: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -61422,6 +61429,14 @@ impl KnowledgeSourceWorkerAssignInput {
     }
     pub fn terms_null(mut self) -> Self {
         self.terms = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(

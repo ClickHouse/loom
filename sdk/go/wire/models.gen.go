@@ -12068,6 +12068,7 @@ type KnowledgeSourceWorkerAssignInput struct {
 	Modes               Optional[map[string]*RungChoice] `json:"modes,omitempty"`
 	LagBounds           Optional[LagBoundsInput]         `json:"lag_bounds,omitempty"`
 	Terms               Optional[TermsInput]             `json:"terms,omitempty"`
+	IncludePerItem      json.RawMessage                  `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignOutput is the response from knowledge.source.worker_assign.

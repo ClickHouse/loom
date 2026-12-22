@@ -12296,6 +12296,7 @@ export interface KnowledgeSourceWorkerAssignInput {
   lag_bounds?: LagBoundsInput | null;
   /** Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. */
   terms?: TermsInput | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeSourceWorkerAssignOutput {

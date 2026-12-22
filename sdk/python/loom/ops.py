@@ -24558,6 +24558,7 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceAssignedItem(TypedDict, total=False):
@@ -24587,6 +24588,7 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
