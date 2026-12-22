@@ -210,15 +210,15 @@ def _reconcile_harness(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, stale: list[str], owed: dict[str, Any]
 ) -> list[str]:
     """`loom code reconcile --heal` on stubbed stores: the record of owed dependents is
-    `owed`, and each take of the lease, fetch, read of the head and of the record, and heal
-    is seen in order. The head is `e…` before the lease is held and `f…` once it is, as when
-    the holder the run waited for indexed a newer commit."""
+    `owed`, and each connect, take of the lease, fetch, read of the head and of the record,
+    and heal is seen in order. The head is `e…` before the lease is held and `f…` once it
+    is, as when the holder the run waited for indexed a newer commit."""
     seen: list[str] = []
     lease = _held_lease(monkeypatch, seen)
     cfg = repo_config(org="acme", namespace="code-x", git_dir=str(tmp_path))
 
-    async def nothing(*_a: Any, **_k: Any) -> None:
-        return None
+    async def connect(*_a: Any, **_k: Any) -> None:
+        seen.append("connect")
 
     async def fetch(*_a: Any, **_k: Any) -> None:
         seen.append(f"fetch:{lease['held']}")
@@ -240,7 +240,7 @@ def _reconcile_harness(
 
     monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
-    monkeypatch.setattr(code_maintenance, "connect_declared", nothing)
+    monkeypatch.setattr(code_maintenance, "connect_declared", connect)
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: object())
     monkeypatch.setattr(gitrepo, "fetch", fetch)
     monkeypatch.setattr(gitrepo, "head_sha", head)
@@ -270,6 +270,7 @@ def test_a_heal_resolves_the_head_and_writes_under_the_entrys_refresh_lease(
     seen = _reconcile_harness(monkeypatch, tmp_path, ["a.py"], {})
     assert _reconcile() == 0
     assert seen == [
+        "connect",
         f"take {_NAME}",
         "fetch:True",
         "head:True",
@@ -283,10 +284,10 @@ def test_a_heal_with_nothing_stale_or_owed_writes_nothing_and_a_read_takes_no_le
 ) -> None:
     seen = _reconcile_harness(monkeypatch, tmp_path, [], {})
     assert _reconcile() == 0
-    assert seen == [f"take {_NAME}", "fetch:True", "head:True", "read_owed:True"]
+    assert seen == ["connect", f"take {_NAME}", "fetch:True", "head:True", "read_owed:True"]
     seen.clear()
     assert _reconcile(heal=False) == 0
-    assert seen == ["fetch:False", "head:False"]
+    assert seen == ["connect", "fetch:False", "head:False"]
 
 
 def test_a_heal_runs_what_an_earlier_heal_owes_under_the_lease(
@@ -294,7 +295,14 @@ def test_a_heal_runs_what_an_earlier_heal_owes_under_the_lease(
 ) -> None:
     seen = _reconcile_harness(monkeypatch, tmp_path, [], {"b.py": []})
     assert _reconcile() == 0
-    assert seen == [f"take {_NAME}", "fetch:True", "head:True", "read_owed:True", "heal [] @f:True"]
+    assert seen == [
+        "connect",
+        f"take {_NAME}",
+        "fetch:True",
+        "head:True",
+        "read_owed:True",
+        "heal [] @f:True",
+    ]
 
 
 def test_a_heal_whose_lease_stays_held_writes_nothing(
@@ -303,7 +311,7 @@ def test_a_heal_whose_lease_stays_held_writes_nothing(
     seen = _reconcile_harness(monkeypatch, tmp_path, ["a.py"], {})
     _refused(monkeypatch, leases.LeaseBusy(_NAME))
     assert _reconcile() == 1
-    assert seen == []
+    assert seen == ["connect"]
     assert f"the refresh lease {_NAME} stayed held" in capsys.readouterr().err
 
 
@@ -314,8 +322,8 @@ def test_a_heal_refused_for_its_embedder_does_not_wait_for_the_lease(
     capsys: pytest.CaptureFixture[str],
     postgres: bool,
 ) -> None:
-    """Refused before the lease, the fetch and the stale-path scan, even with nothing
-    stale or owed."""
+    """Refused before the connect, the lease, the fetch and the stale-path scan, even with
+    nothing stale or owed: on a recording cell the connect would record the org."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     seen = _reconcile_harness(monkeypatch, tmp_path, [], {})
     monkeypatch.setattr(
