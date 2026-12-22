@@ -17,11 +17,11 @@ from typing import Any
 import pytest
 
 from server.core.ch import set_query_tag
+from tests.integration._delegation import FRONT_DOOR, World, call_op, stored_now
+from tests.integration._delegation import world as world  # the fixture
 from tests.integration._eventually import eventually
 from tests.integration._resources import register_rows
-from tests.integration.test_delegation_consent import World, _now, _op
-from tests.integration.test_delegation_consent import world as world
-from tests.integration.test_delegation_tokens import FRONT_DOOR, _grant_ada, _keyed_bot, _tokens
+from tests.integration.test_delegation_tokens import _grant_ada, _keyed_bot, _tokens
 from tests.integration.test_delegation_tokens import served as served
 
 pytestmark = pytest.mark.asyncio
@@ -53,7 +53,7 @@ async def _handle(w: World) -> str:
     address is hers and needs no sign-in link to count as hers, so the audience
     `user:<her address>` names her by the handle. Her password account's address is hers
     only once a single sign-on link verifies it."""
-    now = _now()
+    now = stored_now()
     handle = f"ada-{uuid.uuid4().hex[:6]}"
     row = {
         "org": w.org,
@@ -78,7 +78,7 @@ async def _read(
     body: dict[str, Any] = {"org": w.org, "namespace": w.ordinary, **item}
     if audience:
         body["audience"] = audience
-    r = await _op(w, token, op, body, **{"X-Request-Id": rid, **headers})
+    r = await call_op(w, token, op, body, **{"X-Request-Id": rid, **headers})
     assert r.status_code == 200 and r.json()["found"], r.text[:400]
 
 
@@ -110,7 +110,7 @@ async def test_each_receipt_names_the_bot_the_person_and_the_audience(world: Wor
     ada = w.session(w.ada)
     memory = {"agent": "w", "memory_key": KEY}
     stored = {"org": w.org, "namespace": w.ordinary, **memory}
-    r = await _op(w, ada, "memory.set", {**stored, "value": "refunds close after 30 days"})
+    r = await call_op(w, ada, "memory.set", {**stored, "value": "refunds close after 30 days"})
     assert r.status_code == 200, r.text[:400]
     copy = await _mirrored_copy.install(w.org, w.ordinary, COPY, AccessList(emails=(w.ada,)))
     mirrored = {"source_uri": copy.public_uri}
@@ -122,7 +122,7 @@ async def test_each_receipt_names_the_bot_the_person_and_the_audience(world: Wor
     for item, prefix in ((memory, ""), (mirrored, "copy_")):
         await _read(w, ada, rid[f"{prefix}person"], item)
         await _read(w, delegated, rid[f"{prefix}delegated"], item, f"user:{w.ada}")
-    await _read(w, w.bot_token(bot), rid["bot"], memory)
+    await _read(w, await w.bot_token(bot), rid["bot"], memory)
     await _read(w, trusted, rid["acting_for"], memory, **{"X-Loom-On-Behalf-Of": w.ada})
 
     # (actor, bot, person, audience) of each read: a delegated read for a person audience
