@@ -561,6 +561,22 @@ A runtime that loads Loom's context is offered the skill there. Pull it only for
 that does not:
 [use one route per client](../features/skills.md#pull-a-skill-to-a-folder).
 
+### What the bot reads on a `context` connection
+
+On `?toolset=context`, as over HTTP, a search with no `namespaces` reads every namespace
+the bot's roles name. A bot registered `--acting-for strict` that acts for a person, or
+that holds a person's delegation token, reads only the namespaces both its roles and the
+person's live grants reach; a search names and counts nothing of the others. With
+`namespaces`, the search reads those alone, and counts a name it cannot read in
+`namespaces_unread_count` as it counts a name that does not exist. The catalogue's
+[usage order](../features/unified-search.md#catalogue-cards) counts the cards the bot read
+for one person only on that person's searches.
+
+The connection runs no write and no `assistant.ask` for any token, so a synced document
+that tells the bot to delete a memory or revoke a grant gets the read-only refusal
+(`UNKNOWN_OP`, naming `?toolset=core+context`) and nothing changes
+([the `context` toolset](../reference/mcp.md#the-context-toolset)).
+
 ## 4. Decide what the bot writes
 
 The plugins capture a coding session on their own. A bot outside them decides what to write.

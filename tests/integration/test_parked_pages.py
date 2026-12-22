@@ -1,11 +1,12 @@
 """A relevance search cut by its reply budget continues from a parked list of the hits it
 left out, against a running server: following `cut.next` until it is absent serves every
 hit of the uncut answer once, in its order, by relevance and by date, and a page runs no
-search. A hit that changed, was excluded or deleted between the call and the page is
-counted `changed_since_page`; a page past its lifetime is answered `page_expired`, over
-HTTP and over MCP, and no source's access bound changes that lifetime. A page presented
-by another caller or in another namespace, and one whose caller lost a grant, are the
-tenant-isolation cases of `test_cross_principal_leakage.py`, which reuses the helpers here.
+search. A hit that changed, was excluded or deleted between the call and the page, or
+held the words of a person erased in between, is counted `changed_since_page`; a page
+past its lifetime is answered `page_expired`, over HTTP and over MCP, and no source's
+access bound changes that lifetime. A page presented by another caller or in another
+namespace, and one whose caller lost a grant, are the tenant-isolation cases of
+`test_cross_principal_leakage.py`, which reuses the helpers here.
 """
 
 from __future__ import annotations
@@ -543,6 +544,111 @@ async def test_an_excluded_document_is_withheld_and_the_rest_served(
     assert _uris(page["results"]) == [u for u in uris[kept:] if u != excluded]
     assert _withheld(page) == 1
     assert "Ledger 6" not in json.dumps(page)
+
+
+# The person a speaker erasure removes from the transcript the last case writes.
+_ANA_EMAIL = "ana.ruiz@acme.test"
+
+
+def _documents_of(answer: dict[str, Any]) -> list[str]:
+    """The document hits of a `search.query` answer, in the order it serves them."""
+    return _uris((answer.get("knowledge") or {}).get("results") or [])
+
+
+async def _finished_erasure(http: httpx.AsyncClient, org: str, erasure_id: str) -> dict[str, Any]:
+    """The speaker erasure's status once it ended."""
+
+    async def ended() -> dict[str, Any] | None:
+        status = await _post(http, "erasure.status", {"org": org, "erasure_id": erasure_id})
+        return status if status.get("status") in ("completed", "failed", "abandoned") else None
+
+    return await eventually(ended, max_wait=420, interval=2, description="the erasure's end")
+
+
+async def test_a_person_erased_between_the_call_and_its_page_is_withheld_and_the_rest_served(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """A transcript in which one person speaks ranks among the hits a cut `search.query`
+    left out. A speaker erasure of that person, requested from its preview and finished
+    between the call and its page, rewrites the transcript and keeps the person's words
+    out of later syncs: the page serves none of it, counts it `changed_since_page`, serves
+    the others in order and leaves one receipt per hit it serves."""
+    from loom.erasure import speaker_request_from_preview
+
+    from server.knowledge.domain.discussion import Participant
+    from server.knowledge.store import sources as sources_store
+    from tests.integration import _speakers
+    from tests.integration._consolidation import process_stores
+
+    me = minted_identity(mint_test_token, "parked-erased")
+    org, ns = me["org"], me["namespace"]
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    ana = Participant("Ana Ruiz", _ANA_EMAIL, "zoom-ana")
+    ben = Participant("Ben Ortiz", "ben@acme.test", "zoom-ben")
+    async with _client(control_plane_url, me["token"]) as http:
+        uris = await _documents(http, org, ns, 19)
+        weekly = _speakers.source(org, ns, "Weekly planning", "recording")
+        async with process_stores(control_plane_url):
+            await sources_store.insert_source(weekly)
+            # Mostly other words: it ranks after every document.
+            meeting = await _speakers.meeting(
+                weekly,
+                "Weekly planning",
+                [("Ana Ruiz", "harbor ledger " + _FILLER * 12), ("Ben Ortiz", _FILLER)],
+                [ana, ben],
+            )
+        body = {
+            "org": org,
+            "namespace": ns,
+            "query": QUERY,
+            "sections": ["knowledge"],
+            "search_mode": "lexical",
+            "namespace_scope": "this",
+            "top_k": 30,
+        }
+
+        async def whole() -> dict[str, Any] | None:
+            out = await _post(http, "search.query", body)
+            return out if len(_documents_of(out)) >= 20 else None
+
+        full = await eventually(whole, max_wait=30, description="20 hits are searchable")
+        order = _documents_of(full)
+        assert order == [*uris, meeting], order
+        budget = _compact({**full, "knowledge": {"results": full["knowledge"]["results"][:12]}})
+        cut = await _post(http, "search.query", {**body, "reply_chars": budget + 600})
+        kept = _documents_of(cut)
+        assert cut["truncated"] is True and 0 < len(kept) < 19, kept
+
+        async with _client(control_plane_url, admin) as erasing:
+            request = {"org": org, "namespaces": [ns], "identifiers": {"emails": [_ANA_EMAIL]}}
+            answer = await _post(erasing, "erasure.speaker_preview", request)
+            sent = speaker_request_from_preview(
+                {"request": request, "answer": answer}, requester="ops@acme.test", reference="T-9"
+            )
+            started = await _post(erasing, "erasure.request", {"org": org, **sent})
+            status = await _finished_erasure(erasing, org, started["erasure_id"])
+        assert status["status"] == "completed" and status["documents_rewritten"] == 1, status
+
+        page = await _rest(http, "search.query", cut)
+        # The same page again, under a request id of its own: what it receipted.
+        request_id = f"parked-erased-{uuid.uuid4().hex[:12]}"
+        arguments = {**cut["cut"]["next"]["arguments"], "reply_chars": _WHOLE_PAGE}
+        again = await _post(http, "search.query", arguments, request_id=request_id)
+    served = _documents_of(page)
+    assert kept + served == uris
+    assert _documents_of(again) == served
+    assert _withheld(page) == 1
+    assert "Ana Ruiz" not in json.dumps(page) and "abstain_code" not in page
+
+    async def receipts() -> list[str]:
+        rows = ch_client.query(
+            "SELECT item_key FROM loom.read_receipts WHERE org = {org:String}"
+            " AND request_id = {rid:String} ORDER BY item_key",
+            parameters={"org": org, "rid": request_id},
+        ).result_rows
+        return [str(r[0]) for r in rows] if len(rows) >= len(served) else []
+
+    assert await eventually(receipts, description="the page's receipts land") == sorted(served)
 
 
 async def test_a_cut_search_by_date_continues_from_its_page_and_not_a_cursor(

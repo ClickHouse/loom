@@ -314,6 +314,7 @@ _SAVED_USER = "saved-canary-user"
 # The subject of the walk's token scoped to namespace B. It holds a viewer grant on
 # namespace A and on the erasure canary's namespace, so a flat token of it reads both.
 _SCOPED_SUBJECT = "leak-scoped"
+_BOT_SUBJECT = "sa:leak-bot"
 # Surfaces the suite must exercise with a well-formed body (no 422) or fail.
 _CORE = {
     "memory.search",
@@ -642,6 +643,21 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
             "org": org,
             "namespace": s.ns_a,
             "subject": _SCOPED_SUBJECT,
+            "role": "viewer",
+            "granted_by": "alice",
+        },
+    )
+    assert r.status_code == 200, r.text
+    # The walk's bot holds a viewer grant on namespace A too: its token's map, its
+    # ceiling, names B alone, and the search cases assert the ceiling bounds the read.
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "grants.create",
+        {
+            "org": org,
+            "namespace": s.ns_a,
+            "subject": _BOT_SUBJECT,
             "role": "viewer",
             "granted_by": "alice",
         },
@@ -1499,7 +1515,7 @@ def _report_shows_its_canary(s: _Seed, op: str, response: httpx.Response) -> boo
     return bool(canary) and canary in json.dumps(part)
 
 
-@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped"])
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped", "b_bot"])
 def test_a_named_set_that_lists_namespace_a_counts_it_and_reads_nothing_of_it(
     control_plane_url, seed, tokens, who
 ) -> None:
@@ -1558,6 +1574,8 @@ def tokens(seed: _Seed, mint_test_token) -> dict[str, str]:
         # A service account's token scoped to namespace B: no flat role, a claim and a
         # role map that name B alone, with the most a map entry holds.
         "b_scoped": _mapped_token(seed.org, _SCOPED_SUBJECT, {seed.ns_b: "admin"}),
+        # A bot whose ceiling is namespace B, reading as itself.
+        "b_bot": _mapped_token(seed.org, _BOT_SUBJECT, {seed.ns_b: "viewer"}),
     }
 
 
@@ -1797,7 +1815,7 @@ def test_a_citation_from_own_namespace_into_namespace_a_is_unreadable(
     assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
 
 
-@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped"])
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped", "b_bot"])
 @pytest.mark.parametrize("scope", ["this", "all_mine"])
 def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
     control_plane_url, seed, tokens, who, scope
@@ -14859,6 +14877,87 @@ def test_a_narrowed_bot_reads_nothing_of_namespace_a(control_plane_url: str, see
             gone = read(missing, op)
             assert r.status_code == gone.status_code, f"{name} {op}: {gone.text[:200]}"
             assert r.json()["detail"]["code"] == gone.json()["detail"]["code"], name
+
+
+def test_a_strict_bots_default_search_for_a_person_reads_only_the_persons_share(
+    control_plane_url: str, seed, tokens
+) -> None:
+    """A strict bot whose roles name namespaces A and B, acting for a person granted B
+    alone, searches B with the default scope: the answer serves, counts and names nothing
+    of A, and matches the answer of a bot whose roles name B alone. The control: the bot
+    as itself is served A's canary by the same search."""
+    person = f"p-{uuid.uuid4().hex[:6]}@example.com"
+    strict = {"acting_for": "strict"}
+    wide = _mapped_token(
+        seed.org, "gateway", {seed.ns_a: "viewer", seed.ns_b: "viewer"}, bot_flags=strict
+    )
+    narrow = _mapped_token(seed.org, "gateway", {seed.ns_b: "viewer"}, bot_flags=strict)
+    body = {
+        "org": seed.org,
+        "namespace": seed.ns_b,
+        "query": seed.value_text,
+        "coverage": "full",
+        "min_similarity": 0,
+    }
+
+    def headers(token: str, acting_for: str = "") -> dict[str, str]:
+        sent = {"Authorization": f"Bearer {token}"}
+        return {**sent, "X-Loom-On-Behalf-Of": acting_for} if acting_for else sent
+
+    def search(token: str, acting_for: str = "") -> httpx.Response:
+        sent = headers(token, acting_for)
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+            return past_rate_limit_sync(lambda: c.post("/v1/search.query", json=body, headers=sent))
+
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        if (
+            c.get("/v1/whoami", headers=headers(wide, person)).json().get("effective_subject")
+            != person
+        ):
+            pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+    grant = {"org": seed.org, "namespace": seed.ns_b, "subject": person, "role": "viewer"}
+    r = _post(control_plane_url, tokens["b_admin"], "grants.create", grant)
+    assert r.status_code == 200, r.text[:300]
+    wait_until(
+        lambda: bool(seed.leaked(search(wide).text)),
+        interval=0.5,
+        description="the bot as itself to read A's canary with the default scope",
+    )
+    # A grant reaches each web process at its next read of the grants.
+    wait_until(
+        lambda: search(narrow, person).status_code == 200,
+        interval=0.5,
+        description="the person's grant on B to admit the bot acting for them",
+    )
+
+    def answer(token: str) -> dict[str, Any]:
+        r = search(token, person)
+        assert r.status_code == 200, r.text[:300]
+        assert not seed.leaked(r.text), seed.leaked(r.text)
+        assert seed.ns_a not in r.text
+        out = dict(r.json())
+        for leg in out["coverage"]["legs"]:
+            leg.pop("ms", None)
+        return out
+
+    assert answer(wide) == answer(narrow)
+
+
+def test_positive_control_the_walks_bot_reads_namespace_a_through_its_grant(
+    control_plane_url, seed, mint_test_token
+) -> None:
+    """The walk's bot holds a live grant on namespace A, so what it gets as `b_bot` is the
+    answer to its ceiling, not to a subject without a grant."""
+    flat = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_b], roles=["viewer"], subject=_BOT_SUBJECT
+    )
+    in_a = {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.keys[0]}
+
+    def reads_canary() -> bool:
+        r = _past_own_pace(control_plane_url, flat, "memory.get", in_a)
+        return r.status_code == 200 and r.json().get("found") is True and bool(seed.leaked(r.text))
+
+    wait_until(reads_canary, interval=0.5, description="the bot to read A through its grant")
 
 
 def test_delegated_reach_through_a_group_ends_when_its_creator_leaves_the_group(

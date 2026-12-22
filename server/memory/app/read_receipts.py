@@ -449,11 +449,11 @@ def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None
 @_never_fails
 def note_card(namespace: str, card_type: str, name: str) -> None:
     """Note a catalogue card the running op reads from its start, at its `catalog://`
-    address, for a request that reads as its token's subject alone (`_as_subject_alone`):
-    the usage prior counts the receipt as that subject's own read, so a read another party
-    makes under the subject leaves none."""
+    address, for a request whose receipts name every party of its principal set
+    (`principal_recorded`): the usage prior counts the receipt as that set's own read, so
+    a read another party makes under the subject leaves none."""
     notes = _open_notes()
-    if notes is not None and namespace and name and _as_subject_alone():
+    if notes is not None and namespace and name and principal_recorded(auth_context.current_auth()):
         add_note(notes, CATALOG_CARD, namespace, card_receipt_key(card_type, name), Noted())
 
 
@@ -715,55 +715,65 @@ async def recorded(
     return await store.request_items(org, namespace, request_id, _caller_subject(), items)
 
 
-def _as_subject_alone() -> bool:
-    """Whether the request reads as its token's subject alone: no party acts for another
-    (a delegated token's creator, a bearer acting on the subject's behalf, an end user's
-    agent), and it reads as no end user (none its token pins and none other than the
-    subject it names to the transport, which `_read_as` files a receipt under), under no
-    read scope and for no person a trusted caller named."""
-    from server.auth import unmapped_person
-    from server.auth.context import current_auth
+def principal_recorded(auth: AuthInfo | None) -> bool:
+    """Whether the receipts a request writes name every party of the principal set it
+    asks as: its subject, the bot behind it, the person it reads for and its audience
+    (`receipt_reader`). They name no other party, so a request that a party other than
+    its subject minted, that a bearer other than a bot acts in, or that reads for an end
+    user (an end-user token's agent, `read_user_id`, `read_scope`, or a user other than
+    its subject it names to the transport, which `_read_as` files a receipt under) asks
+    as a set no receipt tells apart."""
     from server.observability.genai import admitted_identity
 
-    auth = current_auth()
-    acting = auth is not None and (
-        auth.creator
-        or auth.impersonated_by
+    # The transports record a request that names no user as the token's subject.
+    named_user = named(admitted_identity().get("user_id"))
+    if auth is None:
+        return named_user is None
+    minted_by_another = auth.creator and auth.creator != auth.subject
+    # The bot a receipt names is the subject's, else the bearer's (`agents.bot_of`).
+    unnamed_bearer = auth.impersonated_by and (
+        auth.subject.startswith("sa:") or not auth.impersonated_by.startswith("sa:")
+    )
+    return named_user in (None, auth.subject) and not (
+        minted_by_another
+        or unnamed_bearer
         or auth.agent_principal
         or auth.read_user_id
         or auth.read_scope
     )
-    # The transports record a request that names no user as the token's subject.
-    named_user = named(admitted_identity().get("user_id"))
-    return not acting and named_user in (None, _caller_subject()) and not unmapped_person.person()
 
 
 def card_reads_readable() -> bool:
-    """Whether this request may read the caller's card reads (`card_reads`): read receipts
-    are on and it reads as its token's subject alone, as each counted read was made."""
-    return settings.read_receipts_enabled and _as_subject_alone()
+    """Whether this request may read its principal set's card reads (`card_reads`): read
+    receipts are on and its receipts name every party of that set (`principal_recorded`),
+    as each counted read's do."""
+    return settings.read_receipts_enabled and principal_recorded(auth_context.current_auth())
 
 
 async def card_reads(
     org: str, cards: Sequence[tuple[str, str]], *, days: int
 ) -> dict[tuple[str, str], int]:
-    """How often the caller read each of `cards`, `(namespace, receipt key)`, from its
-    start in `org` in the last `days` days: its receipts of kind `catalog_card` under its
-    own token subject, filed for no end user or audience and naming the person and the bot
-    its own receipt names (`receipt_reader`). When `card_reads_readable` is false nothing
-    is read and every count is 0 ({}). A failed read raises."""
+    """How often the caller's own principal set read each of `cards`, `(namespace,
+    receipt key)`, from its start in `org` in the last `days` days: its receipts of kind
+    `catalog_card`, filed for no end user, that name the subject, bot, person and
+    audience this request's own receipts name (`receipt_reader`), so a bot's reads for
+    one person or audience never move the order it serves another, nor the person's own.
+    When `card_reads_readable` is false nothing is read and every count is 0 ({}). A
+    failed read raises."""
     from server.auth import agents, reach
 
     if not cards or not card_reads_readable():
         return {}
     auth = auth_context.current_auth()
+    bound = reach.current()
     return await store.card_reads(
         org,
         cards,
         kind=CATALOG_CARD,
         actor=_caller_subject(),
-        person=_person(auth, reach.current()),
-        bot=agents.bot_of(auth),
+        bot=as_valid_unicode(agents.bot_of(auth)),
+        person=as_valid_unicode(_person(auth, bound)),
+        audience=_audience(bound),
         days=days,
     )
 

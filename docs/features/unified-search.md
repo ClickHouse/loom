@@ -302,14 +302,15 @@ those of the card read most. A card the query names exactly stays first at any w
 keeps its place. An item's hit counts its source's card's reads, and an operation's its live source's card's.
 
 - Only the caller's own reads count: the `catalog_card` [read receipts](../architecture/read-receipts.md#kinds) of
-  the org it searches that name its token's subject and no end user, person, audience or bot. Another caller's reads,
-  another org's and those a trusted caller made for a person it named never move its order.
+  the org it searches that name what a receipt of the call itself would name, its token's subject, the bot behind
+  it, the person it reads for and its audience, and no end user. Another caller's reads, a bot's reads for another
+  person and another org's never move its order.
 - Only the cards the section showed the caller are asked for, so a card it cannot read is neither counted nor
   served, and its key never reaches the statement.
-- Only a read the token's subject makes alone leaves a receipt, and only such a call reads the prior. A delegated
-  token, a bearer acting for another subject, an end user's agent, a token that reads as an end user or under a read
-  scope, and a request that names an end user or a person leave no `catalog_card` receipt and read no prior, so
-  another party's reads under the subject never lift the subject's cards.
+- A call whose receipts would not tell its reads from another caller's leaves no `catalog_card` receipt and reads no
+  prior: a token another subject minted for it, a bearer that is not a bot acting for another subject, an end user's
+  agent, a token that reads as an end user or under a read scope, and a request that names an end user other than
+  its subject.
 - With read receipts off, the order is the one without the prior. A read of the receipts that fails serves that order
   too, named in `degraded` as `search.query: catalog_usage_unread`.
 - A card read while the request reads a mirror, as in a namespace with an active mirrored source, is filed in the

@@ -4,12 +4,14 @@ HTTP router in this process on a server that requires a token
 (`tests/integration/_archived.py`): a card the caller fetched at its address in the last
 30 days rises among the cards it is shown, and no other read moves it: not another
 subject's, not one in another org, not one of another kind or from before the window, not
-one the subject made for a person, an audience or a bot, and not a fetch another party
-made under the subject, which leaves no receipt.
+one filed under the subject for another person, an audience or a bot, not a bot's reads
+for another person, nor for the person when the bot is not asking, and not a fetch another
+party made under the subject, which leaves no receipt.
 The statement that counts the reads names only the cards the caller is shown, never one
 of a namespace it does not read. A card the query names stays first. With receipts off,
-with the weight at 0 and for a request another party makes for the subject, nothing is
-read and the order is the one with no prior."""
+with the weight at 0 and for a request whose receipts do not name the party it reads for
+(a token pinned to an end user), nothing is read and the order is the one with no
+prior."""
 
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
+from tests.integration._archived import served, token  # noqa: F401 — fixture reuse
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
@@ -56,6 +58,16 @@ async def _world(org: str, ns: str, other: str) -> None:
     await _source(org, other, HIDDEN)
     assert await catalog_section.refresh_index(org, ns)
     assert await catalog_section.refresh_index(org, other)
+
+
+async def post(
+    client: Any, bearer: str, op: str, body: dict[str, Any], *, acting_for: str = ""
+) -> Any:
+    """`op` as `bearer`, which acts for the subject `acting_for` names when set."""
+    headers = {"Authorization": f"Bearer {bearer}"}
+    if acting_for:
+        headers["X-Loom-On-Behalf-Of"] = acting_for
+    return await client.post(f"/v1/{op}", json=body, headers=headers, timeout=60.0)
 
 
 def _read(ch: Any, org: str, ns: str, name: str, actor: str, n: int, **over: Any) -> None:
@@ -105,8 +117,13 @@ async def _fetch(client: Any, bearer: str, org: str, ns: str, name: str, n: int)
         assert r.status_code == 200 and r.json()["found"] is True, r.text[:300]
 
 
-async def _names(client: Any, bearer: str, org: str, ns: str, query: str = QUERY) -> list[str]:
-    r = await post(client, bearer, "search.query", {"org": org, "namespace": ns, "query": query})
+async def _names(
+    client: Any, bearer: str, org: str, ns: str, query: str = QUERY, *, acting_for: str = ""
+) -> list[str]:
+    """The card hits' names, in order, of a search as `bearer`, for the person `acting_for`
+    names when set."""
+    body = {"org": org, "namespace": ns, "query": query}
+    r = await post(client, bearer, "search.query", body, acting_for=acting_for)
     assert r.status_code == 200, r.text[:300]
     return [h["name"] for h in r.json()["catalog"]["results"]]
 
@@ -205,3 +222,44 @@ async def test_a_card_the_query_names_stays_first_and_nothing_is_read_without_th
     )
     assert sorted(await _names(served, pinned, org, ns)) == sorted(NAMES)
     assert len(_usage_reads(ch_client, org)) == asked
+
+
+async def test_a_bots_card_reads_for_one_person_move_only_that_persons_order(
+    served: Any, mint_test_token: Any, ch_client: Any, prior: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A trusted bot fetches a card for one person: the bot's searches for that person
+    lift it, and its searches for another person, as itself, and the person's own searches
+    keep the order with no prior, since their receipts name another principal set."""
+    from server.core import instances
+
+    org, tag = unique_org("catalog-usage-bot"), uuid.uuid4().hex[:6]
+    ns, other = f"usage-{tag}", f"usage-other-{tag}"
+    await _world(org, ns, other)
+    subject = f"sa:usagebot{tag}"
+    monkeypatch.setattr(prior, "trusted_callers", subject)
+    bot = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject=subject)
+    first, second = f"p1-{tag}@example.com", f"p2-{tag}@example.com"
+    own = mint_test_token(
+        org=org, namespaces=[ns], roles=["viewer"], subject=first, is_service_account=False
+    )
+    baseline = await _names(served, bot, org, ns, acting_for=first)
+    last = baseline[-1]
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
+    for _ in range(5):
+        fetched = await post(
+            served,
+            bot,
+            "knowledge.get",
+            {"org": org, "namespace": ns, "source_uri": f"catalog://{ns}/{last}"},
+            acting_for=first,
+        )
+        assert fetched.status_code == 200 and fetched.json()["found"] is True, fetched.text[:300]
+
+    async def lifted() -> list[str] | None:
+        names = await _names(served, bot, org, ns, acting_for=first)
+        return names if names.index(last) < baseline.index(last) else None
+
+    await eventually(lifted, interval=0.5, description="the bot's reads for the person land")
+    assert await _names(served, bot, org, ns, acting_for=second) == baseline
+    assert await _names(served, bot, org, ns) == baseline
+    assert await _names(served, own, org, ns) == baseline

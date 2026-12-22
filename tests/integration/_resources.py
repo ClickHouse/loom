@@ -6,7 +6,8 @@ row of every org it minted when the session ends, straight from ClickHouse
 across every MergeTree table with an `org` column, then counts again to prove
 nothing is left. Only ids of the minted shape are ever purged, so a shared
 dev stack keeps every other tenant's rows. `memory_rows` reads a tenant's
-memory rows for a check that an op wrote nothing. `minted_identity` gives a test a
+memory rows for a check that an op wrote nothing, and `audit_rows` and
+`settled_audit_rows` its audit rows. `minted_identity` gives a test a
 fresh org and a writer token for it. `remove_worker_sources` deletes the source
 registry rows a test wrote for a source worker, which the restore drills would verify,
 remove or refuse, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
@@ -427,6 +428,31 @@ def memory_rows(client: Any, org: str) -> list[tuple[Any, ...]]:
             parameters={"org": org},
         ).result_rows
     ]
+
+
+def audit_rows(client: Any, org: str) -> list[tuple[str, str]]:
+    """The org's loom.audit_log rows as `(event_type, request_id)`, in order, for a "wrote
+    nothing" check that compares two of these."""
+    rows = client.query(
+        "SELECT event_type, request_id FROM loom.audit_log WHERE org = {org:String}"
+        " ORDER BY event_type, request_id",
+        parameters={"org": org},
+    ).result_rows
+    return [(str(e), str(r)) for e, r in rows]
+
+
+async def settled_audit_rows(client: Any, org: str) -> list[tuple[str, str]]:
+    """`audit_rows` once two reads a second apart agree: a row lands after the answer of
+    the call that wrote it."""
+    from tests.integration._eventually import eventually
+
+    async def settled() -> tuple[list[tuple[str, str]]] | None:
+        first = audit_rows(client, org)
+        await asyncio.sleep(1)
+        return (first,) if first == audit_rows(client, org) else None
+
+    (rows,) = await eventually(settled, max_wait=30, description="the audit rows settle")
+    return rows
 
 
 _REFRESH_TARGET = r"\bREFRESH\b[^(]*?\bTO\s+`?\w+`?\.`?(\w+)"

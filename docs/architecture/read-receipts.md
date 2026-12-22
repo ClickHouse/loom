@@ -727,16 +727,15 @@ The `catalog` section of `search.query` reads the table for its usage prior
 `search_catalog_usage_prior_weight` is above 0 (`card_reads` in both modules). One
 statement counts the caller's `catalog_card` receipts of the last 30 days in the org it
 searches, for at most 20 `(namespace, item_key)` pairs: the cards the section ranked and
-showed the caller, never a card it cannot read. It matches `actor`, the token's subject,
-and the `person` and `bot` the caller's own receipt names (its person, empty for a
-service account, and its bot, empty for a person), and counts only a receipt filed for no
-end user (`user_id` `-`) and no `audience`, so a read a trusted caller made for a person
-it named is not counted.
-A card read leaves its receipt, and the statement runs, only for a request that reads as
-that subject alone: a delegated call, one that reads as an end user (its token pins one, or
-it names one other than the subject) or under a read scope, and one that names a person
-leave no `catalog_card` receipt and read no prior, since the receipt names the subject
-whoever acts under it.
+showed the caller, never a card it cannot read. It matches `actor`, `bot`, `person` and
+`audience` to what a receipt of the request would name (`receipt_reader`), so a bot's
+reads for one person count for that person alone, and its own reads for itself, and
+counts only a receipt filed for no end user (`user_id` `-`). A card read leaves its
+receipt, and the statement runs, only for a request whose receipts would tell it from
+another caller (`principal_recorded`): a token whose `creator` is another subject, a
+bearer that is not a bot acting for another subject, an end user's agent, and a request
+that reads as an end user (its token pins one, or it names one other than the subject)
+or under a read scope leave no `catalog_card` receipt and read no prior.
 Each pair with the window is a range of the sort key. A card read while the request read
 a mirror is in the private store, which the statement does not read, and with
 `read_receipts_enabled` off the statement does not run.
