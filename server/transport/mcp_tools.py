@@ -1274,8 +1274,8 @@ def _reader_block_lines(
     out.append(block)
     if explain:
         # Under explain=true the block is followed by a `why` line for each hit
-        # `why_note` explains, in block order, so the reader keeps the paragraphs it
-        # scores on and gets the ranking terms beside them.
+        # `why_note` explains, in the order the section serves them, so the reader keeps
+        # the paragraphs it scores on and gets the ranking terms beside them.
         whys = [(str(h.get("memory_key") or ""), why_note(h)) for h in mem_hits]
         whys = [(k, w) for k, w in whys if w]
         if whys:
