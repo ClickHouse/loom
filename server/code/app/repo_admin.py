@@ -1391,13 +1391,14 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             "`loom code backfill`",
             code="REPO_NOT_INDEXED",
         )
-    if not await reg.stored_token_opens(src):
-        # The branch's row is sealed from the entry's opened token: it would hold none.
+    token = await reg.branch_token(src)
+    if token is None:
         raise ValidationError(
             f"the access token stored for {quoted_name(input.namespace)} no longer opens "
             "with this deployment's root secret, so its branch would be registered without "
-            "one; set LOOM_JWT_SECRET_PREVIOUS to the secret that sealed it and run "
-            "`loom secrets reseal`, or remove the repository and add it again with its token",
+            "one; ask the operator to set LOOM_JWT_SECRET_PREVIOUS to the secret that sealed "
+            "it and run `loom secrets reseal`, or add the branch with code.repo.add and "
+            "the token",
             code="CREDENTIAL_REFUSED",
         )
     from server.auth.directory import ClassificationUnavailable
@@ -1437,7 +1438,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         head = await reg.remote_has_branch(
             src.repo,
             branch,
-            src.github_token,
+            token,
             git_remote=src.git_remote,
             proxy_identity=src.git_proxy_identity,
         )
@@ -1454,7 +1455,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         branch=branch,
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,
-        github_token=src.github_token,
+        github_token=token,
         **inherited_rules(src),
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,

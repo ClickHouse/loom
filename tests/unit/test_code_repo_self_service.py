@@ -317,6 +317,14 @@ class _CH:
         params = params or {}
         if "AS in_use" in sql:  # the in-use read: a name taken is in use
             return {"in_use": 1} if params.get("ns") in self.taken else None
+        if sql.lstrip().startswith("SELECT * FROM loom.code_repos"):  # one row, as stored
+            stored = [
+                r
+                for t, rows in self.inserted
+                for r in rows
+                if t == "loom.code_repos" and r["namespace"] == params.get("ns")
+            ]
+            return {"active": True, **stored[-1]} if stored else None
         if "loom.code_repos" in sql:
             return {"n": self.count}
         if "loom.code_index_state" in sql:
@@ -979,6 +987,7 @@ async def test_code_repo_add_branch_inherits_the_repository(plane) -> None:
     assert rows[-1]["path_prefixes"] == ["src/"] and rows[-1]["git_branch"] == "release/1.2"
     assert [r["row_kind"] for r in rows] == ["page", "page"]
     assert [r["base_namespace"] for r in rows] == ["", "code-widgets"]
+    assert [r["github_token_enc"] for r in rows] == ["", ""]  # an entry with no token
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=ORG, namespace="not-a-repo", branch="x")
@@ -986,31 +995,20 @@ async def test_code_repo_add_branch_inherits_the_repository(plane) -> None:
     assert ei.value.to_detail()["code"] == "NOT_A_REPO"
 
 
-def _serves_the_stored_row(plane: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The fake answers the point read of a registry row with the row as stored, and the
-    remote records each ask: the list of repositories asked for."""
-    point_read = plane.ch.query_one
-
-    async def _row(sql: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        if not sql.lstrip().startswith("SELECT * FROM loom.code_repos"):
-            return await point_read(sql, params)
-        stored = [
-            r
-            for t, rows in plane.ch.inserted
-            for r in rows
-            if t == "loom.code_repos" and r["namespace"] == (params or {})["ns"]
-        ]
-        return {"active": True, **stored[-1]} if stored else None
-
-    asked: list[str] = []
+def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The remote answers every ask and records it: each repository with the token sent."""
+    asked: list[tuple[str, str]] = []
 
     async def _remote(repo: str, branch: str, token: str, **_: Any) -> str:
-        asked.append(repo)
+        asked.append((repo, token))
         return "abc123def456" + "0" * 28
 
-    monkeypatch.setattr(plane.ch, "query_one", _row)
     monkeypatch.setattr(reg, "remote_has_branch", _remote)
     return asked
+
+
+def _repo_rows(plane: Any) -> list[dict[str, Any]]:
+    return [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
 
 
 @pytest.mark.asyncio
@@ -1024,7 +1022,7 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
     await admin.handle_code_repo_add(
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
     )
-    asked = _serves_the_stored_row(plane, monkeypatch)
+    asked = _asked(monkeypatch)
     monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
 
@@ -1033,11 +1031,12 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
             CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
         )
 
-    assert ei.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
-    assert "LOOM_JWT_SECRET_PREVIOUS" in ei.value.to_detail()["message"]
+    refused = ei.value.to_detail()
+    assert refused["code"] == "CREDENTIAL_REFUSED"
+    assert "ask the operator to set LOOM_JWT_SECRET_PREVIOUS" in refused["message"]
+    assert "add the branch with code.repo.add and the token" in refused["message"]
     assert asked == []
-    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
-    assert [r["namespace"] for r in rows] == ["code-widgets"]
+    assert [r["namespace"] for r in _repo_rows(plane)] == ["code-widgets"]
 
 
 @pytest.mark.asyncio
@@ -1051,7 +1050,7 @@ async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sea
     await admin.handle_code_repo_add(
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
     )
-    asked = _serves_the_stored_row(plane, monkeypatch)
+    asked = _asked(monkeypatch)
     monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
     monkeypatch.setattr(settings, "jwt_secret_previous", "unit-test-secret")
 
@@ -1059,10 +1058,37 @@ async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sea
         CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
     )
 
-    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
-    assert asked == ["acme/widgets"] and rows[-1]["git_branch"] == "release/1.2"
+    branch = _repo_rows(plane)[-1]
+    assert asked == [("acme/widgets", "ghp_one")] and branch["git_branch"] == "release/1.2"
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
-    assert reg.decrypt_token(rows[-1]["github_token_enc"]) == "ghp_one"
+    assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_one"
+
+
+@pytest.mark.asyncio
+async def test_a_branch_takes_the_token_its_entry_s_row_stores_where_the_snapshot_lags(
+    plane, monkeypatch
+) -> None:
+    """Fails when a branch is asked for or registered with the snapshot's token where the
+    entry's row stores another: a token sealed again since the snapshot was loaded."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
+    )
+    asked = _asked(monkeypatch)
+    _repo_rows(plane)[-1]["github_token_enc"] = reg.encrypt_token("ghp_two")
+    refresh, lagging = reg.refresh_db_repos, [True]
+
+    async def _lags_once(**kw: Any) -> Any:
+        return None if lagging and lagging.pop() else await refresh(**kw)
+
+    monkeypatch.setattr(reg, "refresh_db_repos", _lags_once)
+
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+    )
+
+    branch = _repo_rows(plane)[-1]
+    assert asked == [("acme/widgets", "ghp_two")] and branch["git_branch"] == "release/1.2"
+    assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_two"
 
 
 def _erasing(plane: Any, namespace: str) -> None:

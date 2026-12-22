@@ -861,7 +861,8 @@ async def _page_entry_retirement(client: _SettingsRecorder) -> None:
 REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], bool]] = {
     # The repository cap admits or refuses an add on it.
     "repository count": (lambda c: repo_registry.active_count("acme", c), False),
-    # `code.repo.set_access` refuses a removed branch on it, or writes its next version.
+    # `code.repo.set_access` refuses a removed branch on it, or writes its next version;
+    # `code.repo.add_branch` refuses on it, or seals the branch's row from its token.
     "row an access change replaces": (lambda c: repo_registry.live_row(_ENTRY, c), True),
     # The registrar registers, opens, narrows or widens the namespace's directory row by
     # it, under claims that make the read current
