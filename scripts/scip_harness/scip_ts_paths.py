@@ -424,12 +424,13 @@ def jsonc(text: str) -> Any:
     """The JSON value of `text` as the compiler reads a config or a `package.json`, past a
     byte order mark, and, outside strings, comments, trailing commas and the whitespace
     its scanner reads that JSON does not (`_JSONC_SKIPPED`), each line comment ended by
-    any line terminator it reads; None where it holds no JSON. Text that is JSON as it
+    any line terminator it reads; None where it holds no JSON, `NaN` and `Infinity` being
+    none, as the compiler reads such text (`readJson`: `{}`). Text that is JSON as it
     stands is read as it is."""
     # TypeScript reads a file without its byte order mark, which json rejects
     text = text.removeprefix("\ufeff")
     try:
-        return json.loads(text)
+        return json.loads(text, parse_constant=_no_constant)
     except ValueError:
         pass
     except RecursionError:
@@ -439,7 +440,7 @@ def jsonc(text: str) -> Any:
     stripped = _JSONC_SKIPPED.sub(lambda m: m.group(1) or " ", text)
     stripped = _TRAILING_COMMA.sub(lambda m: m.group(1) or "", stripped)
     try:
-        return json.loads(stripped)
+        return json.loads(stripped, parse_constant=_no_constant)
     except (ValueError, RecursionError):
         return None
 

@@ -3176,6 +3176,10 @@ _JSONC_TEXTS = [
     '{ /* c */ "name": "@x/lib", "files": ["a",], }',
     '{ "name":\v"@x/lib"\f,﻿}',
     '{"name": "@x/a,}", // c\n "main": "./a//b.js",}',
+    # no JSON value TypeScript reads, which it reads as `{}`, a scope that names nothing
+    '{"name": "@x/lib", "weight": NaN}',
+    '{"name": "@x/lib", "weight": Infinity, }',
+    '{ // c\n "name": "@x/lib", "weight": -Infinity}',
 ]
 
 
@@ -3184,7 +3188,9 @@ def test_a_package_json_and_a_config_read_as_typescript_reads_them(
 ) -> None:
     """The rewrite reads a `package.json` (`scip_ts_paths.manifest`), and the harness a
     config (`load_tsconfig`), through one reader, which reads each of these texts to the
-    value TypeScript's `readJson` reads from it."""
+    value TypeScript's `readJson` reads from it; one that holds no JSON value it reads,
+    `NaN` or `Infinity` among them, is `{}` for both: a package scope that names nothing,
+    and a config the harness cannot read."""
     script = (
         "const ts = require(process.argv[1]);"
         "const texts = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
@@ -3202,13 +3208,13 @@ def test_a_package_json_and_a_config_read_as_typescript_reads_them(
     rewrite = _MOD._rewrite()
     for text, read in zip(_JSONC_TEXTS, json.loads(out.stdout), strict=True):
         (tmp_path / "tsconfig.json").write_bytes(text.encode())
-        assert (
-            rewrite.manifest(text.encode()),
-            _MOD.load_tsconfig(tmp_path / "tsconfig.json"),
-        ) == (
-            read,
-            read,
-        ), text
+        (tmp_path / "package.json").write_bytes(text.encode())
+        try:
+            config = _MOD.load_tsconfig(tmp_path / "tsconfig.json")
+        except ValueError:  # no JSON
+            config = {}
+        scope = [data for _name, _dir, data in rewrite.package_scopes(tmp_path)]
+        assert (scope, config) == ([read], read), text
 
 
 @pytest.mark.parametrize(
