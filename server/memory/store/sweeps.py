@@ -54,7 +54,7 @@ _MEMORY_KEY = ", ".join(IDENTITY_COLUMNS)
 # from loom.memory_embeddings' sort key.
 _STUB_KEY = ", ".join(EMBEDDING_KEY_COLUMNS)
 # The type a list of those keys binds as: `_stub_key` sends each column's value as a String.
-_STUB_KEYS = f"Array(Tuple({', '.join(['String'] * len(EMBEDDING_KEY_COLUMNS))}))"
+_STUB_KEYS_TYPE = f"Array(Tuple({', '.join(['String'] * len(EMBEDDING_KEY_COLUMNS))}))"
 
 
 async def find_expired_candidates(
@@ -197,11 +197,8 @@ async def find_embedding_stubs(
     #   queues thousands (an import, a restore), and the versions the worker filled are
     #   newer than those it has not. A stub row in another month's partition than its
     #   key's newest row never merges with it, so that key stays a holder on every pass.
-    # - A held row makes no key a holder. A hold rewrites the stub at version + 1
-    #   (_carry_signals in the embedding worker): until a merge drops the earlier due
-    #   row, that row puts its key in the key set and can set the floor, and the
-    #   newest-row check drops the key; after the merge, held stubs neither fill the key
-    #   set nor lower the floor (below).
+    # - A held row is no holder: a hold rewrites the stub at version + 1, not yet due, and
+    #   only the earlier due row counts, until a merge drops it (_carry_signals).
     # - The floor: version >= the oldest due stub row's version. A row below it is never
     #   a holder's newest, so no verdict changes, and the `version` minmax index skips
     #   the granules whose rows all fall below it. Past _INDEX_SET_MAX_KEYS holder keys
@@ -284,7 +281,7 @@ async def _stub_rows(
                source_class, verified, conflict_checked_at, content_sha256,
                label_set_id, reach_removed, version
         FROM loom.memory_embeddings FINAL
-        WHERE ({_STUB_KEY}) IN {{keys:{_STUB_KEYS}}}
+        WHERE ({_STUB_KEY}) IN {{keys:{_STUB_KEYS_TYPE}}}
           AND embedding_dim = 0
           AND tombstoned_at IS NULL
           AND embed_failed_at IS NULL
