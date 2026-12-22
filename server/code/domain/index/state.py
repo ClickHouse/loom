@@ -74,6 +74,7 @@ SHIPMENT_SETTINGS_KEY = "index_shipment_settings"
 # language family (a header's `stage_stamps` and `language_stamps`), recorded whole by its
 # last complete snapshot: value = `{"stages": ..., "languages": ...}` as canonical JSON. A
 # delta applies only at these, so the stages and families a build knows decide nothing.
+# They say what the rows are at while the combined stamp is the apply's (`stamps_shipped`).
 SHIPMENT_STAMPS_KEY = "index_shipment_stamps"
 # The shipment whose apply began and has not reached its end: it is being applied, or
 # its apply ended early (it failed, its entry went, its batch or parts expired) and the
@@ -155,15 +156,27 @@ def shipment_unfinished(state: IndexState, *, external: bool) -> bool:
     return external and bool((state.get(SHIPMENT_UNFINISHED_KEY) or {}).get("value"))
 
 
-def heal_recorded(state: IndexState) -> bool:
-    """Whether the combined extractor stamp's detail names a heal `target`: a re-extraction
-    a pass of this deployment began over the entry's rows and has not finished. A detail
-    that is no JSON object names none."""
+def _stamp_detail(state: IndexState) -> dict[str, object]:
+    """The combined extractor stamp's detail; empty when it is no JSON object."""
     try:
         detail = json.loads(str((state.get("extractor_stamp") or {}).get("detail") or "{}"))
     except ValueError:
-        return False
-    return isinstance(detail, dict) and bool(detail.get("target"))
+        return {}
+    return detail if isinstance(detail, dict) else {}
+
+
+def heal_recorded(state: IndexState) -> bool:
+    """Whether the combined extractor stamp's detail names a heal `target`: a re-extraction
+    a pass of this deployment began over the entry's rows and has not finished."""
+    return bool(_stamp_detail(state).get("target"))
+
+
+def stamps_shipped(state: IndexState) -> bool:
+    """Whether the combined extractor stamp is the one a complete snapshot's apply recorded:
+    its detail carries the apply's `shipment` mark, written after the whole maps
+    (`SHIPMENT_STAMPS_KEY`). A pass of this deployment that records stamps replaces the
+    detail, and the maps then no longer say what the rows are at."""
+    return _stamp_detail(state).get("shipment") is True
 
 
 def shipped_stage_converged(state: IndexState, stage: str) -> bool:
@@ -211,11 +224,12 @@ def recorded_settings(state: IndexState) -> dict[str, str]:
 
 
 def shipped_stamps(state: IndexState) -> tuple[dict[str, str], dict[str, str]]:
-    """The stage and the language stamps the rows of an entry another Loom instance
-    indexes are at: the maps its last complete snapshot recorded (`SHIPMENT_STAMPS_KEY`),
-    whatever stages and families this build runs. Before any (an entry indexed here
-    before it turned external), the stamp rows of this build's stages and families."""
-    if (state.get(SHIPMENT_STAMPS_KEY) or {}).get("value"):
+    """The stage and the language stamps the rows of an entry another Loom instance indexes
+    are at: the maps its last complete snapshot recorded (`SHIPMENT_STAMPS_KEY`), whatever
+    stages and families this build runs. Before any, and once a pass of this deployment
+    recorded stamps after it (the entry was indexed here while it was local;
+    `stamps_shipped`), the stamp rows of this build's stages and families."""
+    if stamps_shipped(state):
         held = _recorded_object(state, SHIPMENT_STAMPS_KEY)
         return _texts(held.get("stages")), _texts(held.get("languages"))
 

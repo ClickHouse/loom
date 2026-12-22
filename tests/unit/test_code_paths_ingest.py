@@ -861,6 +861,7 @@ def test_status_returns_the_stamp_maps_a_complete_snapshot_recorded(repo: _Repo)
     maps = {"stages": {"chunk": "c" * 16, "later": "l" * 16}, "languages": {"rust": "r" * 16}}
     repo.state[(ORG, NS, "index_shipment_stamps")] = (json.dumps(maps), "")
     repo.state[(ORG, NS, "extractor_stamp_guard")] = ("g" * 16, "")
+    repo.state[(ORG, NS, "extractor_stamp")] = ("e" * 16, json.dumps({"shipment": True}))
     out = _status(batch_id="")
     assert (out.stage_stamps, out.language_stamps) == (maps["stages"], maps["languages"])
 

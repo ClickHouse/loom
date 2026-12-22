@@ -74,6 +74,7 @@ from server.code.domain.index.state import (
     IndexState,
     chain_detail,
     heal_recorded,
+    stamps_shipped,
 )
 from server.code.store.index import CodeRepo, build_row, counts_fingerprint
 from server.code.store.index.paths_staging import PathsBatch, PathsPart
@@ -687,9 +688,10 @@ def _canonical(value: Any) -> str:
 def header_stamps(header: PathsHeader) -> dict[str, str]:
     """The state rows a complete snapshot at `header` records of the extractor and the
     settings that built the entry's rows, by key: the `_DECIDING` rows, which hold the
-    header's stamps and settings whole (`shipped_stamps` reads them), then a stamp per
-    stage and per language family this build runs ('' for one the header lacks), the
-    rows a pass of this deployment writes."""
+    header's stamps and settings whole (`shipped_stamps` reads them), then a stamp per stage
+    and per language family this build runs ('' for one the header lacks): what this
+    deployment's ingest pass reads if the entry turns local, and what calibration and
+    constructor coverage read."""
     stamps = {"stages": header.stage_stamps, "languages": header.language_stamps}
     held = {
         "extractor_stamp": header.extractor_stamp,
@@ -719,26 +721,27 @@ def _off_stamps(header: PathsHeader, state: IndexState) -> str:
 
 
 async def _record_stamps(run: _Run, state: IndexState) -> None:
-    """Record the header's extractor stamps and row-shaping settings as the ones the
-    entry's rows are at, after a complete snapshot, unless they are recorded and no heal
-    is: a later delta applies only at these (`_off_stamps`). A delta was checked against
-    them, so it records nothing."""
+    """Record the header's extractor stamps and row-shaping settings as the ones the entry's
+    rows are at, after a complete snapshot, unless the apply recorded them last
+    (`stamps_shipped`): a later delta applies only at these (`_off_stamps`). A delta was
+    checked against them, so it records nothing. The combined stamp goes last, as its
+    `shipment` mark says the maps before it are whole."""
     held = header_stamps(run.header)
     if not run.header.complete:
         return
-    if not heal_recorded(state) and all(_recorded(state, k) == v for k, v in held.items()):
+    if stamps_shipped(state) and all(_recorded(state, k) == v for k, v in held.items()):
         return
     stages = {s: held[f"extractor_stamp_{s}"] for s in STAGES}
     families = {f: held[f"extractor_stamp_lang_{f}"] for f in LANGUAGE_FAMILIES}
     had_stages = {s: _recorded(state, f"extractor_stamp_{s}") for s in STAGES}
     had_families = {f: _recorded(state, f"extractor_stamp_lang_{f}") for f in LANGUAGE_FAMILIES}
-    marked = json.dumps({"at": int(time.time()), "shipment": True})
-    combined = run.header.extractor_stamp
-    await run.repo.set_state(run.org, run.ns, "extractor_stamp", combined, detail=marked)
     await _record_stage_stamps(run.repo, run.cfg, stages, had_stages, "shipment")
     await _record_language_stamps(run.repo, run.cfg, families, had_families, "shipment")
     for key in (SHIPMENT_STAMPS_KEY, SHIPMENT_SETTINGS_KEY):
         await run.repo.set_state(run.org, run.ns, key, held[key])
+    marked = json.dumps({"at": int(time.time()), "shipment": True})
+    combined = run.header.extractor_stamp
+    await run.repo.set_state(run.org, run.ns, "extractor_stamp", combined, detail=marked)
 
 
 async def _refresh_counts(run: _Run) -> None:

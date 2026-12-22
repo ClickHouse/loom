@@ -2985,6 +2985,30 @@ async def test_a_delta_is_refused_while_a_heal_is_recorded_over_the_rows(env: An
     assert not index_state.heal_recorded(await env.store.all_state(ORG, NS))
 
 
+async def test_a_complete_snapshot_records_the_stamps_a_local_pass_wrote_over_again(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass of this deployment that recorded stamps over a shipped entry's (it was local
+    in between) leaves the maps unread, though it wrote the same stamps. The next complete
+    snapshot records them again, the combined stamp last, so its mark names whole maps."""
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    stamp = env.store.state[(ORG, NS, "extractor_stamp")]
+    stamp["detail"] = json.dumps({"at": 1, "completed": True})
+    assert not index_state.stamps_shipped(await env.store.all_state(ORG, NS))
+    written: list[str] = []
+    set_state = env.store.set_state
+
+    async def recording(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        written.append(key)
+        await set_state(org, ns, key, value, detail)
+
+    monkeypatch.setattr(env.store, "set_state", recording)
+    assert await _apply(env, _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B))
+    assert index_state.stamps_shipped(await env.store.all_state(ORG, NS))
+    stamps = [k for k in written if k.startswith("extractor_stamp") or k in apply._DECIDING]
+    assert stamps[-1] == "extractor_stamp" and "index_shipment_stamps" in stamps
+
+
 async def test_a_delta_at_the_recorded_stamps_applies_whatever_this_process_runs(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

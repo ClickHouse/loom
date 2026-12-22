@@ -578,9 +578,9 @@ def _unselected_tier_note(tool: str, producer: str, cfg: RepoConfig) -> str:
 
 
 def _moved_extractor(state: IndexState) -> list[str]:
-    """The stages and language families this process runs whose stamp an entry another
-    Loom instance indexes is at (`shipped_stamps`) is not this process's: its indexer's
-    stamps, which a release of this deployment does not move."""
+    """The stages and language families this process runs whose stamp differs from the one
+    the entry's rows are at (`shipped_stamps`). An entry another Loom instance indexes keeps
+    its indexer's stamps, which a release of this deployment does not move."""
     from server.code.domain.extract.extractor_stamp import language_stamps, stage_stamps
 
     stages, families = shipped_stamps(state)
