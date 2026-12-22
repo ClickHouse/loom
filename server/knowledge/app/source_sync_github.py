@@ -178,7 +178,9 @@ async def _installation(
         # A list that stopped early is no evidence: `_access` asks GitHub of one it misses.
         installed, _complete = await github_issues.installed_repositories(inst, keys)
     except github_issues.PermissionRefused as e:
-        result.fail("credential_invalid", "write permission: " + ", ".join(e.names))
+        # Cut like every turn failure built from a client error (`client_error`).
+        named = ("write permission: " + ", ".join(e.names))[:200]
+        result.fail("credential_invalid", named)
         return None
     except github_issues.RateLimited:
         _limited(result)

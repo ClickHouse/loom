@@ -132,6 +132,7 @@ def test_the_admin_api_registers_and_lists_the_flag(registry, monkeypatch) -> No
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
     app = FastAPI()
     app.include_router(admin_account_routes.router)
+    app.include_router(admin_account_routes.org_router)
     c = TestClient(app)
     body = {
         "name": "controlplane",

@@ -3,10 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotQuota } from "../../api";
 
-// A bot's quota cell, which only a platform admin sees, shows the bounds as set, in words for
-// an unset one, and sets and clears them.
+// A bot's quota cell shows the bounds as set, in words for an unset one; a platform admin's
+// sets and clears them, and an org admin's reads them alone.
 
-const api = vi.hoisted(() => ({ listBots: vi.fn(), setBotQuota: vi.fn(), clearBotQuota: vi.fn() }));
+const api = vi.hoisted(() => ({ setBotQuota: vi.fn(), clearBotQuota: vi.fn() }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn().mockResolvedValue(true) }));
 vi.mock("../../components/Toast", async (orig) => ({
@@ -19,7 +19,7 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
-import { BotQuotaCell, botOfSubject, quotaLines, useBotQuotas } from "./BotQuota";
+import { BotQuotaCell, quotaLines } from "./BotQuota";
 
 const NONE: BotQuota = { rate_per_s: null, burst: null, daily_requests: 0, daily_cost_usd: 0, own: false };
 const SET: BotQuota = { rate_per_s: 2.5, burst: 2.5, daily_requests: 5000, daily_cost_usd: 20, own: true };
@@ -30,15 +30,6 @@ beforeEach(() => {
   vi.mocked(toastError).mockReset();
 });
 afterEach(() => cleanup());
-
-describe("botOfSubject", () => {
-  it("names the bot of a bot's own subject only", () => {
-    expect(botOfSubject("sa:b1")).toBe("b1");
-    expect(botOfSubject("sa:trust:agent")).toBeNull();
-    expect(botOfSubject("sa:")).toBeNull();
-    expect(botOfSubject("user@example.com")).toBeNull();
-  });
-});
 
 describe("quotaLines", () => {
   it("words an unset bound as shared rate and no daily cap, never default", () => {
@@ -61,6 +52,12 @@ describe("BotQuotaCell", () => {
     expect(screen.getByRole("button", { name: "Set… the quota of b1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Clear the quota of b1" })).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("read-only, shows the bounds with no control", () => {
+    render(<BotQuotaCell org="acme" name="b1" quota={SET} readOnly onChanged={vi.fn()} />);
+    expect(screen.getByText("5,000 requests a day")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("sets a quota from the dialog, sending only the bounds entered", async () => {
@@ -149,47 +146,5 @@ describe("BotQuotaCell", () => {
     await waitFor(() => expect(api.clearBotQuota).toHaveBeenCalledWith("acme", "b1"));
     expect(vi.mocked(confirmAction).mock.calls[0]?.[0].title).toBe("Clear the quota of b1?");
     expect(onChanged).toHaveBeenCalled();
-  });
-});
-
-function Probe({ org, enabled }: { org: string; enabled: boolean }) {
-  const { quotas } = useBotQuotas(org, enabled);
-  if (quotas === null) return <p>unread</p>;
-  if (quotas === "hidden") return <p>hidden</p>;
-  return <p>{[...quotas.keys()].join(",")}</p>;
-}
-
-describe("useBotQuotas", () => {
-  it("reads nothing until enabled, and keeps the org's own bots", async () => {
-    api.listBots.mockResolvedValue({
-      bots: [
-        { name: "b1", org: "acme", quota: SET },
-        { name: "b2", org: "beta", quota: NONE },
-        { name: "b3", org: "acme" },
-      ],
-    });
-    const { rerender } = render(<Probe org="acme" enabled={false} />);
-    expect(screen.getByText("unread")).toBeInTheDocument();
-    expect(api.listBots).not.toHaveBeenCalled();
-    rerender(<Probe org="acme" enabled />);
-    expect(await screen.findByText("b1")).toBeInTheDocument();
-  });
-
-  it("hides the quotas of an answer that carries none, or names no bot of the org", async () => {
-    api.listBots.mockResolvedValue({ bots: [{ name: "b1", org: "acme" }] });
-    const { unmount } = render(<Probe org="acme" enabled />);
-    expect(await screen.findByText("hidden")).toBeInTheDocument();
-    unmount();
-    api.listBots.mockResolvedValue({ bots: [{ name: "b2", org: "beta", quota: SET }] });
-    render(<Probe org="acme" enabled />);
-    expect(await screen.findByText("hidden")).toBeInTheDocument();
-    expect(toastError).not.toHaveBeenCalled();
-  });
-
-  it("hides the quotas the server withholds, without a toast", async () => {
-    api.listBots.mockRejectedValue(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "no" }));
-    render(<Probe org="acme" enabled />);
-    expect(await screen.findByText("hidden")).toBeInTheDocument();
-    expect(toastError).not.toHaveBeenCalled();
   });
 });

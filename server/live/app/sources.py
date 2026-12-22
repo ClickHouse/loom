@@ -6,7 +6,11 @@ namespace's claim, and stores nothing when a check fails, so a failed rotate kee
 working credential. A re-add merges first: every field the caller left out keeps its
 stored value, and a field still unset takes the engine's default. A re-add without the
 credential may change what the source reads, never where or as whom it connects, so a
-stored credential never reaches a host it was not sent for.
+stored credential never reaches a host it was not sent for. An `obo` source holds the key
+its grants are signed with, which no caller sends: a re-add may move it, and it gets a new
+key when it moves to another upstream (`checklist.upstream`). On the same upstream a
+re-add keeps the key, and refuses when the key does not open: only a remove and an add
+make a new one.
 
 A spec is checked and stored pending under its digest, and the answer says what
 approving that digest would change, the outbound hosts it would let the org's live calls
@@ -32,7 +36,7 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, replace
-from typing import Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.auth import authz
 from server.auth.context import current_auth, principal_of
@@ -80,7 +84,7 @@ from server.live.app.checklist import Candidate
 from server.live.app.engines import EngineAdapter, SpecCheck, SpecParser
 from server.live.app.reach import LiveReach
 from server.live.domain import cards as schema_cards
-from server.live.domain import checks, schema_text, spec
+from server.live.domain import checks, hop_grant, schema_text, spec
 from server.live.domain.checks import CheckResult
 from server.live.domain.model import SYSTEM_ACTOR, Limits, SourceRow, Spec, instant
 from server.live.store import sources
@@ -93,6 +97,9 @@ from server.observability import degradations, metrics
 from server.operations import read_projection
 from server.operations.base import Role
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 log = logging.getLogger(__name__)
 
@@ -114,9 +121,24 @@ CREDENTIAL_REQUIRED: Final = "credential_required"
 # `reason` too.
 _CUT: Final = "timeout"
 _BUSY: Final = "connections_in_use"
+# The `engine_json` key of an `obo` source's public key: set by the server, never an
+# engine option, so no add input carries it and an Edit never sends it back.
+PUBLIC_KEY_FIELD: Final = "hop_grant_public_key"
 _OTHER_ENGINE = "remove this source first to register another engine under its name"
 _CHANGED = "the source changed while it was checked; nothing was stored; send it again"
 _CHANGED_UNDER_CHECK = "the source changed while it was checked; nothing was stored; check it again"
+_OBO_NEW_KEY = (
+    "remove the source and add it again for a new key, then pin its new public key and its "
+    "new audience (urn:loom:live:<source_id>) upstream"
+)
+_OBO_ROTATE = (
+    "an obo source holds the key its grants are signed with, not a credential: " + _OBO_NEW_KEY
+)
+_OBO_KEY_UNOPENED = "the stored key cannot be opened; nothing was stored; " + _OBO_NEW_KEY
+_OBO_CREDENTIAL = (
+    "an obo source takes no credential: Loom makes the key its grants are signed with; "
+    "leave credential out"
+)
 
 
 def audit_subject(input: Any, response: Mapping[str, Any]) -> dict[str, Any]:
@@ -282,6 +304,11 @@ def view(
             "required_filters": row.required_filters,
             **(a.option_fields_of(row.engine_json) if a is not None else {}),
         }
+        if row.credential_mode == "obo":
+            out |= {
+                "hop_grant_public_key": json.loads(row.engine_json or "{}").get(PUBLIC_KEY_FIELD),
+                "hop_grant_issuer": hop_grant.issuer(),
+            }
     return LiveSourceRow.model_validate(out)
 
 
@@ -325,9 +352,9 @@ async def _checked(
 
 
 def _moved(a: EngineAdapter, candidate: Candidate, head: SourceRow) -> bool:
-    """Whether `candidate` connects to another target than `head`: another host, port,
-    TLS, login or replica hosts, or another database where the engine logs in to one
-    (`EngineAdapter.database_moves`)."""
+    """Whether `candidate` connects to another target than `head`: another credential
+    mode, host, port, TLS, login or replica hosts, or another database where the engine
+    logs in to one (`EngineAdapter.database_moves`)."""
     if a.database_moves and candidate.database != head.database:
         return True
     return checklist.target(candidate) != checklist.target(head)
@@ -445,6 +472,40 @@ def _secret(input: LiveSourceAddInput, old: SourceRow | None, needed: bool, *, m
     return stored
 
 
+def _needs_secret(a: EngineAdapter, c: Candidate) -> bool:
+    """Whether `c` logs in with a secret of the caller's. Never an `obo` source: its sealed
+    credential is the key its grants are signed with, which no caller sends and no
+    checklist or upstream login is handed."""
+    return c.credential_mode != "obo" and a.needs_secret(c)
+
+
+def _opened_key(sealed: str) -> Ed25519PrivateKey | None:
+    """The key an `obo` source's sealed credential opens as; None when it does not."""
+    try:
+        return registrations.signing_key(sealed)
+    except ValueError:
+        return None
+
+
+def _signing_key_pair(live: SourceRow | None, candidate: Candidate) -> tuple[str, str]:
+    """An `obo` source's key pair, (sealed private key, public PEM): the live head's while
+    the source connects to the same upstream, which pinned it, else a new one, so a grant
+    sent to another upstream never verifies where the source connected before. A kept key
+    that does not open refuses the re-add, as `_secret` refuses a stored credential that
+    does not open: a replica that lacks the key's sealing root would otherwise replace a
+    key the others still open, and a new key is the admin's own act (`_OBO_NEW_KEY`)."""
+    if (
+        live is not None
+        and live.credential_mode == "obo"
+        and checklist.upstream(live) == checklist.upstream(candidate)
+    ):
+        if (key := _opened_key(live.credential_enc)) is None:
+            raise ValidationError(_OBO_KEY_UNOPENED)
+        return live.credential_enc, hop_grant.public_pem(key.public_key())
+    private, public = hop_grant.new_key()
+    return seal(CREDENTIAL_PURPOSE, private), public
+
+
 def _added_row(
     c: Candidate,
     merged: LiveSourceAddInput,
@@ -519,6 +580,8 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         raise ValidationError(f"`{refused[0]}` is not an option of a {engine} source")
     merged = _merged(input, sent, live, a)
     candidate = _candidate(merged, a, engine, sent=sent)
+    if candidate.credential_mode == "obo" and merged.credential is not None:
+        raise ValidationError(_OBO_CREDENTIAL)
     # The switch keeps its own rule: left out, it keeps the stored role, which the merge
     # would read back as a bool; sent as null, it takes its default, off. Refused before
     # any connection.
@@ -526,8 +589,9 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
     # The claim below refuses a head other than `live`, so this holds for the head too.
     moved = live is not None and _moved(a, candidate, live)
     ad_hoc = _ad_hoc_switch(current_auth(), org, wanted, live, moved=moved)
-    needed = a.needs_secret(candidate)
+    needed = _needs_secret(a, candidate)
     secret = _secret(merged, live, needed, moved=moved)
+    key_pair = _signing_key_pair(live, candidate) if candidate.credential_mode == "obo" else None
     results, version, objects_json = await _checked(a, candidate, secret)
     async with registrations.writing(org, ns):
         head = await registrations.row(org, ns, name, fresh=True)
@@ -545,7 +609,11 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         if kept is not None:
             results = _kept_golden(kept, results, moved=moved)
         sealed = ""
-        if needed:
+        if key_pair is not None:
+            sealed, public = key_pair
+            options = json.loads(candidate.engine_json or "{}") | {PUBLIC_KEY_FIELD: public}
+            candidate = replace(candidate, engine_json=json.dumps(options, sort_keys=True))
+        elif needed:
             sealed = (
                 kept.credential_enc
                 if kept is not None and merged.credential is None
@@ -578,6 +646,8 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
     old = await _live_head(org, ns, name)
     a = _adapter(old.engine)
     candidate = replace(checklist.candidate_of(old), login=input.login or old.login)
+    if candidate.credential_mode == "obo":
+        raise ValidationError(_OBO_ROTATE)
     if not a.needs_secret(candidate):
         raise ValidationError("this source holds no credential")
     # The claim below refuses a head other than `old`, so this holds for the head too.
@@ -612,14 +682,15 @@ async def _rechecked(a: EngineAdapter, head: SourceRow) -> tuple[list[CheckResul
     """The engine's checklist on the stored registration within `CHECKLIST_S`: (results,
     version, objects' description), or why it judged nothing: `_CUT` for a run cut at the
     bound, `_BUSY` for a login refused at the login's connection limit with no connection
-    to borrow (`ConnectionsInUse`). A stored credential that cannot be opened fails the
-    login with no connection."""
+    to borrow (`ConnectionsInUse`). A stored credential, or an `obo` source's key, that
+    cannot be opened fails the login with no connection."""
     c = checklist.candidate_of(head)
-    secret = ""
-    if a.needs_secret(c):
-        secret = unseal(CREDENTIAL_PURPOSE, head.credential_enc)
-        if not secret:
-            return [checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)], "", ""
+    needed = _needs_secret(a, c)
+    secret = unseal(CREDENTIAL_PURPOSE, head.credential_enc) if needed else ""
+    if (needed and not secret) or (
+        c.credential_mode == "obo" and _opened_key(head.credential_enc) is None
+    ):
+        return [checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)], "", ""
     try:
         async with asyncio.timeout(CHECKLIST_S):
             return await a.checklist(c, secret, principal=checklist.SERVICE_PRINCIPAL)
@@ -1329,7 +1400,7 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
     if isinstance(checked, list):
         raise _spec_refusal(checked)
     result = await check(
-        head,
+        registrations.engine_row(head),
         pending,
         deadline=time.monotonic() + APPROVE_CHECK_S,
         principal=principal_of(current_auth()),

@@ -79,6 +79,7 @@ log = logging.getLogger(__name__)
 AUDIENCE_MIGRATION: Final = 347
 AUDIENCE_HEADER: Final = "X-Loom-Audience"
 # The longest address a person audience names.
+# not a setting: an input bound, the longest a mail address can be
 _ADDRESS_MAX_CHARS: Final = 254
 _ADDRESS: Final = re.compile(r"[^\s@:,]+@[^\s@:,]+")
 
@@ -342,6 +343,8 @@ class _Bound:
     namespaces: asyncio.Future[frozenset[str]] | None = None
     withheld: set[str] = field(default_factory=set)
     unlisted: bool = False
+    # The login handle of each spelling the request asked for (`login_handle`).
+    login_handles: dict[str, asyncio.Future[str]] = field(default_factory=dict)
 
 
 _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
@@ -389,6 +392,27 @@ def sent_argument() -> dict[str, str]:
     held = _BOUND.get()
     echo = held.reach.audience.echo() if held is not None else None
     return {"audience": echo} if echo else {}
+
+
+async def login_handle(org: str, subject: str) -> str:
+    """The login handle of `subject` (`aliases.canonical_subject`), read once per bound
+    request for each spelling, so the person's connected-account check and the live
+    broker's identity check read one answer; outside a bound request, or for another org,
+    read each time. A failed read raises, and raises again for the rest of the request."""
+    from server.auth import aliases
+
+    state = _BOUND.get()
+    if state is None or state.reach.org != org:
+        return await aliases.canonical_subject(org, subject)
+    read = state.login_handles.get(subject)
+    if read is None:
+        read = state.login_handles[subject] = asyncio.ensure_future(
+            aliases.canonical_subject(org, subject)
+        )
+        # The read runs on when its awaiter is cancelled; its failure is retrieved here,
+        # as in `audience_namespaces`.
+        read.add_done_callback(lambda done: done.cancelled() or done.exception())
+    return await asyncio.shield(read)
 
 
 async def audience_namespaces(org: str, audience: Audience) -> frozenset[str]:
@@ -532,6 +556,7 @@ __all__ = [
     "current",
     "for_token",
     "header_names_audience",
+    "login_handle",
     "narrowed",
     "note_unlisted",
     "note_withheld",

@@ -32,6 +32,26 @@ def reader_subject(auth: AuthInfo | None) -> str:
     return ""
 
 
+def signed_in_subject(auth: AuthInfo | None) -> str:
+    """The subject of a person's own sign-in session, issued at a known time in one org;
+    '' for any other token, one reading as its creator included. The one token a
+    person's connected account is read or driven from (`connected_accounts.own_subject`,
+    the live broker's `connected` and `obo` legs). Wider than
+    `sessions.is_primary_session`, which an act only the person may take requires: it
+    admits a third-party client's sign-in session (`first_party` false) and a token made
+    from a session (`parents`)."""
+    subject = reader_subject(auth)
+    if (
+        auth is None
+        or not subject
+        or auth.org in ("", "*")
+        or auth.issued_at is None
+        or auth.reads_as_creator
+    ):
+        return ""
+    return subject
+
+
 @dataclass(frozen=True)
 class ReaderIdentity:
     subject: str
