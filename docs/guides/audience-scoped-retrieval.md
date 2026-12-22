@@ -188,7 +188,7 @@ refuse it, so the clients send it to none of them.
 | Python SDK     | `Agent(..., audience="group:support")`, else `LOOM_AUDIENCE`; for a block of calls, `with agent.with_audience(...)`                                               |
 | TypeScript SDK | `new LoomClient({ audience: "group:support" })`, else `LOOM_AUDIENCE`; for a block of calls, `agent.withAudience(audience, fn)`, and for one call `opts.audience` |
 | CLI            | `loom call` and `loom docs` with `--audience group:support`, else `LOOM_AUDIENCE`                                                                                 |
-| MCP            | The `audience` argument of a content tool; MCP refuses the header                                                                                                |
+| MCP            | The `audience` argument of a content tool; MCP refuses the header                                                                                                 |
 | Raw HTTP       | The `X-Loom-Audience` header, or the op's `audience` field, and the echo checked here                                                                             |
 
 The listed MCP tool schemas leave `audience` out, so a model does not choose one; the
@@ -273,9 +273,10 @@ else:
 - `choose_audience` answers `open_principal` for a public conversation, the group when
   `members_ok` is true, and `open_principal` otherwise, a failed check (None) included.
   None means answer the asker alone. The SDK names no open principal itself.
-- `with_audience` sends the audience on every request of the Agent inside the block, a
-  `with` or `async with` block, and requires its echo. Concurrent tasks keep their own
-  blocks, and the innermost block wins.
+- `with_audience` sends the audience wherever the Agent's own `audience` goes (its op
+  calls, downloads and the assistant's chat) inside the block, a `with` or `async with`
+  block, and requires its echo. Concurrent tasks keep their own blocks, and the innermost
+  block wins.
 - `coverage.asker_note` returns `loom.WITHHELD_FOR_AUDIENCE` when the reply left out
   something the asker can read because of the audience (`coverage.withheld` counts
   `audience` or `label` items, or a leg answered `skipped` or `partial` with reason

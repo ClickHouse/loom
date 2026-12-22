@@ -259,9 +259,10 @@ class Agent:
 
     def with_audience(self, audience: str) -> AudienceScope:
         """A block whose calls name who will read every answer: `with
-        agent.with_audience("group:eng"):` (or `async with`) sends `X-Loom-Audience` on
-        every request of this Agent inside it, over the `audience` it was built with,
-        and a content read's answer must echo it (`NotAppliedError` otherwise).
+        agent.with_audience("group:eng"):` (or `async with`) sends `X-Loom-Audience`
+        wherever the `audience` this Agent was built with goes (its op calls, downloads
+        and the assistant's chat) inside it, over that audience, and a content read's
+        answer must echo it (`NotAppliedError` otherwise).
         Concurrent tasks keep their own blocks; nested, the innermost wins."""
         return AudienceScope(self.transport, audience)
 

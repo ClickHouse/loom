@@ -286,8 +286,11 @@ def test_whoami_describes_a_strict_bots_call_for_a_person(
     """Fails when whoami describes the bearer alone rather than the identity a strict
     bot's call for a person runs as, which the op endpoint serves, or lists any role or
     group of the person."""
+    from server.auth import sharing
+
     monkeypatch.setattr(rev, "_loaded", True)
     monkeypatch.setattr(settings, "trusted_callers", "sa:chat")
+    monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
     token = mint_token(
         subject="sa:chat",
         org="o",
@@ -302,7 +305,7 @@ def test_whoami_describes_a_strict_bots_call_for_a_person(
     assert (body["act"], body["acting_for_mode"]) == ("sa:chat", "strict")
     # The bearer's own roles, and nothing read of the person's.
     assert body["roles"] == [] and body["ns_roles"] == {"a": "viewer", "r": "writer"}
-    assert set(body) == _WHOAMI_KEYS | {"flags", "ceiling", "ns_roles"}
+    assert set(body) == _WHOAMI_KEYS | {"flags", "ceiling", "ns_roles", "holds_own_grant"}
     assert body["ceiling"] == [
         {"namespace": "a", "role": "viewer"},
         {"namespace": "r", "role": "writer"},

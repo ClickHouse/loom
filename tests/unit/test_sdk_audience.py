@@ -137,22 +137,29 @@ async def test_a_scope_names_the_audience_on_every_call_and_requires_its_echo(
     assert raised.value.fields == ("audience",)
 
 
-async def test_a_scope_reaches_raw_requests_and_stays_in_its_task(
+def _echo_header(req: httpx.Request) -> httpx.Response:
+    audience = req.headers.get("X-Loom-Audience")
+    return httpx.Response(200, headers={"X-Loom-Audience": audience} if audience else {})
+
+
+async def test_a_scope_reaches_the_download_and_stays_in_its_task(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen = _server(monkeypatch, _echo)
+    seen = _server(monkeypatch, _echo_header)
     async with _agent() as a:
 
         async def other() -> None:
             await asyncio.sleep(0)
-            await a.transport.request("GET", "/v1/health")
+            await a.transport.request("GET", "/v1/knowledge.download")
 
         async with a.with_audience(GROUP):
+            await a.transport.request("GET", "/v1/knowledge.download")
+            # A route outside the op endpoint that answers no content takes none.
             await a.transport.request("GET", "/v1/health")
             outside = asyncio.get_running_loop().create_task(other())
         await outside  # created inside, so it holds a copy of the scope
         await asyncio.create_task(other())  # created after the block: none
-    assert [r.headers.get("X-Loom-Audience") for r in seen] == [GROUP, GROUP, None]
+    assert [r.headers.get("X-Loom-Audience") for r in seen] == [GROUP, None, GROUP, None]
 
 
 async def test_one_scope_entered_by_concurrent_tasks_ends_in_each(

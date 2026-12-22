@@ -51,7 +51,8 @@ def scoped_audience(transport: object) -> str:
 
 class AudienceScope:
     """A block whose calls name who will read every answer: each request the transport
-    sends inside it carries the audience as `X-Loom-Audience`, but a call that names
+    sends inside it where the client's own audience goes (op calls, downloads and the
+    assistant's chat) carries the audience as `X-Loom-Audience`, but a call that names
     that header itself. Nested scopes: the innermost wins. A `with` and an `async with`
     block alike; `Agent.with_audience` makes one. One scope may be entered by several
     tasks at once: each block opens and ends in its own task's scopes."""

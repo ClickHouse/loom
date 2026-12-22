@@ -100,6 +100,8 @@ export class Agent {
   readonly coverage = coverage;
   private mentorBriefStarted = false;
   #delegation: Delegation | undefined;
+  // The Agent `withAudience` scoped this one from, whose delegation both use.
+  #scopedFrom: Agent | undefined;
   #membership: MembershipCheck;
   // The audience every call of this Agent names (`withAudience`); undefined for none.
   #audience: string | undefined;
@@ -137,7 +139,8 @@ export class Agent {
    * the Agent `fn` is given (its verbs, `call`, and the sessions, tools and publications it
    * makes) sends `X-Loom-Audience`, over the client's `audience`, and a content read's
    * answer must echo it (`NotAppliedError` otherwise). A call's own `opts.audience` wins;
-   * nested, the innermost wins. Calls through `client` directly are not scoped.
+   * nested, the innermost wins. Calls through `client` directly are not scoped. The scoped
+   * Agent shares this one's client, membership check, mentor brief and delegation.
    */
   async withAudience<T>(audience: string, fn: (scoped: Agent) => T | Promise<T>): Promise<T> {
     const named = typeof audience === "string" ? audience.trim() : "";
@@ -148,6 +151,7 @@ export class Agent {
     // One brief for this Agent and every scoped one: started here, never by the copy.
     this.startMentorBrief();
     const scoped = new Agent(this.org, this.namespace, this.agent, this.client);
+    scoped.#scopedFrom = this;
     scoped.#membership = this.#membership;
     scoped.#audience = named;
     scoped.mentorBriefStarted = true;
@@ -165,9 +169,11 @@ export class Agent {
   /**
    * Tokens that read as a person who approved this bot, with grants kept in this process's
    * memory: `agent.delegation.tokenFor({ person })`. A bot on several replicas builds its own
-   * `new Delegation(agent, { store, returnUrl })` with a shared `GrantStore`.
+   * `new Delegation(agent, { store, returnUrl })` with a shared `GrantStore`. An Agent from
+   * `withAudience` uses the delegation of the Agent it came from.
    */
   get delegation(): Delegation {
+    if (this.#scopedFrom) return this.#scopedFrom.delegation;
     this.#delegation ??= new Delegation(this);
     return this.#delegation;
   }

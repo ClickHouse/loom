@@ -136,6 +136,12 @@ describe("withAudience", () => {
     expect(sent.filter((s) => s.path === "/v1/mentor.brief")).toHaveLength(1);
   });
 
+  it("shares the delegation of the Agent it came from, nested too", async () => {
+    const { a } = agent(echo);
+    const scoped = await a.withAudience(GROUP, (s) => s.withAudience("everyone", (inner) => inner.delegation));
+    expect(scoped).toBe(a.delegation);
+  });
+
   it.each(["", "  ", "group:a\nX: y", null])("refuses the audience %j", async (bad) => {
     await expect(agent(echo).a.withAudience(bad as string, () => undefined)).rejects.toThrow(TypeError);
   });
