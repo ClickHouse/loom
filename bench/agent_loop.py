@@ -427,6 +427,10 @@ class _Request:
     container: str
 
 
+class _NoRoom(Exception):
+    """A starved turn's re-send would carry no more room than the cut request did."""
+
+
 async def _send(
     client: httpx.AsyncClient,
     model: str,
@@ -438,7 +442,9 @@ async def _send(
 ) -> dict[str, Any]:
     """One model turn's reply. Each reply's usage goes into `requests` and its request's
     head into `heads` as it arrives, so a re-send that fails still leaves the paid first
-    reply counted."""
+    reply counted. A turn whose thinking spent its cap is re-sent within the negotiation
+    and sized again after each refusal, so a refusal that leaves no more room than the
+    cut request had keeps the cut reply."""
 
     def build() -> dict[str, Any]:
         return _payload(model, request, limits)
@@ -446,20 +452,29 @@ async def _send(
     payload, data = await _post_negotiated(client, model, build, model_sem)
     requests.append(_usage(data, request.forced))
     heads.append(_head(payload, request))
-    spent = _anthropic._thinking_tokens(data)
-    traits.note_hidden(model, spent)  # every reply sets the reserve, as Loom's client does
+    # Every reply sets the reserve, as Loom's client does.
+    _anthropic._note(model, data)
     if not _anthropic._thinking_starved(data):
         return data
-    # The reply spent its whole cap on thinking: send the same turn again with room.
+    # The reply spent its whole cap on thinking: send the same turn again with room,
+    # unless its cap already had all the room a re-send adds.
     sent_cap = int(payload["max_tokens"])
 
     def build_with_room() -> dict[str, Any]:
-        return {**build(), "max_tokens": traits.starved_cap(model, sent_cap, spent)}
+        # Sized on each build: a refusal that names the output limit lowers the room, and
+        # once it is no more than the cut request had, the turn keeps the cut reply.
+        room = traits.starved_cap(model, limits.max_tokens, sent_cap)
+        if room is None:
+            raise _NoRoom
+        return {**build(), "max_tokens": room}
 
-    payload, data = await _post_negotiated(client, model, build_with_room, model_sem)
+    try:
+        payload, data = await _post_negotiated(client, model, build_with_room, model_sem)
+    except _NoRoom:
+        return data
     requests.append(replace(_usage(data, request.forced), resent=True))
     heads.append(_head(payload, request))
-    traits.note_hidden(model, _anthropic._thinking_tokens(data))
+    _anthropic._note(model, data)
     return data
 
 
