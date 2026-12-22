@@ -799,6 +799,7 @@ does.
 | `block_types`        | hidden | Only document passages of these block types.                                                      |
 | `brute_force`        | hidden | Rank documents by brute force where an index is on.                                               |
 | `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.   |
+| `audience`           | hidden | Who will read the answer; serves only what both you and they may read.                            |
 
 #### `loom_fetch` on `context`
 
@@ -825,6 +826,7 @@ does.
 | `draft`              | hidden | `mine` also serves your open draft.                                                             |
 | `draft_id`           | hidden | Read this draft of the document.                                                                |
 | `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits. |
+| `audience`           | hidden | Who will read the answer; serves only what both you and they may read.                          |
 
 ### Tool-schema footprint
 

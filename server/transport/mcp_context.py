@@ -106,6 +106,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "block_types",
             "brute_force",
             "include_per_item",
+            "audience",
         }
     ),
     "loom_fetch": frozenset(
@@ -124,6 +125,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "draft",
             "draft_id",
             "include_per_item",
+            "audience",
         }
     ),
 }
