@@ -15,7 +15,7 @@ SEARCH_TOP_K_WIRE_MAX = 500  # not a setting: the wire bound of the search ops' 
 
 
 def check_search_limits(
-    *, top_k: int, sources: Sequence[str], kinds: Sequence[str], exclude: Sequence[str]
+    *, top_k: int, sources: Sequence[str], kinds: Sequence[str], exclude: Sequence[str] = ()
 ) -> None:
     """Refuse a search request past the live settings that bound it: a `top_k` past
     `search_top_k_max`, more `sources` or `kinds` than `search_sources_max`, or more
