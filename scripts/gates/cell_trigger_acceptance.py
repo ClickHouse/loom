@@ -82,6 +82,7 @@ def source_hashes(root: Path) -> dict:
         driver=root / "bench/cell_trigger_gate.py",
         entrypoint=Path(__file__).resolve(),
         workflow=root / ".github/workflows/cell-nightly.yml",
+        repack=root / "dev/ci_pg_repack.sh",
     )
     return {name: sha(path) for name, path in paths.items()}
 
@@ -476,6 +477,10 @@ class Stores:
                 "-h",
                 "127.0.0.1",
             ),
+        )
+        self.phase = "pg_repack"
+        self.command(
+            "bash", str(self.root / "dev/ci_pg_repack.sh"), "extension", pg["id"], timeout=300
         )
         self.phase = "replication_configuration"
         self.command(*psql, "CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD 'replicator'")
