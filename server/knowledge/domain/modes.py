@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import Final, Literal, get_args
+from typing import Any, Final, Literal, get_args
 
 from server.core.datetimes import parse_iso_aware
 from server.knowledge.domain.source_contract import (
@@ -280,25 +280,22 @@ class Clocks:
 _CLOCK_NAMES: Final[tuple[ClockName, ...]] = get_args(ClockName)
 
 
-def _clocks_in(body: str, names: Iterable[ClockName]) -> dict[ClockName, Clock] | None:
-    """The clocks `names` of a clocks row's body (`catalog_stats.clocks_body` writes it);
-    None when the body, or one of those clocks, is one this build cannot read."""
-    try:
-        raw = json.loads(body)["clocks"]
-        return {
-            name: Clock(
-                parse_iso_aware(raw[name]["at"]), int(raw[name]["bound_s"]), raw[name]["state"]
-            )
-            for name in names
-        }
-    except (KeyError, TypeError, ValueError):
-        return None
+def _evidence(clock: Any) -> tuple[datetime | None, int]:
+    """A stored clock's time and bound; raises KeyError, TypeError or ValueError for one
+    this build cannot read."""
+    return parse_iso_aware(clock["at"]), int(clock["bound_s"])
 
 
 def clocks_from_body(body: str) -> Clocks | None:
-    """The four clocks a clocks row's body holds; None for a body this build cannot read."""
-    found = _clocks_in(body, _CLOCK_NAMES)
-    return None if found is None else Clocks(**found)
+    """The four clocks of a clocks row's body (`catalog_stats.clocks_body` writes it);
+    None for a body this build cannot read."""
+    try:
+        raw = json.loads(body)["clocks"]
+        return Clocks(
+            **{name: Clock(*_evidence(raw[name]), raw[name]["state"]) for name in _CLOCK_NAMES}
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _utc(moment: datetime) -> datetime:
@@ -355,17 +352,20 @@ def native_withheld(body: str | None, computed_at: datetime | None, now: datetim
     stored time and bound, never the row's stored state, which was judged when the row
     was written: the stored time only moves forward, so a row within its bound serves the
     source until the bound passes, however late the next refresh. Only the deletion clock
-    is read: a body whose deletion clock this build cannot read is no row."""
-    found = _clocks_in(body or "", ("deletion",))
-    if found is None or computed_at is None:
+    is read, its time and bound alone: a body whose deletion time or bound this build
+    cannot read is no row."""
+    try:
+        at, bound_s = _evidence(json.loads(body or "")["clocks"]["deletion"])
+    except (KeyError, TypeError, ValueError):
         return True
-    deletion = found["deletion"]
-    if (_utc(now) - _utc(computed_at)).total_seconds() > max(CLOCKS_KNOWN_MIN_S, deletion.bound_s):
+    if computed_at is None or (
+        (_utc(now) - _utc(computed_at)).total_seconds() > max(CLOCKS_KNOWN_MIN_S, bound_s)
+    ):
         return True
     state = clock_state(
         "deletion",
-        deletion.at,
-        deletion.bound_s,
+        at,
+        bound_s,
         now,
         applies=True,
         deletion_action="withhold",

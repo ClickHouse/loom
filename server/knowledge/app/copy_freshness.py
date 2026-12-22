@@ -611,21 +611,25 @@ async def withheld(
     org: str,
     namespaces: Sequence[str],
     *,
-    copies: Collection[str] | None = None,
+    copy_namespaces: Collection[str] | None = None,
     ch: Any = None,
 ) -> Withheld:
     """What a read of `namespaces` leaves out now: the sources whose stamp is more than
     `bound_seconds()` old, and of those the ones past the copy age bound
     (`Withheld.stale`), a stamp exactly at the bound served; and the native sources set
     to withhold whose deletion clock is past its bound (`_native`). Each comparison is
-    made on every call against the kept rows. The stamps are read for the namespaces of
-    `copies`, every one of `namespaces` when None: a reader that holds addresses alone
-    asks for those that hold a copy address (`withheld_for`). The stamps and the withhold
-    cards are read at once. Never raises: stamps that cannot be read leave out every copy
-    address of the namespaces they were read for, and the request is noted
+    made on every call against the kept rows. The stamps are read for those of
+    `namespaces` in `copy_namespaces`, every one when None: a reader that holds addresses
+    alone names those that hold a copy address (`withheld_for`). The stamps and the
+    withhold cards are read at once. Never raises: stamps that cannot be read leave out
+    every copy address of the namespaces they were read for, and the request is noted
     `copy_stamps_unread`; withhold cards that cannot be read follow `_native`'s rule and
     note `source_withhold_unread`."""
-    stamped = list(namespaces) if copies is None else [ns for ns in namespaces if ns in copies]
+    stamped = (
+        list(namespaces)
+        if copy_namespaces is None
+        else [ns for ns in namespaces if ns in copy_namespaces]
+    )
     if not stamped:
         return await _native(org, namespaces, ch)
     native, found = await asyncio.gather(
@@ -701,7 +705,7 @@ async def withheld_for(org: str, pairs: Collection[tuple[str, str]], *, ch: Any 
     return await withheld(
         org,
         sorted({namespace for namespace, _ in pairs}),
-        copies={namespace for namespace, uri in pairs if is_copy_address(uri)},
+        copy_namespaces={namespace for namespace, uri in pairs if is_copy_address(uri)},
         ch=ch,
     )
 

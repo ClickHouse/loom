@@ -170,8 +170,9 @@ async def document_heads(
 ) -> dict[str, DocumentHead]:
     """Each live document's row version, stored `content_sha256`, user and revision,
     read where its last write is and without its title or text; a source with no live
-    document is absent, and so is a copy of an assigned source nobody verified within
-    the bound."""
+    document is absent, and so is a document a read leaves out: a copy of an assigned
+    source nobody verified within the bound, or a document of a native source withheld
+    past its deletion bound."""
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
@@ -440,7 +441,8 @@ async def run_checked_list(
     if input.org != plan.org:
         raise ValueError("document read scope changed")
     # Whatever the mirror plan does: the copies of an assigned source nobody verified
-    # within the bound are left out of the namespaces' own documents.
+    # within the bound, and the documents of a native source withheld past its deletion
+    # bound, are left out of the namespaces' own documents.
     withheld = await copy_freshness.withheld(input.org, request.namespaces)
     selection = await list_living.select(
         input, request.namespaces, repo_id=request.repo_id, unknown=request.repo_unknown
@@ -866,7 +868,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         document_rules.require_person("include_hidden")
     plan = await source_access.prepare(input.org, [input.namespace])
     doc = None
-    # A withheld copy is not read: the outline goes on as for an address that holds
+    # A withheld document is not read: the outline goes on as for an address that holds
     # nothing.
     if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         with own_write_reads():
@@ -1384,8 +1386,8 @@ async def ordinary_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
-    nothing, and for a copy of an assigned source nobody verified within the bound,
-    which is not read."""
+    nothing, and for a copy of an assigned source nobody verified within the bound or a
+    document of a native source withheld past its deletion bound, which is not read."""
     # served: hidden_text.served
     from server.knowledge.store import documents as documents_repo
 
@@ -1642,8 +1644,8 @@ async def served_chunks(
     chunks the original hid were left out. A chunk the original hid is read only with
     `include_hidden` (a person's read), and any chunk with a hidden-text reason is led by
     its label for the model. Empty for a document chunked under another model, until
-    `loom rechunk`, and for a copy of an assigned source nobody verified within the
-    bound."""
+    `loom rechunk`, and for a copy of an assigned source nobody verified within the bound
+    or a document of a native source withheld past its deletion bound."""
     # served: hidden_text.served
     from server.knowledge.store import chunks as knowledge_repo
 

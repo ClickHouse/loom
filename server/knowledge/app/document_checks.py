@@ -719,7 +719,7 @@ def _anchor_detail(row: dict[str, object]) -> str:
 
 async def _missing_for_caller(org: str, links: list[parses.MdLinkRow]) -> list[parses.MdLinkRow]:
     """The links into other namespaces whose target the caller cannot know of (an
-    unreadable namespace, a withheld copy) or that holds no live document: alike."""
+    unreadable namespace, a withheld document) or that holds no live document: alike."""
     live = await _live_for_caller(org, {(r["target_namespace"], r["target_uri"]) for r in links})
     return [r for r in links if (r["target_namespace"], r["target_uri"]) not in live]
 
@@ -734,7 +734,7 @@ async def _live(org: str, targets: Collection[Address]) -> set[Address]:
 
 async def _live_for_caller(org: str, targets: Collection[Address]) -> set[Address]:
     """The targets that hold a live document the caller may know of: one in a namespace
-    the caller cannot read, or a withheld copy, reads as missing."""
+    the caller cannot read, or a withheld document, reads as missing."""
     if not targets:
         return set()
     return await _live(org, await link_targets.readable(org, targets))

@@ -536,9 +536,11 @@ list's owner, email and group entries do not name the person. `reads` is unchang
 since a fetch by the copy's address serves it.
 
 Each code appears once, in the table's order. A grant, admin role, list, membership,
-directory row, copy stamp, withhold card, registration or clocks row of a source a card
-withholds, or document's tags that cannot be read answers 503 `BACKEND_UNAVAILABLE` and no
-code: a failed grant read is never `no_namespace_grant`, and an unread stamp, card,
+directory row, copy stamp, registration or clocks row of a source a card withholds, or a
+document's tags that cannot be read answers 503 `BACKEND_UNAVAILABLE` and no code. So
+does a withhold card read that fails while the process holds no last good answer for the
+namespace, which it keeps for up to 600 s; with one, explain answers from it, as a read
+does. A failed grant read is never `no_namespace_grant`, and an unread stamp, card,
 registration, clock or tags read is never `copy_withheld`, though a read leaves the item
 out while they are unread. A namespace that holds more assigned sources or switches than
 one stamp read returns

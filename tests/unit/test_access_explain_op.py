@@ -876,7 +876,8 @@ async def test_a_copy_within_the_bound_and_an_ordinary_address_are_explained_as_
     world, stamped, monkeypatch
 ):
     """Fails when a copy verified within the bound loses its answer, or when an item that
-    is no copy address is withheld by a copy stamp past the bound."""
+    is no copy address is withheld by a copy stamp past the bound, or costs a stamps
+    read."""
     world.doc(NS, COPY)
     stamped(NOW - timedelta(hours=1))
     assert await explain("ana@example.com", item=COPY) == KnowledgeAccessExplainOutput(
@@ -884,11 +885,14 @@ async def test_a_copy_within_the_bound_and_an_ordinary_address_are_explained_as_
     )
 
     stamped(NOW - timedelta(seconds=copy_freshness.bound_seconds() + 1))
+    stamps = AsyncMock(wraps=copy_freshness.stamps)
+    monkeypatch.setattr(copy_freshness, "stamps", stamps)
     world.doc(NS, ITEM)
     world.copy(SHARED, AccessList(emails=("ana@example.com",)))
     assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
         reads=True, codes=["namespace_grant", "listed_email"]
     )
+    stamps.assert_not_awaited()
 
 
 async def test_a_mirrored_copy_is_judged_by_its_list_while_the_namespace_copy_is_withheld(

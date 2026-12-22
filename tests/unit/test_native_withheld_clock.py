@@ -6,7 +6,7 @@ within its bound withheld because a refresh ran late; a row past its bound serve
 it was not refreshed; a row too old to say anything of the clock served; a body this build
 cannot read served; a source withheld because another clock than the deletion clock is in
 a shape this build cannot read; the state the row was written with trusted over its time
-and bound; and the unknown floor out of step with the refresh's cadence.
+and bound, or required of it; and the unknown floor out of step with the refresh's cadence.
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ def test_a_row_older_than_the_floor_and_its_bound_says_the_clock_is_unknown() ->
         "",
         "[]",
         json.dumps({"clocks": {}}),
-        json.dumps({"clocks": {"deletion": {"at": WRITTEN.isoformat(), "bound_s": BOUND}}}),
+        json.dumps({"clocks": {"deletion": {"at": WRITTEN.isoformat()}}}),
         _deletion_bound(None),
         _deletion_bound("soon"),
     ],
@@ -101,7 +101,13 @@ def test_only_the_deletion_clock_decides() -> None:
 
 
 def test_the_stored_state_is_never_read() -> None:
+    """Neither the state the row was written with nor its absence decides: a deletion
+    clock with no `state` is judged by its time and bound."""
     at = WRITTEN - timedelta(seconds=100)
     assert not native_withheld(_body(at, state="withheld"), WRITTEN, WRITTEN)
     late = WRITTEN + timedelta(seconds=BOUND)
     assert native_withheld(_body(at, state="current"), WRITTEN, late)
+
+    stateless = json.dumps({"clocks": {"deletion": {"at": at.isoformat(), "bound_s": BOUND}}})
+    assert not native_withheld(stateless, WRITTEN, WRITTEN)
+    assert native_withheld(stateless, WRITTEN, late)

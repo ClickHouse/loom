@@ -11811,7 +11811,7 @@ export interface KnowledgeSourceUpdateInput {
   lag_bounds?: LagBoundsInput | null;
   /** Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. */
   terms?: TermsInput | null;
-  /** Namespace admins only: what reads do once the source's deletion clock is past its bound: flag shows the clock behind; withhold leaves the source's documents out */
+  /** Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's */
   deletion_lag_action?: "flag" | "withhold" | null;
   /** Namespace admins only, and for a connected source its owner, sent with no other change (beside `paused` for a source assigned to a worker): the source's declare */
   rate_budget?: KnowledgeSourceRateBudget | null;
@@ -12299,7 +12299,7 @@ export interface KnowledgeSourceWorkerAssignInput {
   lag_bounds?: LagBoundsInput | null;
   /** Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. */
   terms?: TermsInput | null;
-  /** Namespace admins only: what reads do once the source's deletion clock is past its bound: flag shows the clock behind; withhold leaves the source's documents out */
+  /** Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's */
   deletion_lag_action?: "flag" | "withhold" | null;
 }
 
@@ -12355,7 +12355,7 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   lag_bounds?: LagBoundsInput | null;
   /** Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. */
   terms?: TermsInput | null;
-  /** Namespace admins only: what reads do once the source's deletion clock is past its bound: flag shows the clock behind; withhold leaves the source's documents out */
+  /** Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's */
   deletion_lag_action?: "flag" | "withhold" | null;
 }
 

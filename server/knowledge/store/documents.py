@@ -392,8 +392,8 @@ async def tags_of(
         rows = await client.query_all(
             "SELECT source_uri, groupUniqArrayArray(tags) AS tags FROM loom.documents "
             "WHERE org = {org:String} AND namespace = {ns:String} "
-            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
-            params={"org": org, "ns": namespace, "uris": part},
+            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri LIMIT {limit:UInt32}",
+            params={"org": org, "ns": namespace, "uris": part, "limit": len(part)},
         )
         out.update((str(r["source_uri"]), list(r["tags"] or ())) for r in rows)
     return out

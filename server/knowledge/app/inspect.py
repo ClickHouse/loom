@@ -1131,7 +1131,8 @@ class _Inspect:
         i = self.inp
         if not i.sample_limit:
             return []
-        # The statement leaves the withheld copies out, so they take no place of the page.
+        # The statement leaves the withheld documents out, so they take no place of the
+        # page.
         held = await self.withheld()
         rows = await self.guarded(
             "listed",
@@ -1305,8 +1306,8 @@ class _Inspect:
 
     async def one(self) -> list[InspectDocument]:
         """The one document the request names, live or deleted, with its revisions, its
-        mark history and its anchors and marks; none for a withheld copy, which is not
-        read."""
+        mark history and its anchors and marks; none for a withheld document, which is
+        not read."""
         i = self.inp
         if not await self.named([i.source_uri]):
             return []
