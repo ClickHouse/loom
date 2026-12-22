@@ -35,8 +35,8 @@ _environment_settings: dict[str, Any] | None = None
 # Why the stored configuration was not applied ('' when it was): /v1/health says so.
 _refused = ""
 _maintenance_config_id: str | None = None
-# The committed configuration held unopened, sealed under a sealing root the key manager
-# has not unwrapped here ('' when none): `sealed_configuration_held`.
+# The committed configuration held unopened, sealed under a sealing root this process does
+# not hold ('' when none): `sealed_configuration_held`.
 _sealed_held = ""
 
 
@@ -206,7 +206,8 @@ def committed_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
     for a reset to the environment's. A RuntimeError where the server refuses to start on
     it: an envelope no root this process holds opens, or a reset whose embedding space
     differs from the environment's. SealingUnavailable for an envelope sealed under a
-    sealing root the key manager has not unwrapped in this process. The load,
+    sealing root this process does not hold: the key manager has not unwrapped it, or the
+    root it answered is refused. The load,
     `served_settings` and the boot's embedder check before enrolling
     (`boot.require_embedder_before_enrolling`) read it."""
     if active["state"] == "environment":
@@ -225,7 +226,8 @@ def committed_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
 
 def sealed_configuration_held() -> str:
     """The committed configuration this process holds unopened, as it is sealed under a
-    sealing root the key manager has not unwrapped here; '' when there is none. Its load
+    sealing root this process does not hold (the key manager has not unwrapped it, or the
+    root it answered is refused); '' when there is none. Its load
     holds model work (`load_active_configuration`'s `hold_sealed`) and the refresh loop
     applies it once the root opens, so which embedder serves is not known before; the
     boot's embedder check after the load (`boot.require_embedder`) skips meanwhile."""

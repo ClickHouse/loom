@@ -96,7 +96,7 @@ first asking the key manager to unwrap a root set as `LOOM_SEALING_KMS_KEY`
 (`sealing.unwrap_once`), and refuses, naming that configuration, where its embedder cannot
 embed with the keys it holds and then the environment's
 (`provider_runtime.setup_embedder`); an envelope no root opens refuses with the load's own
-message, one sealed under a sealing root the key manager does not unwrap leaves the
+message, one sealed under a sealing root this process does not hold leaves the
 decision to the load, and a configuration the gateway check refuses goes on, as its load
 lets the process start. `boot.require_embedder` stays the authority: rows the check cannot
 read, and a configuration committed after its read, are decided once the configuration
@@ -117,11 +117,12 @@ envelope. `boot.require_embedder` is skipped while the gateway check refuses the
 configuration (`model_configuration_refused`): its keys are not installed and model work
 is held, so nothing embeds, and the process starts for the dashboard that saves a
 replacement. It is skipped too while the committed configuration is sealed under a sealing
-root the key manager has not unwrapped (`provider_runtime.sealed_configuration_held`): its
-load holds model work, and the configuration refresh applies it once the root opens. A
-reset of a saved configuration to the environment's is refused with 409 while the
-environment's embedder lacks its key in that server's environment, or is a `local` model
-and that server lacks `fastembed`.
+root the process does not hold, as the key manager has not unwrapped it or the root it
+answered is refused (`provider_runtime.sealed_configuration_held`): its load holds model
+work, and the configuration refresh applies it once the root opens. A reset of a saved
+configuration to the environment's is refused with 409 while the environment's embedder
+lacks its key in that server's environment, or is a `local` model and that server lacks
+`fastembed`.
 
 | Provider     | Module                           | Model names                                                                | Needs                                                                                                                               | Notes                                                                                                                    |
 | ------------ | -------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
@@ -979,8 +980,8 @@ keyless install boot. Do not serve from them. Every fake is visible:
 - An LLM that falls back for a missing key logs a WARNING; the embedder never falls back.
 - `/v1/health` and the dashboard show a `problems` entry: `fake_embedder`, `fake_llm`,
   `llm_key_missing`, `embedder_key_missing` (an error: nothing embeds; a warn while the
-  gateway check refuses the saved configuration or a server holds it sealed, as the key
-  manager has not unwrapped its sealing root, and in `loom doctor`, which grades the
+  gateway check refuses the saved configuration or a server holds it sealed, without the
+  sealing root it is sealed under, and in `loom doctor`, which grades the
   environment's settings, while a saved configuration serves whose embedder has its key,
   or one it cannot open, or when it cannot read which serves), or `provider_failing:<name>`
   when a real provider's last call failed (`server/observability/problems.py`).

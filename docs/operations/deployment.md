@@ -1117,21 +1117,22 @@ keep the fake LLM.
   `GEMINI_API_KEY` or `GOOGLE_API_KEY`) refuses to start: the server and workers log the
   missing key's name and stop. They start anyway while model work is held: the gateway
   check refuses the configuration saved in Settings → Models & keys
-  (`model_configuration_refused`), or the key manager has not unwrapped the sealing root
-  that configuration is sealed under (`sealing_root`). The configuration refresh applies a
-  configuration held sealed once the root opens. A server stops right after connecting to
-  ClickHouse, before it enrolls as a provider participant, where neither the environment's
-  embedder nor a configuration saved in Settings → Models & keys can embed and the server
-  could read the saved configurations; otherwise, including a read that failed or a
-  configuration committed after that read, and in the workers, the refusal comes once the
-  saved configuration loads. `loom doctor` reports `embedder_key_missing`: an error when
-  the embedder that serves lacks its key, the environment's or the saved configuration's,
-  which the doctor opens with its sealing root; a warn when only the environment's
-  embedder lacks one while a saved configuration serves, when the doctor cannot open that
-  configuration or read which serves, or while the gateway check refuses the saved
-  configuration. `/v1/health` reports it as a warn while model work is held either way. An
-  LLM without its key falls back to the fake client and reports `llm_key_missing`, a warn
-  that `LOOM_REQUIRE_REAL_PROVIDERS=true` makes an error (`/v1/health` then reads
+  (`model_configuration_refused`), or that configuration is sealed under a sealing root
+  they do not hold (`sealing_root`: the key manager has not unwrapped it, or the root it
+  answered is refused). The configuration refresh applies a configuration held sealed once
+  the root opens. A server stops right after connecting to ClickHouse, before it enrolls
+  as a provider participant, where neither the environment's embedder nor a configuration
+  saved in Settings → Models & keys can embed and the server could read the saved
+  configurations; otherwise, including a read that failed or a configuration committed
+  after that read, and in the workers, the refusal comes once the saved configuration
+  loads. `loom doctor` reports `embedder_key_missing`: an error when the embedder that
+  serves lacks its key, the environment's or the saved configuration's, which the doctor
+  opens with its sealing root; a warn when only the environment's embedder lacks one while
+  a saved configuration serves, when the doctor cannot open that configuration or read
+  which serves, or while the gateway check refuses the saved configuration. `/v1/health`
+  reports it as a warn while model work is held either way. An LLM without its key falls
+  back to the fake client and reports `llm_key_missing`, a warn that
+  `LOOM_REQUIRE_REAL_PROVIDERS=true` makes an error (`/v1/health` then reads
   `status: degraded`). A `compatible` embedding endpoint takes `LOOM_EMBEDDING_API_KEY`
   only if it asks for one.
 - **Fallback.** `LOOM_LLM_FALLBACK_MODEL` names a second model (any provider) that

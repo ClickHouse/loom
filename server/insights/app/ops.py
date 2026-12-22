@@ -507,7 +507,8 @@ def sealed_hold_gap() -> tuple[str, str]:
         return (
             "unavailable: session search by meaning — model work is held while the sealing "
             f"configuration is refused (sealing_root: {refusal}) and the configuration saved "
-            "in Settings → Models & keys is sealed",
+            "in Settings → Models & keys is sealed under a sealing root this process does "
+            "not hold",
             SEALING_REFUSAL_FIX,
         )
     return (

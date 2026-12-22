@@ -1649,8 +1649,8 @@ async def open_sealed_values() -> list[asyncio.Task[None]]:
     """Start the sealing root's refresh (`server.auth.sealing`), then load the active model
     configuration and refuse an embedder that cannot embed with it
     (`load_model_configuration`); the configuration is the first stored value a process
-    opens: every read after this may unseal one. While the key manager has not unwrapped
-    the root, a configuration sealed under it holds model work until the refresh loop
+    opens: every read after this may unseal one. While this process does not hold the
+    root, a configuration sealed under it holds model work until the refresh loop
     applies it, and the snapshots of stored values load those under it unopened until
     `reopen_sealed_snapshots` reads them again. The refresh's task, tracked by the
     process's retirement gate; none without a key manager's root."""
@@ -2157,7 +2157,7 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     asked to unwrap first (`sealing.unwrap_once`), a failure left uncounted so the boot's
     sealing refresh after enrolling asks again at once, unless the key manager did not
     answer within the bound, which counts. Return otherwise; rows that cannot
-    be read, and an envelope sealed under a root the key manager does not unwrap, leave the
+    be read, and an envelope sealed under a root this process does not hold, leave the
     refusal to `require_embedder`, which stays the authority: a configuration committed
     after this read decides there.
     Under the Postgres authority it reads Postgres before `require_storage_authority`, so
@@ -2241,8 +2241,8 @@ def require_embedder() -> None:
     Skipped while the gateway check refuses the committed configuration: its keys are
     not installed, model work is held until a replacement is saved, so nothing embeds,
     and the process has to start for the dashboard that saves the replacement. Skipped
-    too while the committed configuration is sealed under a sealing root the key manager
-    has not unwrapped (`provider_runtime.sealed_configuration_held`): its embedder is not
+    too while the committed configuration is sealed under a sealing root this process does
+    not hold (`provider_runtime.sealed_configuration_held`): its embedder is not
     known, and model work is held until the refresh loop opens and applies it."""
     from server.insights.app.provider_runtime import (
         refused_configuration,

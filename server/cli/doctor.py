@@ -1374,8 +1374,8 @@ def _doctor_models_served() -> _Served:
     saved or a reset to them, else the saved configuration, whose envelope is opened in
     memory with the roots this environment holds, as the server opens it, to read its
     embedder and which keys it holds; no key's value leaves this function. An envelope
-    sealed under a sealing root the key manager has not unwrapped (the `sealing_root`
-    line, which runs first, asks it) leaves which serves unread. Read whatever
+    sealed under a sealing root this environment does not hold (the `sealing_root` line,
+    which runs first, asks the key manager) leaves which serves unread. Read whatever
     the environment's embedder is, as the saved one replaces it. Where the gateway check
     refuses the saved configuration the server keeps the environment's settings, holds
     model work and starts without the embedder check, so they are graded as served. That
