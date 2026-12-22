@@ -11921,6 +11921,13 @@ type KnowledgeSourceCrawlSubject struct {
 	Email string `json:"email"`
 }
 
+// KnowledgeSourceDisabled is a model used by Loom operations.
+type KnowledgeSourceDisabled struct {
+	Reason string `json:"reason"`
+	Action string `json:"action"`
+	At     string `json:"at"`
+}
+
 // KnowledgeSourceDocument is a model used by Loom operations.
 type KnowledgeSourceDocument struct {
 	SourceURI      string             `json:"source_uri"`
@@ -12137,6 +12144,7 @@ type KnowledgeSourceInspectOutput struct {
 	URIPrefix               *string                              `json:"uri_prefix,omitempty"`
 	MineDecisions           *bool                                `json:"mine_decisions,omitempty"`
 	DiscoverOrgWide         *bool                                `json:"discover_org_wide,omitempty"`
+	ReadsAs                 Optional[map[string][]string]        `json:"reads_as,omitempty"`
 	Repo                    *string                              `json:"repo,omitempty"`
 	KindOptions             Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
 	AuthorTagTypes          Optional[[]string]                   `json:"author_tag_types,omitempty"`
@@ -12516,6 +12524,7 @@ type KnowledgeSourceSync struct {
 	ChecksHeldTotal               *int64                              `json:"checks_held_total,omitempty"`
 	HeldNow                       Optional[int64]                     `json:"held_now,omitempty"`
 	DependencyHold                Optional[DependencyHoldOut]         `json:"dependency_hold,omitempty"`
+	Disabled                      Optional[KnowledgeSourceDisabled]   `json:"disabled,omitempty"`
 	FailedCounts                  Optional[FailedCountsOut]           `json:"failed_counts,omitempty"`
 	CutReason                     *string                             `json:"cut_reason,omitempty"`
 	PendingExtract                *int64                              `json:"pending_extract,omitempty"`
@@ -12599,6 +12608,7 @@ type KnowledgeSourceUpdateInput struct {
 	SecretAllowPatterns  Optional[[]string]                    `json:"secret_allow_patterns,omitempty"`
 	ExcludeAuthors       Optional[[]string]                    `json:"exclude_authors,omitempty"`
 	DiscoverOrgWide      Optional[bool]                        `json:"discover_org_wide,omitempty"`
+	ReadsAs              Optional[map[string][]string]         `json:"reads_as,omitempty"`
 	IncludePerItem       json.RawMessage                       `json:"include_per_item,omitempty"`
 }
 
@@ -12631,6 +12641,8 @@ type KnowledgeSourceUpdateOutput struct {
 	RecordingLinks   *bool                                `json:"recording_links,omitempty"`
 	Card             Optional[SourceCardSummary]          `json:"card,omitempty"`
 	Contract         Optional[ContractView]               `json:"contract,omitempty"`
+	ReadsAs          Optional[map[string][]string]        `json:"reads_as,omitempty"`
+	LabelsWithoutBot Optional[[]string]                   `json:"labels_without_bot,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.
@@ -12825,6 +12837,7 @@ type KnowledgeSourceWorkerCommitInput struct {
 	Done             *bool                                           `json:"done,omitempty"`
 	Listing          *string                                         `json:"listing,omitempty"`
 	Error            *string                                         `json:"error,omitempty"`
+	DisabledAction   *string                                         `json:"disabled_action,omitempty"`
 	Observations     *[]KnowledgeSourceWorkerObservation             `json:"observations,omitempty"`
 	AbsenceCut       *bool                                           `json:"absence_cut,omitempty"`
 	AbsenceChecked   *bool                                           `json:"absence_checked,omitempty"`
@@ -20137,16 +20150,19 @@ type OrgSetRetentionOutput = OrgRetentionOutput
 
 // OrgSourceRow is a model used by Loom operations.
 type OrgSourceRow struct {
-	Namespace    string                        `json:"namespace"`
-	Name         string                        `json:"name"`
-	Kind         string                        `json:"kind"`
-	State        *string                       `json:"state,omitempty"`
-	LastSyncedAt Optional[string]              `json:"last_synced_at,omitempty"`
-	LagBoundS    Optional[int64]               `json:"lag_bound_s,omitempty"`
-	Detail       *string                       `json:"detail,omitempty"`
-	Rate         Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
-	CanRetry     *bool                         `json:"can_retry,omitempty"`
-	FailedCounts Optional[FailedCountsOut]     `json:"failed_counts,omitempty"`
+	Namespace      string                            `json:"namespace"`
+	Name           string                            `json:"name"`
+	Kind           string                            `json:"kind"`
+	State          *string                           `json:"state,omitempty"`
+	LastSyncedAt   Optional[string]                  `json:"last_synced_at,omitempty"`
+	LagBoundS      Optional[int64]                   `json:"lag_bound_s,omitempty"`
+	Detail         *string                           `json:"detail,omitempty"`
+	Rate           Optional[KnowledgeSourceRate]     `json:"rate,omitempty"`
+	CanRetry       *bool                             `json:"can_retry,omitempty"`
+	FailedCounts   Optional[FailedCountsOut]         `json:"failed_counts,omitempty"`
+	Status         *string                           `json:"status,omitempty"`
+	Disabled       Optional[KnowledgeSourceDisabled] `json:"disabled,omitempty"`
+	DependencyHold Optional[DependencyHoldOut]       `json:"dependency_hold,omitempty"`
 }
 
 // OrgSsoConnection is a model used by Loom operations.

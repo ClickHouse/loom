@@ -814,6 +814,36 @@ def test_discovery_turned_on_widens_and_turned_off_restricts() -> None:
     assert not classify("loom.knowledge_sources", None, off).widening
 
 
+def test_a_mapped_principal_widens_and_an_unmapped_one_restricts() -> None:
+    """Fails when a namespace administrator's `reads_as` mapping, which lets a bot read the
+    copies whose lists name a mapped principal, changes with no record."""
+    from server.knowledge.domain.sources import READS_AS
+
+    rule = gf.GOVERNED_FIELDS[("loom.knowledge_sources", READS_AS)]
+    assert rule.json_path == ("options_json", READS_AS)
+
+    def mapped(mapping: dict[str, list[str]]) -> dict[str, Any]:
+        options = {"repo": "acme/docs", **({READS_AS: mapping} if mapping else {})}
+        return {**_source({}, "mirrored"), "options_json": json.dumps(options)}
+
+    desk = mapped({"desk": ["group:support"]})
+    both = mapped({"desk": ["group:support", "user:desk@example.com"]})
+    widened = classify("loom.knowledge_sources", desk, both)
+    assert widened.widening == {READS_AS: {"added": ["desk:user:desk@example.com"]}}
+    assert not widened.restrictive
+    narrowed = classify("loom.knowledge_sources", both, mapped({}))
+    assert narrowed.restrictive == {
+        READS_AS: {"removed": ["desk:group:support", "desk:user:desk@example.com"]}
+    }
+    assert not narrowed.widening
+    # A principal moved to another label is both: a label is a set of bots of its own.
+    moved = classify("loom.knowledge_sources", desk, mapped({"triage": ["group:support"]}))
+    assert set(moved.restrictive) == set(moved.widening) == {READS_AS}
+    # A new source records a mapping only when it is added with one.
+    assert set(classify("loom.knowledge_sources", None, desk).widening) == {READS_AS}
+    assert READS_AS not in classify("loom.knowledge_sources", None, mapped({})).widening
+
+
 def _invite(**kw: Any) -> dict[str, Any]:
     return {
         "org": "acme",

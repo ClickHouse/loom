@@ -11579,6 +11579,8 @@ export interface KnowledgeSourceSync {
   held_now?: number | null;
   /** The dependency the source's sync waits for while it does not answer; null when none is held. */
   dependency_hold?: DependencyHoldOut | null;
+  /** With status upstream_disabled: the reason, what an admin does and when it was recorded; null otherwise. */
+  disabled?: KnowledgeSourceDisabled | null;
   /** The source's failed items by class; null before a turn that read its waits, and for a source whose copies are in a mirror. */
   failed_counts?: FailedCountsOut | null;
   /** Which bound cut the last sync pass short: documents (the worker pass's document limit), time (the worker pass's time limit), rate_limited (the source limited th */
@@ -11609,6 +11611,15 @@ export interface DependencyHoldOut {
   until?: string;
   /** The hold's length in seconds, doubling on each renewal. */
   backoff_s?: number;
+}
+
+export interface KnowledgeSourceDisabled {
+  /** The fixed reason code the upstream answered, for example accessnotconfigured; never upstream text. */
+  reason: string;
+  /** What an admin of the upstream account does to turn the API back on. */
+  action: string;
+  /** When Loom recorded the disabled answer, ISO UTC. */
+  at: string;
 }
 
 export interface FailedCountsOut {
@@ -11812,6 +11823,7 @@ export interface KnowledgeSourceInspectOutput {
   uri_prefix?: string;
   mine_decisions?: boolean;
   discover_org_wide?: boolean;
+  reads_as?: Record<string, string[]> | null;
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -12037,6 +12049,12 @@ export interface OrgSourceRow {
   can_retry?: boolean;
   /** The source's failed items by class, as knowledge.source.list shows them; null for a source a worker syncs, a mirrored source, and before a turn that read its wa */
   failed_counts?: FailedCountsOut | null;
+  /** The last turn's sync status, as knowledge.source.list shows it: ok, failed, rate_limited, upstream_disabled and the others; empty before any turn. */
+  status?: string;
+  /** With status upstream_disabled: the reason, the admin action and when it was recorded. */
+  disabled?: KnowledgeSourceDisabled | null;
+  /** With status dependency_hold: the dependency the sync waits for, as knowledge.source.list shows it. */
+  dependency_hold?: DependencyHoldOut | null;
 }
 
 export interface OrgLiveRow {
@@ -12543,6 +12561,8 @@ export interface KnowledgeSourceUpdateInput {
   exclude_authors?: string[] | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
   discover_org_wide?: boolean | null;
+  /** Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name */
+  reads_as?: Record<string, string[]> | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -12579,6 +12599,10 @@ export interface KnowledgeSourceUpdateOutput {
   card?: SourceCardSummary | null;
   /** The source's contract after the call; null when the call set no contract field. */
   contract?: ContractView | null;
+  /** The source's reads_as mapping as stored after a call that sent it; null for any other call. */
+  reads_as?: Record<string, string[]> | null;
+  /** The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. */
+  labels_without_bot?: string[] | null;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
@@ -12787,6 +12811,8 @@ export interface KnowledgeSourceWorkerCommitInput {
   listing?: "complete" | "partial";
   /** With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protoco */
   error?: string;
+  /** With `error: upstream_disabled` (the upstream's admin turned its API off, so no turn is offered until a person asks for a sync): what an admin of the upstream d */
+  disabled_action?: string;
   /** Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one t */
   observations?: KnowledgeSourceWorkerObservation[];
   /** With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held;  */
@@ -26111,7 +26137,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"qualify": "", "profile_digest": ""} },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },

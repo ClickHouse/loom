@@ -100,6 +100,11 @@ and no `creator` reads as its own subject. A delegated token reads as its creato
 with the signed Boolean `reads_as_creator` claim. Missing means false; a non-Boolean
 claim refuses the token. An on-behalf request, an end-user identity and auth-off mode
 name nobody. A subject spelling proves neither a verified email nor a hosted domain.
+A registered bot's own token reads as no person, but through the `reads_as` mappings of
+the labels its row declares (`bot_name`); of the tokens made from another, only an
+assistant answer token whose creator is its own subject and that carries the signed
+Boolean `reads_as_bot` claim does, which the assistant sets only when it answers the
+bot's own token.
 
 `POST /v1/me/personal_tokens.create` sets this claim only from a person's primary
 first-party sign-in session. It rejects service accounts, delegated tokens,
@@ -3762,17 +3767,25 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   attempt spent, as for any held model call; a reranker keeps its input order, a
   classifier the caller's type and the duplicate check's judge the fit's verdict (naming
   `dupcheck_judge_skipped` in `degraded`); a knowledge search serves its hits
-  unnarrowed, naming `spans_unnarrowed` in `degraded`, and these optional legs are left
-  out as for any failure of their call, named in `degraded` too: a profile section's
-  vector, the vector leg of `tracker.similar` and `tracker.duplicate_check` and its
-  catch-up, and the report's vector rank in `code.bisect_candidates`. The other legs
-  answer. A held query embedding names the vector leg `tracker_unavailable` in a tracker
-  answer's `legs`, which makes a duplicate check's `epistemic` `degraded`; a held
-  catch-up keeps the table's answer and is named `vector_fresh_dropped`. A namespace's
-  own classifier off the gateway sends no key, so a restricted namespace's text reaches
-  it only at a loopback or allowed host. A hold is logged once a minute per host and
-  scope, with the host, org and namespace, never the URL's path or the text, and not at
-  all under [private work](live-broker.md#private-work) or later in a
+  unnarrowed, naming `spans_unnarrowed` in `degraded`. `code.ask` answers from lexical
+  evidence without its question's vector, naming `question_vector_dropped` in
+  `degraded`, and without its synthesis names `synthesis_skipped` in `degraded` and
+  serves the cited evidence as an abstain with reason `synthesis_unavailable`. Optional
+  legs are left out as for any failure of their call, named in `degraded` too: a profile
+  section's vector, the vector leg of a code search, which then answers from its lexical
+  leg (`vector_leg_dropped`), the vector leg of `tracker.similar` and
+  `tracker.duplicate_check` and its catch-up, and the report's vector rank in
+  `code.bisect_candidates`. The other legs answer. A `memory.search` or
+  `knowledge.search` whose query embedding is held answers the 503, as it answers a
+  failed query embedding; in `search.query` that section is left out
+  (`memory_leg_dropped`, `knowledge_leg_dropped`). A held query embedding names the
+  vector leg `tracker_unavailable` in a tracker answer's `legs`, which makes a duplicate
+  check's `epistemic` `degraded`; a held catch-up keeps the table's answer and is named
+  `vector_fresh_dropped`. A namespace's own classifier off the gateway sends no key, so
+  a restricted namespace's text reaches it only at a loopback or allowed host. A hold is
+  logged once a minute per host and scope, with the host, org and namespace, never the
+  URL's path or the text, and not at all under
+  [private work](live-broker.md#private-work) or later in a
   [marked request](live-broker.md#marked-requests).
 - **Health.** The `model_endpoint_insecure` problem
   ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint

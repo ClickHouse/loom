@@ -126,6 +126,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
         unread=False,
         discovery_sources=sources,
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         current=lambda _item: True,
         discoverable=lambda _item: True,
     )

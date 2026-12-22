@@ -13,6 +13,7 @@ from server.code.app.spans import code_span, span_attrs
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index import CodeRepo
 from server.core.diagnostics import public_diagnostics
+from server.core.errors import ModelEndpointInsecure
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
@@ -162,8 +163,12 @@ async def _vector_leg_rows(
                     # a second model's query vector cannot score the
                     # served model's rows (track_path reads those)
                     qvec = None
+        except ModelEndpointInsecure as e:
+            # held unsent (logged where held): lexical-only, as for a failed leg
+            degradations.partial("code_index", "vector_leg_dropped", e)
+            work["vector_leg_failed"] = 1
         except customer.HOLDS:
-            raise
+            raise  # any other hold is the request's answer
         except Exception as e:  # noqa: BLE001 — lexical-only degrade
             logger.warning("code.search vector leg failed: %s", e)
             # An embedder failure is already counted by the embedder's client.

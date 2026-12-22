@@ -716,18 +716,19 @@ def _build_search_output(
 
         # in memory.ask's order, not `kinds_first`'s
         _output._reader_rows = tuple(ctx.reader_order or final_hits)
-        _output.reader_block = _reader_block(_output._reader_rows, input)
-        _output.reader_instructions = reader_instructions()
+        _output.reader_block, fenced = _reader_block(_output._reader_rows, input)
+        # A block rendered again fences the same rows: which are copied does not change.
+        _output.reader_instructions = reader_instructions(fenced=fenced)
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
     return _output
 
 
-def _reader_block(rows: Sequence[_MemorySearchHit], input: MemorySearchInput) -> str:
-    """The reader block of `rows` for the search `input` settled; a row served short ends
-    with the call that reads the rest."""
-    from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+def _reader_block(rows: Sequence[_MemorySearchHit], input: MemorySearchInput) -> tuple[str, bool]:
+    """The reader block of `rows` for the search `input` settled, and whether it fences
+    any text; a row served short ends with the call that reads the rest."""
+    from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, reader_block
 
-    return render_reader_block(
+    return reader_block(
         [marked(h, READER_EXCERPT_CHARS) for h in rows], input.query, namespace=input.namespace
     )
 
@@ -736,7 +737,7 @@ def render_reader_block_again(out: MemorySearchOutput) -> None:
     """`out.reader_block`, when the search rendered one, rendered again from its rows as
     their labels read now: a label set after the search is in the block too."""
     if out.reader_block and out._settled_input is not None:
-        out.reader_block = _reader_block(out._reader_rows, out._settled_input)
+        out.reader_block, _ = _reader_block(out._reader_rows, out._settled_input)
 
 
 async def _finish_search_output(

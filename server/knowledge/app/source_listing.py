@@ -16,7 +16,6 @@ from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.domain import list_order
-from server.knowledge.domain.access_list import candidate_keys
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags, source_id
 from server.knowledge.domain.list_order import Position
@@ -212,16 +211,7 @@ async def select(
     if not sources:
         return []
     selected = _Selection(plan, input, cursor, sources, source_id=source_id, covered=covered)
-    reader = plan.discovery_reader
-    coarse = (
-        None
-        if pg.enabled()
-        else candidate_keys(
-            subject=reader.subject if reader else "",
-            emails=reader.emails if reader else frozenset(),
-            domains=reader.domains if reader else frozenset(),
-        )
-    )
+    coarse = None if pg.enabled() else plan.discovery_keys()
     try:
         async with store.list_candidates(plan.org, sources, coarse) as stream:
             batch = []

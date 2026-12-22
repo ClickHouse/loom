@@ -2089,8 +2089,8 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   answers the reader, read each time the tab opens and on **Refresh**, never on the
   Library's load: the name, kind and type, the mode, the quality tier, the state and the
   authority grade in words (each with what it means in a tooltip), then the description,
-  tags, document count, the four clocks (each "<Clock>: <state> · at <time> · within
-  <bound>"), capability words, archive, the first 10 items (**Show all** lists the rest),
+  tags, document count, the four clocks (each "`<Clock>`: `<state>` · at `<time>` · within
+  `<bound>`"), capability words, archive, the first 10 items (**Show all** lists the rest),
   the summary line of a source that follows more channels than it lists, waiting
   channels, a warning when the card's examples failed or its fields are no longer
   provided (to a namespace admin, each failing example's question and why, such as
@@ -2511,8 +2511,8 @@ the Review queue, where it leads). A
 starter reads its **card** with the person's own token, gated on that read's own role and
 token scope, and shows it in the conversation: Loom's own read, so exact and with no model
 call (except the tune card's entity type drafts, below; its drafts from code take none),
-marked "Loom's own read · <time>", with **Read again**, the audit's window and the mentor's agent and window as
-selects that read again, and **Open in <page>** for the page that owns it. A mentor hint
+marked "Loom's own read · `<time>`", with **Read again**, the audit's window and the mentor's agent and window as
+selects that read again, and **Open in `<page>`** for the page that owns it. A mentor hint
 links to the page that owns its plane, an admin page only for a
 namespace admin. One line per card goes to the assistant's live region; the focus stays
 where it is. With **Also ask the model** on (the default, kept per browser; its line under
@@ -2545,7 +2545,7 @@ day of the window, the change between the two ("+3", "-2", "no change") and the 
 count last rose. A day with no stored count is a gap, never a zero: the line under the
 table says "3 of 30 days stored", and no row or cell stands for a missing day. A code
 whose rule did not run on a day reads "not counted" there. A code whose rule changed
-after the first stored day says "Rule changed on <day>; earlier counts are not
+after the first stored day says "Rule changed on `<day>`; earlier counts are not
 comparable." and leaves its first count and its change blank; a change on the first
 stored day itself comes before every count of the window, which all compare. Further lines name the days a report did
 not finish and the worklist kinds the caller is not shown, which show as names
@@ -2581,9 +2581,9 @@ you, which the card shares for 30 seconds; an inbox whose shared read lacks a qu
 listed, as one asked since, is read once more. A question whose text could not be read is
 named by its inbox. A memory row names its key, its writer (the agent, and the
 user or session it is filed under) and a high sensitivity. Under the key a steward line
-has one of four forms: "Steward <name>", followed by what keeps the steward from acting
-and by "falls to <name>" or "nobody can act"; "No steward; the namespace's fallback is
-<name>" when a fallback steward can act; "No steward"; or "Steward: not available" when
+has one of four forms: "Steward `<name>`", followed by what keeps the steward from acting
+and by "falls to `<name>`" or "nobody can act"; "No steward; the namespace's fallback is
+`<name>`" when a fallback steward can act; "No steward"; or "Steward: not available" when
 the stewards could not be read. A review, a report or another entry about a memory or a
 document carries the same line. Two lines of numbers follow. The first holds the window's
 numbers, which are the key's: "Served N× by A agents, of the namespace's M reads in the
@@ -2725,7 +2725,7 @@ call. **Apply selected** sends the same inputs either way: entity types are only
 or rejected. Any other draft is copied, its "How to apply" saying who applies it and
 where. The tick boxes and **Apply selected** are unavailable, with the reason, to a role
 below writer on the namespace the drafts were read in. A card restored from History shows
-"Read <time>", keeps no outcome, and applies nothing until it is read again. The assistant
+"Read `<time>`", keeps no outcome, and applies nothing until it is read again. The assistant
 itself writes nothing.
 
 The Memories page's **Insights** button opens the panel on the starters, with nothing asked
@@ -2755,7 +2755,7 @@ the question being typed and sends nothing. The item leaves with the chip, after
 question is answered (one the route refuses comes back to the field with its chip), and when
 the page, the namespace, the org or the signed-in person changes. On a conversation about
 another namespace it starts a new one in the header's namespace, the question being typed
-and the chip moving to it, and says "New chat in <namespace>; the one about <old> is in
+and the chip moving to it, and says "New chat in `<namespace>`; the one about `<old>` is in
 History." While an answer is still coming in there, it starts none: the panel asks how to go
 on with that conversation, as after any switch of namespace, and the chip keeps the item.
 The button is there for anyone the assistant's route admits on the namespace. It is
@@ -2830,7 +2830,7 @@ output bound), that questions can still be asked and that the next answer that s
 clears it.
 
 **The header search answers a question in place.** Its results end with an **Ask AI about
-"<the text>"** option, with a visible **Ask**, under an **Ask AI** label; for text that
+"`<the text>`"** option, with a visible **Ask**, under an **Ask AI** label; for text that
 reads as a question (three words or more, ending with "?" or opening with a question word
 such as what, how or is, or with explain, summarize, show me, tell me, list or compare),
 unless it holds a search filter (`tag:`, `namespace:`, `type:`), that option comes first

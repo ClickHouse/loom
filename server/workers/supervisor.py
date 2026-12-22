@@ -27,8 +27,10 @@ import logging
 import time
 import zlib
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
+from server.core.ch import query_tag
 from server.core.model_work_gate import get_model_work_gate
 from server.core.retirement import ProcessStopping, get_gate
 from server.observability.traffic_class import bind_background
@@ -48,6 +50,9 @@ log = logging.getLogger(__name__)
 # Failed passes in a row at which a worker is alerting (logged at ERROR, listed by
 # ops.incidents).
 ALERT_THRESHOLD = 3
+# The document sync worker (`source_sync.WORKER`), whose passes publish the sources'
+# freshness: a process that stops running it stops exporting that too.
+SOURCE_SYNC_WORKER = "knowledge_source_sync"
 
 
 @dataclass
@@ -266,6 +271,12 @@ class WorkerSupervisor:
         for spec in self._workers:
             if _task_name(spec) not in kept:
                 _publish_streak(spec.name, 0)
+                # Its success age would grow here and fire beside the new holder's.
+                metrics_gauges.clear_worker_success(spec.name)
+                if spec.name == SOURCE_SYNC_WORKER:
+                    # The snapshot holds absolute deadlines: left in place, every source
+                    # would read behind within one bound.
+                    metrics_gauges.clear_source_freshness()
         metrics.clear_live_registrations_unsafe()
         if not kept:
             metrics_gauges.clear_code_tier_sweeps()
@@ -553,9 +564,13 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
     workers do not all query ClickHouse in the boot tick. A worker whose
     output is missing runs now — the stagger spreads a boot burst, it must not
     hold a table empty. The resume cursor
-    is read here, once, fail-quiet ('' = start from the beginning)."""
+    is read here, once, fail-quiet ('' = start from the beginning), and so are the
+    worker's last pass and last success, which the overdue start and the success age
+    share."""
     stagger = first_pass_delay(spec)
     state = LoopState()
+    objective = _success_objective(spec)
+    last = await _last_passes(spec) if stagger > 0 or objective is not None else None
     if stagger > 0 and await first_pass_is_due(spec):
         log.info(
             "%s: first pass is due — running now instead of after the %.0fs boot stagger",
@@ -564,14 +579,27 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
         )
         stagger = 0.0
         state.trigger = "first_pass"
-    elif stagger > 0:
-        overdue = await _overdue_delay(spec, stagger)
+    elif stagger > 0 and last is not None:
+        overdue = _overdue_delay(spec, stagger, last.finished)
         if overdue is not None:
             stagger, state.trigger = overdue, "overdue"
     # A workers pod's sharded worker continues where this pod's last pass stopped: each pod
     # runs its own entries.
     state.cursor = await status_store.resume_cursor(spec.name, this_host=_runs_sharded(spec))
+    if last is not None:
+        # The age starts at the last success, or at the process start when none is
+        # recorded, so a worker that never succeeds still crosses its objective.
+        _publish_success(spec, last.succeeded.timestamp() if last.succeeded else None)
     return stagger, state
+
+
+async def _last_passes(spec: WorkerSpec) -> status_store.LastPasses:
+    """The worker's last pass and last success in this deployment family, one read."""
+    from server.observability.instance import instance_label
+
+    family = status_store.label_family(instance_label())
+    with query_tag("worker.supervisor.last_passes"):
+        return await status_store.last_passes(spec.name, family)
 
 
 # A worker whose last pass (in this deployment family) is older than its interval is
@@ -581,15 +609,10 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
 OVERDUE_SPREAD_SECONDS = 300.0
 
 
-async def _overdue_delay(spec: WorkerSpec, stagger: float) -> float | None:
-    """The shortened first delay for an overdue worker, None when it is not
-    overdue or its last pass is unknown (fail-quiet: the crc32 stagger holds)."""
-    from datetime import UTC, datetime
-
-    from server.observability.instance import instance_label
-
-    family = status_store.label_family(instance_label())
-    last = await status_store.last_pass_finished(spec.name, family)
+def _overdue_delay(spec: WorkerSpec, stagger: float, last: datetime | None) -> float | None:
+    """The shortened first delay for an overdue worker, whose `last` pass in this
+    deployment family finished longer than its interval ago; None when it is not overdue
+    or its last pass is unknown (fail-quiet: the crc32 stagger holds)."""
     if last is None:
         return None
     age = (datetime.now(UTC) - last).total_seconds()
@@ -656,6 +679,8 @@ def _after_pass(
     A clean pass resets the streak; a pass that did private source work
     leaves it as it was."""
     partial = ctx.count
+    if not partial:
+        _publish_success(spec, time.time())
     if ctx.private_work:
         _finish_pass(
             spec.name,
@@ -986,6 +1011,26 @@ def _publish_partial(name: str, count: int) -> None:
         from server.observability import metrics_gauges as _gauges
 
         _gauges.set_worker_partial_failures(name, count)
+    except Exception:  # noqa: BLE001 — telemetry never breaks the loop
+        pass
+
+
+def _success_objective(spec: WorkerSpec) -> float | None:
+    """The longest the worker may go without a pass that ends ok or idle, as
+    `/v1/admin/workers.status` judges a stall; None for a worker with no cadence."""
+    return status_store.stall_bound_s(
+        spec.interval_seconds, spec.idle_interval_seconds or 0, spec.deadline_seconds()
+    )
+
+
+def _publish_success(spec: WorkerSpec, finished: float | None) -> None:
+    """`loom.worker.success_age_seconds{worker}` and its objective — fail-quiet; nothing
+    for a worker with no cadence."""
+    try:
+        from server.observability import metrics_gauges as _gauges
+
+        if (objective := _success_objective(spec)) is not None:
+            _gauges.set_worker_success(spec.name, finished, objective)
     except Exception:  # noqa: BLE001 — telemetry never breaks the loop
         pass
 
