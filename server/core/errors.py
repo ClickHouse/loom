@@ -170,6 +170,12 @@ class ValidationError(LoomServerError):
     subject `public`: no grant is written under it, which includes a grant to an email
     whose account signs in under the handle `public`, and no new account takes it as its
     owner or its name (self-signup and an org claim too); nothing was written.
+    `audit.reads` answers it with `reason` `window_invalid` for a window that ends at or
+    before it starts once `since` is moved up to the receipt retention, or for a `since`
+    or `until` a DateTime column does not hold (before 1970-01-01 or past 2106-02-07,
+    before or after its rounding up to a whole second), and with `page_expired` for a
+    continuation sent later than the continuation lifetime after its page: start again
+    from the first page.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
@@ -578,14 +584,20 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     `LOOM_AUTH_REQUIRED=true` instead.
     A content read answers it with `reason: audience_bound` when the request names
     another audience than the one its token is bound to (`aud_principal`), and with
-    `reason: audience_user_rows` when it names an audience and a user's rows (a `user_id`,
-    a token pinned to a user, `read_scope` `own_session`); an op that cannot keep its
-    answer to an audience, and a route outside the op endpoint called with an
-    audience-bound token or `X-Loom-Audience` (an MCP request with the header among
-    them), answer `reason: audience_unsupported`: send it without an audience, or read
-    through an op that takes one. `assistant.ask` and the chat route answer
-    `reason: assistant_audience_unsupported` for any audience while
-    `ops.capabilities.assistant_audience` reads `unsupported`: ask without one.
+    `reason: audience_user_rows` when it names an audience and a user's rows (a
+    `user_id`, `read_scope` `own_session`), and for a token pinned to a user under any
+    audience but the person it reads as, spelled as the request names that person (the
+    token's subject, or `X-Loom-On-Behalf-Of`); an op that cannot keep its answer to an
+    audience, and a route outside the op endpoint called with an audience-bound token or
+    `X-Loom-Audience` (an MCP request with the header among them), answer
+    `reason: audience_unsupported`: send it without an audience, or read through an op
+    that takes one. `assistant.ask` and the chat route answer
+    `reason: assistant_audience_unsupported` while `ops.capabilities.assistant_audience`
+    reads `unsupported`, for an audience that narrows, an audience-bound token, and on
+    the chat route any `X-Loom-Audience` header; an audience naming the caller is
+    served, but to a bot registered with `require_audience`, refused whatever it names
+    (`assistant.ask` refuses such a bot that names none 400 `audience_required` first).
+    Ask without one; such a bot cannot ask yet.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -1703,8 +1715,9 @@ class OverrideBusyError(OverloadedError):
 
 class RateLimitedError(LoomServerError):
     """429 — the caller is over one of its admission limits (the org's in-flight requests,
-    memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the
-    Postgres authority, `reason: "group_reads_org_busy"`), or the assistant's share of the
+    memory vector scans, knowledge.grep calls, one caller's identity.members_in checks or
+    cost.summary reads by idp_group under the Postgres authority, `reason:
+    "group_reads_org_busy"`), or the assistant's share of the
     namespace's daily model cost cap is spent (`reason: "daily_cap"`, `retry_after_s`
     3600); `retry_after_s` is the hint the SDK's retry layer honours. A refusal by a token
     bucket names the bucket in `tier`: `namespace`, `slot`, `org`, `actor`, `subject`,

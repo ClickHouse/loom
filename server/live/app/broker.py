@@ -875,7 +875,8 @@ async def _upstream(
         name = (
             f"live {leg.operation.id}"
             if leg.operation
-            else f"live {ADHOC_OPERATION if leg.kind == 'sql' else 'search'} {reg.source_name}"
+            else f"live {ADHOC_OPERATION if leg.kind in ('sql', 'promql') else 'search'} "
+            f"{reg.source_name}"
         )
         attrs = {"loom.live.engine": reg.engine, "loom.live.registration": reg.source_id}
         with otel.traced(name, **attrs) as span:

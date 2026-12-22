@@ -10580,11 +10580,14 @@ in ClickHouse as before.
      under rule 75's gate N queues no receipt while a live replica's schema is below 276
      (`read_receipts.MIGRATION_V2`). A person erasure is refused with 503 `OVERLOADED`,
      reason `rollout_incomplete`, until every live replica of every deployment runs 276: an
-     N-1 resuming the saga would skip `speaker.receipts`. N-1 writes its receipts to the
-     ordinary table without the new columns, which read as their defaults, and its
-     `receipt_id` reads as a hash of the row's identity columns, the same at each read. N-1
-     does not read `X-Loom-Unmapped-Person`, so a call it serves records no person and does
-     not name the header in `ignored_args`. Migration 277 removes the ordinary table's
+     N-1 resuming the saga would skip `speaker.receipts`. N answers `audit.reads` the same
+     503 with a 30-second retry under the same condition, before it reads any receipt,
+     and N-1 answers it as an unknown op; `receipt_reads_wait_for_the_fleet` in the
+     mixed-version gate checks both. N-1 writes its receipts to the ordinary table without
+     the new columns, which read as their defaults, and its `receipt_id` reads as a hash of
+     the row's identity columns, the same at each read. N-1 does not read
+     `X-Loom-Unmapped-Person`, so a call it serves records no person and does not name the
+     header in `ignored_args`. Migration 277 removes the ordinary table's
      fixed TTL; N's retention pass puts `retention_read_receipts_days` on both tables, and
      N-1's pass manages neither, so while N-1 holds the workers lease the ordinary table
      may have no TTL. A rollback follows rule 75 for both tables
@@ -15260,7 +15263,22 @@ in ClickHouse as before.
      `frontend/src/views/admin/Bots.test.tsx` check N's side; the mixed-version gate
      does not check this rule.
 
-669. **The compiler tiers a head's tree calls for** (`tree_producers` in
+669. **PromQL live sources** (no migration; wire change on `live.source.add`, its row and
+     `live.query`): N registers a Prometheus-compatible API as engine `promql` in the
+     existing `live_sources` columns, its options in `engine_json`, and stores its spec's
+     operations with a `promql` template and a `query` kind. N-1 has no PromQL adapter.
+     Its `live.source.add` refuses `engine: "promql"` and a `promql` field (422), and its
+     re-add, rotate, check, set-spec and approve of a PromQL source answer 422
+     `engine_unavailable`. Its legs on one read `unavailable: registration_refused` with
+     nothing sent, its check pass skips the source and writes nothing, and its probe
+     phase leaves out the operations, whose stored definitions it cannot read. Its
+     `live.source.list` shows the source without its `promql` options and with the check
+     items N stored, whose sentences it reads as stored. A `live.query` call that sends
+     `promql` is refused by N-1 as an unknown field (422). A rollback leaves the PromQL
+     sources in place, serving nothing until N serves again; N-1 removes one as it
+     removes any source. `tests/unit/test_live_engine_seams_mixed.py` checks N-1's side
+     with the adapter removed; the mixed-version gate does not check this rule.
+670. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): each of N's writers of `git_head` publishes the
      row before it moves the head to a commit, from that commit's tree in the mirror,
      with a digest of the entry's prefixes and denylist settings, and keeps the entry of
@@ -15288,7 +15306,7 @@ in ClickHouse as before.
      `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
      delivery N-1 made stands; the mixed-version gate does not check this rule.
 
-670. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
+671. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
      `LOOM_CODE_REPOS_JSON`, and `loom.code_repos.scip_excluded_producers`, migration
      `350_code_repo_excluded_producers.sql` and, under the Postgres authority, the same
      column on the repository registry's head, Postgres migration

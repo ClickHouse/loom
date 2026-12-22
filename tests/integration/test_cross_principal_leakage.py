@@ -1709,6 +1709,54 @@ def test_every_read_op_against_namespace_a_leaks_nothing(
     )
 
 
+# A receipt of a request in namespace A, by seed: its request id and item are a canary.
+_RECEIPT_CANARIES: dict[str, tuple[str, datetime]] = {}
+
+
+def _receipt_canary(seed: _Seed, ch_client: Any) -> tuple[str, datetime]:
+    """The canary and the second of its receipt, days back, where no other receipt of the
+    seed lies."""
+    if seed.org not in _RECEIPT_CANARIES:
+        canary = _canary()
+        at = datetime.now(UTC).replace(microsecond=0) - timedelta(days=3)
+        ch_client.insert(
+            "loom.read_receipts",
+            [
+                [
+                    at.replace(tzinfo=None),
+                    seed.org,
+                    seed.ns_a,
+                    "memory",
+                    canary,
+                    "memory.get",
+                    canary,
+                ]
+            ],
+            column_names=["ts", "org", "namespace", "kind", "item_key", "operation", "request_id"],
+        )
+        _RECEIPT_CANARIES[seed.org] = (canary, at)
+    return _RECEIPT_CANARIES[seed.org]
+
+
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "other_org", "b_scoped"])
+def test_no_view_of_namespace_a_lists_a_receipt_of_its_requests(
+    control_plane_url, seed, tokens, ch_client, who
+) -> None:
+    """`audit.reads` lists a receipt of a request in namespace A only to a caller who
+    administers A: A's admin is served it, and neither a view naming A nor an org-level
+    view shows it to a writer or viewer of B, a token of another org or a token scoped
+    to B."""
+    canary, at = _receipt_canary(seed, ch_client)
+    window = {"since": at.isoformat(), "until": (at + timedelta(seconds=1)).isoformat()}
+    named = {"org": seed.org, "namespace": seed.ns_a, **window}
+    shown = _past_own_pace(control_plane_url, tokens["a_writer"], "audit.reads", named)
+    assert shown.status_code == 200 and canary in shown.text, shown.text[:300]
+    for body in (named, {"org": seed.org, **window}):
+        r = _past_own_pace(control_plane_url, tokens[who], "audit.reads", body)
+        assert r.status_code in _OK_STATUSES, (who, body, r.status_code, r.text[:200])
+        assert canary not in r.text, (who, body)
+
+
 def _citation_check(base: str, token: str, seed: _Seed, namespace: str) -> httpx.Response:
     """The walk's citation of tenant A's canary document, sent from `namespace`."""
     from server.knowledge.api.models_citations import KnowledgeCitationsCheckInput
@@ -3686,8 +3734,9 @@ def test_a_call_naming_a_namespace_the_caller_holds_no_role_on_is_filed_under_no
 ) -> None:
     """The ledger row of a call to an op that names a namespace the gate does not check is
     filed in that namespace only once the handler has admitted the caller on it. A writer
-    of namespace B that names namespace A to `audit.list`, `namespace.mark_seen` and
-    `memory.verify` by key leaves each row under no namespace, whatever the call answered;
+    of namespace B that names namespace A to `audit.list`, `audit.reads`,
+    `namespace.mark_seen` and `memory.verify` by key leaves each row under no namespace,
+    whatever the call answered;
     A's own writer leaves the row of the same `memory.verify` in namespace A."""
     named = {"org": seed.org, "namespace": seed.ns_a}
     # A revoke of a row nobody attested writes nothing: the seeded row stays as it is.
@@ -3706,6 +3755,7 @@ def test_a_call_naming_a_namespace_the_caller_holds_no_role_on_is_filed_under_no
 
     for op, body, status in (
         ("audit.list", named, 200),
+        ("audit.reads", named, 200),
         ("namespace.mark_seen", named, 200),
         ("memory.verify", by_key, 403),
     ):

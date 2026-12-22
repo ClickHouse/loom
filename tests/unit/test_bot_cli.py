@@ -42,6 +42,7 @@ def _args(key: Path) -> argparse.Namespace:
         delegation="",
         redirect_uri=[],
         reads_as=[],
+        audience_groups=[],
         replace=False,
         clear_flags=False,
     )
@@ -261,6 +262,20 @@ def test_bot_list_names_a_bots_identity_labels_after_its_flags(monkeypatch, caps
     )
 
 
+def test_bot_list_shows_a_bots_audience_groups(monkeypatch, capsys) -> None:
+    from server.auth import machines
+
+    row = {"has_key": 1, "issuer": "", "agent_claim": "", "active": 1, "org": "acme"}
+    row |= {"ns_roles": [("triage", "writer")], "platform_admin": 0, "max_access_token_s": 3600}
+
+    async def listed() -> list[dict[str, Any]]:
+        return [row | {"name": "chat", "audience_groups": ["group:eng", "group:ops"]}]
+
+    monkeypatch.setattr(machines, "listed", listed)
+    assert bots._cmd_list(argparse.Namespace()) == 0
+    assert capsys.readouterr().out.rstrip().endswith(" key  audience groups: group:eng, group:ops")
+
+
 def test_the_cli_takes_the_flags_as_the_admin_route_does() -> None:
     parser = argparse.ArgumentParser()
     bots.register_bot_cli(parser.add_subparsers())
@@ -270,6 +285,23 @@ def test_the_cli_takes_the_flags_as_the_admin_route_does() -> None:
     args = parser.parse_args([*base, "--grants-only", "writer", "--acting-for", "strict"])
     assert (args.grants_only, args.acting_for) == ("writer", "strict")
     assert parser.parse_args(base).grants_only is None
+    groups = ["--audience-groups", "group:eng", "--audience-groups", "group:ops"]
+    assert parser.parse_args([*base, *groups]).audience_groups == ["group:eng", "group:ops"]
+    assert parser.parse_args(base).audience_groups == []
+
+
+@pytest.mark.usefixtures("enforced")
+def test_a_bot_is_saved_with_its_audience_groups(saved, tmp_path, capsys) -> None:
+    args = _args(tmp_path / "bot.pem")
+    args.audience_groups = ["group:eng", "group:ops"]
+    assert bots._cmd_create(args) == 0
+    [row] = saved.writes
+    assert row["audience_groups"] == ["group:eng", "group:ops"]
+    assert "  audience groups: group:eng, group:ops" in capsys.readouterr().out.splitlines()
+    args = _args(tmp_path / "other.pem")
+    args.audience_groups = ["eng"]
+    assert bots._cmd_create(args) == 2
+    assert "an audience group is group:<id>" in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("enforced")

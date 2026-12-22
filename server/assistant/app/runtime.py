@@ -301,10 +301,11 @@ def refuse_self_call(auth: AuthInfo) -> None:
 
 async def authorize(auth: AuthInfo, org: str, namespace: str, *, audience_header: str = "") -> None:
     """The refusals that need no model spend read: no assistant here, a token that may
-    not ask, an audience or a bot that requires one, a caller without `viewer`. A
-    caller's rate-limit buckets are drawn after these, and the cost checks after them
-    (`open_answer`).
-    `audience_header`: the chat route's `X-Loom-Audience`, which binds no reach."""
+    not ask, an audience (one that narrows, an audience-bound token, and on the chat route
+    any `X-Loom-Audience` header; one naming the caller is served) or a bot that requires
+    one, a caller without `viewer`. A caller's rate-limit buckets are drawn after these,
+    and the cost checks after them (`open_answer`). `audience_header`: the chat route's
+    `X-Loom-Audience`, which binds no reach."""
     if not settings.assistant_enabled:
         raise AssistantUnavailableError("the native assistant is disabled", reason="not_configured")
     refuse_org_wide(auth)

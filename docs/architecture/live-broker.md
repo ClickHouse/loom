@@ -758,6 +758,18 @@ stops the read. The plan's text counts against the process's live results
 counts the statements it sent before the one that failed (`LegFailure.sent_before`), an
 estimate's included. The broker caches no ad hoc leg.
 
+A Prometheus-compatible API registers as engine `promql` through its own adapter
+(`server/live/app/engines/promql.py`, [guide](../guides/live-promql-registration.md)):
+its checklist reads the API's build information and one query through the pinned
+address, its runner sends one request per leg after `server/live/domain/promql.py` has
+added the source's enforced matchers to every selector and checked the range, step and
+points, and its `golden` check sends one request of each operation's kind outside any
+leg. The adapter derives the mode from the options' `auth`, refuses every table field,
+and draws each request on `promql.range` or `promql.instant`. An answer's body counts
+against the result lease as it is read (`broker.reserve_result_bytes`), so a body the
+process has no room for reads `skipped: budget`, and the rows built from it take that
+reservation over, with only the bytes past it held on top.
+
 A namespace admin adds a ClickHouse target with `live.source.add`
 ([guide](../guides/live-clickhouse-registration.md)). The add runs its engine's checklist
 on what it would store before it takes the claim, so a slow target never holds the claim,

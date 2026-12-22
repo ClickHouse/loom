@@ -1554,6 +1554,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("memory.chain", true, true, &["namespace", "org"], &[]),
     ("memory.demonstrate", true, true, &["namespace", "org"], &[]),
     ("audit.list", true, true, &["org"], &[]),
+    ("audit.reads", true, true, &["org"], &[]),
     ("namespace.register", true, false, &["org"], &["namespace"]),
     ("namespace.list", true, false, &["org"], &[]),
     ("namespace.get", true, true, &["org"], &["namespace"]),
@@ -1774,6 +1775,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("delegation.grant", false, false, &[], &[]),
     ("delegation.list", true, true, &["org"], &[]),
     ("delegation.revoke", true, false, &["org"], &[]),
+    ("identity.members_in", true, true, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -14845,6 +14847,317 @@ impl AuditListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<AuditListOutput>, crate::CallFailure> {
         client.call("audit.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ReceiptRowStore {
+    #[serde(rename = "ordinary")]
+    Ordinary,
+    #[serde(rename = "private")]
+    Private,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReceiptRow {
+    pub ts: String,
+    pub receipt_id: String,
+    pub store: ReceiptRowStore,
+    pub request_id: String,
+    pub operation: String,
+    pub namespace: String,
+    pub kind: String,
+    pub item_key: String,
+    #[serde(default = "default_receipt_row_version")]
+    pub version: Option<Integer>,
+    #[serde(default = "default_receipt_row_content_sha256")]
+    pub content_sha256: Option<String>,
+    #[serde(default = "default_receipt_row_chunk_idx")]
+    pub chunk_idx: Integer,
+    #[serde(default = "default_receipt_row_source_id")]
+    pub source_id: String,
+    #[serde(default = "default_receipt_row_leg")]
+    pub leg: String,
+    #[serde(default = "default_receipt_row_credential_mode")]
+    pub credential_mode: String,
+    #[serde(default = "default_receipt_row_op_digest")]
+    pub op_digest: String,
+    #[serde(default = "default_receipt_row_rows")]
+    pub rows: Integer,
+    #[serde(default = "default_receipt_row_bytes")]
+    pub bytes: Integer,
+    #[serde(default = "default_receipt_row_actor")]
+    pub actor: String,
+    #[serde(default = "default_receipt_row_bot")]
+    pub bot: String,
+    #[serde(default = "default_receipt_row_person")]
+    pub person: String,
+    #[serde(default = "default_receipt_row_audience")]
+    pub audience: Vec<String>,
+    #[serde(default = "default_receipt_row_agent")]
+    pub agent: String,
+    #[serde(default = "default_receipt_row_user_id")]
+    pub user_id: String,
+    #[serde(default = "default_receipt_row_session_id")]
+    pub session_id: String,
+    #[serde(default = "default_receipt_row_run_id")]
+    pub run_id: String,
+    #[serde(default = "default_receipt_row_token_id")]
+    pub token_id: String,
+    #[serde(default = "default_receipt_row_consumer")]
+    pub consumer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AuditReadsOutput {
+    #[serde(default = "default_audit_reads_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_audit_reads_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_audit_reads_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_audit_reads_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_audit_reads_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_audit_reads_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_audit_reads_output_set_changed")]
+    pub set_changed: Option<bool>,
+    pub rows: Vec<ReceiptRow>,
+    pub since: String,
+    pub until: String,
+    #[serde(default = "default_audit_reads_output_private_read")]
+    pub private_read: bool,
+    #[serde(default = "default_audit_reads_output_next")]
+    pub next: Option<NextCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ItemFilter {
+    pub kind: String,
+    pub key: String,
+}
+impl ItemFilter {
+    pub fn new(kind: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            key: key.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AuditReadsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespace: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub actor: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub bot: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub person: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub item: Option<Option<ItemFilter>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub request_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl Default for AuditReadsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl AuditReadsInput {
+    pub fn new() -> Self {
+        Self {
+            reply_chars: None,
+            org: None,
+            namespace: None,
+            actor: None,
+            bot: None,
+            person: None,
+            source_id: None,
+            item: None,
+            request_id: None,
+            since: None,
+            until: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(Some(namespace.into()));
+        self
+    }
+    pub fn namespace_null(mut self) -> Self {
+        self.namespace = Some(None);
+        self
+    }
+    pub fn actor(mut self, actor: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.actor = Some(Some(actor.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn actor_null(mut self) -> Self {
+        self.actor = Some(None);
+        self
+    }
+    pub fn bot(mut self, bot: impl Into<String>) -> Self {
+        self.bot = Some(Some(bot.into()));
+        self
+    }
+    pub fn bot_null(mut self) -> Self {
+        self.bot = Some(None);
+        self
+    }
+    pub fn person(mut self, person: impl Into<String>) -> Self {
+        self.person = Some(Some(person.into()));
+        self
+    }
+    pub fn person_null(mut self) -> Self {
+        self.person = Some(None);
+        self
+    }
+    pub fn source_id(mut self, source_id: impl Into<String>) -> Self {
+        self.source_id = Some(Some(source_id.into()));
+        self
+    }
+    pub fn source_id_null(mut self) -> Self {
+        self.source_id = Some(None);
+        self
+    }
+    pub fn item(mut self, item: ItemFilter) -> Self {
+        self.item = Some(Some(item));
+        self
+    }
+    pub fn item_null(mut self) -> Self {
+        self.item = Some(None);
+        self
+    }
+    pub fn request_id(mut self, request_id: impl Into<String>) -> Self {
+        self.request_id = Some(Some(request_id.into()));
+        self
+    }
+    pub fn request_id_null(mut self) -> Self {
+        self.request_id = Some(None);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AuditReadsOutput>, crate::CallFailure> {
+        client.call("audit.reads", &self, options).await
     }
 }
 
@@ -50047,6 +50360,49 @@ impl HypothesisRecordInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct IdentityMembersInOutput {
+    pub all_members: bool,
+    pub unresolved: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct IdentityMembersInInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub group: String,
+    pub persons: Vec<String>,
+}
+impl IdentityMembersInInput {
+    pub fn new(
+        group: impl Into<String>,
+        persons: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            org: None,
+            group: group.into(),
+            persons: persons.into_iter().map(Into::into).collect(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<IdentityMembersInOutput>, crate::CallFailure> {
+        client.call("identity.members_in", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct InboxPayload {
     pub org: String,
     pub inbox: String,
@@ -77330,6 +77686,8 @@ pub struct LiveCallEstimate {
     pub estimable: bool,
     #[serde(default = "default_live_call_estimate_counts_withheld")]
     pub counts_withheld: bool,
+    #[serde(default = "default_live_call_estimate_points")]
+    pub points: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77651,6 +78009,12 @@ pub struct LiveCallIn {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub promql: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub params: Option<std::collections::HashMap<String, Option<LiveCallInParamsValue>>>,
@@ -77697,6 +78061,7 @@ impl LiveCallIn {
             op: None,
             source: None,
             sql: None,
+            promql: None,
             params: None,
             fields: None,
             estimate_only: None,
@@ -77735,6 +78100,14 @@ impl LiveCallIn {
     }
     pub fn sql_null(mut self) -> Self {
         self.sql = Some(None);
+        self
+    }
+    pub fn promql(mut self, promql: impl Into<String>) -> Self {
+        self.promql = Some(Some(promql.into()));
+        self
+    }
+    pub fn promql_null(mut self) -> Self {
+        self.promql = Some(None);
         self
     }
     pub fn params(
@@ -78158,6 +78531,54 @@ pub struct LiveLimits {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum PromqlOptionsAuth {
+    #[serde(rename = "bearer")]
+    Bearer,
+    #[serde(rename = "basic")]
+    Basic,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MatcherOp {
+    #[serde(rename = "=")]
+    EqualsSign,
+    #[serde(rename = "!=")]
+    ExclamationMarkEqualsSign,
+    #[serde(rename = "=~")]
+    EqualsSignTilde,
+    #[serde(rename = "!~")]
+    ExclamationMarkTilde,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Matcher {
+    pub label: String,
+    #[serde(default = "default_matcher_op")]
+    pub op: MatcherOp,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PromqlOptions {
+    #[serde(default = "default_promql_options_path_prefix")]
+    pub path_prefix: String,
+    #[serde(default = "default_promql_options_auth")]
+    pub auth: PromqlOptionsAuth,
+    #[serde(default = "default_promql_options_tenant_header")]
+    pub tenant_header: String,
+    #[serde(default = "default_promql_options_tenant_value")]
+    pub tenant_value: String,
+    #[serde(default = "default_promql_options_enforced_matchers")]
+    pub enforced_matchers: Vec<Matcher>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum LiveSourceRowAdHocSqlOff {
     #[serde(rename = "deployment")]
     Deployment,
@@ -78429,6 +78850,12 @@ pub struct LiveSourceRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub promql: Option<Option<PromqlOptions>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub ad_hoc_sql_stored: Option<Option<bool>>,
     #[serde(
         default,
@@ -78481,6 +78908,8 @@ pub enum LiveSourceAddInputEngine {
     Clickhouse,
     #[serde(rename = "postgres")]
     Postgres,
+    #[serde(rename = "promql")]
+    Promql,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78596,6 +79025,127 @@ impl LiveSourceAddInputLiveLimits {
     }
     pub fn permission_lag_s(mut self, permission_lag_s: f64) -> Self {
         self.permission_lag_s = Some(permission_lag_s);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceAddInputPromqlOptionsAuth {
+    #[serde(rename = "bearer")]
+    Bearer,
+    #[serde(rename = "basic")]
+    Basic,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceAddInputMatcherOp {
+    #[serde(rename = "=")]
+    EqualsSign,
+    #[serde(rename = "!=")]
+    ExclamationMarkEqualsSign,
+    #[serde(rename = "=~")]
+    EqualsSignTilde,
+    #[serde(rename = "!~")]
+    ExclamationMarkTilde,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceAddInputMatcher {
+    pub label: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub op: Option<LiveSourceAddInputMatcherOp>,
+    pub value: String,
+}
+impl LiveSourceAddInputMatcher {
+    pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            op: None,
+            value: value.into(),
+        }
+    }
+    pub fn op(mut self, op: LiveSourceAddInputMatcherOp) -> Self {
+        self.op = Some(op);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceAddInputPromqlOptions {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub path_prefix: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub auth: Option<LiveSourceAddInputPromqlOptionsAuth>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tenant_header: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tenant_value: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub enforced_matchers: Option<Vec<LiveSourceAddInputMatcher>>,
+}
+impl Default for LiveSourceAddInputPromqlOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl LiveSourceAddInputPromqlOptions {
+    pub fn new() -> Self {
+        Self {
+            path_prefix: None,
+            auth: None,
+            tenant_header: None,
+            tenant_value: None,
+            enforced_matchers: None,
+        }
+    }
+    pub fn path_prefix(mut self, path_prefix: impl Into<String>) -> Self {
+        self.path_prefix = Some(path_prefix.into());
+        self
+    }
+    pub fn auth(mut self, auth: LiveSourceAddInputPromqlOptionsAuth) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+    pub fn tenant_header(mut self, tenant_header: impl Into<String>) -> Self {
+        self.tenant_header = Some(tenant_header.into());
+        self
+    }
+    pub fn tenant_value(mut self, tenant_value: impl Into<String>) -> Self {
+        self.tenant_value = Some(tenant_value.into());
+        self
+    }
+    pub fn enforced_matchers(mut self, enforced_matchers: Vec<LiveSourceAddInputMatcher>) -> Self {
+        self.enforced_matchers = Some(enforced_matchers);
         self
     }
 }
@@ -78723,6 +79273,12 @@ pub struct LiveSourceAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub promql: Option<Option<LiveSourceAddInputPromqlOptions>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl std::fmt::Debug for LiveSourceAddInput {
@@ -78747,6 +79303,7 @@ impl std::fmt::Debug for LiveSourceAddInput {
             .field("value_columns", &self.value_columns)
             .field("required_filters", &self.required_filters)
             .field("ad_hoc_sql", &self.ad_hoc_sql)
+            .field("promql", &self.promql)
             .field("include_per_item", &self.include_per_item)
             .finish_non_exhaustive()
     }
@@ -78774,6 +79331,7 @@ impl LiveSourceAddInput {
             value_columns: None,
             required_filters: None,
             ad_hoc_sql: None,
+            promql: None,
             include_per_item: None,
         }
     }
@@ -78903,6 +79461,14 @@ impl LiveSourceAddInput {
     }
     pub fn ad_hoc_sql_null(mut self) -> Self {
         self.ad_hoc_sql = Some(None);
+        self
+    }
+    pub fn promql(mut self, promql: LiveSourceAddInputPromqlOptions) -> Self {
+        self.promql = Some(Some(promql));
+        self
+    }
+    pub fn promql_null(mut self) -> Self {
+        self.promql = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -79295,6 +79861,12 @@ pub struct LiveSourceListOutputLiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub hop_grant_issuer: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub promql: Option<Option<PromqlOptions>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -141635,6 +142207,90 @@ fn default_audit_list_output_next_cursor() -> Option<String> {
 fn default_audit_list_output_document_sha256s() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_audit_reads_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_audit_reads_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_audit_reads_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_receipt_row_version() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_receipt_row_content_sha256() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_receipt_row_chunk_idx() -> Integer {
+    serde_json::from_str("-1").expect("schema default")
+}
+fn default_receipt_row_source_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_leg() -> String {
+    serde_json::from_str("\"indexed\"").expect("schema default")
+}
+fn default_receipt_row_credential_mode() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_op_digest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_rows() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_receipt_row_bytes() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_receipt_row_actor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_bot() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_person() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_audience() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_receipt_row_agent() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_receipt_row_user_id() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_receipt_row_session_id() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_receipt_row_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_token_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_consumer() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_audit_reads_output_private_read() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_audit_reads_output_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_blacklist_add_output_swept() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -151899,6 +152555,9 @@ fn default_live_call_estimate_parts() -> Option<Integer> {
 fn default_live_call_estimate_counts_withheld() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_live_call_estimate_points() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_live_call_result_estimate() -> Option<LiveCallEstimate> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -152000,6 +152659,24 @@ fn default_live_limits_max_in_flight() -> Integer {
 }
 fn default_live_limits_permission_lag_s() -> f64 {
     serde_json::from_str("60.0").expect("schema default")
+}
+fn default_promql_options_path_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_promql_options_auth() -> PromqlOptionsAuth {
+    serde_json::from_str("\"bearer\"").expect("schema default")
+}
+fn default_promql_options_tenant_header() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_promql_options_tenant_value() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_matcher_op() -> MatcherOp {
+    serde_json::from_str("\"=\"").expect("schema default")
+}
+fn default_promql_options_enforced_matchers() -> Vec<Matcher> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_live_spec_diff_added() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

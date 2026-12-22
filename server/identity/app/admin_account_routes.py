@@ -288,6 +288,8 @@ class BotInput(_Input):
     # Identity labels a namespace admin may map, on a mirrored source, to principals its
     # lists name; read from the bot's row, never its token.
     reads_as: list[str] = Field([], max_length=READS_AS_MAX_LABELS)
+    # The groups whose membership it may check with identity.members_in, as `group:<id>`.
+    audience_groups: list[str] = Field([], max_length=account_admin.MAX_AUDIENCE_GROUPS)
     replace: bool = False
     # Over a saved bot (replace, or a disabled one of the name): drop the flags and
     # attributes it carries that this body leaves out, which a save over it otherwise
@@ -362,6 +364,7 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             delegation=input.delegation,
             redirect_uris=input.redirect_uris,
             reads_as=input.reads_as,
+            audience_groups=input.audience_groups,
         )
     except ValueError as e:
         raise _invalid(e) from None
