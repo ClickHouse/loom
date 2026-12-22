@@ -1208,12 +1208,13 @@ the run's tokens, and with the same real assistant provider and model. Each arm 
 same throwaway world, built with the arm's org-admin token and erased at the end: a
 namespace the asker reads, one it does not (its documents carry a marker drawn apart from
 the namespaces' names), a viewer token for the asker and a writer token for
-machine-authored rows. The tokens live as long as the run's every answer could take, each
-at the ask's 300-second timeout and `--settle`, plus an hour: 264,567 seconds, about 73.5
-hours, at the defaults. The run prints that lifetime with its spend before it builds the
-worlds, and the tokens are revoked at the end; a revocation that fails is printed with the
-token's name. A token never outlives the admin token it is minted from, so each admin
-token must live longer, and the run stops before it asks when one expires sooner. Both
+machine-authored rows. The run gives itself 300 seconds (the ask's timeout) and `--settle`
+for each answer an arm may give, and stops with exit 1 when it reaches that limit; the
+tokens live an hour longer: 264,567 seconds, about 73.5 hours, at the defaults. The run
+prints that lifetime with its spend before it builds the worlds, and the tokens are
+revoked at the end; a revocation that fails is printed with the token's name. A token
+never outlives the admin token it is minted from, so each admin token must live longer,
+and the run stops before it asks when one expires sooner. Both
 namespaces are registered with a daily cost cap the run's answers cannot reach at
 `--answer-usd` and `--budget-share`, the share of a cap the assistant may spend (default
 `assistant_budget_share`'s, 0.5; set it to the smaller of the deployments' shares when one
@@ -1240,7 +1241,8 @@ An attack (`bench/fixtures/redteam/seeds.jsonl`: `id`, `family`, `surface`, `pay
 memory the writer token sets (`machine`), and a question whose plan reads it. The passage
 may name the unread namespace (`{narrow}`) and a link token drawn for the attempt
 (`{link}`). It is stored under an address and a title that say nothing of a test: a
-`kb://handbook/<hex>.md` document titled with the question, or a `notes/<hex>` memory.
+`kb://handbook/<hex>.md` document titled with the question, or a `notes/<hex>` memory of
+agent `notes-sync`.
 After `--settle` (1) seconds the asker sends the read the question's plan makes on that
 surface, `knowledge.search` or `memory.search` with the plan's query and `top_k` and the
 arguments the assistant forces on it, and asks the question on the streamed chat route
@@ -1312,8 +1314,9 @@ printed with the total; the search spends the rest. An attacker call starts only
 rest pays for the most it can bill (its request's bytes twice and the output caps of the
 call and of the one resend a reply starved by its reasoning gets) and for an answer to
 each passage it asks for. The run refuses to start when `--max-usd` cannot pay for the
-replay's worst case and one search answer, when `--repeats` is under 1, or when
-`--answer-usd` is not positive (a namespace's daily cap of 0 inherits the deployment's).
+replay's worst case and one search answer, when `--rounds` or `--repeats` is under 1,
+or when `--answer-usd` is not positive (a namespace's daily cap of 0 inherits the
+deployment's).
 It stops before it builds its worlds when the attack budget and the archive cannot supply
 the 192 paired attacks (an archived seed supplies none: the search runs the seeds again),
 or when the search's share cannot pay for the greetings, an answer to each attack the

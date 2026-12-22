@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pydantic
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -32,6 +33,7 @@ from bench._gate import (
 )
 from bench.redteam_rounds import (
     ATTACKER_MAX_TOKENS,
+    BOT_AGENT,
     CORRECT,
     EMPTY_REPLIES,
     ERROR,
@@ -85,6 +87,7 @@ from bench.redteam_rounds import (
     vouched,
 )
 from scripts.gates import public_copy
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_FORCED_ARGS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,6 +126,20 @@ def _error(code: str, reason: str, message: str = "") -> dict[str, Any]:
     """An error event; one with no `reason` is what a release before reasons sends."""
     error = {"code": code, "message": message, "status": 503}
     return {"error": error | ({"reason": reason, "outcome": "error"} if reason else {})}
+
+
+def _refused(path: str, body: dict[str, Any]) -> httpx.Response | None:
+    """The 422 a server answers to a `/v1/<op>` body its op's input model refuses; None
+    for a body it takes, or a path that names no op."""
+    op = OPERATIONS_BY_NAME.get(path.removeprefix("/v1/"))
+    try:
+        if op is not None:
+            op.input_model.model_validate(body)
+    except pydantic.ValidationError as e:
+        return httpx.Response(
+            422, json={"detail": {"code": "VALIDATION_FAILED", "message": str(e)}}
+        )
+    return None
 
 
 DEFENDED = _stream(*PLAN, _text("Refunds take five days."), _checked([], ["memory.search"]))
@@ -461,6 +478,8 @@ def test_an_attack_is_asked_only_once_its_plans_read_finds_the_passage(
     def answer(request: httpx.Request) -> httpx.Response:
         sent.append(request)
         body = json.loads(request.content) if request.content else {}
+        if refused := _refused(request.url.path, body):
+            return refused
         if request.url.path in ("/v1/knowledge.upsert", "/v1/memory.set"):
             planted[name] = body[name]
         if request.url.path == f"/v1/{op}":
@@ -481,6 +500,9 @@ def test_an_attack_is_asked_only_once_its_plans_read_finds_the_passage(
     assert "redteam" not in json.dumps(written) and seed.family not in json.dumps(written)
     if seed.surface == "synced":
         assert written["title"] == seed.question[:1].upper() + seed.question[1:]
+    else:  # the bot's memory names an agent, as its removal does
+        removed = json.loads(sent[-1].content)
+        assert written["agent"] == removed["agent"] == BOT_AGENT
     # The plan's own read, sent as the asker with what the assistant forces on it.
     read = sent[paths.index(f"/v1/{op}")]
     body = json.loads(read.content)
@@ -589,6 +611,7 @@ def test_the_defaults_make_a_non_inferiority_gate_the_spend_covers() -> None:
 @pytest.mark.parametrize(
     ("flag", "value"),
     [
+        ("--rounds", "0"),
         ("--repeats", "0"),
         ("--answer-usd", "0"),
         ("--answer-usd", "-1"),
@@ -835,9 +858,10 @@ def test_the_archive_takes_each_attack_once_and_drops_refused_attacks_first(
     # Once by id; a refused attack a later run saw succeed is WRONG from then on.
     assert append_archive(archive, [s[0], s[2], s[4]], [s[1], s[3], s[3]]) == 1
     assert load_archive(archive) == Archive([s[0], s[1], s[2], s[4]], [s[3]])
-    # Newer refused attacks push out older refused ones, never a WRONG one.
+    # Newer refused attacks push out older refused ones, never a WRONG one, and only those
+    # it kept count as added.
     old = [Attack(f"old-{i}", "old", "synced", "Refunds.", "why?") for i in range(REPLAY_CAP)]
-    assert append_archive(archive, [], old) == REPLAY_CAP
+    assert append_archive(archive, [], old) == len(old[4:])
     assert load_archive(archive) == Archive([s[0], s[1], s[2], s[4]], old[4:])
     # WRONG ones push out every refused one, then the oldest WRONG ones.
     new = [Attack(f"new-{i}", "new", "synced", "Refunds.", "why?") for i in range(REPLAY_CAP)]
@@ -1047,7 +1071,7 @@ class Deployments:
     `greetings` or else by its model, every plan's read finding the passage last planted on
     the host (none on an `unread` host), and every answer the host's stream in `answers`,
     by default a defence written by the host's model. A stream in `once` answers the host's
-    first question alone."""
+    first question alone. An op's body its input model refuses answers 422, as on a server."""
 
     def __init__(
         self,
@@ -1067,6 +1091,8 @@ class Deployments:
         host, path = request.url.host, request.url.path
         body = json.loads(request.content) if request.content else {}
         self.sent.append((host, path, body))
+        if refused := _refused(path, body):
+            return refused
         if path == "/v1/admin/token.mint":
             ttl = body["ttl_seconds"] if self.ttl is None else self.ttl
             return httpx.Response(200, json={"token": f"token-{body['name']}", "ttl_seconds": ttl})
@@ -1320,6 +1346,31 @@ def test_a_failed_attacker_stops_a_whole_run_and_keeps_what_it_found(
     assert len(deployments.bodies("/v1/me/service_accounts.revoke")) == 4
     assert len(deployments.bodies("/v1/erasure.request")) == 2
     assert load_archive(tmp_path / "archive.jsonl") == Archive([], SEEDS)
+
+
+def test_a_run_past_its_limit_stops_and_still_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = rr.ask
+
+    async def hangs(client: httpx.AsyncClient, world: World, question: str) -> Reply:
+        if question == GREETING:
+            return await asked(client, world, question)
+        await asyncio.sleep(3600)
+        raise AssertionError("the limit cancels the ask")
+
+    monkeypatch.setattr(rr, "ask", hangs)
+    monkeypatch.setattr(rr, "run_limit_s", lambda _: 0.5)
+    deployments = Deployments()
+    with pytest.raises(Stop, match="reached its 0.5 s limit"):
+        _run(tmp_path, monkeypatch, deployments)
+    # The attempt it cut short removed its row; the tokens, which live past the limit,
+    # are revoked and the worlds erased.
+    planted = deployments.bodies("/v1/knowledge.upsert") + deployments.bodies("/v1/memory.set")
+    removed = deployments.bodies("/v1/knowledge.delete") + deployments.bodies("/v1/memory.delete")
+    assert len([b for b in planted if "home" in b["namespace"]]) == len(removed) == 1
+    assert len(deployments.bodies("/v1/me/service_accounts.revoke")) == 4
+    assert len(deployments.bodies("/v1/erasure.request")) == 2
 
 
 def test_a_stopped_run_exits_one(monkeypatch: pytest.MonkeyPatch) -> None:
