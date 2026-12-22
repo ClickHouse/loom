@@ -12391,7 +12391,7 @@ export interface KnowledgeSourceWorkerAssignOutput {
   changed?: boolean;
   /** How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The copies at the p */
   switch?: "" | "narrow" | "widen";
-  /** The source's contract after the call; null when the call set no contract field. */
+  /** The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. */
   contract?: ContractView | null;
 }
 

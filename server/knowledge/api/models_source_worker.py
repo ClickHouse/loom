@@ -746,7 +746,9 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     store, is not stored and answers `access_missing` with its `reason`; at the same
     revision, text and tags, a changed list, or one older than half the turn's
     `permission_lag_bound_s`, rewrites the document row alone and answers `unchanged`. On
-    a namespace source `access` is refused as invalid input."""
+    a namespace source `access` is refused as invalid input. A turn whose `qualify` names
+    `revision` puts the access probe alone: any other document is refused as invalid
+    input with `reason` `revision_turn`."""
 
     model_config = _PRIVATE
 

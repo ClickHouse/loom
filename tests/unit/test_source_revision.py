@@ -8,6 +8,7 @@ states are in memory."""
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import timedelta
 from typing import Any
@@ -18,13 +19,17 @@ from server.knowledge.api.models_contract import DeclaredContract
 from server.knowledge.app import conformance
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.domain.assigned_source import copy_uri
+from server.knowledge.domain.source_contract import WORDS
 from server.knowledge.domain.source_worker_schedule import QUALIFY_REQUESTED_KEY
+from server.knowledge.domain.sources import MIRRORED_ACCESS
 from tests.unit import test_source_worker_ops as ops
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_claim_qualify_turn import _passing, _Probe
 from tests.unit.test_claim_qualify_turn import probe as probe  # the fixture
-from tests.unit.test_source_worker_mirrored import _mirrored
+from tests.unit.test_source_worker_mirrored import _list, _mirrored
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
 from tests.unit.test_source_worker_ops import DIGEST, _claim, _done, _qualification, _World
+from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 from tests.unit.test_sync_now_qualify import _ask, _refusal
 
@@ -173,6 +178,66 @@ def test_a_mirrored_revision_turn_judges_its_access_probe(
     assert permissions["outcome"] == "proven"
     # The assigned spec's report keeps its own pass, held for no probe of its own.
     assert after[conformance.REPORT_KEY]["spec_digest"] == DIGEST
+
+
+def test_a_revision_turn_puts_its_access_probe_alone(
+    world: _World, library: ops._Library, mirror: Any, claims: Any, probe: _Probe
+) -> None:
+    """Fails when a turn bound to a revision stores any document but the access probe its
+    claim named, which would be a copy read through a spec no admin approved."""
+    _mirrored(world)
+    assert _done(_claim().claim, qualification=_qualification()).qualification == "stored"
+    world.tick(ops.INTERVAL)
+    _ask(qualify=True, profile_digest=REVISION)
+    answer = _claim(features=["qualify_canary", *FEATURES], profile_digests=HELD)
+    canary = answer.source.qualify.canary  # type: ignore[union-attr]
+    assert canary is not None
+    refused = ops._refused(
+        lambda: ops._put(answer.claim, ops._upload(access=_list())), "VALIDATION_FAILED"
+    )
+    assert refused.to_detail()["reason"] == "revision_turn"
+    assert library.docs == {}
+    listed = _list(emails=[canary.member], groups=[canary.group])
+    put = ops._put(answer.claim, ops._upload(canary.document_id, access=listed))
+    assert put.status == "stored"
+    # A turn of the assigned spec puts its documents.
+    _revision_done(answer.claim, qualification=_passing(spec_digest=REVISION), canary_put=True)
+    world.tick(ops.INTERVAL)
+    ordinary = _claim(features=["qualify_canary", *FEATURES], profile_digests=HELD)
+    assert ordinary.source.profile_digest == DIGEST
+    assert ops._put(ordinary.claim, ops._upload(access=_list())).status == "stored"
+
+
+def test_an_approved_revision_that_claims_no_word_stops_naming_an_access_probe(
+    world: _World, mirror: Any, probe: _Probe
+) -> None:
+    """Fails when an approved revision whose spec has no conformance block, whose turn
+    reported that it claims no word, keeps a mirrored source's claims naming an access
+    probe once UNREPORTED_TURNS of its turns ended with no report, as the turns of such a
+    spec assigned directly stop."""
+    _mirrored(world)
+    assert _done(_claim().claim, qualification=_qualification()).qualification == "stored"
+    world.tick(ops.INTERVAL)
+    _ask(qualify=True, profile_digest=REVISION)
+    features = ["qualify_canary", *FEATURES]
+    bound = _claim(features=features, profile_digests=HELD)
+    assert bound.source.qualify is not None and bound.source.qualify.revision
+    unclaimed = [{"word": word, "outcome": "not_claimed"} for word in WORDS]
+    ended = _done(bound.claim, qualification=_qualification(REVISION, results=unclaimed))
+    assert ended.qualification == "stored_revision"
+    approved = conformance.approved(world.detail(), REVISION)
+    world.states["notes"]["detail"] = json.dumps(approved)
+    world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200, profile_digest=REVISION)
+    world.tick(conformance.RETRY_AFTER_S)
+    named = []
+    for _ in range(conformance.UNREPORTED_TURNS + 2):
+        answer = _claim(features=features, profile_digests=[REVISION])
+        qualify = answer.source.qualify
+        assert qualify is not None and qualify.reason == "first"
+        named.append(qualify.canary is not None)
+        _done(answer.claim)
+        world.tick(ops.INTERVAL)
+    assert named == [True] * conformance.UNREPORTED_TURNS + [False, False]
 
 
 def test_a_request_for_the_assigned_spec_made_with_the_revision_goes_first(world: _World) -> None:

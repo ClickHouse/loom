@@ -449,10 +449,12 @@ revision qualified under its own digest and a namespace administrator approved i
 3. Approve it: assign the source again with the revision's digest, the other fields
    unchanged. The assignment is refused `revision_unqualified` until a live report of
    the revision is recorded, `link_pattern_failed` while its link pattern failed its
-   check, and `rung_unproven` while it does not prove a rung an administrator chose on
-   the source's card, or one the call sends. A rung nobody chose is computed from the
-   proven words, so it follows the revision's. Once accepted, the revision's report,
-   contract and link pattern are the source's, and the old profile can be removed from
+   check or was never checked, and `rung_unproven` while it does not prove the words of a
+   rung an administrator chose on the source's card; a rung the call sends is checked as
+   on any change. The revision's terms and lag bounds cut a rung chosen on the card
+   rather than refuse the approval. A rung nobody chose is computed from the proven
+   words, so it follows the revision's. Once accepted, the revision's report, contract
+   and link pattern are the source's, and the old profile can be removed from
    `profiles_dir`.
 
 ## A public documentation site from its sitemap

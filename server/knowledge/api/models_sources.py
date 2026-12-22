@@ -2877,7 +2877,7 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     contract: ContractView | None = Field(
         default=None,
         description="The source's contract after the call; null when the call set no "
-        "contract field.",
+        "contract field and approved no revision of the source's spec.",
     )
 
 

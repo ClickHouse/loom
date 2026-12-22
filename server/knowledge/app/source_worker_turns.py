@@ -1830,7 +1830,22 @@ async def _screen_policy(turn: Turn) -> screening.ScreenPolicy:
     return policy
 
 
+def _refuse_revision_put(turn: Turn, document_id: str) -> None:
+    """A turn bound to a revision of the source's spec puts its access probe alone: any
+    other copy would be read through a spec no namespace admin approved."""
+    if _revision_digest(turn) and document_id != _canary_id(
+        _claimed_qualification(turn.detail, turn.holder)
+    ):
+        raise ValidationError(
+            "document_id: a turn bound to a revision of the source's spec puts only its "
+            "access probe",
+            field="document_id",
+            reason="revision_turn",
+        )
+
+
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
+    _refuse_revision_put(turn, input.document_id)
     now = utc_now()
     try:
         turn, permissions, home = await _write_home(turn, input, now)

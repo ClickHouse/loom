@@ -13555,7 +13555,10 @@ in ClickHouse as before.
      N-1 serves no link through a pattern. `tests/unit/test_source_revision.py`,
      `tests/unit/test_revision_assign.py`, `tests/unit/test_source_state_round_trip.py`
      and `tests/integration/test_source_revision.py` check N's side; the mixed-version
-     gate does not check this rule.
+     gate checks that N-1 names both link fields in `ignored_args` and stores the report
+     without them, binds a claim listing `qualify_revision` to the assigned spec, refuses
+     a revision turn's last commit carrying `revision_contract` and serves one without it
+     as `other_digest`, after which N binds the revision again.
 
 ## What checks them
 

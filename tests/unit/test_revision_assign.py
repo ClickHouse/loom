@@ -2,7 +2,8 @@
 a revision of its spec: refused until the revision qualified under its own digest, its
 link pattern passed its check and its record proves every rung the source keeps; once
 accepted, the revision's report, contract and link pattern become the assigned spec's.
-The preview answers as the assignment does."""
+A rung an admin chose on the card is held to its words alone, and the card is written
+only for what the call sends. The preview answers as the assignment does."""
 
 from __future__ import annotations
 
@@ -13,12 +14,14 @@ from typing import Any
 import pytest
 
 from server.core.errors import LoomServerError
-from server.knowledge.app import conformance, contract_admin
+from server.knowledge.app import conformance, contract_view
 from server.knowledge.domain import source_contract
 from server.knowledge.domain.contract_choice import DEFAULT_DATA_SET, CardContract
 from server.knowledge.domain.modes import Rung
-from tests.unit.test_assigned_source import DIGEST, _assign, _preview, _Registry, _row
+from tests.unit.test_assigned_source import DIGEST, _assign, _preview, _Registry
 from tests.unit.test_assigned_source import registry as registry  # the fixture
+from tests.unit.test_contract_admin_scope import _Cards
+from tests.unit.test_contract_admin_scope import cards as cards  # the fixture
 
 REVISION = "cd" * 32
 PATTERN = "https://notes.example.com/pages/{id}"
@@ -30,13 +33,20 @@ CONTRACT = {
 }
 
 
-def _report(digest: str = REVISION, *, stage: str = "live", check: Any = None) -> dict[str, Any]:
-    """A stored report of every word, `listing` proven and the rest not claimed."""
+def _report(
+    digest: str = REVISION,
+    *,
+    stage: str = "live",
+    check: Any = None,
+    proven: tuple[str, ...] = ("listing",),
+) -> dict[str, Any]:
+    """A stored report of every word, `proven` proven and the rest not claimed."""
     results: list[dict[str, Any]] = [
-        {"word": word, "outcome": "not_claimed", "reason": "", "fixture": ""}
+        {"word": word, "outcome": "proven", "reason": "", "fixture": "fixtures"}
+        if word in proven
+        else {"word": word, "outcome": "not_claimed", "reason": "", "fixture": ""}
         for word in source_contract.WORDS
     ]
-    results[0] = {"word": "listing", "outcome": "proven", "reason": "", "fixture": "fixtures"}
     report = {
         "spec_digest": digest,
         "stage": stage,
@@ -123,22 +133,24 @@ def test_a_revision_with_no_live_report_is_refused(
 
 
 @pytest.mark.parametrize(
-    ("check", "rule", "fixture"),
+    ("check", "rule", "fixture", "advice"),
     [
         (
             {"outcome": "failed", "reason": "link_pattern:no_match", "fixture": "e0/page-2.json"},
             "link_pattern:no_match",
             "e0/page-2.json",
+            "fix the pattern or the fixtures",
         ),
-        (None, "not_checked", ""),
+        (None, "not_checked", "", "declare a conformance block with fixtures"),
     ],
     ids=["failed", "not run"],
 )
 def test_a_revision_whose_link_pattern_did_not_pass_is_refused(
-    registry: _Registry, check: Any, rule: str, fixture: str
+    registry: _Registry, check: Any, rule: str, fixture: str, advice: str
 ) -> None:
     """Fails when a revision whose declared link pattern failed its fixture check, or was
-    never checked, is accepted, or when the refusal names no rule and fixture."""
+    never checked, is accepted, or when the refusal names no rule and fixture, or says a
+    check that never ran failed."""
     _assign()
     _seed(registry, _recorded(report=_report(check=check)))
     for refusal in _refused(profile_digest=REVISION):
@@ -147,7 +159,7 @@ def test_a_revision_whose_link_pattern_did_not_pass_is_refused(
             rule,
             fixture,
         )
-        assert "fix the pattern or the fixtures" in refusal["message"]
+        assert advice in refusal["message"]
     assert len(registry.written) == 1
 
 
@@ -219,18 +231,105 @@ def test_an_approval_beside_a_narrowing_keeps_the_full_turn_the_switch_asks_for(
     assert answer.contract.link_pattern.proven
 
 
+def _choices(rung: dict[str, Any]) -> str:
+    """The card's `mode_choices` column holding `rung` for the one data set."""
+    return json.dumps({DEFAULT_DATA_SET: {"days": None, "ttl_s": None, **rung}}, sort_keys=True)
+
+
 def test_an_approval_is_refused_for_a_rung_the_card_keeps_and_the_record_does_not_prove(
-    registry: _Registry,
+    registry: _Registry, cards: _Cards
 ) -> None:
-    """Fails when the rung the source is read at is dropped, or kept unproven, by an
-    approval sent with no contract field."""
+    """Fails when an approval sent with no contract field drops a rung an admin chose on
+    the card that the revision's record does not prove, or writes the row, the sync state
+    or the card before it refuses; or when the waiting revision's view does not refuse it
+    as the assignment does."""
+    first = _assign()
+    cards.store(first.source_id, mode_choices=_choices({"name": "live"}))
     detail = _recorded()
-    src = _row(profile_digest=DIGEST)
+    _seed(registry, detail)
+    for refusal in _refused(profile_digest=REVISION):
+        assert (refusal["reason"], refusal["rung"], refusal["missing"]) == (
+            "rung_unproven",
+            "live",
+            ["live_ops"],
+        )
+        assert "not proven by the revision" in refusal["message"]
+    assert len(registry.written) == 1 and cards.written == []
+    assert json.loads(registry.states["notes"]["detail"]) == detail
+    src = registry.rows["notes"]
     kept = CardContract(mode_choices={DEFAULT_DATA_SET: Rung("live")})
-    refused = contract_admin.approval_refusal(src, detail, kept, REVISION)
-    assert refused is not None and refused.reason == "rung_unproven"
-    assert refused.extra["rung"] == "live"
+    waiting = contract_view.revision_view(src, detail, kept)
+    assert waiting is not None and (waiting.approvable, waiting.refusal) == (
+        False,
+        "rung_unproven",
+    )
     copies_none = CardContract(mode_choices={DEFAULT_DATA_SET: Rung("none")})
-    assert contract_admin.approval_refusal(src, detail, copies_none, REVISION) is None
-    no_record = contract_admin.approval_refusal(src, {}, copies_none, REVISION)
-    assert no_record is not None and no_record.reason == "revision_unqualified"
+    passing = contract_view.revision_view(src, detail, copies_none)
+    assert passing is not None and (passing.approvable, passing.refusal) == (True, "")
+
+
+def test_an_approval_keeps_the_rung_an_admin_chose_that_the_revision_proves(
+    registry: _Registry, cards: _Cards
+) -> None:
+    """Fails when the approval of a revision that proves the rung an admin chose changes
+    the rung the source is read at, or rewrites the card."""
+    first = _assign()
+    cards.store(first.source_id, mode_choices=_choices({"name": "live"}))
+    words = ("listing", "live_ops")
+    contract = {**CONTRACT, "data_sets": [{"name": DEFAULT_DATA_SET, "words": list(words)}]}
+    detail = _recorded(report=_report(check=_passed(), proven=words), contract=contract)
+    detail[conformance.REPORT_KEY] = _report(DIGEST, proven=words)
+    _seed(registry, detail)
+    kept = CardContract(mode_choices={DEFAULT_DATA_SET: Rung("live")})
+    before = contract_view.view(registry.rows["notes"], detail, kept, admin=True)
+    assert before.data_sets[0].mode.computed.name == "live"
+    answer = _assign(profile_digest=REVISION)
+    assert answer.changed and answer.contract is not None
+    (data_set,) = answer.contract.data_sets
+    assert data_set.mode.computed == before.data_sets[0].mode.computed
+    assert data_set.mode.admin_choice is not None and data_set.mode.admin_choice.name == "live"
+    assert cards.written == []
+
+
+def test_a_held_rung_is_cut_by_the_revisions_terms_and_bounds_not_refused(
+    registry: _Registry, cards: _Cards
+) -> None:
+    """Fails when a rung an admin chose is refused an approval for what the revision's
+    terms or permissions bound allow rather than for its words: those cut the rung in
+    the view, as any spec's do, and the card keeps the choice."""
+    first = _assign()
+    cards.store(first.source_id, mode_choices=_choices({"name": "cache", "ttl_s": 3600}))
+    words = ("listing", "live_ops")
+    contract = {
+        "data_sets": [{"name": DEFAULT_DATA_SET, "words": list(words)}],
+        "lag_bounds": {"permissions_s": 600},
+        "terms": {"storage": "forbidden"},
+        "credential_mode": "service",
+    }
+    _seed(registry, _recorded(report=_report(check=_passed(), proven=words), contract=contract))
+    answer = _assign(profile_digest=REVISION)
+    assert answer.changed and answer.contract is not None
+    (data_set,) = answer.contract.data_sets
+    assert (data_set.mode.computed.name, data_set.mode.terms_ceiling.name) == ("live", "live")
+    assert data_set.mode.admin_choice is not None and data_set.mode.admin_choice.ttl_s == 3600
+    assert cards.written == []
+
+
+@pytest.mark.parametrize(
+    "column",
+    ['{"documents": {"name": "someday"}}', _choices({"name": "delegated"})],
+    ids=["unreadable", "off the ladder"],
+)
+def test_an_approval_leaves_a_choice_this_build_does_not_rank(
+    registry: _Registry, cards: _Cards, column: str
+) -> None:
+    """Fails when an approval sent with no contract field fails on, or rewrites, a stored
+    choice this build cannot read or rank, which a later build may have written: it reads
+    as `none`, which every revision proves, and only a call's `modes` replaces it."""
+    first = _assign()
+    cards.store(first.source_id, mode_choices=column)
+    _seed(registry, _recorded())
+    answer = _assign(profile_digest=REVISION)
+    assert answer.changed and answer.contract is not None
+    assert answer.contract.data_sets[0].mode.computed.name == "none"
+    assert cards.written == []

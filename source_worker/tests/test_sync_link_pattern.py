@@ -35,19 +35,20 @@ def _no_line_yet(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sync, "_claim_failed_logged_at", {})
 
 
-def _profile(tmp_path: Path, *, contract: dict[str, Any], pattern: str = "") -> Any:
+def _profile(tmp_path: Path, *, contract: dict[str, Any] | None, pattern: str = "") -> Any:
     """A pages profile read on a service credential whose block claims `service_auth`
-    and declares `contract`, with `pattern` as its link pattern."""
+    and declares `contract`, with `pattern` as its link pattern; with no `contract`, one
+    with no `conformance` block."""
     token = tmp_path / "upstream-token"
     token.write_text("a-token")
-    conformance = {**block(PAIRS / "service_auth" / "meets"), "contract": contract}
     document: dict[str, Any] = {
         "reader": "pages",
         "documents": {"a": "text a", "b": "text b"},
         "origin": "https://wiki.example.com",
         "credential_file": str(token),
-        "conformance": conformance,
     }
+    if contract is not None:
+        document["conformance"] = {**block(PAIRS / "service_auth" / "meets"), "contract": contract}
     if pattern:
         document["link_pattern"] = pattern
     return parse_profile(json.dumps(document).encode())
@@ -167,4 +168,29 @@ async def test_a_revision_turn_qualifies_the_revision_and_lists_nothing(
     assert last["link_pattern_check"]["outcome"] == "passed"
     for absent in ("reader_options", "reader_stats", "fields_digest"):
         assert absent not in last
+    _COMMIT.validate({**last, "org": "acme"})
+
+
+async def test_a_revision_with_no_conformance_block_reports_that_it_claims_no_word(
+    tmp_path: Path,
+) -> None:
+    """Fails when the turn bound to a revision whose spec has no `conformance` block sends
+    no report, which leaves the revision unqualified for good, sends one that claims a
+    word, or lists, puts or declares a contract for it."""
+    assigned = _profile(tmp_path, contract=CONTRACT)
+    revision = _profile(tmp_path, contract=None)
+    loom = Loom(digest=revision.digest)
+    loom.features = _LINKS
+    loom.qualify = {"stage": "live", "reason": "request", "revision": True}
+    backend = ServiceBackend([assigned, revision], readers={"pages": Pages})
+    report = await _turn(loom, backend, sorted([assigned.digest, revision.digest]))
+    assert report.outcome == "done"
+    assert loom.sent("put") == []
+    assert not any(commit["observations"] for commit in loom.sent("commit"))
+    last = loom.sent("commit")[-1]
+    sent = last["qualification"]
+    assert (sent["spec_digest"], sent["stage"], sent["checks"]) == (revision.digest, "live", [])
+    assert {r["outcome"] for r in sent["results"]} == {"not_claimed"}
+    assert "revision_contract" not in last and "contract" not in last
+    assert "link_pattern_check" not in last and last["link_pattern"] == ""
     _COMMIT.validate({**last, "org": "acme"})

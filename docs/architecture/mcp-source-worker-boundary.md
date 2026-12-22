@@ -420,8 +420,9 @@ beside the assigned profile, so the worker holds both digests, and every claim l
 qualification, a claim may answer a turn bound to it: its `profile_digest` is the
 revision's and its `qualify` names `revision`. The worker binds that profile, runs the
 harness and the access probe as on any qualification turn, lists nothing and puts
-nothing else, and its last commit carries the report, the profile's declared contract as
-`revision_contract` and its link pattern. Neither the reader's options and counts nor
+nothing else (the server refuses any other put of that turn, `revision_turn`), and its
+last commit carries the report, the profile's declared contract as `revision_contract`
+and its link pattern. Neither the reader's options and counts nor
 the field profile's digest are sent: the revision's reader is not the source's. The
 source's turns go on under the assigned profile until `worker_assign` approves the new
 digest ([revisions](source-contract.md#revisions)); the old profile can be unmounted after

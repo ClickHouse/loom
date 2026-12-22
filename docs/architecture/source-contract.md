@@ -234,7 +234,9 @@ put that was paced, not answered, over the model budget or kept out at the cap. 
 digest has a stored
 report, claims name
 one again, and a namespace admin's request clears the count, so the turns it asks name
-one for up to two more turns.
+one for up to two more turns. A stored report that claims no word counts as none here
+and for the schedule (`qualify_due`), as the one an approved revision with no
+`conformance` block holds: its turns send no report either.
 
 A claim answered `none` lists, among its attention, each mirrored source whose
 `document_permissions` the probe failed, or that no probe has proven while the worker
@@ -325,8 +327,11 @@ the revision: its `profile_digest` is the revision's and its `qualify` names `re
 A request for the assigned spec made with the revision's or since goes first; one made
 before it waits, so a request no turn answers, as for a spec that sends no report, holds
 back no revision asked for later. The worker runs the harness on the revision, puts the
-access probe when asked, and lists nothing. Its last commit sends the revision's
-declared contract as `revision_contract`, never as `contract`, and the server records the
+access probe when asked, and lists nothing; the server refuses any other put of that
+turn as invalid input (`revision_turn`), since its copy would be read through a spec no
+admin approved. A revision with no `conformance` block reports that it claims no word.
+Its last commit sends the revision's declared contract as `revision_contract`, never as
+`contract`, and the server records the
 report, the contract and the link pattern in a record beside the assigned spec's
 (`qualification_revision`), answering `stored_revision`. The assigned spec's report, its
 contract, its pattern, the cursor, the counts and the schedule are left as the claim found
@@ -337,14 +342,18 @@ report is asked again after a day.
 `knowledge.source.worker_assign` with the revision's digest is the approval, and its
 preview answers the same. It is refused with 422 `BAD_CONFIG`:
 
-| Reason                 | Refused when                                                                                                                       |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `revision_unqualified` | no live report of the revision's digest is recorded; the message names the worker upgrade a build that runs no revision turn needs |
-| `link_pattern_failed`  | the revision declares a link pattern whose check failed or did not run; `detail.rule` and `detail.fixture` name the failure        |
-| `rung_unproven`        | the record does not prove a rung an admin chose on the card for a data set the revision declares, or one the call sends            |
+| Reason                 | Refused when                                                                                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `revision_unqualified` | no live report of the revision's digest is recorded; the message names the worker upgrade a build that runs no revision turn needs                                             |
+| `link_pattern_failed`  | the revision declares a link pattern whose check failed, or never ran (`not_checked`, a spec with no `conformance` block); `detail.rule` and `detail.fixture` name the failure |
+| `rung_unproven`        | the record does not prove a rung an admin chose on the card for a data set the revision declares, or one the call sends                                                        |
 
 The rungs checked are those an admin chose on the card and those the call sends. A rung
-no admin chose is computed from the proven words, so it follows the revision's. An
+sent is checked as on any change ([the admin's choice](#the-admins-choice)). A rung an
+admin chose on the card is held to its words alone: the revision's terms and lag bounds
+cut it in the view, as any new spec's do, and refuse no approval. A stored choice this
+build cannot read or rank reads as `none` and is left on the card as it is. A rung no
+admin chose is computed from the proven words, so it follows the revision's. An
 accepted approval writes the registry row, then carries the record into the sync state,
 read again under the same sources lease so it keeps the full turn an access switch of
 the same call asked for. The record becomes the assigned spec's report, declared

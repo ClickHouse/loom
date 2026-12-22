@@ -8,15 +8,15 @@ no report, an unreadable one, one for another digest and an offline one prove no
 A native kind's words are proven by the release (`native_proof`). The report's reasons
 are shown to the namespace's admins alone.
 
-A turn qualifies on a namespace admin's request, then while no report holds for the
-digest, and once a day after a live one (`qualify_due`). A `document_permissions` pass is
-held until the server's leak probe of the turn's access probe confirms it
-(`leak_probe`). A run that no longer proves a word the last run that read it under the
-same digest proved sets `requalify` until a later run proves it again. A run that could
-not judge a word (a reader's transient error such as an upstream rate limit, or a
-credential a person must reconnect, the deadline, a harness or fixtures that could not
-run, a pass no probe judged) says nothing of the upstream and owes nothing, and a source
-read namespace-wide, which no probe judges, owes no `document_permissions`.
+A turn qualifies on a namespace admin's request, then while no report that claims a word
+holds for the digest, and once a day after a live one (`qualify_due`). A
+`document_permissions` pass is held until the server's leak probe of the turn's access
+probe confirms it (`leak_probe`). A run that no longer proves a word the last run that
+read it under the same digest proved sets `requalify` until a later run proves it again.
+A run that could not judge a word (a reader's transient error such as an upstream rate
+limit, or a credential a person must reconnect, the deadline, a harness or fixtures that
+could not run, a pass no probe judged) says nothing of the upstream and owes nothing, and
+a source read namespace-wide, which no probe judges, owes no `document_permissions`.
 
 A worker's done commit also carries the contract its spec declares (data sets, lag bounds,
 terms, credential mode), stored for the assigned digest beside the report. A contract of
@@ -237,22 +237,31 @@ def requested(detail: Mapping[str, Any], profile_digest: str) -> datetime | None
     return at if claimed is None or at > claimed else None
 
 
+def _claiming(detail: Mapping[str, Any], profile_digest: str) -> QualificationReport | None:
+    """The stored report of `profile_digest` when it claims a word; None for none, an
+    unreadable one, another digest's and one that claims no word, as an approved revision
+    whose spec has no `conformance` block holds: its turns send no report, so they are
+    asked and probed as those of any spec that sends none."""
+    report = parse_report(detail.get(REPORT_KEY))
+    if report is None or report.spec_digest != profile_digest:
+        return None
+    return report if any(r.outcome != "not_claimed" for r in report.results) else None
+
+
 def qualify_due(detail: Mapping[str, Any], profile_digest: str, *, now: datetime) -> Reason | None:
     """Why a turn of the source on `profile_digest` claimed at `now` should qualify its
     spec: `request` while a namespace admin's request made by `now` waits (`requested`),
-    whatever else holds; `first` while no report is stored for the digest; `retry` while
-    the stored one failed a word on what a later run may not meet; `nightly` while the
-    stored one ran live, once REQUALIFY_INTERVAL_S passed since a turn reported on the
-    digest. None otherwise, and within RETRY_AFTER_S of that turn. Once TIMED_OUT_RUNS of
-    its reports in a row ran out of time, `first` and `retry` stop, and `nightly` holds
-    on the same interval while the digest still holds a proven word (`_last_proven`), so
-    a word the upstream stops meeting is still found."""
+    whatever else holds; `first` while no report that claims a word is stored for the
+    digest (`_claiming`); `retry` while the stored one failed a word on what a later run
+    may not meet; `nightly` while the stored one ran live, once REQUALIFY_INTERVAL_S
+    passed since a turn reported on the digest. None otherwise, and within RETRY_AFTER_S
+    of that turn. Once TIMED_OUT_RUNS of its reports in a row ran out of time, `first` and
+    `retry` stop, and `nightly` holds on the same interval while the digest still holds a
+    proven word (`_last_proven`), so a word the upstream stops meeting is still found."""
     asked = requested(detail, profile_digest)
     if asked is not None and asked <= now:  # one made since is the next turn's
         return "request"
-    report = parse_report(detail.get(REPORT_KEY))
-    if report is not None and report.spec_digest != profile_digest:
-        report = None
+    report = _claiming(detail, profile_digest)
     tried = _tried(detail, profile_digest)
     at = parsed_time(tried.get("at"))
     # The last try is the server's own time, never older than the stored report.
@@ -277,10 +286,9 @@ def _unreported_turns(detail: Mapping[str, Any], profile_digest: str) -> int:
 def names_probe(detail: Mapping[str, Any], profile_digest: str) -> bool:
     """Whether a qualification turn of `profile_digest` names an access probe: not once
     UNREPORTED_TURNS turns in a row that named one ended with no report while the digest
-    has none stored, as a spec that runs no qualification does, so its claims write
-    nothing; again once the digest has a report."""
-    report = parse_report(detail.get(REPORT_KEY))
-    if report is not None and report.spec_digest == profile_digest:
+    has none stored that claims a word (`_claiming`), as a spec that runs no
+    qualification does, so its claims write nothing; again once the digest has one."""
+    if _claiming(detail, profile_digest) is not None:
         return True
     return _unreported_turns(detail, profile_digest) < UNREPORTED_TURNS
 
@@ -767,7 +775,15 @@ def revision_refusal(detail: Mapping[str, Any], digest: str) -> ChoiceRefused | 
         )
     if not record.get("link_pattern"):
         return None
-    check = check_of(report) or {"outcome": "not_run", "reason": "", "fixture": ""}
+    check = check_of(report)
+    if check is None:
+        return ChoiceRefused(
+            "link_pattern_failed",
+            "the spec's link_pattern was never checked: declare a conformance block with "
+            "fixtures and qualify the revision again",
+            rule="not_checked",
+            fixture="",
+        )
     if check["outcome"] == "passed":
         return None
     reason, fixture = check["reason"] or "not_checked", check["fixture"] or "none"

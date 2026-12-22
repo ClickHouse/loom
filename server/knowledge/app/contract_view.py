@@ -153,28 +153,25 @@ def revision_view(
     """The revision of the source's spec that waits for approval, for a namespace admin:
     its words and link pattern as its record holds them, nothing proven before one, and
     whether `knowledge.source.worker_assign` with its digest would pass now, by the
-    checks that call makes (`contract_admin.approval_refusal`); None when none waits."""
-    from server.knowledge.app.contract_admin import approval_refusal  # it imports this module
+    checks that call makes (`conformance.revision_refusal`, then
+    `contract_admin.held_refusal` over the contract the approval carries); None when none
+    waits."""
+    from server.knowledge.app.contract_admin import held_refusal  # it imports this module
 
     pending = conformance.pending_revision(detail)
     if pending is None or pending[0] == conformance.spec_digest(src):
         return None
     digest, requested_at = pending
-    refused = approval_refusal(src, detail, stored, digest)
-    view = RevisionView(
-        spec_digest=digest,
-        requested_at=requested_at,
-        approvable=refused is None,
-        refusal=refused.reason if refused is not None else "",
-    )
-    record = conformance.revision_record(detail, digest)
-    if record is None:
-        return view
-    carried = conformance.approved(detail, digest)
-    caps, report = conformance.qualified(src, carried, digest=digest)
-    return view.model_copy(
-        update={
-            "words": word_views(caps),
+    refused = conformance.revision_refusal(detail, digest)
+    recorded: dict[str, Any] = {}
+    if (record := conformance.revision_record(detail, digest)) is not None:
+        # One read of what the approval would carry serves the rung check and the view.
+        carried = conformance.approved(detail, digest)
+        contract, report = _read(src, carried, digest=digest)
+        if refused is None:
+            refused = held_refusal(src, contract, stored)
+        recorded = {
+            "words": word_views(contract.capabilities),
             "link_pattern": link_pattern_view(
                 str(record.get("link_pattern") or ""),
                 carried[conformance.REPORT_KEY] if report is not None else None,
@@ -183,6 +180,12 @@ def revision_view(
             ),
             "qualification": _qualification(report, carried) if report is not None else None,
         }
+    return RevisionView(
+        spec_digest=digest,
+        requested_at=requested_at,
+        approvable=refused is None,
+        refusal=refused.reason if refused is not None else "",
+        **recorded,
     )
 
 
