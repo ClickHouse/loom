@@ -58,7 +58,7 @@ from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, NotFoundError
-from server.core.seal import SEALED, SealedTable, seal_content, unseal_content
+from server.core.seal import SEALED, SealedTable, ciphertext, seal_content, unseal_content
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -519,11 +519,6 @@ async def _answer_keys(conn: Any, claims: list[Claim]) -> dict[Claim, bytes]:
     return {(str(r["org"]), str(r["key_hash"])): bytes(r["key"]) for r in got}
 
 
-def _sealed(body: Any) -> bool:
-    """Whether a stored answer is sealed: an object holding `enc`, which no op answers."""
-    return isinstance(body, dict) and SEALED in body
-
-
 def _seal_answer(body: Any, key: bytes) -> dict[str, str]:
     return {SEALED: seal_content(body, key)}
 
@@ -533,7 +528,6 @@ ANSWERS = SealedTable(
     table="idempotency",
     key=(("org", "text"), ("key_hash", "text")),
     column="response_body",
-    sealed_sql=f"jsonb_typeof(response_body) = 'object' AND response_body ? '{SEALED}'",
     key_ref=lambda row: (str(row["org"]), str(row["key_hash"])),
     keys_for=answer_keys_for,
     seal=_seal_answer,
@@ -658,20 +652,19 @@ async def _pg_renew(org: str, key: str, token: int) -> None:
 
 
 async def _done_hit(conn: Any, owner: Scope, row: Any) -> CacheHit | None:
-    """The stored answer, a sealed one opened with its claim's answer key, read in a
-    statement of its own: the row lock may have waited on the store that made the key. None
-    for a sealed answer that key does not open, or with no key: an erasure's fence deleted
-    the key it was sealed under."""
-    body = row["response_body"]
-    if _sealed(body):
-        claim = (owner.org, owner.key)
-        key = (await _answer_keys(conn, [claim])).get(claim)
-        if key is None:
-            return None
-        try:
-            body = unseal_content(body[SEALED], key)
-        except InvalidTag:
-            return None
+    """The stored answer, opened with its claim's answer key, read in a statement of its
+    own: the row lock may have waited on the store that made the key. None for an answer
+    that key does not open, or with no key: an erasure's fence deleted the key it was sealed
+    under."""
+    sealed = ciphertext(row["response_body"])
+    claim = (owner.org, owner.key)
+    key = (await _answer_keys(conn, [claim])).get(claim)
+    if key is None:
+        return None
+    try:
+        body = unseal_content(sealed, key)
+    except InvalidTag:
+        return None
     return CacheHit(
         status_code=int(row["status_code"] or 200),
         body=body,

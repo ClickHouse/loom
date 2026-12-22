@@ -27,9 +27,12 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.background import register_deferred_task
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthorizationClaims
 
 log = logging.getLogger(__name__)
 
@@ -79,7 +82,7 @@ async def drain(timeout_s: float = 5.0) -> int:
 
 
 async def note_restricted_access(
-    auth: Any,
+    auth: AuthorizationClaims | None,
     *,
     op: str,
     org: str | None,
@@ -105,23 +108,22 @@ async def note_restricted_access(
 
         if not is_restricted_cached(str(org), str(namespace)):
             return False
+        from server.auth.context import process_caller
         from server.memory.domain.trust import actor_for
         from server.observability import audit
 
-        roles = tuple(getattr(auth, "roles", ()))
-        counted = tuple(getattr(auth, "wielded_roles", roles))
+        roles, counted = auth.roles, auth.wielded_roles
         write = audit.emit(
             EVENT_TYPE,
             org=str(org),
             namespace=str(namespace),
-            actor=actor_for(
-                str(getattr(auth, "subject", "") or "-"),
-                is_service_account=bool(getattr(auth, "is_service_account", False)),
-            ),
+            actor=actor_for(auth.subject or "-", is_service_account=process_caller(auth)),
             subject={
                 "op": op,
                 "transport": transport,
-                "token_id": str(getattr(auth, "token_id", "") or ""),
+                "token_id": auth.token_id,
+                # a delegation token: the bot that reads as the subject
+                **({"act": auth.act} if auth.act else {}),
                 "roles": [r.name.lower() for r in roles],
                 # The roles the checks counted, where they differ from the minted ones: a
                 # platform_admin the token does not wield counts as writer, so no platform
@@ -192,7 +194,7 @@ async def named_namespaces(
 
 
 async def note_restricted_grants(
-    auth: Any, *, op: str, org: str, namespaces: list[str], granted_to: str
+    auth: AuthorizationClaims | None, *, op: str, org: str, namespaces: list[str], granted_to: str
 ) -> None:
     """The row of each restricted namespace a token mint granted `granted_to`,
     written concurrently."""

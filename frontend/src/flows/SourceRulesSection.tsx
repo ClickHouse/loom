@@ -16,6 +16,7 @@ import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { ApiError } from "../lib/errors";
 import { useMounted } from "../lib/hooks";
 import {
+  backfillDaysOf,
   letBackInRuleConfirm,
   retentionNotReady,
   ruleLabel,
@@ -170,6 +171,8 @@ export function SourceRulesSection({
   children?: ReactNode;
 }) {
   const { name, kind } = detail;
+  // A recording source's matches come back only from the days it lists back.
+  const days = backfillDaysOf(detail.config);
   const id = { org, namespace };
   const mounted = useMounted();
   const headingId = useId();
@@ -358,6 +361,7 @@ export function SourceRulesSection({
           step={step}
           stepId={stepId}
           kind={kind}
+          days={days}
           name={name}
           typedName={typedName}
           busy={busy}
@@ -401,7 +405,7 @@ export function SourceRulesSection({
                       )}
                     </p>
                     {r.kind !== "document" && r.kind !== "unreadable" && (
-                      <p className="text-xs text-text-muted">{ruleRemovalLine(r, kind)}</p>
+                      <p className="text-xs text-text-muted">{ruleRemovalLine(r, kind, days)}</p>
                     )}
                   </div>
                   <Button
@@ -697,6 +701,7 @@ function RemovalStep({
   step,
   stepId,
   kind,
+  days,
   name,
   typedName,
   typed,
@@ -707,6 +712,8 @@ function RemovalStep({
   step: Extract<Step, { kind: "removing" }>;
   stepId: string;
   kind: string;
+  /** The days the source lists back, which a recording source's matches come back from. */
+  days: number;
   name: string;
   typedName: ReactNode;
   typed: string;
@@ -720,13 +727,13 @@ function RemovalStep({
   let lines: string[];
   let label: string;
   if (only?.kind === "document") {
-    const asked = letBackInRuleConfirm(ruleLabel(only), name, kind);
+    const asked = letBackInRuleConfirm(ruleLabel(only), name, kind, days);
     title = asked.title;
     lines = [asked.message];
     label = asked.confirmLabel;
   } else if (only && only.kind !== "unreadable") {
     title = RULE_WORDS.removeTitle;
-    lines = [removeRuleLine(only, kind), returnsNowLine(out.returns_now, out.returns_now_exact, kind)];
+    lines = [removeRuleLine(only, kind), returnsNowLine(out.returns_now, out.returns_now_exact, kind, days)];
     label = RULE_WORDS.removeRule;
   } else {
     title = RULE_WORDS.removeUnreadableConfirm;

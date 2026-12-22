@@ -38,7 +38,7 @@ class AdminRoutes:
         )
 
     async def bots_disable(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/bots.disable` (platform_admin). Disable a bot: its proofs are refused and the tokens it holds revoked."""
+        """`POST /v1/admin/bots.disable` (platform_admin). Disable a bot: its proofs are refused, and the tokens it holds and every consent people gave it in its org revoked, whether or not it delegates now."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/bots.disable", json=body or {}
         )

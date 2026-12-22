@@ -107,6 +107,7 @@ _EVALUATORS: dict[tuple[str, str], Evaluator] = {}  # filled only by register()
 EVALUATOR_MODULES: tuple[str, ...] = (
     "server.knowledge.app.slack_release",
     "server.knowledge.app.source_governance",
+    "server.knowledge.app.rolling_release",
 )
 _loaded: set[str] = set()
 # The orgs whose deletion has passed its Postgres batches, handed in by the composition

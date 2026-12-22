@@ -153,10 +153,11 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return Plan((), dict.fromkeys(sorted(asked), vi.SKIP_UNVERIFIED))
-    # The term that leaves withheld copies out is a filter on the rows a graph returned:
-    # the namespaces it names are scanned. The leg's WHERE reads the same kept stamps.
+    # The term that leaves withheld documents out is a filter on the rows a graph
+    # returned: the namespaces it names, a withheld copy's or a native source's withheld
+    # past its deletion bound, are scanned. The leg's WHERE reads the same kept answers.
     held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
-    narrowed = {namespace for namespace, _source in held.pairs} | held.unread
+    narrowed = held.namespaces
     skipped: dict[str, str] = {}
     indexed: list[str] = []
     # The state read for the search says which namespaces have the method now.
@@ -241,14 +242,16 @@ async def _whole_page(
         return None  # a partition was dropped since the builds counted `rows`
     nearest, more = nearest_unretired(candidates, limit + CANDIDATE_SPARE_KEYS)
     where, params = await search._where(dataclasses.replace(q, namespaces=namespaces), ch)
-    # The keyed read ranks nothing: it takes no query vector and no limit of the leg.
+    # The keyed read ranks nothing: it takes no query vector and no limit of the leg. The
+    # rewrite leg's measures each chunk from the query.
+    measured, bound = source_candidates.query_distance_column(q.measured_from)
     params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
+    params.update(bound)
+    fields = source_candidates.HIT_FIELDS + measured
     keys = list(nearest)
     batches = await asyncio.gather(
         *(
-            source_candidates.chunks_at(
-                keys[at : at + 64], source_candidates.HIT_FIELDS, where, params, ch=ch
-            )
+            source_candidates.chunks_at(keys[at : at + 64], fields, where, params, ch=ch)
             for at in range(0, len(keys), 64)
         )
     )

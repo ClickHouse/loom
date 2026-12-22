@@ -36,13 +36,16 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
 
 # Reasoning efforts from least to most; the lowest a model accepts is used
 # unless a deployment pins one.
 EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh")
 # Re-sends one call may spend learning what its model takes.
 MAX_NEGOTIATION = 4
+# The refused-field name of a prompt-cache lifetime: a model that refused it is sent the
+# provider's default lifetime, which is no `ttl`.
+CACHE_TTL_FIELD: Final = "cache_control.ttl"
 
 _PARTIAL_STOPS = frozenset(
     {

@@ -277,6 +277,7 @@ describe("TermDialog", () => {
     });
   });
 
+  // The refusal names no alias, as an older server's does: the sent alias at its index is named.
   it("names the alias another term holds, on the Aliases field, and refuses more than 16 before a save", async () => {
     vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
       refused({ reason: "alias_taken", field: "aliases[1]", other: "Vendor", other_kind: "entity_type" }),
@@ -859,6 +860,60 @@ describe("TermDialog", () => {
       expect(sent()).toEqual({ description: "Ours.", cardinality: "", status: "accepted" });
     });
 
+    /** The server's refusal of the seed alias `references` serves, beside an entity type `RelatedTo`. */
+    const relatedToTaken = {
+      reason: "alias_taken",
+      field: "aliases[0]",
+      alias: "related_to",
+      other: "RelatedTo",
+      other_kind: "entity_type",
+    };
+
+    // Fails if the refusal of an alias the save did not send is read as one of the name: the
+    // server compares the aliases a seed relation serves when the namespace first stores it.
+    it("puts the server's refusal of a served alias the save did not send on Aliases", async () => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(refused(relatedToTaken));
+      const references = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        origin: "seed",
+        inverse: "referenced_by",
+        from_types: ["item"],
+        aliases: ["related_to"],
+      });
+      open(references, [term("entity_type", "RelatedTo")]);
+      const description = screen.getByLabelText("Description");
+      await userEvent.type(description, "Ours.");
+      await save();
+      const aliases = screen.getByLabelText("Aliases");
+      await waitFor(() => expect(aliases).toHaveFocus());
+      expect(sent()).not.toHaveProperty("aliases");
+      expect(aliases).toHaveAccessibleDescription(
+        expect.stringContaining("related_to matches the same words as entity type RelatedTo."),
+      );
+      expect(screen.getByLabelText("Status")).not.toHaveAccessibleDescription(expect.stringContaining("RelatedTo"));
+    });
+
+    // Fails if the refused alias is looked up in the sent list: Follow the seed sends no alias,
+    // and the seed's `related_to` it then serves is the one refused.
+    it("puts the server's refusal of a seed alias on Aliases after Follow the seed", async () => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(refused(relatedToTaken));
+      const references = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        inverse: "cites",
+        origin: "namespace",
+      });
+      const { onClose } = open(references, [term("entity_type", "RelatedTo")]);
+      await userEvent.click(screen.getByRole("button", { name: "Follow the seed" }));
+      const aliases = screen.getByLabelText("Aliases");
+      await waitFor(() => expect(aliases).toHaveFocus());
+      expect(sent()).toMatchObject({ aliases: [] });
+      expect(aliases).toHaveAccessibleDescription(
+        expect.stringContaining("related_to matches the same words as entity type RelatedTo."),
+      );
+      expect(screen.getByLabelText("Status")).not.toHaveAccessibleDescription(expect.stringContaining("RelatedTo"));
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
     it("follows the seed again by sending the relation fields at their defaults", async () => {
       const { onClose } = open({
         ...seedFixes,
@@ -1145,6 +1200,48 @@ describe("TermDialog", () => {
       expect(sent()).toMatchObject(line);
     });
 
+    // Fails if the line is asked of the fields that make it alone: a relation with every field
+    // at its default follows the seed and serves the seed's aliases, which the line then
+    // never checked, and only the save was refused.
+    it("asks the line of a relation's changed fields, so a seed alias they make it serve shows on Aliases before a save", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if (entry.inverse !== "") return line();
+        throw refused({
+          reason: "alias_taken",
+          field: "aliases[0]",
+          alias: "related_to",
+          other: "RelatedTo",
+          other_kind: "entity_type",
+        });
+      });
+      const references = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        inverse: "cites",
+        origin: "namespace",
+      });
+      open(references, [term("entity_type", "RelatedTo")]);
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
+      expect(asked()).not.toHaveProperty("inverse");
+      fireEvent.change(screen.getByLabelText("Inverse"), { target: { value: "" } });
+      const aliases = screen.getByLabelText("Aliases");
+      await waitFor(
+        () =>
+          expect(aliases).toHaveAccessibleDescription(
+            expect.stringContaining("related_to matches the same words as entity type RelatedTo."),
+          ),
+        PAST_WAIT,
+      );
+      expect(asked()).toEqual({
+        kind: "relation_verb",
+        name: "references",
+        description: "",
+        status: "accepted",
+        inverse: "",
+      });
+      expect(screen.getByText("Fix aliases to update this.")).toBeInTheDocument();
+      expect(registerOntologyTerm).not.toHaveBeenCalled();
+    });
+
     it("leaves a ref field not written yet out of the line", async () => {
       open({ ...customer, code_refs: ["acme/app:src/f0.py"], code_refs_declared: ["0a1b2c3d4e:src/f0.py"] });
       await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
@@ -1152,6 +1249,27 @@ describe("TermDialog", () => {
       await pause(700);
       expect(previewOntologyEntry).toHaveBeenCalledTimes(1);
       expect(asked().code_refs).toBeUndefined();
+    });
+
+    // Fails if the line is asked of them: the wire refuses both with no reason, and the line
+    // would show that failure until the attribute has a name or the type is written out.
+    it("leaves an attribute not named yet and an endpoint type being typed out of the line", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        const types = [...(entry.from_types ?? []), ...(entry.to_types ?? [])];
+        if ((entry.attributes ?? []).every((a) => a.name) && types.every((v) => v.length >= 4)) return line();
+        throw new ApiError({ status: 422, code: "VALIDATION_ERROR", message: "entry.attributes.0.name: too short" });
+      });
+      open(term("relation_verb", "owns", { ...RELATION_DEFAULTS, inverse: "owned_by", from_types: ["item"] }));
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
+      await userEvent.click(screen.getByRole("button", { name: "Add attribute" }));
+      fireEvent.change(screen.getByLabelText("From types"), { target: { value: "item, ite" } });
+      await pause(700);
+      expect(previewOntologyEntry).toHaveBeenCalledTimes(1);
+      fireEvent.change(screen.getByLabelText("Attribute 1 name"), { target: { value: "role" } });
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(2), PAST_WAIT);
+      expect(asked()).toMatchObject({ attributes: [{ name: "role", type: "keyword" }] });
+      expect(asked()).not.toHaveProperty("from_types");
+      expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
     });
 
     it("hides the line on a server without it, and says any other failure", async () => {

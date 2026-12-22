@@ -26,6 +26,7 @@ from server.settings import settings
 from tests.unit.ontology_refs_fake import row
 from tests.unit.test_namespace_ontology import (  # noqa: F401 — the fixtures
     READ,
+    SEED_DEFAULTS,
     Ontology,
     RefRows,
     Refs,
@@ -435,4 +436,64 @@ async def test_a_preview_is_checked_as_a_register_and_sent_alone(stored: Ontolog
     with pytest.raises(ValidationError) as folded:
         await _preview(aliases=["clients"])
     assert folded.value.extra["reason"] == "alias_taken"
+    assert stored.ch.inserted("namespace_ontology") == stored.final()
+
+
+async def test_a_preview_of_a_relation_is_checked_with_the_aliases_it_would_serve(
+    stored: Ontology,
+) -> None:
+    # `references` follows the seed, so a write of it serves `related_to`, sent or not; a
+    # relation whose stored fields this build cannot read is refused, as a register that
+    # does not send all seven relation fields is.
+    await stored.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _stored("RelatedTo", kind="entity_type"),
+            _stored("rates", attributes='[{"name":"sev","type":"colour"}]'),
+        ],
+    )
+    for name, reason in (("references", "alias_taken"), ("rates", "relation_unreadable")):
+        with pytest.raises(ValidationError) as refused:
+            await _preview(kind="relation_verb", name=name, description="Ours.")
+        assert refused.value.extra["reason"] == reason
+    assert refused.value.message == (
+        "Not registered: the stored relation fields of rates are in a form this server "
+        "cannot read; send all seven relation fields to replace them."
+    )
+    assert stored.ch.inserted("namespace_ontology") == stored.final()
+
+
+async def test_a_preview_reads_the_relation_fields_a_save_sends(stored: Ontology) -> None:
+    # `references` stores relation fields of its own and no alias, so serves none. A preview
+    # that clears its last ones makes it follow the seed and serve `related_to`, as the save
+    # would, and is refused before that save; keeping one is not.
+    await stored.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _stored("RelatedTo", kind="entity_type"),
+            _stored("rates", attributes='[{"name":"sev","type":"colour"}]'),
+            _stored("references", inverse="cites"),
+        ],
+    )
+    references = {"kind": "relation_verb", "name": "references"}
+    assert (await _preview(**references, from_types=[])).preview is not None
+    for cleared in ({"inverse": ""}, SEED_DEFAULTS):
+        with pytest.raises(ValidationError) as refused:
+            await _preview(**references, **cleared)
+        assert refused.value.extra == {
+            "reason": "alias_taken",
+            "field": "aliases[0]",
+            "alias": "related_to",
+            "other_kind": "entity_type",
+            "other": "RelatedTo",
+        }
+    # Every relation field sent replaces the stored one, so all seven replace a row this
+    # build cannot read, as in a register.
+    sent = SEED_DEFAULTS | {"aliases": ["rate"]}
+    tried = await _preview(kind="relation_verb", name="rates", **sent)
+    assert tried.preview is not None
+    # They apply to a relation only, as in a register.
+    with pytest.raises(ValidationError) as misplaced:
+        await _preview(inverse="billed_by")
+    assert misplaced.value.extra["reason"] == "relation_fields_on_kind"
     assert stored.ch.inserted("namespace_ontology") == stored.final()

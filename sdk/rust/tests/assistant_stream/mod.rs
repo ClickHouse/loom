@@ -470,7 +470,14 @@ async fn ask_folds_usage_citations_final_steps_and_additive_defaults() {
         event(json!({"object": "loom.citations", "citations": [{
             "kind": "memory", "text": "quote", "ref": "ref-1", "verified": true}],
             "support": "supported", "unknown_names": ["imagined.op"],
-            "steps": [{"op": "memory.search", "text": "found", "ok": true}], "steps_cut": true}))
+            "steps": [
+                {"op": "memory.search", "ok": true, "origin": "host_context", "duration_ms": 12,
+                 "phase": "searching", "label": "Searching memories"},
+                {"op": "memory.get", "text": "Read a memory", "ok": true},
+                {"op": "insights.query", "ok": true, "origin": "model_tool", "duration_ms": 3,
+                 "phase": "counting", "label": "Running a SQL query",
+                 "statement": "-- doc_set a: {}\nSELECT count() FROM docs_a"}],
+            "steps_cut": true}))
     );
     let server = Server::new(vec![sse(&body)]);
     let result = server
@@ -484,7 +491,21 @@ async fn ask_folds_usage_citations_final_steps_and_additive_defaults() {
     assert_eq!(result.data.completion_tokens, 7);
     assert_eq!(result.data.citations[0].r#ref, "ref-1");
     assert_eq!(result.data.support, AssistantSupport::Supported);
-    assert_eq!(result.data.steps[0].text, "found");
+    // The second step, as an older server sends it, has no label and is left out.
+    assert_eq!(result.data.steps.len(), 2);
+    let step = &result.data.steps[0];
+    assert_eq!(
+        (step.op.as_str(), step.ok, step.origin.as_str()),
+        ("memory.search", true, "host_context")
+    );
+    assert_eq!((step.duration_ms, step.phase.as_str()), (12, "searching"));
+    assert_eq!(step.label, "Searching memories");
+    // Only a SQL query's step carries the statement it ran.
+    assert_eq!(step.statement, "");
+    assert_eq!(
+        result.data.steps[1].statement,
+        "-- doc_set a: {}\nSELECT count() FROM docs_a"
+    );
     assert_eq!(result.data.unknown_names, ["imagined.op"]);
     assert!(result.data.steps_cut);
     assert_eq!(result.metadata.attempts, 1);

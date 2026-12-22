@@ -107,6 +107,16 @@ async function fill() {
   fireEvent.change(screen.getByLabelText(/^Service account key/), { target: { value: KEY } });
 }
 
+/** A page store's source, which is mined unless its switch is turned off. */
+async function fillPages() {
+  fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
+  fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "wiki" } });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("textbox", { name: /^Pages/ }));
+  await user.paste(`https://pages.example/team/Home-${PAGE}`);
+  fireEvent.change(screen.getByLabelText(/^Integration token/), { target: { value: SECRET } });
+}
+
 /** A shared-credential source's rule, as the server states it on a dry run. */
 const SHARED_RULE: AccessRule = {
   reader_policy: "collection_wide",
@@ -404,7 +414,7 @@ describe("AddSourceDialog", () => {
       ...(dryRun ? {} : { ignored_args: ["mine_decisions"] }),
     }));
     const onAdded = renderAdd();
-    await fill();
+    await fillPages();
     fireEvent.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
@@ -431,7 +441,20 @@ describe("AddSourceDialog", () => {
   it("the switch is sent on add and on edit and is absent for an assigned source", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
+    // A Drive source is rolling, which is never mined: its switch is off and fixed.
     await fill();
+    const drive = screen.getByRole("switch", { name: MINING });
+    expect(drive).not.toBeChecked();
+    expect(drive).toBeDisabled();
+    expect(screen.getByText("Off: rolling sources are not mined")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    cleanup();
+    vi.mocked(addKnowledgeSource).mockClear();
+
+    renderAdd();
+    await fillPages();
     const mining = screen.getByRole("switch", { name: MINING });
     expect(mining).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
@@ -454,7 +477,7 @@ describe("AddSourceDialog", () => {
     expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
     cleanup();
 
-    const shared = { ...EDITED, credential_mode: "shared", access: "namespace", mine_decisions: true };
+    const shared = { ...EDITED, kind: "notion", credential_mode: "shared", access: "namespace", mine_decisions: true };
     vi.mocked(updateKnowledgeSource).mockResolvedValue({
       ...addResult(false),
       items: [],
@@ -1028,6 +1051,28 @@ describe("CheckSourceDialog", () => {
     expect(await screen.findByText(/Reachable: it lists 40 documents/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     await waitFor(() => expect(checkKnowledgeSource).toHaveBeenCalledTimes(2));
+  });
+
+  // Fails when a source read by scope reads as if one person's newest month were all it
+  // reads, or loses the people it reads.
+  it("words a recording source read by scope as the people it reads, then one person's month", async () => {
+    vi.mocked(checkKnowledgeSource).mockResolvedValue({
+      name: "team-calls",
+      reachable: true,
+      documents: 4,
+      more: false,
+      sample: ["Weekly sync", "Planning"],
+      users: 3,
+      summary: "",
+      checked_at: "2026-11-01T00:00:00Z",
+    });
+    render(<CheckSourceDialog open onOpenChange={() => {}} {...NS} name="team-calls" />);
+    expect(await screen.findByText("Reachable: it reads the meetings of 3 people.")).toBeInTheDocument();
+    expect(screen.getByText("In the newest month of the first of them: 4 documents.")).toBeInTheDocument();
+    const sample = screen.getByRole("list", { name: "Sample documents" });
+    expect(sample).toHaveTextContent("Weekly sync");
+    expect(sample).toHaveTextContent("Planning");
+    expect(screen.queryByText(/it lists 4 documents/)).toBeNull();
   });
 
   it("says why an unreachable source failed", async () => {

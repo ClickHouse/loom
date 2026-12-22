@@ -103,7 +103,7 @@ def test_a_search_of_one_source_and_one_of_every_source_name_both(
     answer, _ = run_answer(monkeypatch, "hi", turns=turns, tools_answer=_tools_answer())
     assert json.loads(whole_response(answer).body)["searched"] == ["a", ALL_SOURCES]
 
-    async def answered(*_: Any) -> runtime.Answer:
+    async def answered(*_: Any, **__: Any) -> runtime.Answer:
         return answer
 
     monkeypatch.setattr(runtime, "ask", answered)

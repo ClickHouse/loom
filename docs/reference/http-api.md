@@ -53,7 +53,9 @@ always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a
 `acting_for_mode`, when the request acts for a subject, says how: `strict` (the call reads
 only what that subject may read, within the caller's roles) or `attribution`. `ceiling`, for
 a bot's token or one acting strictly that carries namespace roles, lists those roles, which
-bound every call (`[{"namespace", "role"}]`).
+bound every call (`[{"namespace", "role"}]`). A delegation token also gets `act`, the bot
+that holds it and reads as the person in `subject` (`sa:<bot>`), and `delegation_id`, the
+consent it reads under ([bots that read as a person](../architecture/delegation.md)).
 
 ### Health and keys
 
@@ -147,7 +149,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | --- | --- | --- |
 | `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
-| `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused and the tokens it holds revoked. |
+| `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused, and the tokens it holds and every consent people gave it in its org revoked, whether or not it delegates now. |
 | `POST /v1/admin/bots.list` | `platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`) and redirect URIs. |
 | `POST /v1/admin/bots.provision_agent` | `platform_admin` | Make the namespace of a trust's agent before its first exchange, as that exchange would, so grants can name the agent first. |
 | `POST /v1/admin/budget.set` | `platform_admin` | Install or clear a per-operation latency-budget override. |

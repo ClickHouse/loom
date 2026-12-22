@@ -216,6 +216,8 @@ CHARS_WITH_LINES = "send chars or lines, not both"
 # the end of the text. A mapping is sent as given, so the server refuses a key it does not
 # know by name rather than read to the end.
 CharSpan = tuple[int, int | None] | Mapping[str, int | None]
+# How a read places the text bots or agents wrote: after the rest, where it ranks, or not.
+MachineAuthored = Literal["demote", "include", "exclude"]
 
 
 def _span(
@@ -506,6 +508,7 @@ class KnowledgeClient:
         turns_cursor: str | None = None,
         draft: Literal["mine"] | None = None,
         draft_id: str | None = None,
+        machine_authored: MachineAuthored = "demote",
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
         live document replaces the address (a rename) or you hold an open draft there (a
@@ -550,7 +553,13 @@ class KnowledgeClient:
         namespace or its author; an id that names no draft you may read answers
         `draft: None`. A draft of a deleted or a new document comes in an answer with
         `found: False`. A read with `known_as_of` or `revision` serves no draft. Raises
-        `NotAppliedError` when the server that answered knows neither field."""
+        `NotAppliedError` when the server that answered knows neither field.
+
+        `machine_authored="exclude"` leaves out the text bots or agents wrote: a meeting's
+        or chat's turns they wrote, or the whole text of a document one of them wrote,
+        counted in `machine_omitted`; `demote` (the default) and `include` serve the whole
+        text. Raises `NotAppliedError` when the server that answered does not know
+        `machine_authored`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -571,6 +580,8 @@ class KnowledgeClient:
             payload["draft"] = draft
         if draft_id is not None:
             payload["draft_id"] = draft_id
+        if machine_authored != "demote":
+            payload["machine_authored"] = machine_authored
         result = await self._agent.transport.post("/v1/knowledge.get", payload)
         at_a_time = known_as_of is not None or revision is not None
         drafting = (result.get("your_draft") or {}).get("state") == "open"
@@ -1118,6 +1129,7 @@ class KnowledgeClient:
         include_hidden: bool = False,
         include_turns: bool = False,
         coverage: Literal["summary", "full"] | None = None,
+        machine_authored: MachineAuthored = "demote",
         **extra: Any,
     ) -> builtins.list[SearchHit]:
         """`uri_prefix` scopes the search to documents whose
@@ -1145,6 +1157,10 @@ class KnowledgeClient:
         `hidden` (a person's token over HTTP only; anyone else gets a 403). A hit of a
         meeting or chat carries `discussion`, its first and last cited turns;
         `include_turns=True` lists every cited turn, up to 20, and raises
+        `NotAppliedError` when the server that answered does not know it.
+        `machine_authored` places the passages bots or agents wrote: `demote` (the
+        default) ranks them after the rest, `include` where they rank, `exclude` leaves
+        them out; each hit carries its `author_kind`. Another value than `demote` raises
         `NotAppliedError` when the server that answered does not know it. `**extra`
         rides the body as-is: any field the server accepts is reachable without an
         SDK release; `loom.ops.KnowledgeSearchInput` names them.
@@ -1170,6 +1186,7 @@ class KnowledgeClient:
             include_hidden=include_hidden,
             include_turns=include_turns,
             coverage=coverage,
+            machine_authored=machine_authored,
             **extra,
         )
         return page.hits
@@ -1194,6 +1211,7 @@ class KnowledgeClient:
         include_hidden: bool = False,
         include_turns: bool = False,
         coverage: Literal["summary", "full"] | None = None,
+        machine_authored: MachineAuthored = "demote",
         **extra: Any,
     ) -> SearchPage:
         """One page of `search` with the cursor of the next: pass `next_cursor` back as
@@ -1236,6 +1254,8 @@ class KnowledgeClient:
             payload["include_turns"] = True
         if coverage is not None:
             payload["coverage"] = coverage
+        if machine_authored != "demote":
+            payload["machine_authored"] = machine_authored
         payload.update(extra)
         if order == "recent":
             # The one mode an order by date is served in; the server's default is hybrid.

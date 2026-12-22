@@ -264,7 +264,8 @@ async def _registered(db: TrackerContractDb) -> str:
             password=db.password,
             namespaces={ns: spec},
             created_by="alice",
-        )
+        ),
+        password=db.password,
     )
     assert not await _register_tracker_namespaces_once(get_client())
     return name

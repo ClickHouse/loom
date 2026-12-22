@@ -219,6 +219,7 @@ records that no active hold covers any more:
    | `slack`, `channel_change`     | cancel when the channel was read again after it stopped (its `read_from` is later than the channel's `stopped_at`) and the head is still live; remove when the channel is still stopped, was removed from the source, or the source is gone; keep when the source's sync state or the heads cannot be read.                                                      |
    | `slack`, `optout`             | remove while the source's opt-out reaction is set, or when the source is gone or no longer active; cancel once the reaction was cleared; keep when the source's controls cannot be read.                                                                                                                                                                         |
    | `slack`, `credential_revoked` | remove while the revoked-token clock that wrote the record still runs (it began no later than the record's `changed_at`), or when the source is gone or no longer active; cancel once that clock stopped, whether a newer one runs or none, since a newer one's purge hands the document again once it is due; keep when the source's sync state cannot be read. |
+   | `slack`, `excluded_author`    | remove while the source's `exclude_authors` still names every entry that left the copy's messages out (the entries the record's `rule_id` holds, a member or bot id as its sha256), or when the source is gone or no longer active; cancel once the list drops one of them; keep when the source's controls cannot be read.                                      |
 
 2. A restorable remove retires only what the sync worker wrote: a head that carries the
    source's tag, was written by the sync and is older than the deferral. A head a person
@@ -336,7 +337,7 @@ holds before rolling back below it. The rules are in [rolling upgrades](rolling-
 ## A restore
 
 Under the Postgres authority every hold write also records its row in Postgres
-`loom.legal_holds` (`143_legal_holds.sql`, `server/knowledge/store/pg_legal_holds.py`): one
+`loom.legal_holds` (`145_legal_holds.sql`, `server/knowledge/store/pg_legal_holds.py`): one
 row per `(org, namespace, hold_no)` with the columns of the hold's newest ClickHouse row.
 A place, an update, a release, the erasure's mark and the erasure's scrub each insert the
 ClickHouse row and then upsert the record, which keeps the row with the higher version,

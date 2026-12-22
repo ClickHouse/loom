@@ -137,6 +137,12 @@ def _attach(hits: list[Any], *, include_turns: bool = False, narrow: bool = Fals
     )
 
 
+async def _document_discussion(row: Any) -> Any:
+    """`knowledge.get`'s discussion fields of `row`, without its turns."""
+    tm = await discussion_hits.turn_map_of("acme", row, with_turns=False)
+    return await discussion_hits.document_discussion("acme", row, tm, include_turns=False)
+
+
 # ------------------------------------------------------------------ which turns a hit names
 
 
@@ -296,12 +302,8 @@ def test_a_withheld_copy_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
 
     asked: list[Any] = []
 
-    class _Held:
-        def hides(self, ns: str, uri: str) -> bool:
-            return uri == "src://held/1"
-
-    async def withheld_at(org: str, keys: Any) -> _Held:
-        return _Held()
+    async def kept_at(org: str, keys: Any, **_: Any) -> list[Any]:
+        return [key for key in keys if key[1] != "src://held/1"]
 
     async def page_documents(org: str, keys: Any) -> list[Any]:
         asked.append(list(keys))
@@ -310,7 +312,7 @@ def test_a_withheld_copy_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
     async def turn_maps_many(org: str, keys: Any, **_: Any) -> Any:
         return {}
 
-    monkeypatch.setattr(hit_documents.copy_freshness, "withheld_at", withheld_at)
+    monkeypatch.setattr(hit_documents.copy_freshness, "kept_at", kept_at)
     monkeypatch.setattr(hit_documents.documents, "page_documents", page_documents)
     monkeypatch.setattr(discussion_hits.discussion_turns, "turn_maps_many", turn_maps_many)
     hit = _hit(0, 50, uri="src://held/1")
@@ -607,6 +609,7 @@ def _controls_row(*, on: bool, source_id: str = "id-weekly") -> dict[str, Any]:
         "optout_reaction": "",
         "secret_policy": "",
         "secret_allow_patterns": [],
+        "exclude_authors": ["answer_app"],
         "version": 1,
     }
 
@@ -765,11 +768,10 @@ def test_a_document_read_serves_its_map_s_link_only_while_the_switch_is_on(
         title="Weekly",
         metadata=json.dumps(meta),
     )
-    read = discussion_hits.document_discussion("acme", row, include_turns=False)
-    got = asyncio.run(read)
+    got = asyncio.run(_document_discussion(row))
     assert got is not None and got.recording_link == REC
     switch["rows"]["weekly"] = _controls_row(on=False)
-    got = asyncio.run(discussion_hits.document_discussion("acme", row, include_turns=False))
+    got = asyncio.run(_document_discussion(row))
     assert got is not None and got.recording_link is None
 
 
@@ -814,7 +816,7 @@ def test_only_an_audio_or_video_document_names_its_transcriber(
         metadata=json.dumps(TRANSCRIBED_META),
         format=fmt,
     )
-    doc = asyncio.run(discussion_hits.document_discussion("acme", row, include_turns=False))
+    doc = asyncio.run(_document_discussion(row))
     answer = CitationAnswer(verdict="found")
     answer._quote_doc_span = (0, 10)
     cited = citations._cited_span(answer, row, "meeting")

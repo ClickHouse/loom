@@ -6,12 +6,12 @@ the page (`knowledge_search.page_rows`), so the page still fills.
 
 Only hits the search admitted take part: a copy the caller cannot read was never a
 candidate, so it is neither listed nor counted. The copies are told from what the head
-already read (`hit_documents.fill`, the archives' grades) and from one read of the
-replaces links among its documents (`replaced_among_hits`). Two searches whose hits one
-answer serves together, a code scope's repository documents beside the search, fold the
-copies across them too (`serve_joined`), and neither serves a copy of a hit the caller
-saw that the other found (`seen_copies`, `drop_seen`). What an answer serves of them is
-counted from its served hits (`folds`, `record_folds`).
+already read (`hit_documents.fill`, the archives' grades) and from the replaces links
+naming its documents, which the head reads once (`replaced_among_hits`). Two searches
+whose hits one answer serves together, a code scope's repository documents beside the
+search, fold the copies across them too (`serve_joined`), and neither serves a copy of
+a hit the caller saw that the other found (`seen_copies`, `drop_seen`). What an answer
+serves of them is counted from its served hits (`folds`, `record_folds`).
 """
 
 from __future__ import annotations
@@ -39,15 +39,19 @@ from server.knowledge.domain.hit_folding import (
     fold,
 )
 from server.knowledge.domain.lifecycle import LifecycleMap
+from server.knowledge.store.document_links import LinkRow
 from server.memory.domain.assistant_rules import serves_every_agent
 from server.observability import metrics
 
 
-async def replaced_among_hits(org: str, hits: Sequence[_SearchHit]) -> dict[Document, Document]:
-    """The document, as served, that another of `hits` replaces, by a live edge between
-    their stored documents: that other's document (`links_read.replaced_among`)."""
+def replaced_among_hits(
+    hits: Sequence[_SearchHit], edges: Sequence[LinkRow]
+) -> dict[Document, Document]:
+    """The document, as served, that another of `hits` replaces by one of `edges`, the
+    live edges naming their stored documents (`links_read.replaces_naming`): that
+    other's document (`links_read.replaced_among`)."""
     served = {stored_at(h): (h.namespace, h.source_uri) for h in hits}
-    pairs = await links_read.replaced_among(org, list(served))
+    pairs = links_read.replaced_among(served, edges)
     return {served[old]: served[new] for old, new in pairs.items()}
 
 
@@ -149,7 +153,7 @@ def fold_copies(
             link=canonical_link(hit.source_link),
             replaced_by=replaced.get((hit.namespace, hit.source_uri)) if ranked else None,
             authority=AUTHORITY_RANK[_authority(hit, lifecycles)] if ranked else 0,
-            fresh_at=_fresh_at(hit) if ranked else None,
+            fresh_at=fresh_at(hit) if ranked else None,
         )
         for i, hit in enumerate(hits)
         if serves_every_agent(hit.tags) and (takes_part is None or takes_part(hit))
@@ -314,7 +318,7 @@ def record_folds(hits: Sequence[_SearchHit]) -> None:
     metrics.record_search_collapsed(folded)
 
 
-def _fresh_at(hit: _SearchHit) -> datetime | None:
+def fresh_at(hit: _SearchHit) -> datetime | None:
     """When the hit's source last changed it, else when Loom wrote it; None when neither
     is known."""
     if hit.source_modified_at:
@@ -330,6 +334,7 @@ __all__ = [
     "dumped_folds",
     "fold_copies",
     "folds",
+    "fresh_at",
     "one_per_document",
     "record_folds",
     "replaced_among_hits",

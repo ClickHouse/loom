@@ -48,6 +48,7 @@ from server.code.domain.index.state import (
     SHIPMENT_KEY,
     IndexState,
     shipment_unfinished,
+    shipped_stamps,
     shown_detail,
 )
 from server.code.store.index import CodeRepo, counts_kept_s, parse_shared_counts
@@ -576,6 +577,18 @@ def _unselected_tier_note(tool: str, producer: str, cfg: RepoConfig) -> str:
     )
 
 
+def _moved_extractor(state: IndexState) -> list[str]:
+    """The stages and language families this process runs whose stamp differs from the one
+    the entry's rows are at (`shipped_stamps`). An entry another Loom instance indexes keeps
+    its indexer's stamps, which a release of this deployment does not move."""
+    from server.code.domain.extract.extractor_stamp import language_stamps, stage_stamps
+
+    stages, families = shipped_stamps(state)
+    return [f"{s} stage" for s, v in stage_stamps().items() if stages.get(s, "") != v] + [
+        f"{f} family" for f, v in language_stamps().items() if families.get(f, "") != v
+    ]
+
+
 async def _index_quality(
     repo: CodeRepo,
     cfg: RepoConfig,
@@ -591,10 +604,17 @@ async def _index_quality(
 
     if externally_indexed(cfg):
         # No fetch, pass or compiler tier of this deployment is owed to the entry: the
-        # one gap to name is an index that has not arrived.
-        if git_head:
-            return [], []
-        return [], ["No index of this entry has been received from its indexer yet."]
+        # gaps to name are an index that has not arrived, and one another extractor built.
+        if not git_head:
+            return [], ["No index of this entry has been received from its indexer yet."]
+        if moved := _moved_extractor(state):
+            return [], [
+                f"The indexer's extractor differs from this deployment's ({', '.join(moved)}): "
+                "the index is served as the indexer built it, and an answer that needs this "
+                "deployment's extractor (constructor coverage) stays partial until the indexer "
+                "ships at this deployment's stamps."
+            ]
+        return [], []
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)
     except Exception as e:  # noqa: BLE001 — diagnostics must not break status

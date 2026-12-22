@@ -40,6 +40,7 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, ho
 from server.observability import problems
 from server.observability.event_args import project_args, project_result, text_digest
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock, idle_time
 
 SECRETS = (bytes(range(32)), "pw")
 
@@ -472,18 +473,14 @@ def test_a_cut_set_reports_why() -> None:
 # --- resolution: caps, bytes, the deadline --------------------------------------------
 
 
-class _Held:
-    def __init__(self, hidden: Sequence[str] = ()) -> None:
-        self.hidden = set(hidden)
+def _kept(hidden: Sequence[str] = ()) -> Callable[..., Any]:
+    async def kept_at(org: str, pairs: Any) -> list[tuple[str, str]]:
+        return [(namespace, uri) for namespace, uri in pairs if uri not in hidden]
 
-    def hides(self, namespace: str, source_uri: str) -> bool:
-        return source_uri in self.hidden
+    return kept_at
 
 
 def _metadata(monkeypatch: pytest.MonkeyPatch, hidden: Sequence[str] = (), **rows: Any) -> None:
-    async def withheld_at(org: str, pairs: Any) -> _Held:
-        return _Held(hidden)
-
     async def set_members(org: str, addresses: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
         found = []
         for namespace, uri in addresses:
@@ -503,7 +500,7 @@ def _metadata(monkeypatch: pytest.MonkeyPatch, hidden: Sequence[str] = (), **row
             )
         return found
 
-    monkeypatch.setattr(resolver.copy_freshness, "withheld_at", withheld_at)
+    monkeypatch.setattr(resolver.copy_freshness, "kept_at", _kept(hidden))
     monkeypatch.setattr(resolver.documents, "set_members", set_members)
 
 
@@ -672,12 +669,17 @@ def test_the_mirror_pass_adds_unread_copies_and_flags_a_full_pool(
 
 
 class _Fill:
-    def __init__(self, rows: int, then: Callable[[], Any] | None = None) -> None:
-        self.rows, self.then, self.cancelled = rows, then, False
+    def __init__(
+        self,
+        rows: int,
+        then: Callable[[], Any] | None = None,
+        encode: resolver.Encode = lambda r: (1, r),
+    ) -> None:
+        self.rows, self.then, self.cancelled, self.encode = rows, then, False, encode
 
     async def fill(self, out: resolver.Collected) -> None:
         for i in range(self.rows):
-            out.rows[f"u{i}"] = _row(f"u{i}")
+            out.rows[f"u{i}"] = self.encode(_row(f"u{i}"))[1]
         try:
             if self.then is not None:
                 await self.then()
@@ -756,6 +758,48 @@ def test_a_set_past_the_deadline_keeps_what_it_holds(monkeypatch: pytest.MonkeyP
     (leg,) = coverage.legs
     # Both sets hold u0 and u1: the leg counts each document once.
     assert (leg.state, leg.reason, leg.hits) == ("cut_off", "deadline", 3)
+
+
+def test_a_set_still_resolving_at_the_resolve_timeout_setting_joins_the_statement_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`insights_doc_set_resolve_timeout_s` is the time the sets of one statement have. A
+    set that holds two documents and reads for 3 s more is cut at a timeout of 2 s: it
+    joins the statement with those two, `truncated` with `cut.reason: "deadline"`, beside
+    the set that finished, and the coverage names the deadline. At 4 s it finishes and
+    nothing is flagged. The loop and the resolver's clock run on a manual clock
+    (`idle_time`), so each wait ends at its own time and none is slept."""
+    specs = {"fast": DocSetSpec(query="fast words"), "slow": DocSetSpec(query="slow words")}
+
+    def resolved(timeout_s: float) -> tuple[doc_sets.Sets, _Fill]:
+        monkeypatch.setattr(settings, "insights_doc_set_resolve_timeout_s", timeout_s)
+        slow = _Fill(2, lambda: asyncio.sleep(3.0), doc_sets.external_encoded)
+        fast = _Fill(3, encode=doc_sets.external_encoded)
+        _stub_plan(monkeypatch, {"fast words": fast, "slow words": slow})
+        clock = ManualClock(t=1000.0)
+        monkeypatch.setattr(resolver, "time", clock)
+        with asyncio.Runner() as runner, idle_time(runner.get_loop(), clock):
+            return runner.run(doc_sets.resolve("acme", "ns", specs, form="external")), slow
+
+    def reported(sets: doc_sets.Sets) -> dict[str, tuple[int, bool, str | None, int]]:
+        return {
+            r.name: (r.documents, r.truncated, r.cut.reason if r.cut else None, r.resolve_ms)
+            for r in sets.reports
+        }
+
+    sets, slow = resolved(2.0)
+    assert reported(sets) == {"fast": (3, False, None, 0), "slow": (2, True, "deadline", 2000)}
+    assert slow.cancelled and sets.external is not None
+    files = {f.file_name: f.data for f in sets.external.files}
+    assert files["docs_slow"] == b"".join(domain.external_line(_row(f"u{i}")) for i in range(2))
+    (leg,) = sets.coverage.legs
+    assert (sets.coverage.complete, leg.state, leg.reason) == (False, "cut_off", "deadline")
+
+    sets, slow = resolved(4.0)
+    assert reported(sets) == {"fast": (3, False, None, 0), "slow": (2, False, None, 3000)}
+    assert not slow.cancelled
+    (leg,) = sets.coverage.legs
+    assert (leg.state, leg.reason) == ("searched", None)
 
 
 def test_a_set_that_raises_fails_the_call_and_stops_the_others(
@@ -860,7 +904,7 @@ def _long_resolution(monkeypatch: pytest.MonkeyPatch, sets: int, cap: int) -> tu
     monkeypatch.setattr(resolver.coverage_sources, "beside", beside)
     monkeypatch.setattr(resolver.search, "recent_order", order.recent_order)
     monkeypatch.setattr(resolver.documents, "set_members", order.set_members)
-    monkeypatch.setattr(resolver.copy_freshness, "withheld_at", _returns(_Held()))
+    monkeypatch.setattr(resolver.copy_freshness, "kept_at", _kept())
     monkeypatch.setattr(resolver.pg, "enabled", lambda: False)
     monkeypatch.setattr(settings, "insights_doc_set_max_documents", cap)
     specs = {f"s{i}": DocSetSpec(uri_prefix=[f"{_LongPages.PREFIX}{i}/"]) for i in range(sets)}

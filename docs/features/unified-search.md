@@ -27,13 +27,13 @@ flowchart LR
   F --> R["one response: tracker?, memory, knowledge, profile, conversations"]
 ```
 
-| Leg           | What runs                                                                                                                                                                                                                                                                                                                            | Kept when                                                                                                                                             |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Memory        | `memory.search` over every author with `render="reader"`, `paging=true`, `quality_filter=true`, `short_summaries=true`; under a code scope also the `decision` memories in the scoped repository's trunk code namespace, when the caller may read it (1.5 s bound).                                                                  | The hit clears the precision floor (below).                                                                                                           |
-| Knowledge     | `knowledge.search`; under a code scope also the scoped repository's docs (1.5 s bound). Leaves out rules promoted for another agent (tagged `agent:<other>`); see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself). A [noise section](./knowledge.md#searching) ranks below the hits close to the query. | Similarity ≥ `min_similarity`, else `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` (0.30), or a literal match ([literal filters](#literal-filters)). |
-| Profile       | Profile sections in scope, matched by words, then by cosine against `label` + value.                                                                                                                                                                                                                                                 | A word match, or cosine ≥ `LOOM_MCP_LOOM_SEARCH_PROFILE_MIN_SIMILARITY` (0.38).                                                                       |
-| Conversations | `conversation.search` over every author, words and meaning fused; with `contains` the turns holding it, newest first; words alone with `recipe` `verbatim`.                                                                                                                                                                          | A word match (BM25) or cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).                                                                     |
-| Tracker       | `tracker.similar` over readable tracker namespaces. A defect-shaped query under `X-Loom-Code-Scope` uses the duplicate check. One shared 3 s budget includes namespace discovery.                                                                                                                                                    | General matches cite their issue or PR and tracker namespace; a duplicate verdict leads.                                                              |
+| Leg           | What runs                                                                                                                                                                                                                                                                                                                            | Kept when                                                                                                                                                                                                             |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Memory        | `memory.search` over every author with `render="reader"`, `paging=true`, `quality_filter=true`, `short_summaries=true`; under a code scope also the `decision` memories in the scoped repository's trunk code namespace, when the caller may read it (1.5 s bound).                                                                  | The hit clears the precision floor (below).                                                                                                                                                                           |
+| Knowledge     | `knowledge.search`; under a code scope also the scoped repository's docs (1.5 s bound). Leaves out rules promoted for another agent (tagged `agent:<other>`); see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself). A [noise section](./knowledge.md#searching) ranks below the hits close to the query. | Similarity ≥ `min_similarity`, else `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` (0.30), a literal match, or under the default `literal: "auto"` a match by words or by key ([literal filters](#literal-filters)). |
+| Profile       | Profile sections in scope, matched by words, then by cosine against `label` + value.                                                                                                                                                                                                                                                 | A word match, or cosine ≥ `LOOM_MCP_LOOM_SEARCH_PROFILE_MIN_SIMILARITY` (0.38).                                                                                                                                       |
+| Conversations | `conversation.search` over every author, words and meaning fused; with `contains` the turns holding it, newest first; words alone with `recipe` `verbatim`.                                                                                                                                                                          | A word match (BM25) or cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).                                                                                                                                     |
+| Tracker       | `tracker.similar` over readable tracker namespaces. A defect-shaped query under `X-Loom-Code-Scope` uses the duplicate check. One shared 3 s budget includes namespace discovery.                                                                                                                                                    | General matches cite their issue or PR and tracker namespace; a duplicate verdict leads.                                                                                                                              |
 
 ### Sections, the deadline and coverage
 
@@ -86,7 +86,8 @@ and `stale_copy` for an assigned source's copies no worker verified in time, `ac
 access list is past its age bound. `coverage.trimmed` counts the hits the answer-first rules held back and, under
 `below_floor`, the knowledge hits below `min_similarity` or `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`, which the
 knowledge section counts in `below_floor_dropped` ([read envelope](../reference/read-envelope.md#sources)); a literal
-match is never one of them ([literal filters](#literal-filters)).
+match is never one of them, nor under the default `literal: "auto"` a match by words or by key
+([literal filters](#literal-filters)).
 `coverage.connect_to_read` names the sources in scope the caller reads only once they connect and present their own
 account, with a link to the Connected accounts page, and `coverage.source_withheld` the sources an admin withheld;
 each note names a source, never an item of it or a count. `coverage.recheck_unavailable` names the served hits whose
@@ -117,7 +118,7 @@ that answered, and their matches stay.
 | `kinds`            | Up to `search_sources_max` source kinds: keep only the documents of sources of these kinds. Sent with `sources`, a source must hold both.                                                                                                                                                                                |
 | `date`             | `modified` (default) or `created`: the date `since` and `until` compare. Under `created` a document that records no creation time is left out and counted in `coverage.trimmed.no_created_at`.                                                                                                                           |
 | `order`            | `relevance` or `recent` (newest first). Unset, a query with a word is ranked by relevance, and one with no word is listed newest first under `contains` or a filter ([the order by date](#an-empty-query-and-the-order-by-date)).                                                                                        |
-| `literal`          | `off` (default) or `auto`: look the query's identifiers up in the documents and rank a document holding one first ([identifiers in the query](./knowledge.md#identifiers-in-the-query)).                                                                                                                                 |
+| `literal`          | `auto` (default) or `off`: look the query's identifiers up in the documents and rank a document holding one first ([identifiers in the query](./knowledge.md#identifiers-in-the-query)).                                                                                                                                 |
 | `min_similarity`   | 0–1: the similarity under which the knowledge section leaves a hit out; unset uses `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`, and 0 serves the hits `coverage.trimmed.below_floor` counts.                                                                                                                         |
 | `top_k`            | Default 5, 1 to `search_top_k_max` (100 by default); a larger value is refused naming the setting ([sources, kinds and dates](#sources-kinds-and-dates)).                                                                                                                                                                |
 | `sections`         | The corpora to search ([above](#sections-the-deadline-and-coverage)); unset searches every one.                                                                                                                                                                                                                          |
@@ -260,6 +261,28 @@ section that serves it:
 
 A server a release behind names `exclude` and `collapse_documents` in `ignored_args` and serves copies unfolded.
 
+### Ranking preferences and rewriting
+
+`prefer` and `rewrite` go to the knowledge section, which ranks by them as `knowledge.search` does
+([fusion, preferences and rewriting](./knowledge.md#fusion-preferences-and-rewriting)). `prefer` (`recent`, `current`,
+`authoritative`) reorders the passages the legs ranked and never removes one. `rewrite: "on"` adds a leg ranked by a
+model's hypothetical answer to the query where `search_rewrite_enabled` allows it. The answer's `applied` names a
+preference or a rewrite the section served otherwise, and why. A server a release behind names both in `ignored_args`.
+
+### Reranking the knowledge section
+
+`rerank` names the knowledge section's reranker as `knowledge.search` takes it
+([searching](./knowledge.md#searching)): `""` is the deployment's
+`LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`, `"none"` turns it off, and otherwise it names a builtin or an endpoint an
+admin configured. A URL, or a name no endpoint holds, is refused with a 422 that lists what may be sent. Each
+knowledge section reranks its own head, and the wider search it runs to replace rules promoted for another agent
+reranks again; a section with 50 ms or less left makes no call, and one whose call is still running at 50 ms left
+stops it and serves the fused order before its cut. No other section is reranked. The coverage's
+`knowledge` leg names the reranker in `rerank`: `state: "applied"`, or `"skipped"` with its `reason` and
+`words`, the sentence the CLI's `ranked by:` line and the dashboard print as sent. Each hit says what
+ordered it in `ranked_by`. The MCP listing leaves the field out. A server a release behind names it in
+`ignored_args` and applies the deployment's default.
+
 ### Reading the memory section
 
 The memory section has one paragraph per hit, `[date] [key] (type) excerpt`, in the order `memory.ask` would read
@@ -365,8 +388,9 @@ The text block starts with the coverage summary (`Searched memory, documents, th
 count line (`loom_search 'when can we deploy?': 1 memory, 0 profile, 0 knowledge, 0 conversation hit.`), then the
 sections with hits, then a clause for anything held back. The count line counts only the sections that served a
 search: one the request left out, or one skipped, cut off or failed, gets no zero, and the summary names it. At another
-time it counts the memory hits alone. A `Not read: <names> (+N more); name one to search it.` line names the namespaces
-a limit left unread; when legs that left different names unread had some cut to a count, the count is `at least N more`.
+time it counts the sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the
+namespaces a limit left unread; when legs that left different names unread had some cut to a count, the count is
+`at least N more`.
 
 A knowledge hit's line names its document, so an answer can cite it:
 
@@ -465,17 +489,127 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 out = await bot.call("search.query", {"query": "when can we deploy?", "top_k": 5})
 ```
 
+### Named namespaces
+
+`namespaces` names the namespaces `search.query` reads, up to 100, instead of the
+fan-out: every section reads the names the caller may read, in the request's order, the
+addressed `namespace` only when it is listed, and `namespace_scope` is ignored. Each
+name is checked as a read of its own. A name the caller may not read and one that does
+not exist are left out alike and only counted, in `namespaces_unread_count`: the
+answer never names them, so it reads the same whichever of them a request listed. Each
+section still reads the first name and up to its own limit of the others:
+`LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` for the memory, profile and conversation
+sections, `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` for the knowledge section. The names
+past it are on that section's leg, `partial` with reason `fanout_limit`, and are not
+counted as unread. The tracker section reads the tracker namespaces among the names. A
+code scope adds no repository: a listed one is read as any other name. When the caller
+may read none of the names, nothing is read, every section is skipped with reason
+`filtered_out` and the answer is not `complete`. A next page keeps the readable names
+alone. The MCP tool's schema does not name the field; a time field beside it is
+refused.
+
+With `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES=1`, a caller who reads `team-a`,
+`runbooks` and `oncall` but not `restricted` sends:
+
+```json
+{
+  "org": "acme",
+  "namespace": "team-a",
+  "query": "retry budget",
+  "namespaces": ["team-a", "runbooks", "oncall", "restricted", "no-such-team"]
+}
+```
+
+The answer counts `restricted` and `no-such-team` alike without naming them, and the
+memory leg names `oncall`, the readable name past its limit, which the knowledge leg
+read:
+
+```json
+{
+  "namespaces_unread_count": 2,
+  "coverage": {
+    "complete": false,
+    "legs": [
+      {
+        "leg": "memory",
+        "state": "partial",
+        "reason": "fanout_limit",
+        "namespaces": ["oncall"],
+        "hits": 4
+      },
+      { "leg": "knowledge", "state": "searched", "hits": 3 }
+    ]
+  }
+}
+```
+
+### Knowledge options
+
+`search.query` takes `knowledge.search`'s options for its knowledge section:
+`search_mode`, `lexical_weight`, `narrow_spans`, `collapse_sections`, `session_ids`,
+`source_classes`, `formats`, `block_types` and `brute_force`, with the same bounds and
+defaults. A `search_mode` of `lexical` or `semantic` that the request sends ranks the
+memory section the same way, and the conversation section takes it unless the request
+asks for exact text. `session_ids`, `source_classes`, `formats` and `block_types` filter
+documents alone, so the other sections are listed `skipped` with reason `filtered_out`
+under any of them. The options only one of the two ops takes, and the shared ones they
+read differently, are listed with the reason on each op's reference
+([`search.query`](../reference/operations/search.md#searchquery),
+[`knowledge.search`](../reference/operations/knowledge.md#knowledgesearch)). The MCP
+tool's schema names none of them.
+
 ### At another time
 
 `known_as_of` (a record time) and `as_of` (a date in the world) make `loom_search` and
-`search.query` answer from what memory had recorded then. The search reads the
-addressed namespace alone and returns the memory section alone: `coverage`, at the top
-of the answer, names documents, conversations, tracker records and shared copies as not
-read at another time, and says what is today's (the ranking, the vectors and the access
-check). The text of the result starts with that block's sentence. `namespace_scope:
-"all_mine"`, `page`, `live`, `bodies: "unit"`, a `sections` list without `memory` and the
-literal filters (`contains`, `match: "all"`, `uri_prefix`) are refused beside a time
-field ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
+`search.query` answer from what was recorded then, in the addressed namespace alone:
+`namespace_scope` defaults to `this`, and `all_mine` is refused. Memory answers at either
+time. At a record time the knowledge section reads the namespace's documents as
+`knowledge.search` with the same `known_as_of` reads them; documents hold no validity
+time, so under `as_of` that section is skipped. The profile, conversation, tracker,
+catalogue and live sections read only what is held now: each is listed `skipped` with
+reason `not_at_record_time`. `coverage`, at the top of the answer, merges the blocks of the
+sections that read then: per kind the level of the one that answered it, their gaps,
+and what is today's (the ranking, the vectors and the access check). The text of the
+result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:
+"unit"`, `reviewed_only`, a date window, the literal filters (`contains`, `match:
+"all"`, `uri_prefix`), the source filters, an order by date, and a `sections` list that
+names no section answering then are refused beside a time field with
+`PAST_TIME_UNSUPPORTED` ([past-time reads](./memory/past-time-reads.md#search-and-ask)),
+and so are the document filters (`session_ids`, `source_classes`, `formats`,
+`block_types`) beside `as_of`, under which no section that answers reads documents.
+
+A search of what `team-a` had recorded by 5 January:
+
+```json
+{
+  "org": "acme",
+  "namespace": "team-a",
+  "query": "retry budget",
+  "known_as_of": "2026-01-05T00:00:00Z"
+}
+```
+
+answers its memory and knowledge sections as recorded then, lists the sections that
+read only what is held now as skipped, and names the documents at the level the
+knowledge section answered them:
+
+```json
+{
+  "coverage": {
+    "known_as_of": "2026-01-05T00:00:00Z",
+    "legs": [
+      { "leg": "memory", "state": "searched", "hits": 2 },
+      { "leg": "knowledge", "state": "searched", "hits": 3 },
+      { "leg": "profile", "state": "skipped", "reason": "not_at_record_time" },
+      { "leg": "conversations", "state": "skipped", "reason": "not_at_record_time" }
+    ],
+    "kinds": [
+      { "kind": "memory", "level": "exact" },
+      { "kind": "documents", "level": "identified" }
+    ]
+  }
+}
+```
 
 ### A date window
 
@@ -615,8 +749,10 @@ searched, so no hit lacking the literal is served: its leg is `skipped` with
 A `match: "all"` query of more than 32 words is refused with 422 `TOO_MANY_TOKENS` before
 any section runs. The similarity floor never leaves out a knowledge hit that holds the
 request's literal, so a literal found in a passage far from the query's meaning is
-served; under `literal: "auto"` it also keeps the hits the words leg or the exact-key leg
-matched. A search under a literal filter records no
+served; under `literal: "auto"`, the default, it also keeps the hits the words leg or the
+exact-key leg matched, and `literal: "off"` holds those hits to the floor. A search
+ordered by date runs no literal passes, and `applied` names `literal` served `off` only
+when the request sent `literal: "auto"`. A search under a literal filter records no
 [knowledge gap](../architecture/knowledge-gaps.md). `phrase`, which `contains` replaced, is
 named in `ignored_args` with `did_you_mean: {"phrase": "contains"}`, and the call is served
 without it. A server that does not know the filters names them in `ignored_args` and

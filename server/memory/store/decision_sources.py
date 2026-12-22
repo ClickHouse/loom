@@ -289,6 +289,36 @@ async def edges_of_documents(
     return out
 
 
+async def edges_of_source(
+    org: str,
+    namespace: str,
+    source_name: str,
+    *,
+    after: tuple[str, str] = ("", ""),
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[LineageEdge]:
+    """The extractor's edges in `namespace` citing `source_name`'s documents of the same
+    namespace, any state but `deleted`, in (memory_key, source_uri) order past `after`, at
+    most `limit`: one keyset page over the table's sort-key prefix."""
+    rows = await (ch or _default_client()).query_all(
+        f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
+        WHERE {_PREFIX} AND doc_namespace = {{ns:String}} AND source_name = {{name:String}}
+          AND state != 'deleted' AND (memory_key, source_uri) > ({{key:String}}, {{uri:String}})
+        ORDER BY memory_key, source_uri
+        LIMIT {{lim:UInt32}}""",
+        {
+            "org": org,
+            "ns": namespace,
+            "name": source_name,
+            "key": after[0],
+            "uri": after[1],
+            "lim": limit,
+        },
+    )
+    return [_decode(org, r) for r in rows]
+
+
 def _state_widths(item: tuple[LineageEdge, int]) -> tuple[int, int, int]:
     """What one edge adds to {keys}, {vers} and {jvs}."""
     edge, jv = item
@@ -1292,6 +1322,7 @@ __all__ = [
     "edge_namespaces",
     "edges_of_decisions",
     "edges_of_documents",
+    "edges_of_source",
     "extractor_namespaces",
     "kept_edges",
     "kept_ids",

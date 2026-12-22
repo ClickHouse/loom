@@ -88,6 +88,11 @@ invoice. `LOOM_ASSISTANT_ANSWER_CEILING_USD` at zero refuses every answer, and t
 check reports `budget_required`. Model calls never send temperature by default and do not
 retry a paid 400 to learn which fields an endpoint supports. A provider must support the
 streaming tool contract; an incompatible endpoint fails closed.
+With `LOOM_ASSISTANT_PROMPT_CACHE` on (the default), the `anthropic` route marks the
+prompt prefix with `cache_control` and the `bedrock` route with cache points
+([prompt caching](../architecture/assistant.md#prompt-caching)). A Bedrock model or
+inference profile without prompt caching can refuse the cache points, which fails every
+answer with `provider_refused`; run such a model with `LOOM_ASSISTANT_PROMPT_CACHE=false`.
 
 Configure the total deadline, model steps, tool count, context, output, token and
 cost bounds in the [configuration reference](../reference/configuration.md).

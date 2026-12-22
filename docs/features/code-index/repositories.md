@@ -60,7 +60,19 @@ With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a platform admin can
 the rules below).
 The remote can be `owner/name` (GitHub shorthand), an HTTPS URL, or an SSH/scp-style
 Git URL. GitHub, GitLab and Bitbucket are labelled explicitly; other servers use the
-generic adapter. Local paths and `file://` URLs are refused. The remote must answer
+generic adapter. Local paths and `file://` URLs are refused. A URL can name its host, an
+IPv6 address, in brackets: `https://[2001:db8::1]:8443/owner/name.git` and
+`ssh://git@[2001:db8::1]:2222/owner/name.git` are stored as written, and the repository
+is named `[2001:db8::1]/owner/name`, with the id a checkout of that remote names. Such
+a host is added by its URL: `git@[2001:db8::1]:owner/name.git` is refused. A URL whose
+port is no number, or whose brackets hold anything but an IPv6 address, is refused with
+`BAD_REPO` in words that hold no part of it. A square bracket stands in a remote only
+around the address in its host position: a remote that holds one anywhere else, written
+or percent-encoded, or an SSH URL whose login holds a percent-encoded `/` or `:`, is
+refused with the same code, and in the same words where no other sentence of the parser
+refuses the value first, so the host and the port git reads from a remote `code.repo.add`
+takes are the ones the repository is named and keyed by. An address with a zone
+(`[2001:db8::1%25eth0]`) is refused. The remote must answer
 `git ls-remote`, using the optional access token for HTTPS or the worker's SSH setup.
 When branch is blank, Loom follows the remote's symbolic `HEAD`; there is no `master`
 assumption. The namespace is `code-<name>` for the default branch,
@@ -90,7 +102,7 @@ chunks carry a vector; until then `code.search` answers lexically
 | Op                          | Role   | Does                                                                                                                                                                                     |
 | --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                |
-| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                                                     |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`, `indexer`                                          |
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings |
 | `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                                                      |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                          |
@@ -148,17 +160,30 @@ Rules:
   `mirrors/widgets` and `mirrors/widgets/` are. For any other path the entry's `repo`
   is read as a remote is: `acme/widgets` and `acme.team/api` are GitHub names and
   answer `github`, an HTTPS or SSH remote answers the provider of its host, and a
-  `repo` that reading refuses answers `git`.
+  `repo` that reading refuses answers `git`. An operator's entry whose HTTPS or SSH
+  remote the parser refuses in its last check, with its scheme, host, path and port
+  taken, as for a square bracket in its path, for a percent-encoded square bracket,
+  `/` or `:` in the login of an SSH URL, or for brackets that hold `v`, hex digits, a
+  `.` and more text, answers the provider of that host, `git` for a host other than
+  GitHub, GitLab and Bitbucket, and its `repo` is not read for it. An entry whose
+  remote an earlier check refuses, as for brackets around a host name, a credential,
+  a dot segment in its path or a port that is no number, is read by its `repo`.
 - A branch's row copies the entry's remote, so an entry takes a branch only over a
   remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
   that `code.repo.add` takes and that holds no credential. Over any other the call
-  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry, says to
-  ask the operator and shows nothing of the remote. User info that can be a credential
-  has a sentence of its own: a user name under `https`, a password under `https` or
-  `ssh`, an `@` in the authority of a `file` URL. Every other such remote is one
-  `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one with
-  a query or a fragment, one whose path holds a dot segment, and a `file` URL with a
-  host, `localhost` included: a repository job mounts the text after `file://` as the
+  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry and shows
+  nothing of the remote: for an operator's entry it says to ask the operator, and for an
+  entry added with `code.repo.add` or `code.repo.add_branch` it names two routes. Where
+  the repository has a remote `code.repo.add` takes, remove the entry and add it by that
+  remote: `code.repo.remove` erases the entry's namespace, and the add builds the index
+  again. Where it has none, as a repository whose path holds a square bracket has none,
+  keep the entry, which stays indexed over its remote, and ask the operator to list the
+  repository over a path on the server: such an entry takes a branch. User info that can
+  be a credential has a sentence of its own: a user name under `https`, a password under
+  `https` or `ssh`, an `@` in the authority of a `file` URL. Every other such remote is
+  one `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one
+  with a query or a fragment, one whose path holds a dot segment, and a `file` URL with
+  a host, `localhost` included: a repository job mounts the text after `file://` as the
   path, so the operator writes the path.
 - Where the deployment's git goes through a forward proxy, `code.repo.add` and
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
@@ -296,6 +321,41 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
 
 The answer names each branch's namespace. Branches it could not add come back in
 `skipped` with the reason.
+
+### An index another Loom instance builds
+
+`code.repo.add` with `indexer: external` registers an entry whose index another Loom
+instance builds and ships here
+([shipped index uploads](../../operations/code-index-operations.md#shipped-index-uploads)).
+Nothing is cloned or fetched for it, so the add needs no sandbox and reads no remote. It
+needs `LOOM_CODE_PATHS_APPLY_ENABLED=true` (`SHIPMENTS_OFF` otherwise) and an explicit
+`branch`, and it takes no `access_token`, `git_proxy_identity` or `branches`: each other
+branch is an entry of its own, added the same way. It counts against the org's limit,
+follows `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`, and makes its caller the first
+maintainer, as any add does.
+
+A shipment is taken only when its entry's shape matches this one: the repository, the
+namespace, the branch, `path_prefixes`, `exclude`, `embed_exclude`, `include_contrib`,
+`include_contrib_paths`, `exclude_generated` and `ignore_file`. So the add takes each of
+them as the indexer's own entry has it, `index_namespace` included; a blank
+`index_namespace` is the one a local add would get. The name takes the rules of any new
+namespace ([what a new name may claim](../../architecture/security.md#what-a-new-name-may-claim)):
+lowercase letters, digits and hyphens, starting with a letter or digit, so the indexer's own
+entry needs a name of that form too. A collection's name, a name kept for mirrors, code
+stores or single sign-on, and a name already in use in the org are refused.
+`code.paths_status` shows the shape the entry holds a shipment to.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","repo":"acme/widgets","branch":"main","indexer":"external",
+       "index_namespace":"code-widgets","exclude_generated":false}'
+```
+
+Until its first shipment is applied the entry has no index, and `code.index_status` says
+so. `code.repo.add_branch` refuses it with `INDEXED_ELSEWHERE`. A registry row whose
+`indexer` is neither `local` nor `external`, which only a direct write to the table can
+store, reads as `external`, so nothing clones it, and the server logs a warning for it.
 
 ## Markdown files as documents
 
@@ -777,6 +837,9 @@ until `loom code backfill` runs. Every setting is in the
 A repository's id is derived from the host, owner and name of the entry's remote: its
 `git_remote`, or, when the entry names none, the scalar `LOOM_CODE_GIT_REMOTE` for an
 entry of the scalar repository and the remote derived from its `repo` for any other.
+A host written in brackets is that host with its brackets
+(`[2001:db8::1]/owner/name`): write the remote of an entry on such a host as a URL with
+the brackets, as `code.repo.add` stores one, so the entry has the id a checkout names.
 An entry whose remote is a path on the machine takes its id from its `repo`, read as
 the registry key reads a name: `host/owner/name` has the id a checkout of that
 repository names, and `owner/name` (letters, digits, `_` and `-`, and `.` in the name)
@@ -819,13 +882,15 @@ former one:
 - A memory outside the entry's code namespaces that is tagged `repo:<former id>` is no
   longer linked to the code of the entry's trunk.
 
-An entry's `indexer` key says who builds its index: `local` (the default) or `external`. An
+An entry's `indexer` key says who builds its index: `local` (the default) or `external`, and
+a self-service entry takes it from `code.repo.add`
+([an index another Loom instance builds](#an-index-another-loom-instance-builds)). An
 `external` entry is not cloned, fetched or indexed by this deployment's workers, and no
-replica keeps a mirror of it: another Loom instance builds its index. This build stages what
-that instance ships (`code.paths_ingest`) and applies none of it, so such an entry has no
-index. `code.repos` and `code.index_status` report the entry's `indexer`. A value that is
-neither skips the entry: the server logs the reason once and counts the entry in
-`loom.code.repos_config_errors`. What such an entry refuses is in the
+replica keeps a mirror of it: another Loom instance builds its index, ships it
+(`code.paths_ingest`), and the `code_paths_apply` worker applies it here. `code.repos` and
+`code.index_status` report the entry's `indexer`. A value that is neither skips the entry:
+the server logs the reason once and counts the entry in `loom.code.repos_config_errors`.
+What such an entry refuses, and how its shipments are applied, is in the
 [runbook](../../operations/code-index-operations.md#an-entry-indexed-by-another-loom-instance).
 
 ## Who can read

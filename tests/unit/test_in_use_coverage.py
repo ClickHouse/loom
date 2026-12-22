@@ -171,6 +171,9 @@ EXEMPT: dict[str, str] = {
     "loom.retention_restamps": "a TTL recalculation's progress per table; holds no content",
     "loom.retention_backfills": "a retention backfill's progress per table; holds no content",
     "loom.machine_identities": "a bot's roles, written only for a registered name, whose row stays",
+    "loom.delegation_consents": (
+        "which bot reads as which person on a name; no content, and the name's erasure deletes it"
+    ),
     "loom.service_accounts": "its authority on a name is its creator's or its own live grant",
     "loom.oauth_state": "flows, clients and refresh tokens for names a registered row holds",
     "loom.user_state": "a person's default pick; no authority",

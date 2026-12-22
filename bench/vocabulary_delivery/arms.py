@@ -31,6 +31,7 @@ from typing import Any, Protocol
 from bench.vocabulary_delivery.scoring import (
     COST_MATCH_BYTES,
     COST_PATHS_BYTES,
+    FLAGGED,
     DriftStep,
     Entry,
     Event,
@@ -56,7 +57,7 @@ STRATA = (
 # The recall outcomes the driver forces on a governed question's pack.
 GOVERNED_OUTCOMES = ("printed", "abstained", "below_min_conf")
 DRIFT_LANES = ("python", "go", "sql", "proto", "prisma", "graphql", "markdown")
-DRIFT_EXPECT = ("quiet", "changed", "renamed", "missing")
+DRIFT_EXPECT = ("quiet", "changed", "renamed", "missing", "unresolved")
 ENTRY_FIELDS = {
     "kind",
     "name",
@@ -531,7 +532,7 @@ def dry(fixture: Fixture, repeats: int) -> tuple[Served, list[PackPair], HookCos
             s.expect,
             "current" if s.expect == "quiet" else s.expect,
             after_confirm=s.after_confirm,
-            worklisted=s.expect != "quiet",
+            worklisted=s.expect in FLAGGED,
         )
         for s in planned_steps(fixture.drift)
     ]

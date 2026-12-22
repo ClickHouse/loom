@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from datetime import datetime
 from typing import TypedDict
 
+from pydantic import TypeAdapter
+
+from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, STAGES
 from server.core.datetimes import as_aware_utc
 from server.core.errors import stored_caller_text
 
@@ -55,6 +59,23 @@ SCIP_STALE_PREFIX = "scip_stale:"
 # `remote_head`, `ahead`, `paths`, `build`, `applied_at`). Its row's version is when it
 # was applied, on ClickHouse's clock.
 SHIPMENT_KEY = "index_shipment"
+# The first-parent chain that shipment's header carried, from which the head's history
+# bound is resolved: value = the shipment's commit, detail = `chain_detail`. The batch
+# that holds the header expires and a state row does not, so the bound of a head that
+# ships nothing for longer than that is still resolved from this row.
+SHIPMENT_CHAIN_KEY = "index_shipment_chain"
+# What that detail holds: (sha, committer time in unix seconds), the head first.
+_CHAIN = TypeAdapter(list[tuple[str, int]])
+# The row-shaping settings the indexer built the entry's rows with (a header's
+# `settings`), recorded by its last complete snapshot beside its extractor stamps: value =
+# the settings as canonical JSON. A delta applies only at these and at those stamps.
+SHIPMENT_SETTINGS_KEY = "index_shipment_settings"
+# The extractor stamps the indexer built the entry's rows at, per ingest stage and per
+# language family (a header's `stage_stamps` and `language_stamps`), recorded whole by its
+# last complete snapshot: value = `{"stages": ..., "languages": ...}` as canonical JSON. A
+# delta applies only at these, so the stages and families a build knows decide nothing.
+# They say what the rows are at while the combined stamp is the apply's (`stamps_shipped`).
+SHIPMENT_STAMPS_KEY = "index_shipment_stamps"
 # The shipment whose apply began and has not reached its end: it is being applied, or
 # its apply ended early (it failed, its entry went, its batch or parts expired) and the
 # rounds it applied are in the index under a head it did not move. Value = the batch id,
@@ -135,31 +156,101 @@ def shipment_unfinished(state: IndexState, *, external: bool) -> bool:
     return external and bool((state.get(SHIPMENT_UNFINISHED_KEY) or {}).get("value"))
 
 
-def heal_recorded(state: IndexState) -> bool:
-    """Whether the combined extractor stamp's detail names a heal `target`: a re-extraction
-    a pass of this deployment began over the entry's rows and has not finished. A detail
-    that is no JSON object names none."""
+def _stamp_detail(state: IndexState) -> dict[str, object]:
+    """The combined extractor stamp's detail; empty when it is no JSON object."""
     try:
         detail = json.loads(str((state.get("extractor_stamp") or {}).get("detail") or "{}"))
     except ValueError:
-        return False
-    return isinstance(detail, dict) and bool(detail.get("target"))
+        return {}
+    return detail if isinstance(detail, dict) else {}
+
+
+def heal_recorded(state: IndexState) -> bool:
+    """Whether the combined extractor stamp's detail names a heal `target`: a re-extraction
+    a pass of this deployment began over the entry's rows and has not finished."""
+    return bool(_stamp_detail(state).get("target"))
+
+
+def stamps_shipped(state: IndexState) -> bool:
+    """Whether the combined extractor stamp is the one a complete snapshot's apply recorded:
+    its detail carries the apply's `shipment` mark, written after the whole maps
+    (`SHIPMENT_STAMPS_KEY`). A pass of this deployment that records stamps replaces the
+    detail, and the maps then no longer say what the rows are at."""
+    return _stamp_detail(state).get("shipment") is True
 
 
 def shipped_stage_converged(state: IndexState, stage: str) -> bool:
     """Whether an entry another Loom instance indexes has converged on `stage`: its rows
-    are never of two extractors, so they have whenever the stage's recorded stamp is set
-    and no heal is recorded, whatever this deployment's running stamps are."""
-    recorded = str((state.get(f"extractor_stamp_{stage}") or {}).get("value") or "")
-    return bool(recorded) and not heal_recorded(state)
+    are never of two extractors, so they have whenever the stage's stamp in
+    `shipped_stamps` is set and no heal is recorded, whatever stages and stamps this
+    deployment runs."""
+    stages, _ = shipped_stamps(state)
+    return bool(stages.get(stage)) and not heal_recorded(state)
+
+
+def chain_detail(chain: Sequence[tuple[str, int]]) -> str:
+    """A `SHIPMENT_CHAIN_KEY` row's detail: the head's first-parent commits as compact
+    JSON, a list of `[sha, committer time in unix seconds]` pairs with the head first;
+    `[]` for a shipment that carried none."""
+    return _CHAIN.dump_json(list(chain)).decode()
+
+
+def chain_of(detail: str) -> list[tuple[str, int]]:
+    """The chain a `SHIPMENT_CHAIN_KEY` row's detail holds; empty for a detail that is
+    not what `chain_detail` writes."""
+    try:
+        return _CHAIN.validate_json(detail, strict=True)
+    except ValueError:
+        return []
+
+
+def _recorded_object(state: IndexState, key: str) -> dict[str, object]:
+    """The JSON object state row `key` holds; empty when there is none."""
+    try:
+        held = json.loads(str((state.get(key) or {}).get("value") or "{}"))
+    except ValueError:
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def _texts(held: object) -> dict[str, str]:
+    return {str(k): str(v) for k, v in held.items()} if isinstance(held, dict) else {}
+
+
+def recorded_settings(state: IndexState) -> dict[str, str]:
+    """The row-shaping settings `SHIPMENT_SETTINGS_KEY` records; empty when none are, or
+    the row is not what the apply writes."""
+    return _texts(_recorded_object(state, SHIPMENT_SETTINGS_KEY))
+
+
+def shipped_stamps(state: IndexState) -> tuple[dict[str, str], dict[str, str]]:
+    """The stage and the language stamps the rows of an entry another Loom instance indexes
+    are at: the maps its last complete snapshot recorded (`SHIPMENT_STAMPS_KEY`), whatever
+    stages and families this build runs. Before any, and once a pass of this deployment
+    recorded stamps after it (the entry was indexed here while it was local;
+    `stamps_shipped`), the stamp rows of this build's stages and families."""
+    if stamps_shipped(state):
+        held = _recorded_object(state, SHIPMENT_STAMPS_KEY)
+        return _texts(held.get("stages")), _texts(held.get("languages"))
+
+    def value(key: str) -> str:
+        return str((state.get(key) or {}).get("value") or "")
+
+    return (
+        {s: value(f"extractor_stamp_{s}") for s in STAGES},
+        {f: value(f"extractor_stamp_lang_{f}") for f in LANGUAGE_FAMILIES},
+    )
 
 
 def shown_detail(key: str, detail: str) -> str:
     """State row `key`'s detail as `code.index_status` and `code.repos` return it to a
     viewer. The bootstrap stage's `{"reason": ...}` keeps a reason only in a shape the
     mirror job writes (`shown_clone_reason`); a tier's `base unknown` detail drops the
-    harness output after it, which names this host's paths. Any other detail is as
-    stored."""
+    harness output after it, which names this host's paths; a shipment's chain
+    (`SHIPMENT_CHAIN_KEY`) is the apply's own record, up to 200 commits, and is not
+    shown. Any other detail is as stored."""
+    if key == SHIPMENT_CHAIN_KEY:
+        return ""
     if detail.startswith(_BASE_UNKNOWN):
         return _BASE_UNKNOWN
     if key != STAGE_KEY or not detail.startswith("{"):

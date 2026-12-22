@@ -11,12 +11,14 @@ the request's budget. A wait inside that bounds itself by what is left reads `le
 which counts every cut, and ends first, so the task answers with what it has: the
 knowledge section's wait for its sources' states (`coverage_sources.beside`) reads it
 once, and the local reranker's wait for its inference slot again as it waits, since a
-moving cut can move out meanwhile. Work its caller cannot cancel once started, a
-search's local inference, is fitted, stopped and judged by the soonest fixed cut alone
-(`fixed_at`), whether the search waited for the slot or found it free: a moving one may
-yet leave it the time. The tasks started inside a cut carry it in their context;
-outside, `left_s()` is `math.inf`, though another bound (a code.search stage deadline, a
-caller's timeout) may still cancel the task.
+moving cut can move out meanwhile. The knowledge reranker (`knowledge_search._rerank`)
+reads it before its call, making none with no time left, and again as the call runs
+(`ahead`). Work its caller cannot cancel once started, a search's local inference, is
+fitted, stopped and judged by the soonest fixed cut alone (`fixed_at`), whether the
+search waited for the slot or found it free: a moving one may yet leave it the time. The
+tasks started inside a cut carry it in their context; outside, `left_s()` is `math.inf`,
+though another bound (a code.search stage deadline, a caller's timeout) may still cancel
+the task.
 """
 
 from __future__ import annotations
@@ -27,9 +29,14 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from server.core.background import retrieve_task
+
 _left: ContextVar[Callable[[], float] | None] = ContextVar("loom_cut_left", default=None)
 # the loop time of the soonest fixed cut (`cut_at`) the current task runs under
 _fixed: ContextVar[float] = ContextVar("loom_cut_fixed", default=math.inf)
+# not a setting: how often a wait bounded by the cut reads what is left again (`ahead`,
+# the sections' wait), since a provider wait can move the cut out
+RECHECK_S = 0.25
 
 
 @contextmanager
@@ -79,3 +86,24 @@ async def wait_for[T](aw: Awaitable[T], timeout_s: float) -> T:
     loop = asyncio.get_running_loop()
     with cut_at(loop.time() + timeout_s):
         return await asyncio.wait_for(aw, timeout_s)
+
+
+async def ahead[T](aw: Awaitable[T], reserve_s: float) -> T:
+    """The result of `aw`, unless what is left before the cut (`left_s`) reaches
+    `reserve_s` first: then `aw` is cancelled and TimeoutError raised, so the task answers
+    with what it has before it is cut. What is left is read again as `aw` runs, since it
+    can fall during a provider wait (`sections.BudgetDeadline`). With no cut, `aw` is
+    awaited as it is."""
+    if math.isinf(left_s()):
+        return await aw
+    task = asyncio.ensure_future(aw)
+    try:
+        while (wait_s := left_s() - reserve_s) > 0:
+            done, _ = await asyncio.wait((task,), timeout=min(wait_s, RECHECK_S))
+            if done:
+                return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            task.add_done_callback(retrieve_task)
+    raise TimeoutError

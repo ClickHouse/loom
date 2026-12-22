@@ -22,11 +22,17 @@ from typing import Any
 
 import httpx
 
-from server.assistant.api.models import AssistantCitation
+from server.assistant.api.models import (
+    NO_OPTIONS,
+    AskOptions,
+    AssistantCitation,
+    AssistantCompletion,
+)
 from server.assistant.app import (
     agent,
     citation_rows,
     citations,
+    completion,
     evidence,
     ledger_facts,
     outcomes,
@@ -34,7 +40,7 @@ from server.assistant.app import (
 )
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.searched import coverage_union, searched
-from server.assistant.domain.steps import steps_of
+from server.assistant.domain.steps import host_step
 from server.assistant.domain.support import UNCHECKED
 from server.auth import fail_closed, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
@@ -65,6 +71,7 @@ from server.core.read_envelope import Coverage
 from server.identity.domain.read_scope import request_read_narrowed
 from server.knowledge.app import source_access
 from server.llm.customer import ModelCallsDisabled, switched_off
+from server.observability import metrics
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import set_ledger_run
@@ -96,8 +103,8 @@ class Ticket:
     # The delegated token stays out of logs and assertion representations.
     token: str = field(repr=False)
     slot: int
-    # Caller-credential context (`asker_line`) in the native run's system message,
-    # before the supplied history.
+    # Caller-credential context (`asker_line`), which opens the native run's final user
+    # message, after the cached prefix.
     asker: str
     mirrored: bool = False
     # Whether its token reads the namespace's mirrors: a `mirrored` answer under the
@@ -106,6 +113,12 @@ class Ticket:
     # The request work bag current when the answer opened (the op's, or the chat route's
     # row's), which its ledger facts go to (`ledger_facts.record`).
     work: request_work.RequestWork | None = field(default=None, repr=False)
+    # The `perf_counter()` the request arrived at, which its queue time counts from: taken
+    # when the answer opens, since its stream may run in another task.
+    received: float = field(default_factory=time.perf_counter)
+    # The `perf_counter()` the answer opened at, the end of `open_answer`, which its first
+    # step's time counts from.
+    opened: float = field(default_factory=time.perf_counter)
 
     def release(self) -> None:
         """Give the answer's slot back; a second call does nothing."""
@@ -131,6 +144,14 @@ class Answer:
     # What its searches covered, from the receipts it held when its tool loop ended.
     searched: list[str] = field(default_factory=list)
     coverage: Coverage | None = None
+    # The request's id, set when the answer opens, and its wait from arrival to the
+    # answer's start, set when its loop starts.
+    request_id: str = ""
+    queue_ms: int = 0
+    # How the answer ran (`completion.build`), set once its checks pass.
+    completion: AssistantCompletion | None = None
+    # The request's options this build does not read, which its last event names.
+    ignored_args: list[str] = field(default_factory=list)
 
 
 def admitted_messages(messages: Any) -> list[dict[str, str]]:
@@ -444,7 +465,17 @@ async def open_answer(auth: AuthInfo, org: str, namespace: str) -> Ticket:
         except BaseException:
             _give_back(org, namespace, slot)
             raise
-    return Ticket(org, namespace, token, slot, asker, mirrored, reads_mirrors, work)
+    return Ticket(
+        org,
+        namespace,
+        token,
+        slot,
+        asker,
+        mirrored,
+        reads_mirrors,
+        work,
+        received=request_work.request_began(),
+    )
 
 
 async def _mirror_admission(org: str, namespace: str) -> bool:
@@ -485,8 +516,27 @@ def _event(obj: str, run_id: str, **fields: Any) -> bytes:
 
 
 def _steps(answer: Answer) -> list[dict[str, Any]]:
-    receipts = answer.state.receipts if answer.state else []
-    return [asdict(step) for step in steps_of([receipt.op for receipt in receipts])]
+    """The answer's steps as its events send them: `statement` only on a step that ran one."""
+    steps = answer.state.steps if answer.state else []
+    return [{k: v for k, v in asdict(s).items() if k != "statement" or v} for s in steps]
+
+
+@dataclass
+class _Progress:
+    """A live answer's `loom.step` events, each holding every step so far. The first is
+    timed from the answer's opening (`loom.assistant.first_step_ms`); `writing` is set once
+    the host's answering step is out."""
+
+    ticket: Ticket
+    answer: Answer
+    sent: bool = False
+    writing: bool = False
+
+    def event(self) -> bytes:
+        if not self.sent:
+            self.sent = True
+            metrics.record_assistant_first_step(request_work.ms_since(self.ticket.opened))
+        return _event("loom.step", self.answer.run_id, steps=_steps(self.answer))
 
 
 async def stream(
@@ -495,12 +545,14 @@ async def stream(
     answer: Answer,
     *,
     live: bool = False,
+    options: AskOptions = NO_OPTIONS,
 ) -> AsyncIterator[bytes]:
-    """Provisional native output, then checked citations and the terminal marker."""
+    """Provisional native output, then checked citations, the completion and the terminal
+    marker. `options` are the request's (`AskOptions`)."""
     answer.mirrored = ticket.mirrored
     if ticket.mirrored:
         yield b'data: {"mirrored":true}\n\n'
-    chunks = _stream(ticket, messages, answer, live=live)
+    chunks = _stream(ticket, messages, answer, live=live, options=options)
     try:
         while True:
             with private_work() if ticket.mirrored else contextlib.nullcontext():
@@ -531,12 +583,16 @@ async def _stream(
     answer: Answer,
     *,
     live: bool,
+    options: AskOptions,
 ) -> AsyncGenerator[bytes]:
     state = agent.State(
         ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s)
     )
     answer.state, answer.run_id = state, state.run_id
     set_ledger_run(state.run_id)
+    # The slot is taken: the wait ends and the answer starts.
+    answer.queue_ms = request_work.ms_since(ticket.received)
+    state.started = time.perf_counter()
     source = agent.run(
         ticket.org,
         ticket.namespace,
@@ -545,17 +601,26 @@ async def _stream(
         messages,
         state,
         reads_mirrors=ticket.reads_mirrors,
+        options=options,
     )
+    progress = _Progress(ticket, answer)
     try:
         async with asyncio.timeout_at(state.ends):
             try:
                 async with contextlib.aclosing(source):
                     async for frame in source:
                         if live and frame.get("object") in ("loom.context", "loom.tool"):
-                            yield _event("loom.step", state.run_id, steps=_steps(answer))
+                            yield progress.event()
                         for choice in frame.get("choices", []):
                             text = (choice.get("delta") or {}).get("content")
                             if isinstance(text, str):
+                                # The host's own step, sent just before the first text that
+                                # is not blank: a turn that goes on to call tools may stream
+                                # blank text first, and any other text of it fails the answer.
+                                if live and not progress.writing and text.strip():
+                                    progress.writing = True
+                                    state.steps.append(host_step("answering"))
+                                    yield progress.event()
                                 answer.text.append(text)
                         if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
                             raise AssistantUpstreamError(
@@ -600,17 +665,37 @@ async def _stream(
     finally:
         ticket.release()
         ledger_facts.record(
-            ticket.work, answer.state, searched=answer.searched, coverage=answer.coverage
+            ticket.work,
+            answer.state,
+            searched=answer.searched,
+            coverage=answer.coverage,
+            completion=answer.completion,
         )
 
 
 async def _ended(ticket: Ticket, answer: Answer, *, live: bool) -> AsyncGenerator[bytes]:
-    """The stream's last events once the native runtime's ended: `loom.text_done` (`live` only), the
-    checks' `loom.citations`, then `[DONE]`."""
+    """The stream's last events once the native runtime's ended: `loom.text_done` (`live`
+    only), the checks' `loom.citations`, `loom.done` with the answer's completion and the
+    request's options it did not read (`ignored_args`), then `[DONE]`. A refusal in the
+    checks ends the stream with its error event instead, and no completion."""
     try:
         if live:
             yield _event("loom.text_done", answer.run_id)
         yield await _checked(ticket, answer)
+        done = completion.build(answer)
+        answer.completion = done
+        metrics.record_assistant_cost_status(done.cost_status)
+        log.debug(
+            "assistant answer done run=%s status=%s cost=%s",
+            answer.run_id,
+            done.cost_status,
+            done.cost_usd,
+        )
+        ignored = {"ignored_args": answer.ignored_args} if answer.ignored_args else {}
+        # No `choices`, unlike the events before it: a client may refuse any event that
+        # carries them after `loom.citations` as text arriving after the final event.
+        last = {"object": "loom.done", "id": answer.run_id, "completion": done.model_dump()}
+        yield f"data: {json.dumps({**last, **ignored})}\n\n".encode()
         yield b"data: [DONE]\n\n"
     finally:
         # The checks give the slot back before their event goes out, so the next question
@@ -663,15 +748,23 @@ def error_event(e: LoomServerError) -> bytes:
     return f"data: {json.dumps({'error': detail})}\n\n".encode()
 
 
-async def ask(auth: AuthInfo, org: str, namespace: str, messages: Any) -> Answer:
-    """One whole answer, for `assistant.ask`."""
+async def ask(
+    auth: AuthInfo,
+    org: str,
+    namespace: str,
+    messages: Any,
+    *,
+    options: AskOptions = NO_OPTIONS,
+    request_id: str = "",
+) -> Answer:
+    """One whole answer, for `assistant.ask`, under the request's `options` and id."""
     kept = admitted_messages(messages)
     await authorize(auth, org, namespace)
     ticket = await open_answer(auth, org, namespace)
-    answer = Answer(mirrored=ticket.mirrored)
+    answer = Answer(mirrored=ticket.mirrored, request_id=request_id)
     with request_tail.publication_group() as publication:
         try:
-            async for _ in stream(ticket, kept, answer):
+            async for _ in stream(ticket, kept, answer, options=options):
                 pass
         finally:
             # A failed charge also releases the slot; a second release does nothing.
