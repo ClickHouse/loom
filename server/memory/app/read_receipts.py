@@ -478,6 +478,13 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
     return wrap
 
 
+def recording() -> bool:
+    """Whether answers write their receipts now: the setting on and every live replica
+    able to erase them, the gate `_replicas_can_erase` applies without its count and log.
+    Only then is a source no receipt names one no answer read."""
+    return settings.read_receipts_enabled and instances.every_live_replica_at(MIGRATION_V2)
+
+
 def _replicas_can_erase(*, refused: bool = False) -> bool:
     """Whether every live replica can erase a receipt, so an answer's rows may be written:
     each is at the migration that added the private table and the person and audience

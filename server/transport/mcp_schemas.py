@@ -10,12 +10,15 @@ import copy
 import functools
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
 from server.memory.domain.prompt_fence import UNTRUSTED_TEXT_FIELDS
 from server.transport.arg_check import asks_namespace
+
+if TYPE_CHECKING:
+    from server.operations.base import Operation
 
 
 @functools.cache
@@ -244,6 +247,16 @@ def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
         filled = () if asks_namespace(op_name) else ("namespace",)
         out["required"] = [r for r in req if r not in (*_HIDDEN_IDENTITY_PROPS, *filled)]
     return out
+
+
+def shaped_input_schema(op: Operation) -> dict[str, Any]:
+    """``op``'s input model schema as every listing starts from it: shaped
+    (`_shape_schema`) and without the identity fields the server fills
+    (`_strip_org_from_input_schema`)."""
+    shaped: dict[str, Any] = _strip_org_from_input_schema(
+        _shape_schema(model_schema(op.input_model)), op.name
+    )
+    return shaped
 
 
 _BLOB_PROPS = frozenset({"original_bytes_b64", "original_filename", "blob_content_type"})

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal, get_args
 
 from pydantic import (
     AwareDatetime,
@@ -70,7 +70,11 @@ from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain import cards
 from server.live.domain.model import LegResult, ProbeState
-from server.memory.api.models_search import _MemorySearchHit
+from server.memory.api.models_search import (
+    SEARCH_BODY_BUDGET_MAX,
+    SEARCH_BODY_BUDGET_MIN,
+    _MemorySearchHit,
+)
 from server.memory.domain.quote_turns import LinkKind
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import RecentNote
@@ -82,6 +86,9 @@ from server.operations.reply_shape import ReplyChars
 # The corpora `search.query` searches; the live sources are asked for by `live`.
 # `catalog` is searched on a first page alone.
 SectionName = Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]
+# What each memory hit of `search.query` carries, when the call names it.
+BodiesMode = Literal["full", "excerpt", "none", "unit"]
+BODIES: tuple[str, ...] = get_args(BodiesMode)
 
 
 class SearchInput(ReplyChars, PerItemInput):
@@ -194,10 +201,22 @@ class SearchInput(ReplyChars, PerItemInput):
     # Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...);
     # empty = the server's defaults.
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"] = ""
-    # What each memory hit carries: `excerpt` (the first 200 characters; a decision or a
-    # constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next`
-    # reads the rest), `none` (keys and scores only) or `unit` (whole values within a budget).
-    bodies: Literal["full", "excerpt", "none", "unit"] = "excerpt"
+    # What each hit carries; unset serves each section's stored unit, a memory hit's
+    # write-time clip (a `kind:summary` row its head, `next` reads the rest) and a
+    # document's matched passage, whatever the namespace's retrieval defaults set.
+    # `excerpt` (the first `memory_search_excerpt_chars` of a memory hit; a decision or a
+    # constraint as stored), `full` (the stored clip), `none` (keys and scores only) or
+    # `unit` (whole memory values within `body_budget_tokens`).
+    bodies: BodiesMode | None = None
+    # Tokens `bodies: "unit"` spends on whole memory values, 200 to 32,000; unset spends
+    # memory.search's 4,000. A shared row past it keeps its clip and names this search with
+    # a larger budget where one serves it whole within the reply.
+    body_budget_tokens: int | None = Field(
+        default=None,
+        ge=SEARCH_BODY_BUDGET_MIN,
+        le=SEARCH_BODY_BUDGET_MAX,
+        json_schema_extra=MCP_HIDDEN,
+    )
     # Every section unwithheld, and the ranking terms of each memory hit.
     explain: bool = False
     # Search the asker's connected sources and the search operations of the live sources
@@ -342,6 +361,7 @@ class SearchInput(ReplyChars, PerItemInput):
         "agent": "The reading agent of the memory section.",
         "as_of": "A memory validity time, which documents have none of.",
         "bodies": "What each memory hit carries.",
+        "body_budget_tokens": "Tokens of whole memory values under bodies unit.",
         "explain": (
             "Shows why each memory hit ranked and every section a leading answer holds back; "
             "knowledge.search has neither."

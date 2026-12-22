@@ -478,12 +478,16 @@ The `knowledge_source_governance` worker (every 15 minutes, a pass of at most 10
 runs the sources leg first, then the rolling leg ([rolling sources](#rolling-sources)), then
 the release leg (what released legal holds let go), then the catalogue leg
 ([card tags](#card-tags)), then the opt-out leg
-([attribution opt-out](#attribution-opt-out-leg)). The sources leg starts no source past half
-the pass's deadline and the rolling leg none past 70% of it. A failed sources or rolling leg
-is noted on the pass and the release leg still runs; a failed catalogue or opt-out leg is
-noted and the other legs' counts stand. Five deployment-wide reads (the active sources, the
-governance rows, the controls that can delete, the sources with an active exclusion rule,
-the due changes) decide which sources a pass takes, and why:
+([attribution opt-out](#attribution-opt-out-leg)), and last the advice leg
+([mode advice](source-contract.md#mode-advice)), which starts no namespace in the pass's
+last 5 minutes. The sources leg starts no source past half the pass's deadline and the
+rolling leg none past 70% of it. A failed sources or rolling leg is noted on the pass and
+the release leg still runs; a failed catalogue, opt-out or advice leg is noted and the
+other legs' counts stand. A pass whose only failures are the advice leg's waits the
+worker's interval, not the sooner retry a failed pass gets: a namespace whose advice failed
+is due again a day later. Five deployment-wide reads (the active sources, the governance
+rows, the controls that can delete, the sources with an active exclusion rule, the due
+changes) decide which sources a pass takes, and why:
 
 - work, every pass: a source with no governance row or one written for another source id,
   a due pending change, `unsettled` ids, removals the last visit left, or `blocked`
@@ -589,8 +593,9 @@ pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancell
 `rolling_removed_sources`, `rolling_purged_unrederived`, `rolling_expired_retired`,
 `rolling_versions_purged`, `rolling_deferred`, `rolling_decisions_marked`,
 `rolling_decisions_held` and `rolling_overdue`, the catalogue leg's `tags_rewritten`,
-`tags_pending`, `cards_refreshed`, `cards_probed` and `index_refreshed`, and the opt-out
-leg's `optout_namespaces` and `optout_rewritten`;
+`tags_pending`, `cards_refreshed`, `cards_probed` and `index_refreshed`, the opt-out leg's
+`optout_namespaces` and `optout_rewritten`, and the advice leg's `advice_namespaces` and
+`advice_moves`;
 the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).
