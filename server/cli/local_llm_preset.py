@@ -127,17 +127,18 @@ def updated(text: str, values: Mapping[str, str]) -> tuple[str, list[str]]:
     # Parsed without the mark, which only newer dotenv readers drop themselves.
     bom = "\ufeff" if text.startswith("\ufeff") else ""
     bindings = list(parse_stream(io.StringIO(text.removeprefix(bom))))
-    # The value the server reads for each key, as its settings read the file: dotenv keeps
-    # a repeated key in its first place with its last value, then the spellings of a key
-    # in any letter case are taken in that order, the later place winning.
-    exact = {b.key: b.value for b in bindings if b.key is not None and not b.error}
+    # The value the server reads for each key, as its settings read the file, before
+    # `${VAR}` expansion: dotenv keeps a repeated key in its first place with its last
+    # value, then the spellings of a key in any letter case are taken in that order, the
+    # later place winning. A line dotenv cannot parse has no key.
+    exact = {b.key: b.value for b in bindings if b.key is not None}
     held = {key.upper(): value for key, value in exact.items()}
     out: list[str] = []
     seen: set[str] = set()
     for binding in bindings:
         line = binding.original.string
         key = binding.key.upper() if binding.key is not None else None
-        if binding.error or key is None or key not in values:
+        if key is None or key not in values:
             out.append(line)
         elif key in seen:
             # The blank lines above a dropped binding are lines of their own.
