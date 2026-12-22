@@ -4080,6 +4080,40 @@ async def test_a_branch_of_an_entry_added_by_path_takes_readers_only_from_its_ch
     )
 
 
+@pytest.mark.asyncio
+async def test_a_branch_added_to_an_entry_added_by_path_takes_the_rule_its_source_holds(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when `code.repo.add_branch` on an entry added by path writes or answers
+    another join rule than its source holds. The add wrote the source `approval`; once
+    its registry row holds `open`, as `code.repo.set_access` by an admin leaves it, the
+    branch added to it is stored and answered `open`, as a branch of any other entry
+    is."""
+    from server.code.app.index import gitrepo
+
+    _started, _listed, added, release = await _added_by_path(plane, monkeypatch, tmp_path)
+    (source,) = _registered(plane)
+    assert (added.join_policy, source["join_policy"]) == ("approval", "approval")
+    source["join_policy"] = "open"
+    with single_user.from_peer():
+        out = await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch="release/1.2")
+        )
+    assert out.model_dump() == {
+        **added.model_dump(),
+        "namespace": "code-widgets-release-1-2",
+        "branch": "release/1.2",
+        "remote_head": release,
+        "join_policy": "open",
+    }
+    assert [(r["namespace"], r["join_policy"]) for r in _registered(plane)] == [
+        ("code-widgets", "open"),
+        ("code-widgets-release-1-2", "open"),
+    ]
+    cfg = repos.repo_for_namespace(ORG, out.namespace)
+    assert cfg is not None and gitrepo.is_path_entry(cfg) and cfg.public
+
+
 # What an add answers for a path that gets the name another entry holds.
 _NAME_HELD = "another entry already holds the name this checkout gets; rename the checkout's folder"
 _ONE_NAME = "local/0123456789/widgets"

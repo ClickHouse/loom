@@ -457,17 +457,18 @@ nothing of what the disk holds
   branch and with any `name`, and say to rename the folder; so does a branch added to
   an entry whose name an operator's entry has taken since. The stored remote is the
   path as written, with a repeated or trailing `/` dropped, the provider is `git`, and
-  the join policy is `approval` whatever the call sends: an `open` namespace admits
-  every member of the org at once, which matters once sign-in is turned on. A path
-  takes no `access_token` and no `git_proxy_identity`.
+  the join policy is `approval` whatever the call sends, or the `closed` rule a
+  [name registered again](#who-can-read) kept: an `open` namespace admits every member
+  of the org at once, which matters once sign-in is turned on. A path takes no
+  `access_token` and no `git_proxy_identity`.
 - **Who reads a branch.** A branch of the entry
   [takes its trunk's readers](#branches-take-their-trunks-readers) as any branch does.
   Its trunk is the entry of the same name on `master` or `main`: one added by path over
   the same directory, or an operator's entry given that name over a path on the server.
-  `code.repo.add` writes the entry `approval`, and a branch added to it with
-  `code.repo.add_branch` takes the rule its source holds, so whoever reads either was
-  admitted by an admin until an admin opens one of them with `code.repo.set_access`,
-  which on the trunk
+  `code.repo.add` writes the entry `approval` or stricter, and a branch added to it
+  with `code.repo.add_branch` takes the rule its source holds, so whoever reads either
+  was admitted by an admin until an admin opens one of them with
+  `code.repo.set_access`, which on the trunk
   [opens each branch that takes its readers](#changing-a-repositorys-access) in the
   same call, as for any repository; no add makes that call. An operator's `open` entry
   given that name is a trunk looser than the branch, which then keeps its own readers.
