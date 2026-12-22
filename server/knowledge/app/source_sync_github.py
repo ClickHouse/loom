@@ -10,14 +10,21 @@ a changed one has its comments read (only when it has any), is composed with the
 turns and written through `native_write`, so the namespace's speaker suppression and
 keep-out apply to every write. The stamp moves after each page whose issues were all
 handled, to the page's latest change less a margin and never past the listing's start
-less the same margin, so a turn that stops resumes from the last whole page. The
-repositories are read in turn order from where the last turn stopped.
+less the same margin, so a turn that stops resumes from the last whole page; once an
+issue of the listing waits, the stamp stays below that issue's change, so the next
+listing names it again. The repositories are read in turn order from where the last turn
+stopped.
 
-A repository the installation lists is read, unless it is private and no person attested
-that the namespace's readers are its audience. One outside the installation's list is
-read when GitHub answers it public. A rate limit and a refused credential end the turn;
-any other failure of a repository's listing fails the turn and leaves that repository's
-stamp where it was.
+A repository whose last full listing is older than the full interval, or that a full
+sync request or a released held issue names, is then listed whole, from its own cursor
+(`full_since`), so an issue that did not change is named too; a full listing the pass
+cuts resumes from that cursor at the next turn.
+
+A repository the installation lists, or one GitHub answers the token for (a list that
+stopped early can miss one), is read, unless it is private and no person attested that
+the namespace's readers are its audience. A rate limit and a refused credential end the
+turn; a repository the turn cannot read, or whose listing fails, is `no_access` with the
+reason in its state, fails the turn and keeps its stamp, and the others are read.
 """
 
 from __future__ import annotations
@@ -25,7 +32,7 @@ from __future__ import annotations
 import functools
 import logging
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -46,6 +53,7 @@ log = logging.getLogger("loom.knowledge.source_sync")
 
 REPOSITORIES = "github_repositories"  # the sync-state key of each repository's own state
 NEXT = "github_next"  # the sync-state key of the repository the next turn starts with
+LISTING = "list"  # a repository's `phase` while a full listing of it is under way
 
 
 def application(credential: str) -> github_feed.Application:
@@ -63,8 +71,9 @@ class _Repository:
     item: Mapping[str, Any]
     state: dict[str, Any]
     digest: str = ""
-    written: set[str] = field(default_factory=set)
-    waiting: bool = False  # an issue of the page being read waits: the stamp stays
+    written: dict[str, str] = field(default_factory=dict)  # file id -> the revision written
+    # The change time of the listing's first issue that waits: its cursor stays below it.
+    held_at: str = ""
     counts: Counter[str] = field(default_factory=Counter)
 
 
@@ -84,6 +93,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         return result
     try:
         inst = await github_issues.installation(app)
+        # A list that stopped early is no evidence: `_access` asks GitHub of one it misses.
         installed, _complete = await github_issues.installed_repositories(inst)
     except github_issues.PermissionRefused as e:
         result.fail("credential_invalid", "write permission: " + ", ".join(e.names))
@@ -99,6 +109,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         return result
     by_name = {r.full_name: r for r in installed}
     stored = await sync.stored_copies_with_room(src, result)
+    copies = Counter(_repository_of(k) for k in stored)
+    # A held issue a required suite released is named by a full listing alone.
+    released = {_repository_of(k) for k in result.checks_released}
     items = [i for i in src.items if i.get("type") == "repository" and i.get("id")]
     keys = [str(i["id"]) for i in items]
     start = keys.index(detail[NEXT]) if detail.get(NEXT) in keys else 0
@@ -112,8 +125,12 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         if bound := run.cut_by():
             result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
             break
-        go_on = await _repository(src, inst, by_name, repo, stored, run, result)
-        _counted(repo, stored)
+        full = _full_due(repo.state, detail, released=key in released)
+        unchanged = result.unchanged
+        go_on = await _repository(src, inst, by_name, repo, stored, run, result, full=full)
+        if result.unchanged > unchanged:
+            repo.counts["unchanged"] = result.unchanged - unchanged
+        _counted(repo, copies, stored)
         _logged(src, repo)
         if not go_on:
             break
@@ -125,6 +142,20 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     return result
 
 
+def _full_due(state: Mapping[str, Any], detail: Mapping[str, Any], *, released: bool) -> bool:
+    """Whether the repository is listed whole this turn, after its changes: a full listing
+    of it is under way, a held issue of it was `released`, a full sync was asked for since
+    its last full listing, or that one is older than the full interval (`sync.full_due`)."""
+    if state.get("phase") == LISTING or released:
+        return True
+    last = str(state.get("full_listed_at") or "")
+    if detail.get("full"):
+        asked, done = parse_iso_aware(detail.get("requested_at")), parse_iso_aware(last)
+        if asked is None or done is None or done < asked:
+            return True
+    return sync.full_due({"full_listed_at": last})
+
+
 async def _repository(
     src: KnowledgeSource,
     inst: Installation,
@@ -133,39 +164,77 @@ async def _repository(
     stored: Mapping[str, dict[str, str]],
     run: sync.Pass,
     result: sync.TurnResult,
+    *,
+    full: bool,
 ) -> bool:
-    """List and write one repository's changed issues; False when the turn must stop."""
+    """List and write one repository's changed issues, then with `full` every one of them;
+    False when the turn must stop."""
     readable = await _access(src, inst, installed, repo, result)
     if not readable:
         return readable is not None
     repo.digest = github.ignore_digest(repo.item)
     started = utc_now()
-    stamp = str(repo.state.get("stamp") or "")
+    from_start = not sync.valid_stamp(str(repo.state.get("stamp") or ""))
+    ended = await _listing(src, inst, repo, stored, run, result, "stamp", started)
+    if not ended:
+        return ended is not None
+    repo.state.update(status="ok", status_reason="", reset_at="", listed_at=started.isoformat())
+    if from_start:
+        _listed_whole(repo.state, started)  # a listing from the start named every issue
+        return True
+    if not full:
+        return True
+    repo.state["phase"] = LISTING
+    started = utc_now()
+    ended = await _listing(src, inst, repo, stored, run, result, "full_since", started)
+    if ended:
+        _listed_whole(repo.state, started)
+    return ended is not None
+
+
+async def _listing(
+    src: KnowledgeSource,
+    inst: Installation,
+    repo: _Repository,
+    stored: Mapping[str, dict[str, str]],
+    run: sync.Pass,
+    result: sync.TurnResult,
+    cursor: str,
+    started: datetime,
+) -> bool | None:
+    """List the repository's issues from the stamp its state holds under `cursor` ('' or
+    none: from the first), every page: True once the last page was handled with no issue
+    waiting, False when the listing failed or an issue waits, None when the turn must stop.
+    After each page whose issues were all handled the cursor moves (`_stamp`), held below
+    the change of the listing's first issue that waits."""
+    stamp = str(repo.state.get(cursor) or "")
     since, url = (stamp if sync.valid_stamp(stamp) else ""), ""
+    repo.held_at = ""
     while True:
         try:
             page = await github_issues.issue_page(inst, repo.key, since=since, url=url)
         except github_issues.RateLimited:
             _limited(result, repo.state)
-            return False
+            return None
         except github_issues.CredentialRefused as e:
             result.fail("credential_invalid", sync.client_error(e))
-            return False
+            return None
         except github_issues.VendorError as e:
-            # This repository's listing failed: its stamp stays, the others are read.
-            result.fail("failed", sync.client_error(e))
-            return True
-        repo.waiting = False
+            # This repository's listing failed: its cursor stays, the others are read.
+            return _no_access(result, repo, f"http_{e.status}")
         for entry in page.issues:
             if not await _issue(src, inst, repo, entry, stored, run, result):
-                return False
-        if page.newest and not repo.waiting:
-            repo.state["stamp"] = _stamp(page.newest, started, since)
+                return None
+        if newest := repo.held_at or page.newest:
+            repo.state[cursor] = _stamp(newest, started, since)
         if not page.next_url:
-            break
+            return not repo.held_at
         url = page.next_url
-    repo.state.update(status="ok", status_reason="", reset_at="", listed_at=started.isoformat())
-    return True
+
+
+def _listed_whole(state: dict[str, Any], started: datetime) -> None:
+    """A listing that started at `started` named every issue of the repository."""
+    state.update(phase="", full_since="", full_listed_at=started.isoformat())
 
 
 async def _access(
@@ -175,9 +244,10 @@ async def _access(
     repo: _Repository,
     result: sync.TurnResult,
 ) -> bool | None:
-    """Whether the turn reads the repository: True, False (it is skipped this turn) or None
-    (a rate limit or a refused credential ended the turn). One the installation lists is
-    read, one outside it when GitHub answers it public; a private one only once a person
+    """Whether the turn reads the repository: True, False (it is skipped this turn, `no_access`
+    with the reason, and the turn fails) or None (a rate limit or a refused credential ended
+    the turn). One the installation lists is read, and so is one GitHub answers the token
+    for, which a list that stopped early may have missed; a private one only once a person
     attested the source's private repositories."""
     found = installed.get(repo.key)
     if found is None:
@@ -189,12 +259,20 @@ async def _access(
         except github_issues.CredentialRefused as e:
             result.fail("credential_invalid", sync.client_error(e))
             return None
-        except github_issues.VendorError:
-            return False
-        if found.private:
-            return False
+        except github_issues.VendorError as e:
+            return _no_access(result, repo, f"http_{e.status}")
     repo.state["repo_id"] = found.repo_id
-    return not found.private or github.attested(src.kind_options)
+    if found.private and not github.attested(src.kind_options):
+        return _no_access(result, repo, "private_unattested")
+    return True
+
+
+def _no_access(result: sync.TurnResult, repo: _Repository, reason: str) -> bool:
+    """The repository is not read on this turn: its state says why, and the turn fails
+    naming it. False, as `_access` answers a skipped repository."""
+    repo.state.update(status="no_access", status_reason=reason, reset_at="")
+    result.fail("failed", f"no_access: {repo.key}")
+    return False
 
 
 async def _issue(
@@ -215,13 +293,12 @@ async def _issue(
         "webViewLink": str(entry.get("html_url") or ""),
         "uri": github.address(repo.key, n),
     }
+    if repo.written.get(f["id"]) == f["modifiedTime"]:
+        return True  # a full listing names what the turn's listing of changes wrote
     result.documents_seen += 1
     if why := github.ignored(entry, repo.item):
         repo.counts[f"ignored_{why}"] += 1
         return True
-    prior = stored.get(f["id"])
-    if prior and (prior["source_revision"], prior["source_uri"]) == (f["modifiedTime"], f["uri"]):
-        repo.counts["unchanged"] += 1
     meta = ItemMeta(
         item_id=f["id"],
         address=f["uri"],
@@ -234,7 +311,7 @@ async def _issue(
         src,
         f,
         f["uri"],
-        prior,
+        stored.get(f["id"]),
         run,
         result,
         write,
@@ -256,9 +333,10 @@ async def _fetch_and_write(
     out = await _write(src, inst, repo, entry, f, result)
     repo.counts[out] += 1
     if out == "waiting":
-        repo.waiting = True
+        # Listed by change, oldest first: the first issue that waits is the earliest.
+        repo.held_at = repo.held_at or str(entry["updated_at"])
     elif out == "written":
-        repo.written.add(f["id"])
+        repo.written[f["id"]] = f["modifiedTime"]
     return out
 
 
@@ -337,10 +415,15 @@ def _limited(result: sync.TurnResult, state: dict[str, Any] | None = None) -> No
         state["reset_at"] = sync_health.paused_text(scope.paused_until if scope else None)
 
 
-def _counted(repo: _Repository, stored: Mapping[str, dict[str, str]]) -> None:
-    """The repository's stored copies after the turn: those it held and those it wrote."""
-    held = {k for k in stored if k.startswith(f"{repo.key}#")}
-    repo.state["documents"] = len(held | repo.written)
+def _repository_of(file_id: str) -> str:
+    """The `<owner>/<name>` of an issue's file id (`<owner>/<name>#<number>`)."""
+    return file_id.rpartition("#")[0]
+
+
+def _counted(repo: _Repository, copies: Mapping[str, int], stored: Collection[str]) -> None:
+    """The repository's stored copies after the turn: those it held (`copies`, the turn's
+    count of the `stored` copies by repository) and those it wrote new."""
+    repo.state["documents"] = copies.get(repo.key, 0) + sum(k not in stored for k in repo.written)
 
 
 def _logged(src: KnowledgeSource, repo: _Repository) -> None:

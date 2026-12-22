@@ -3970,9 +3970,12 @@ installation of a GitHub App that the deployment's operator creates and installs
   so the token holds every permission of the installation
   (`github_issues.installation`). An installation that holds any permission other than a
   read is refused, naming each one, and so is one without `issues: read` and
-  `metadata: read`: a source never holds a credential that could write. The add, check
-  and rotate probe answer `CREDENTIAL_REFUSED` with reason `permission_refused` and
-  `permissions`; a turn fails `credential_invalid`.
+  `metadata: read`: a source never holds a credential that could write. A permission
+  whose name has another shape is refused whatever its level, named
+  `unrecognised_permission`, since what it grants is unknown. An add or a rotate is
+  refused `CREDENTIAL_REFUSED` with reason `permission_refused` and `permissions`, a
+  check answers `reachable: false` with the refusal as its summary, and a turn fails
+  `credential_invalid`.
 - **Items.** A `repository` item names `owner` and `name`; its `id` is the two
   lower-cased as `<owner>/<name>`, and a sent `id` must name the same repository in any
   case, so `--item repository:o/r` names one. Its ignore lists (`ignore_labels`,
@@ -3981,10 +3984,11 @@ installation of a GitHub App that the deployment's operator creates and installs
   without case. An issue with an ignored label or author is not written, and an ignored
   commenter's comments are left out of the issue's copy. A change of a list changes every
   issue's revision (`kinds.github.revision`: `updated_at`, then `#` and the first 8 hex
-  of the lists' SHA-256), so each issue is written again at its next listing. The probe
-  checks every repository: one the installation lists, or one outside it that GitHub
-  answers public. Any other refuses the call `SOURCE_UNREACHABLE` with reason
-  `repository_unreadable`, naming each repository in `repositories`.
+  of the lists' SHA-256), so each issue is written again when a listing next names it,
+  at the latest at the repository's next full listing. The probe checks every
+  repository: one the installation lists, or one outside it that GitHub answers public.
+  Any other refuses an add `SOURCE_UNREACHABLE` with reason `repository_unreadable`,
+  naming each repository in `repositories`; a check answers `reachable: false`.
 - **Documents.** Each issue, pull requests left out, is one `issue_thread` document at
   `github://<owner>/<repo>/issues/<number>`, titled `#<number> <title>` and linked to the
   issue's page, with its comments as turns (`kinds.issues.compose_issue`). Its
@@ -4008,16 +4012,36 @@ installation of a GitHub App that the deployment's operator creates and installs
   which must stay on the API host and the listing's path. After each page whose issues
   were all handled, the stamp moves to that page's newest `updated_at` less
   `source_sync.STAMP_SKEW_S`, never past the listing's start less the same margin and
-  never backward, so a turn the pass's bound cuts resumes at the last whole page. A
-  turn goes through the repositories from where the last one stopped (`github_next`).
-  An unchanged issue costs no request beyond its page.
+  never backward, so a turn the pass's bound cuts resumes at the last whole page. Once
+  an issue of the listing waits (its comments could not be read, its write failed), the
+  stamp stays below that issue's `updated_at` over every later page, so the next listing
+  names it again, and the listing does not count as one that reached its end. A turn
+  goes through the repositories from where the last one stopped (`github_next`). An
+  unchanged issue costs no request beyond its page.
+- **Full listings.** A listing by `since` names only issues changed after the stamp, so
+  an issue that did not change, such as one whose write a required suite held and has
+  since passed, or one given up before a full sync request, is reached by a full listing
+  alone. After
+  its listing of changes, a repository is listed whole when its last full listing is
+  older than `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`, a full sync was asked
+  for since it, or a held issue of it was released. That listing keeps its own cursor
+  (`full_since`, moved as the stamp is) and `phase: list` while it runs, so one the pass
+  cuts resumes there at the next turn; an unchanged issue still costs no fetch. A
+  listing from no stamp, as a repository's first, is a full one too.
 - **Per-repository state.** The sync state's `github_repositories` holds, by
-  repository, its id, status (`ok` or `rate_limited` here), reason, the end of a rate
-  limit's pause, the start of its last listing that reached its end (`listed_at`, which
-  `synced_at` reads for each copy), its stamp and its stored copies; keys this build
-  does not write are kept. List and inspect serve it as the sync block's
+  repository, its id, status (`ok`, `no_access` or `rate_limited` here), reason, the
+  end of a rate limit's pause, the start of its last listing that reached its end
+  (`listed_at`, which `synced_at` reads for each copy), its stamp, its full listing's
+  cursor, phase and last start (`full_listed_at`), and its stored copies; keys this
+  build does not write are kept. List and inspect serve it as the sync block's
   `repositories`. A turn logs one line per repository with its counts and status, never
   a title or a body.
+- **Access.** A repository the installation lists is read. One it does not list is
+  looked up, since a list that stopped early can miss one: it is read when GitHub
+  answers it to the token, as public or, with the attestation, private. A repository the
+  turn cannot read, or whose listing fails, is `no_access` with a reason (`http_404`,
+  `http_502`, `private_unattested`): it keeps its stamp and copies, the others are read,
+  and the turn fails naming it (`no_access: <owner>/<name>`).
 - **Rate limits.** Each request draws from the upstream budget by class (`rest`,
   `graphql`, `token`) before it is sent. A 403 or 429 that GitHub marks as a rate limit
   (no requests left, or `retry-after`), or a GraphQL `RATE_LIMITED` error, is observed as
@@ -4025,12 +4049,15 @@ installation of a GitHub App that the deployment's operator creates and installs
 - **Private repositories.** A private repository's audience is its collaborators, which
   a namespace's readers are not, so it is read only on a person's statement that they
   are its intended audience: the person-only kind option
-  `private_repositories_attested`. An add or update whose probe finds a private
-  repository, without one stored or sent, is refused `BAD_CONFIG` with reason
-  `private_not_attested`, naming each in `repositories`; a dry run answers each
-  repository's `private` instead. The source stores when it was given and the SHA-256 of
-  the private repositories it covered (`kinds.github.attested_sha256`, over each one's
-  id and name), the add's audit row holds the same hash, and an entry answers the option
+  `private_repositories_attested`. An add whose probe finds a private repository, or an
+  update that adds one, without the option sent in that call, is refused `BAD_CONFIG`
+  with reason `private_not_attested`, naming each in `repositories`: an attestation
+  already stored covers the repositories it was given for, never a later one. A dry run
+  answers each repository's `private` instead. One given on update covers every
+  repository the source then holds, all of which are probed for it, and that probe is
+  the answer's. The source stores when it was given and the SHA-256 of the private
+  repositories it covered (`kinds.github.attested_sha256`, over each one's id and name),
+  the add's or update's audit row holds the same hash, and an entry answers the option
   as `true`. MCP refuses the option and names the dashboard and the CLI. A turn reads a
   private repository only while the source holds the attestation.
 

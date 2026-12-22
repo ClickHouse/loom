@@ -580,28 +580,33 @@ def _private(probe: KnowledgeSourceProbe) -> list[KnowledgeSourceRepository]:
     return [r for r in probe.repositories if r.private]
 
 
-def _attested(
+def _require_attested(attested: bool, private: Sequence[KnowledgeSourceRepository]) -> None:
+    """BAD_CONFIG (reason private_not_attested) naming each of `private`, unless a person
+    `attested` in this call that the namespace's readers are their intended audience."""
+    if attested or not private:
+        return
+    names = [r.repository for r in private]
+    raise BadConfigError(
+        "private repositories need a person's attestation that this namespace's "
+        "readers are their intended audience: " + ", ".join(names),
+        reason="private_not_attested",
+        repositories=names,
+    )
+
+
+def _attestation(
     options: dict[str, Any], private: Sequence[KnowledgeSourceRepository]
 ) -> dict[str, Any]:
-    """A github source's kind `options`, an attestation given in this call completed with
-    the SHA-256 of the private repositories it covers. BAD_CONFIG (reason
-    private_not_attested) naming each of `private` when the options hold no attestation."""
-    key = github.PRIVATE_REPOSITORIES_ATTESTED.key
-    if not github.attested(options):
-        if private:
-            names = [r.repository for r in private]
-            raise BadConfigError(
-                "private repositories need a person's attestation that this namespace's "
-                "readers are their intended audience: " + ", ".join(names),
-                reason="private_not_attested",
-                repositories=names,
-            )
+    """A github source's kind `options` once its probe found `private`: the attestation
+    given in this call completed with the SHA-256 of the private repositories it covers.
+    BAD_CONFIG (reason private_not_attested) when none was given and `private` names one."""
+    given = github.attested(options)
+    _require_attested(given, private)
+    if not given:
         return options
-    given = options[key]
-    if "sha256" in given:
-        return options  # given earlier, with what it covered then
+    key = github.PRIVATE_REPOSITORIES_ATTESTED.key
     covered = github.attested_sha256((r.id, r.repository) for r in private)
-    return {**options, key: {**given, "sha256": covered}}
+    return {**options, key: {**options[key], "sha256": covered}}
 
 
 def _options_probed(
@@ -613,7 +618,7 @@ def _options_probed(
     attestation can be asked."""
     if kind != "github" or input.dry_run:
         return options
-    return _attested(options, _private(probe))
+    return _attestation(options, _private(probe))
 
 
 async def _attested_update(
@@ -621,22 +626,37 @@ async def _attested_update(
     sent: Mapping[str, Any],
     options: dict[str, Any],
     plan: _UpdatePlan | None,
-) -> dict[str, Any]:
-    """The attestation a github source's update stores, as `{key: value}`; {} when it
-    stores none. One given in this call covers the private repositories the source holds
-    after the update, all of which are probed for it. Without one, an added repository the
-    probe finds private needs one stored."""
+) -> tuple[dict[str, Any], KnowledgeSourceProbe | None]:
+    """The attestation a github source's update stores, as `{key: value}` ({} when it
+    stores none), and the probe of the repositories it covers (None without one). An added
+    repository the probe finds private needs an attestation given in this call, whatever
+    the source holds: a stored one covers the repositories it was given for. One given
+    covers the private repositories the source holds after the update, all of which are
+    probed for it."""
     key = github.PRIVATE_REPOSITORIES_ATTESTED.key
     if key not in sent:
-        _attested(src.kind_options, _private(plan.probe) if plan is not None else [])
-        return {}
+        _require_attested(False, _private(plan.probe) if plan is not None else [])
+        return {}, None
     items = (
         _updated(src, plan.added, plan.removed, plan.include).source.items
         if plan is not None
         else src.items
     )
     probe, _ = await _probe_items(src.kind, items, src.config, _stored_credential(src))
-    return {key: _attested(options, _private(probe))[key]}
+    return {key: _attestation(options, _private(probe))[key]}, probe
+
+
+def _attestation_audit(
+    kind_options: KnowledgeSourceKindOptions | None, answer: Any
+) -> dict[str, Any]:
+    """Which private repositories a person attested in the call, by the hash the source
+    stores, over those the answer's probe found; the row's time is when. Never a
+    repository's name. {} when the call attested none."""
+    if kind_options is None or not kind_options.private_repositories_attested:
+        return {}
+    found = (answer.get("probe") or {}).get("repositories") or []
+    covered = github.attested_sha256((r["id"], r["repository"]) for r in found if r["private"])
+    return {"private_repositories_attestation": {"sha256": covered}}
 
 
 async def place_refusal(org: str, namespace: str) -> ValidationError | None:
@@ -2925,7 +2945,9 @@ async def _update(
         if src.kind not in domain.ITEM_FIELDS:
             raise ValidationError(f"a {src.kind} source has no items", code="BAD_KIND")
         plan = await _update_plan(src, input)
-    completed = await _attested_update(src, sent, options, plan) if src.kind == "github" else {}
+    completed, covered = (
+        await _attested_update(src, sent, options, plan) if src.kind == "github" else ({}, None)
+    )
     options |= completed
     links = await _recording_links_asked(src, input)
     if (
@@ -2949,7 +2971,7 @@ async def _update(
     )
     if window := mode_advice.applied_window(src, updated):
         await mode_advice.clear(updated, window)  # a rolling source's window is its mode
-    probe = plan.probe if plan is not None else KnowledgeSourceProbe()
+    probe = covered or (plan.probe if plan is not None else KnowledgeSourceProbe())
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         added=change.added,
@@ -4982,17 +5004,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         if input.kind_options is not None and input.kind_options.audience_attested:
             # Which statement the person attested, by its hash; the row's time is when.
             subject["audience_attestation"] = {"sha256": sha256_text(AUDIENCE_ATTESTATION)}
-    if (
-        response["kind"] == "github"
-        and input.kind_options is not None
-        and input.kind_options.private_repositories_attested
-    ):
-        # Which private repositories the person attested, by the hash the source stores;
-        # the row's time is when. Never a repository's name.
-        private = [r for r in response["probe"]["repositories"] if r["private"]]
-        subject["private_repositories_attestation"] = {
-            "sha256": github.attested_sha256((r["id"], r["repository"]) for r in private)
-        }
+    subject |= _attestation_audit(input.kind_options, response)
     return subject
 
 
@@ -5056,6 +5068,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         "mine_decisions": input.mine_decisions,
         **({} if input.recording_links is None else {"recording_links": input.recording_links}),
         **({"kind_options": options} if options else {}),
+        **_attestation_audit(input.kind_options, response),
         **paused,
         **attested,
     }

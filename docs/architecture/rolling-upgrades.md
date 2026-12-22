@@ -14900,7 +14900,8 @@ in ClickHouse as before.
      `_write_state` keeps keys it does not know. Rolled back to N-1 with `github` rows
      stored: N-1's sync runs its shared-folder turn on the row, which refuses the App
      credential as no service account key (`credential_invalid`) before any request,
-     writing and retiring nothing; its lists show the source. The write-path changes need no gate: `kind_tags` on `source_sync.write_document` and
+     writing and retiring nothing; its lists show the source. The write-path changes
+     need no gate: `kind_tags` on `source_sync.write_document` and
      `discussion_writes.write_item` adds tags only for a `github` write. The turn maps of
      its documents carry `store_kind: github`, which N-1 reads but does not key by
      (`discussion.UID_KINDS`), so a person erasure run on a build rolled back to N-1

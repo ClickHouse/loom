@@ -3,12 +3,13 @@ repositories, a repository's issue pages and an issue's comments.
 
 A source reads through a GitHub App installation. Its token is minted for the whole
 installation, so the permissions it answers are every permission the installation holds:
-one beyond read is refused, and so is a missing read of issues or metadata. Every request
-draws from the upstream budget of the scope its caller's entry point opened before it is
-sent and reports its answer (`server.clients.upstream_draw`). A rate limit is told apart
-from a refusal before anything else, so an exhausted budget never reads as a repository
-the installation cannot see. No redirect is followed, and a next link is used only on
-this host and on the path it continues. Errors carry the status, never a response body.
+one beyond read is refused, and so are one whose name has another shape and a missing
+read of issues or metadata. Every request draws from the upstream budget of the scope its
+caller's entry point opened before it is sent and reports its answer
+(`server.clients.upstream_draw`). A rate limit is told apart from a refusal before
+anything else, so an exhausted budget never reads as a repository the installation cannot
+see. No redirect is followed, and a next link is used only on this host and on the path
+it continues. Errors carry the status, never a response body.
 """
 
 from __future__ import annotations
@@ -53,6 +54,8 @@ REQUIRED = MappingProxyType({"issues": "read", "metadata": "read"})
 _NEXT_PATH = re.compile(r"/(repos/[^/]+/[^/]+|repositories/\d+)/issues")
 _REPOSITORIES_PATH = re.compile(r"/installation/repositories")
 _PERMISSION_WORD = re.compile(r"[a-z_]{1,64}")
+# How a refusal names a permission whose key has any other shape: never echoed.
+UNRECOGNISED_PERMISSION = "unrecognised_permission"
 # Every request this client sends, each the method class it draws its budget as.
 METHOD_CLASSES = frozenset({"rest", "graphql", "token"})
 # not a setting: the upstream's published 5,000 requests an hour per installation.
@@ -236,9 +239,9 @@ def _next_url(headers: httpx.Headers, path: re.Pattern[str], what: str) -> str:
 
 async def installation(app: github_feed.Application) -> Installation:
     """A token for the whole installation, with the permissions it holds. PermissionRefused
-    naming every permission beyond read, MissingPermission naming each missing read of
-    issues or metadata (both, when it states none), CredentialRefused when the key cannot
-    sign or GitHub refuses it."""
+    naming every permission beyond read (UNRECOGNISED_PERMISSION for a name of another
+    shape), MissingPermission naming each missing read of issues or metadata (both, when it
+    states none), CredentialRefused when the key cannot sign or GitHub refuses it."""
     try:
         assertion = github_feed.app_assertion(app)
     except github_values.FeedInputError:
@@ -255,14 +258,16 @@ async def installation(app: github_feed.Application) -> Installation:
     if not isinstance(token, str) or not token:
         raise VendorError("github installation: no token in the answer")
     stated = data.get("permissions")
-    permissions = (
-        {str(k): str(v) for k, v in stated.items() if _PERMISSION_WORD.fullmatch(str(k))}
-        if isinstance(stated, dict)
-        else {}
-    )
-    beyond = tuple(sorted(f"{k}:{v[:16]}" for k, v in permissions.items() if v != "read"))
+    permissions = {str(k): str(v) for k, v in stated.items()} if isinstance(stated, dict) else {}
+    beyond: set[str] = set()
+    for k, v in permissions.items():
+        if not _PERMISSION_WORD.fullmatch(k):
+            # Refused whatever its level, since what it grants is unknown; never echoed.
+            beyond.add(UNRECOGNISED_PERMISSION)
+        elif v != "read":
+            beyond.add(f"{k}:{v[:16]}")
     if beyond:
-        raise PermissionRefused(beyond)
+        raise PermissionRefused(tuple(sorted(beyond)))
     missing = tuple(f"{k}:{v}" for k, v in REQUIRED.items() if permissions.get(k) != v)
     if missing:
         raise MissingPermission(missing)
@@ -416,6 +421,7 @@ __all__ = [
     "METHOD_CLASSES",
     "PAGE_MAX_BYTES",
     "REQUIRED",
+    "UNRECOGNISED_PERMISSION",
     "CredentialRefused",
     "Installation",
     "InstalledRepo",

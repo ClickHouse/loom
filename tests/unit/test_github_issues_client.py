@@ -72,6 +72,17 @@ async def test_every_permission_beyond_read_is_refused_by_name(
     assert refused.value.names == ("contents:write", "issues:write")
 
 
+@pytest.mark.parametrize("level", ["write", "read"])
+async def test_a_permission_of_another_shape_is_refused_and_never_named(
+    fake: FakeGitHub, app: github_feed.Application, level: str
+) -> None:
+    fake.permissions = {**READ, "Deploy-Keys2": level, "<b>": level}
+    with pytest.raises(github_issues.PermissionRefused) as refused:
+        await github_issues.installation(app)
+    assert refused.value.names == (github_issues.UNRECOGNISED_PERMISSION,)
+    assert "Deploy" not in str(refused.value) and "<b>" not in str(refused.value)
+
+
 @pytest.mark.parametrize(
     ("permissions", "missing"),
     [

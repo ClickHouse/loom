@@ -201,10 +201,21 @@ def test_an_update_that_adds_a_private_repository_needs_the_attestation(
     assert [i["id"] for i in src.items] == [API, WEB, SECRET]
     stored = src.kind_options["private_repositories_attested"]
     assert stored["sha256"] == github.attested_sha256([(1002, SECRET)])
-    # Once stored, a later private repository is covered by it.
+    # A stored attestation covers the repositories it was given for, never a later one.
     hub.repo("acme/vault", private=True)
-    asyncio.run(app.handle_knowledge_source_update(_update(add_items=[_repo("acme/vault")])))
-    assert _stored(world).items[-1]["id"] == "acme/vault"
+    refused = _refusal(app.handle_knowledge_source_update(_update(add_items=[_repo("acme/vault")])))
+    assert (refused["reason"], refused["repositories"]) == ("private_not_attested", ["acme/vault"])
+    assert [i["id"] for i in _stored(world).items] == [API, WEB, SECRET]
+    sent = _update(add_items=[_repo("acme/vault")], kind_options=ATTESTED)
+    out = asyncio.run(app.handle_knowledge_source_update(sent))
+    covered = github.attested_sha256([(1002, SECRET), (1003, "acme/vault")])
+    assert _stored(world).kind_options["private_repositories_attested"]["sha256"] == covered
+    # The answer's probe is of every repository the attestation was given over, and the
+    # audit row names it by the hash the source stores.
+    assert [r.repository for r in out.probe.repositories] == [API, WEB, SECRET, "acme/vault"]
+    subject = app.source_update_audit_subject(sent, out.model_dump())
+    assert subject["private_repositories_attestation"] == {"sha256": covered}
+    assert "acme" not in str(subject["private_repositories_attestation"])
 
 
 @pytest.mark.parametrize(
@@ -217,6 +228,7 @@ def test_an_update_that_adds_a_private_repository_needs_the_attestation(
         (_repo(API, ignore_labels=[f"l{n}" for n in range(51)]), "at most 50 entries"),
         (_repo(API, ignore_issue_authors=["a" * 257]), "1 to 256 characters"),
         (_repo(API, ignore_comment_authors=[" "]), "1 to 256 characters"),
+        (_repo(API, ignore_labels=["bug", 7]), "each entry a string of 1 to 256"),
         (_repo(API, ignore_labels="bug"), "at most 50 entries"),
         (_repo(API, description="the API"), "description"),
     ],

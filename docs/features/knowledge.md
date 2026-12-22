@@ -387,15 +387,18 @@ operation.
   and its details show the defaults it keeps; the governance pass's WARNING log line names
   any such source whose copies are overdue
   ([rolling Drive sources](#rolling-drive-sources)).
-- A GitHub source of a repository's issues: `loom knowledge source add --kind github
---item repository:<owner>/<name> --app-id <id> --installation-id <n> --app-key-file
-<file>`, the three App flags making the credential (`--credential-file` takes the same
-  JSON); `loom knowledge source update --item repository:<owner>/<name>` and
+- A GitHub source of a repository's issues:
+  `loom knowledge source add --kind github --item repository:<owner>/<name>`
+  with `--app-id <id> --installation-id <n> --app-key-file <file>`, the three App flags
+  making the credential (`--credential-file` takes the same JSON);
+  `loom knowledge source update --item repository:<owner>/<name>` and
   `--remove-item repository:<owner>/<name>`; `loom call knowledge.source.add`. A private
   repository needs `--private-repositories-attested`, a person's statement that the
   namespace's readers are its intended audience, which MCP refuses. Not in the
-  dashboard's Add a source form yet; the Library lists the source and its repositories'
-  states ([a GitHub source](../architecture/document-sources.md#a-github-source)).
+  dashboard's Add a source form yet. The Library lists the source; each repository's
+  state is in the `repositories` sync block of `knowledge.source.list` and
+  `knowledge.source.inspect`
+  ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 - A Slack source's follow item: `loom knowledge source add --item-json` or
   `loom knowledge source update --item-json` with
   `{"type": "follow", "include": [...], "exclude": [...]}`, which takes no attestation;
@@ -3700,7 +3703,8 @@ native source's options: `author_tags`; on `gdrive`, `include_comments`; and on 
 records whether the source's documents are to be tagged `author:<name>` from their
 `source_author`: `true` covers
 every document item type of the source, `false` none, and unset the kind's default,
-which covers none for every kind but `github`, whose issue threads it covers. Loom stores the choice and answers it on `inspect` and
+which covers none for every kind but `github`, whose issue threads it covers. Loom
+stores the choice and answers it on `inspect` and
 `list`, and the source's copies of the item types it covers carry `author:<name>`; a
 changed choice retags the copies already stored within the next governance passes, or a
 mirrored source's at its next sync turns. Only a source added with a shared credential,

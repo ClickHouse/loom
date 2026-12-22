@@ -793,7 +793,9 @@ def _ignore_list(raw: Any, where: str) -> list[str]:
     given."""
     if not isinstance(raw, list) or len(raw) > MAX_IGNORE_ENTRIES:
         raise BadConfigError(f"{where}: a list of at most {MAX_IGNORE_ENTRIES} entries")
-    entries = [e.strip().lower() if isinstance(e, str) else "" for e in raw]
+    if not all(isinstance(e, str) for e in raw):
+        raise BadConfigError(f"{where}: each entry a string of 1 to {MAX_IGNORE_CHARS} characters")
+    entries = [e.strip().lower() for e in raw]
     if not all(0 < len(e) <= MAX_IGNORE_CHARS for e in entries):
         raise BadConfigError(f"{where}: each entry 1 to {MAX_IGNORE_CHARS} characters")
     return list(dict.fromkeys(entries))

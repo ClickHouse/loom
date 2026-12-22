@@ -478,6 +478,9 @@ class TurnResult:
     deferred: int = 0
     unconverted: int = 0
     skipped: int = 0
+    # Listed items `sync_item` skipped unfetched: their stored copy has the listed revision
+    # and address. The turn's own count, for a kind's log line; not recorded.
+    unchanged: int = 0
     # Files written with their comments cut at the bound, or without them unread.
     comments_cut: int = 0
     comments_unread: int = 0
@@ -2855,6 +2858,7 @@ async def sync_item(
     if _gate_keeps(src, f, uri, prior, turn, unchanged=unchanged, meta=meta):
         return True  # never fetched, never written, none of the pass bound
     if unchanged:
+        turn.unchanged += 1
         turn.waits.pop(file_id, None)
         _forget_held(turn, file_id)
         if prior and prior.get("links_behind"):

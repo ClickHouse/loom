@@ -208,13 +208,33 @@ def test_a_private_repository_is_read_only_once_attested(world: _World, hub: Fak
     world.sources = [dataclasses.replace(src, items=[*src.items, _item("acme/secret")])]
     _sync()
     assert set(_upserted(world)) == {"github://acme/api/issues/2"}
-    assert "stamp" not in _repositories(world)["acme/secret"]
+    state = _repositories(world)["acme/secret"]
+    assert "stamp" not in state
+    assert (state["status"], state["status_reason"]) == ("no_access", "private_unattested")
+    assert _detail(world)["error"] == "no_access: acme/secret"
     attested = {
         "private_repositories_attested": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}
     }
     world.sources = [dataclasses.replace(world.sources[0], kind_options=attested)]
     _sync()
     assert "github://acme/secret/issues/1" in _upserted(world)
+    assert _repositories(world)["acme/secret"]["status"] == "ok"
+
+
+def test_an_attested_private_repository_a_cut_installation_list_misses_is_read(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.repo("acme/secret", private=True)
+    hub.issue("acme/secret", 1, updated=10)
+    attested = {"private_repositories_attested": {"at": at(0), "sha256": "0" * 64}}
+    items = [_item(API), _item("acme/secret")]
+    world.sources = [dataclasses.replace(world.sources[0], items=items, kind_options=attested)]
+    # The installation's list stops at its first page: GitHub is asked of each repository.
+    hub.queue("/installation/repositories", httpx.Response(502))
+    _sync()
+    assert "github://acme/secret/issues/1" in _upserted(world)
+    assert _repositories(world)["acme/secret"]["status"] == "ok"
+    assert "/repos/acme/secret" in hub.paths()
 
 
 def test_a_public_repository_outside_the_installation_is_read(
@@ -228,7 +248,14 @@ def test_a_public_repository_outside_the_installation_is_read(
     world.sources = [dataclasses.replace(src, items=items)]
     result = _sync()
     assert "github://acme/open/issues/4" in _upserted(world)
-    assert result.failed == 0
+    # One the token cannot see is named, and fails the turn.
+    states = _repositories(world)
+    assert states["acme/open"]["status"] == "ok"
+    assert (states["acme/hidden"]["status"], states["acme/hidden"]["status_reason"]) == (
+        "no_access",
+        "http_404",
+    )
+    assert result.failed == 1 and _detail(world)["error"] == "no_access: acme/hidden"
 
 
 def test_a_repository_s_state_keeps_keys_this_build_does_not_write(
@@ -294,6 +321,7 @@ def test_a_failed_listing_keeps_that_repository_s_stamp_and_reads_the_others(
     assert set(_upserted(world)) == {"github://acme/web/issues/2"}
     states = _repositories(world)
     assert "stamp" not in states[API] and states[WEB]["status"] == "ok"
+    assert (states[API]["status"], states[API]["status_reason"]) == ("no_access", "http_502")
     assert _detail(world)["status"] == "failed"
 
 
@@ -306,3 +334,118 @@ def test_the_sync_block_shows_each_repository(world: _World, hub: FakeGitHub) ->
     assert [r["repository"] for r in shown] == [API, WEB]
     assert shown[0]["status"] == "ok" and shown[0]["documents"] == 1
     assert shown[0]["stamp"] == "2026-01-01T00:09:00.000Z"
+
+
+def _listings(hub: FakeGitHub, full_name: str) -> list[str]:
+    """The `since` of each listing of the repository's first page, '' for none."""
+    return [
+        r.url.params.get("since", "")
+        for r in hub.requests
+        if r.url.path == f"/repos/{full_name}/issues"
+    ]
+
+
+def test_an_issue_that_waits_holds_the_stamp_below_it_over_every_later_page(
+    world: _World, hub: FakeGitHub
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.page_size = 2
+    hub.issue(API, 1, updated=10)
+    hub.comment(API, 1, body="Seen again.")
+    for n in (2, 3, 4):
+        hub.issue(API, n, updated=10 + n)
+    # The first issue's comments cannot be read; the second page is clean.
+    hub.queue("/graphql", httpx.Response(502))
+    _sync()
+    assert set(_upserted(world)) == {f"github://acme/api/issues/{n}" for n in (2, 3, 4)}
+    state = _repositories(world)[API]
+    assert state["stamp"] == "2026-01-01T00:09:00.000Z"  # at(10) less a minute
+    assert "listed_at" not in state and state.get("status") != "ok"
+    hub.requests.clear()
+    world.upserts.clear()
+    _sync()
+    assert _listings(hub, API)[0] == "2026-01-01T00:09:00.000Z"
+    assert list(_upserted(world)) == ["github://acme/api/issues/1"]
+    state = _repositories(world)[API]
+    assert state["status"] == "ok" and state["stamp"] == "2026-01-01T00:13:00.000Z"
+
+
+def test_a_full_sync_request_lists_every_issue_once(world: _World, hub: FakeGitHub) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=10)
+    _sync()
+    # A listing from the start is a full one: the next turn lists changes alone.
+    first = _repositories(world)[API]["full_listed_at"]
+    hub.requests.clear()
+    _sync()
+    assert _listings(hub, API) == ["2026-01-01T00:09:00.000Z"]
+    _ask_full(world)
+    hub.requests.clear()
+    _sync()
+    assert _listings(hub, API) == ["2026-01-01T00:09:00.000Z", ""]
+    state = _repositories(world)[API]
+    assert state["full_listed_at"] > first and (state["phase"], state["full_since"]) == ("", "")
+    hub.requests.clear()
+    _sync()
+    assert _listings(hub, API) == ["2026-01-01T00:09:00.000Z"]
+
+
+def _ask_full(world: _World) -> None:
+    """A person's full sync request, made now."""
+    from server.core.datetimes import utc_now
+
+    detail = _detail(world)
+    detail |= {"full": True, "requested_at": utc_now().isoformat(timespec="microseconds")}
+    world.states["decks"]["detail"] = source_sync.json.dumps(detail)
+
+
+def test_a_full_listing_the_pass_cuts_resumes_from_its_own_cursor(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    for n in range(1, 251):
+        hub.issue(API, n, updated=n)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    _sync()
+    assert len(world.upserts) == 250
+    # An ignore list changes every issue's revision; a full listing recomposes each one.
+    item = _item(API, ignore_labels=["wontfix"])
+    world.sources = [dataclasses.replace(world.sources[0], items=[item])]
+    _ask_full(world)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 150)
+    world.upserts.clear()
+    _sync()
+    # Two changed issues, then the full listing's first page and 48 of its second.
+    assert len(world.upserts) == 150
+    state = _repositories(world)[API]
+    assert (state["phase"], state["full_since"]) == ("list", "2026-01-01T01:39:00.000Z")
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    world.upserts.clear()
+    hub.requests.clear()
+    _sync()
+    assert _listings(hub, API) == ["2026-01-01T04:09:00.000Z", "2026-01-01T01:39:00.000Z"]
+    assert len(world.upserts) == 100  # issues 149 to 248
+    state = _repositories(world)[API]
+    assert (state["phase"], state["full_since"], state["status"]) == ("", "", "ok")
+
+
+def test_a_held_issue_its_suite_releases_is_written_by_a_full_listing(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.unit.test_knowledge_source_sync import _suite_holds
+
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    suite = _suite_holds(world, monkeypatch, github.address(API, 1))
+    hub.issue(API, 1, updated=10)
+    hub.issue(API, 2, updated=20)
+    _sync()
+    assert list(_upserted(world)) == ["github://acme/api/issues/2"]
+    assert list(_detail(world)["checks_held"]) == ["acme/api#1"]
+    # Unchanged since the stamp, the issue is named again by a full listing alone.
+    suite["state"][github.address(API, 1)] = "satisfied"
+    world.upserts.clear()
+    hub.requests.clear()
+    _sync()
+    assert _listings(hub, API) == ["2026-01-01T00:19:00.000Z", ""]
+    assert list(_upserted(world)) == ["github://acme/api/issues/1"]
+    assert "checks_held" not in _detail(world)
