@@ -81,7 +81,7 @@ async def test_an_approval_lists_its_hosts_for_its_orgs_live_calls_on_this_proce
     row = SourceRow.of(store.rows[-1])
     pinned = await registrations.pin(row)
     assert (pinned.host, pinned.address, pinned.refusal) == ("db.example.com", _ADDRESS, "")
-    assert await registrations.vet("acme", "db2.example.com") == ("", _ADDRESS)
+    assert await registrations.vet("acme", "db2.example.com") == ("", (_ADDRESS,))
     # Another org's live call and a call that is no live source's are refused.
     refusal, _ = await registrations.vet("globex", "db.example.com")
     assert refusal.startswith("db.example.com is not on the outbound host allowlist")

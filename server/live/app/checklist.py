@@ -82,8 +82,9 @@ CONNECTIONS_IN_USE_RETRY_S: Final = 10
 
 class ConnectionsInUse(BackendUnavailableError):
     """The target refused a check's login because every connection the login may hold is
-    in use: the check did not run, which says nothing of the registration. Nothing was
-    stored; resend once a connection is free."""
+    in use, and this process held none of them idle to run the check on: the check did
+    not run, which says nothing of the registration. Nothing was stored; resend once a
+    connection is free."""
 
     def __init__(
         self,
@@ -165,10 +166,10 @@ def _login_refusal(e: BaseException) -> str:
 
 async def _vetted(org: str, hosts: Sequence[str]) -> tuple[str, list[str]]:
     """Item 1 on `hosts`: (the first refusal in host order, "" when none; each host's
-    vetted address). The hosts are vetted at once, so a slow resolver costs the slowest
-    lookup."""
+    vetted address, the first it resolved to). The hosts are vetted at once, so a slow
+    resolver costs the slowest lookup."""
     vetted = await asyncio.gather(*(registrations.vet(org, h) for h in hosts))
-    return next((r for r, _ in vetted if r), ""), [address for _, address in vetted]
+    return next((r for r, _ in vetted if r), ""), [found[0] if found else "" for _, found in vetted]
 
 
 async def reach(c: Candidate) -> tuple[list[CheckResult], str]:

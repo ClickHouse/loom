@@ -735,17 +735,23 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
   limit of 1 to 32, and each object readable, a column grant included, its readable
   columns alone described. A failing item names up to 10 of what it found and the
   statements that fix them, every name quoted. A catalog read that fails fails its item
-  as unread. A login the role's connection limit refuses runs no check: add, rotate and
-  approve answer 503 `connections_in_use` and store nothing, and a re-check writes only
-  `checked_at`, as a run cut at its bound does. A re-add that changes `database` moves
-  the source, as another host does: the database decides which tables a connection
-  sees.
-- **Calls.** A pool per (org, source id, generation, pinned address) and process, at
-  most 64, up to `limits.max_in_flight` connections each, opened as calls need them and
-  closed after 60 s idle. A call draws on the upstream budget before it takes a
-  connection, then runs `BEGIN READ ONLY`, prepares its one statement through the
-  extended protocol, which refuses a second command, checks an operation's header
-  against its declared columns, reads 256 rows at a time and rolls back. The released
+  as unread. A login the role's connection limit refuses runs the check on an idle
+  connection of the process's pool for the same login and password, which reads the
+  catalog as a new login would and is reset on its return: Loom's own pools are what
+  fill that limit. With none idle, the check does not run: add, rotate, check and
+  approve answer 503 `connections_in_use` and store nothing, and the worker tries again
+  on its next pass. A re-add that changes `database` moves the source, as another host
+  does: the database decides which tables a connection sees.
+- **Calls.** A pool per (org, source id, generation) and process, at most 64, up to
+  `limits.max_in_flight` connections each, opened as calls need them and closed after
+  60 s idle. A pool connects to the address pinned when it was built, and is kept while
+  the host still resolves to it, so a resolver that rotates its answer moves no pool. A
+  newer generation, or an address the host no longer resolves to, retires the pool, as
+  does the least recently used past the bound; a retired pool closes once the calls on
+  it end. A call draws on the upstream budget before it takes a pool, then runs
+  `BEGIN READ ONLY`, prepares its one statement through the extended protocol, which
+  refuses a second command, checks an operation's header against its declared columns,
+  reads 256 rows at a time and rolls back. The released
   connection runs `DISCARD ALL`, or is terminated when that fails. Every connection
   starts with `standard_conforming_strings` on, so the server reads a string as the
   guard did. A leg cut at its deadline answers at once, while the driver cancels the
@@ -816,7 +822,9 @@ own run, never the pass. The write reads the head again under the namespace's cl
 drops the verdict when the credential, the target or the objects changed meanwhile. A
 failing run writes `refused` and keeps `check_ok_at` and `objects_json` from the last
 passing one; a run cut at its bound writes only `checked_at`, which moves the registration
-behind the others due. A worker run that turns a registration refused writes a
+behind the others due. A Postgres run whose login the role's connection limit refused,
+with no idle pooled connection to run on, writes nothing, so the next pass tries it
+again. A worker run that turns a registration refused writes a
 `live.source.notice` audit row, and each worker run that reads it refused, when its
 namespace names a reminder inbox, sends a `live.source.refused` inbox event, stored once
 per registration and UTC day, so a notice a failed read or delivery lost goes out on a

@@ -39,11 +39,15 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
 - The connection limit must be 1 to 32. Each Loom process keeps up to the source's
   `limits.max_in_flight` connections and closes one left unused for a minute, and the
-  role's limit caps the connections of every process together. A call the limit refuses
-  reads `skipped: budget`, and the source's breaker stays closed. A check whose login the
-  limit refuses does not run: an add, a rotate or an approval answers 503 with `reason`
-  `connections_in_use` and stores nothing, and a check, on the schedule or by
-  `live.source.check`, keeps the source's state and records only when it ran.
+  role's limit caps the connections of every process together. Set the limit, or the
+  source's `max_in_flight`, so that the processes' pools together leave one connection
+  free for a check's login: a rotate logs in with the new password, and no pooled
+  connection can stand in for it. A call the limit refuses reads `skipped: budget`, and
+  the source's breaker stays closed. A check whose login the limit refuses runs on an
+  idle connection of its process's pool for the same login and password, when the
+  process holds one. With none, the check does not run: an add, a rotate, an approval or
+  `live.source.check` answers 503 with `reason` `connections_in_use` and stores nothing,
+  and the scheduled check tries again on the worker's next pass.
 - Set `default_transaction_read_only` and `statement_timeout` on the role, or on the
   database for the role (`ALTER ROLE ... IN DATABASE ...`). The timeout must be above 0 and
   at most the source's `limits.max_execution_s`. A session can turn the read-only default
@@ -107,7 +111,7 @@ text is never shown or logged. The command prints each failing item as
 | 9 `pg_schema_create`          | The role creates nothing, in any schema or in the database.                                                                                                       | `REVOKE CREATE ON SCHEMA <schema> FROM PUBLIC, "<login>";`      |
 | 10 `pg_other_hosts`           | The role can use no foreign server and run no `dblink` function.                                                                                                  | `REVOKE EXECUTE ON FUNCTION <function> FROM PUBLIC, "<login>";` |
 | 11 `pg_statement_timeout`     | The role's own `statement_timeout` is above 0 and at most `limits.max_execution_s`.                                                                               | `ALTER ROLE "<login>" SET statement_timeout = '60s';`           |
-| 12 `pg_connection_limit`      | The role's connection limit is 1 to 32 (-1, none, fails).                                                                                                         | `ALTER ROLE "<login>" CONNECTION LIMIT 16;`                     |
+| 12 `pg_connection_limit`      | The role's connection limit is 1 to 32 (-1, none, fails); leave one connection beyond what every Loom process's pool may hold.                                    | `ALTER ROLE "<login>" CONNECTION LIMIT 16;`                     |
 | 13 `pg_objects`               | Each table in `objects` exists and the role reads it, or some of its columns.                                                                                     | `GRANT SELECT ON <table> TO "<login>";`                         |
 
 Item 14, `golden`, runs when a namespace admin approves a spec. A subject lists the first

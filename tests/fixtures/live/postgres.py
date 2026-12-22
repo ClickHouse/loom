@@ -179,11 +179,47 @@ def serve(
     async def pin(row: Any, host: str | None = None) -> Pinned:
         return Pinned(host or row.host, address, "")
 
-    async def get(r: SourceRow, pinned: Pinned) -> FakePool:
+    @asynccontextmanager
+    async def held(r: SourceRow, pinned: Pinned) -> AsyncIterator[FakePool]:
         looked.append(pinned.address)
-        return pool
+        yield pool
 
     monkeypatch.setattr(registrations, "leg_row", leg_row)
     monkeypatch.setattr(registrations, "pin", pin)
-    monkeypatch.setattr(postgres._POOLS, "get", get)
+    monkeypatch.setattr(postgres, "_pool", held)
     return looked
+
+
+@dataclass
+class IdlePool:
+    """A pool with one idle connection, `con`, for a check refused at the role's
+    connection limit to borrow; `lent` records each time it is taken and given back."""
+
+    con: Any
+    lent: list[str] = field(default_factory=list)
+
+    def get_idle_size(self) -> int:
+        return 1
+
+    async def acquire(self) -> Any:
+        self.lent.append("acquire")
+        return self.con
+
+    async def release(self, con: Any) -> None:
+        assert con is self.con
+        self.lent.append("release")
+
+
+async def hold_idle(
+    monkeypatch: pytest.MonkeyPatch, row: SourceRow, pool: IdlePool, *, address: str = "203.0.113.9"
+) -> None:
+    """`pool` as the pool this process holds for `row`, built as a call at `address` builds
+    it, its call ended."""
+    pools = postgres._Pools()
+
+    async def create_pool(**_: Any) -> IdlePool:
+        return pool
+
+    monkeypatch.setattr(postgres, "_POOLS", pools)
+    monkeypatch.setattr(postgres.asyncpg, "create_pool", create_pool)
+    pools.release(await pools.get(row, Pinned(row.host, address, "")))

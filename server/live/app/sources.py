@@ -109,8 +109,9 @@ APPROVE_CHECK_S: Final = 60.0
 _FINDINGS_MAX: Final = 20
 # The `reason` of every add refusal that asks for the credential.
 CREDENTIAL_REQUIRED: Final = "credential_required"
-# Why a re-check wrote no verdict: cut at `CHECKLIST_S`, or its login refused at the
-# login's connection limit. Each is the metric's `reason` too.
+# Why a re-check judged nothing: cut at `CHECKLIST_S`, or its login refused at the login's
+# connection limit with no connection of this process to borrow. Each is the metric's
+# `reason` too.
 _CUT: Final = "timeout"
 _BUSY: Final = "connections_in_use"
 _OTHER_ENGINE = "remove this source first to register another engine under its name"
@@ -589,8 +590,9 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
 async def _rechecked(a: EngineAdapter, head: SourceRow) -> tuple[list[CheckResult], str, str] | str:
     """The engine's checklist on the stored registration within `CHECKLIST_S`: (results,
     version, objects' description), or why it judged nothing: `_CUT` for a run cut at the
-    bound, `_BUSY` for a login refused at the login's connection limit. A stored
-    credential that cannot be opened fails the login with no connection."""
+    bound, `_BUSY` for a login refused at the login's connection limit with no connection
+    to borrow (`ConnectionsInUse`). A stored credential that cannot be opened fails the
+    login with no connection."""
     c = checklist.candidate_of(head)
     secret = ""
     if a.needs_secret(c):
@@ -631,9 +633,10 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
     registration is gone, or changed or went while it was checked, so nothing was written.
     A failed run keeps the stored `check_ok_at` and objects, so a refused registration's
     age is never restarted; a run cut at `CHECKLIST_S` writes only `checked_at`, which puts
-    the registration behind the others due, and refuses with `check_timeout`, and so does
-    a run whose login the target refused at the login's connection limit, which refuses
-    with `ConnectionsInUse`: a busy role is no verdict on the registration. With
+    the registration behind the others due, and refuses with `check_timeout`. A run whose
+    login the target refused at the login's connection limit, with no idle connection of
+    this process's pool to run on, writes nothing and refuses with `ConnectionsInUse`: a
+    busy role is no verdict on the registration, and the next pass tries again. With
     `notify`, every run that reads refused tells the owners (`notices.notify_owner`): the
     inbox keeps one notice per registration and UTC day, and the audit row and the metric
     count the turn to refused once. Under `enforce` with the implicit listing on it refuses
@@ -653,6 +656,9 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
         return None
     a = _adapter(head.engine)
     ran = await _rechecked(a, head)
+    if ran == _BUSY:
+        metrics.record_live_check_failure(reason=_BUSY)
+        raise _not_judged(_BUSY, head)
     async with registrations.writing(org, ns, wait_s=registrations.WRITE_WAIT_S):
         current = await registrations.row(org, ns, name, fresh=True)
         if (

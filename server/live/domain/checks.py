@@ -289,7 +289,7 @@ def _stored(d: Mapping[str, Any], engine: str) -> CheckResult:
     )
 
 
-def results_of(check_items: str, *, engine: str = "clickhouse") -> list[CheckResult]:
+def results_of(check_items: str, *, engine: str) -> list[CheckResult]:
     """The results a stored `check_items` value of an `engine` registration holds."""
     return [_stored(d, engine) for d in json.loads(check_items or "[]")]
 
@@ -311,7 +311,7 @@ def merge(old: Sequence[CheckResult], new: Sequence[CheckResult]) -> list[CheckR
 
 
 def merge_items(
-    stored: str, new: Sequence[CheckResult], *, login: str = "", engine: str = "clickhouse"
+    stored: str, new: Sequence[CheckResult], *, engine: str, login: str = ""
 ) -> list[dict[str, Any]]:
     """A stored `check_items` value of an `engine` registration with the item of each code
     `new` holds replaced by its new result, in item order. A kept item keeps its stored

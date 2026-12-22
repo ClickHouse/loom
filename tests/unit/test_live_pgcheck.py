@@ -323,7 +323,7 @@ def test_a_postgres_registration_numbers_its_golden_check_14() -> None:
     )
     assert [r.item for r in checks.results_of(stored, engine="postgres")] == [3, 12, 14]
     # A ClickHouse registration's golden check is 12 whatever number it was stored under.
-    assert [r.item for r in checks.results_of(stored)][-1] == 12
+    assert [r.item for r in checks.results_of(stored, engine="clickhouse")][-1] == 12
     fresh = CheckResult("pg_objects", False, item=13, subject="public.orders (not found)")
     merged = checks.merge_items(stored, [fresh], login=LOGIN, engine="postgres")
     assert [(d["item"], d["code"]) for d in merged] == [

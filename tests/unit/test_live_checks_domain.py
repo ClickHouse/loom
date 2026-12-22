@@ -37,14 +37,15 @@ def test_registration_state(results: list[CheckResult], spec_ready: bool, state:
 
 def test_stored_items_read_back_as_results() -> None:
     results = [*_OK, result("golden", True, operation="by_day", subject="db.events")]
-    assert checks.results_of(json.dumps(checks.items_of(results, login="reader"))) == results
-    assert checks.results_of("") == []
+    stored = json.dumps(checks.items_of(results, login="reader"))
+    assert checks.results_of(stored, engine="clickhouse") == results
+    assert checks.results_of("", engine="clickhouse") == []
 
 
 def test_a_stored_result_takes_its_codes_item_number() -> None:
     # A golden check stored as item 11 merges after the profile item, which is 11 now.
     stored = [{"code": "golden", "ok": True, "item": 11}, {"code": "x", "ok": True, "item": 3}]
-    [golden, unknown] = checks.results_of(json.dumps(stored))
+    [golden, unknown] = checks.results_of(json.dumps(stored), engine="clickhouse")
     assert golden.item == CHECK_ITEMS["golden"].number == 12
     assert unknown.item == 3
     merged = checks.merge([golden], [checks.profile_result("live_work", True)])

@@ -1804,8 +1804,8 @@ class BackendUnavailableError(LoomServerError):
     source hosts: nothing was checked.
     `live.source.add`, `.rotate`, `.check` and `.approve` answer it with `reason:
     "connections_in_use"` and a 10 s wait when the target refused the check's login
-    because every connection the login may hold is in use: the check did not run, nothing
-    was stored, and a check writes only when it ran.
+    because every connection the login may hold is in use, and the process held none of
+    them idle to run the check on: the check did not run and nothing was stored.
     `knowledge.access.explain` answers it when a grant, an org admin row, an access list, a
     membership or a directory row that decides its answer could not be read: resend the call.
     `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait

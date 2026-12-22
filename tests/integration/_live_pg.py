@@ -25,8 +25,8 @@ import pytest_asyncio
 from server.live.domain.pgcheck import pg_ident as ident
 from tests.integration._pg_database import create_database, drop_database
 
-# The role settings a test reads back: what a session starts with.
-WORK_MEM = "4MB"
+# What each role is created with: a statement timeout and a connection limit of its own,
+# within what the checklist passes.
 STATEMENT_TIMEOUT = "30s"
 CONNECTION_LIMIT = 8
 
@@ -103,7 +103,6 @@ class LivePg:
             f"CREATE ROLE {role} LOGIN PASSWORD '{password}' CONNECTION LIMIT {connection_limit}",
             f"ALTER ROLE {role} SET default_transaction_read_only = on",
             f"ALTER ROLE {role} SET statement_timeout = '{STATEMENT_TIMEOUT}'",
-            f"ALTER ROLE {role} SET work_mem = '{WORK_MEM}'",
             f"GRANT USAGE ON SCHEMA {ident(self.schema)} TO {role}",
             *([f"GRANT SELECT ON {table} TO {role}"] if table_select else []),
             *(g.format(role=role, table=table) for g in grants),

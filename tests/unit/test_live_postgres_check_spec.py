@@ -3,7 +3,8 @@ transaction that rolls back: each statement prepared once, its header compared w
 declared columns, then run with its golden parameters. It runs no leg, so it draws no
 budget and holds no result bytes. A plain connection to an address that is not loopback
 is refused before any login, a deadline met once the login succeeded fails the golden
-item, and a login refused at the role's connection limit runs no check at all."""
+item, and a login refused at the role's connection limit runs on an idle connection of
+this process's pool for the login, or, with none, runs no check at all."""
 
 from __future__ import annotations
 
@@ -23,7 +24,9 @@ from server.live.domain import checks
 from server.live.domain.model import SourceRow, Spec
 from tests.fixtures.live.postgres import (
     FakeConnection,
+    IdlePool,
     Script,
+    hold_idle,
     pg_operation,
     pg_source_row,
     postgres_registration,
@@ -186,3 +189,27 @@ async def test_a_login_refused_at_the_connection_limit_runs_no_check(
         await _check(_spec(pg_operation()))
     assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == ("connections_in_use", 10)
     assert con.calls == []
+
+
+async def test_a_login_at_the_connection_limit_runs_on_an_idle_pooled_connection(
+    monkeypatch: pytest.MonkeyPatch, con: FakeConnection
+) -> None:
+    """Loom's own pools hold every connection the role may: the check runs on an idle one
+    of the pool this process holds for the login, and gives it back, reset, unclosed."""
+
+    async def busy(**_: Any) -> Any:
+        raise asyncpg.TooManyConnectionsError("too many connections for role")
+
+    monkeypatch.setattr(postgres, "_connect", _REAL_CONNECT)
+    monkeypatch.setattr(asyncpg, "connect", busy)
+    pool = IdlePool(con)
+    await hold_idle(monkeypatch, ROW, pool)
+    result = await _check(_spec(pg_operation()))
+    assert (result.code, result.ok) == ("golden", True)
+    assert ("cursor", (1,), 1) in con.calls and con.calls[-1] == ("rollback",)
+    assert pool.lent == ["acquire", "release"]
+    # Another password is another login: its check does not borrow.
+    monkeypatch.setattr(postgres, "unseal", lambda purpose, sealed: "another")
+    with pytest.raises(checklist.ConnectionsInUse):
+        await _check(_spec(pg_operation()))
+    assert pool.lent == ["acquire", "release"]
