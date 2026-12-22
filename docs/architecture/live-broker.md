@@ -21,8 +21,7 @@ monotonic deadline and the caller's reach:
    registration (`skipped: identity`); the registration serves
    (`unavailable: registration_refused` otherwise, [below](#checks-and-their-age)). A
    registration of another org reads `not_found`.
-2. **Start together.** The admitted legs are started in one event-loop turn, so their
-   starts differ by less than 50 ms.
+2. **Start together.** The admitted legs are started in one event-loop turn.
 3. **Read the cache.** A leg whose operation has a cache time answers from this
    process's cache when the same call, by the same principal set, was read within the
    leg's serve bound ([cache](#cache)). Identical legs that miss share one upstream call

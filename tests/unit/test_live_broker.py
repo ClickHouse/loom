@@ -596,12 +596,15 @@ async def test_a_clickhouse_leg_keeps_a_cancel_window(engine: ScriptedEngine) ->
     assert ch.deadline == pytest.approx(cut - CANCEL_WAIT_S, abs=0.01)
     plain = engine.contexts["live:n"]
     assert plain.deadline == plain.request_deadline == pytest.approx(cut, abs=0.01)
-    # With one second left the window is half of it.
-    deadline = time.monotonic() + 1
-    await broker.run([leg(registration("c", engine="clickhouse"), engine)], deadline, reach())
+    # With one second left the window is half of it. The broker reads the clock after
+    # `began` and before the engine records its start, so half of what was left at each
+    # bounds the window, however long the machine took between them.
+    began = time.monotonic()
+    cut = began + 1 - broker._RESERVE_S
+    await broker.run([leg(registration("c", engine="clickhouse"), engine)], began + 1, reach())
     ch = engine.contexts["live:c"]
-    left = deadline - broker._RESERVE_S - engine.started_at["live:c"]
-    assert ch.request_deadline - ch.deadline == pytest.approx(left / 2, abs=0.02)
+    window = ch.request_deadline - ch.deadline
+    assert (cut - engine.started_at["live:c"]) / 2 <= window <= (cut - began) / 2
 
 
 async def test_a_registration_limit_shortens_the_leg_deadline(engine: ScriptedEngine) -> None:
