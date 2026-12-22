@@ -1072,11 +1072,10 @@ async def test_a_write_is_checked_with_the_aliases_the_term_serves_after_it(
         with pytest.raises(ValidationError) as refused:
             await _register(name="references", **fields)
         assert refused.value.message == (
-            "Not registered: references would serve the seed relation's alias related_to, "
-            "which is already the name of entity type RelatedTo, and with no other relation "
-            "field set it serves that alias even without holding it, as it then follows the "
-            "seed relation; keep another relation field or alias of references set, or retire "
-            "RelatedTo: in Structure, or with `loom ontology retire RelatedTo --kind "
+            "Not registered: with no other relation field set, references follows the seed "
+            "relation and serves its alias related_to, which is already the name of entity "
+            "type RelatedTo; keep another relation field or alias of references set, or "
+            "retire RelatedTo: in Structure, or with `loom ontology retire RelatedTo --kind "
             "entity_type --namespace eng`."
         )
         assert refused.value.extra == taken
@@ -1112,20 +1111,35 @@ def _cli_register(
     asyncio.run(onto.handle_namespace_register_ontology(NamespaceRegisterOntologyInput(**body)))
 
 
+# `references` stored with its own relation fields and no alias, so serving none; and
+# stored with the seed's alias as its only relation field, so that removing the alias
+# leaves it following the seed.
+OWN_FIELDS: dict[str, Any] = {"aliases": []}
+ONLY_ALIAS: dict[str, Any] = {"inverse": "", "from_types": [], "aliases": ["related_to"]}
+
+
 @pytest.mark.parametrize(
-    ("own_fields", "other", "fields"),
+    ("stored", "other", "fields"),
     [
         # Removing the seed's alias from the term leaves its other relation fields set, and
         # so works.
-        (False, {"name": "RelatedTo"}, {"description": "Ours."}),
-        (False, {"name": "RelatedTo"}, {"inverse": "cited_by"}),
+        (None, {"name": "RelatedTo"}, {"description": "Ours."}),
+        (None, {"name": "RelatedTo"}, {"inverse": "cited_by"}),
         # Without the alias no relation field would be set, so the term would follow the
         # seed and serve it again: retiring the other term works, or removing the alias
         # from it, whether the term follows the seed or holds its own fields before.
-        (False, {"name": "RelatedTo"}, {"inverse": "", "from_types": []}),
-        (False, {"name": "RelatedTo"}, SEED_DEFAULTS),
-        (True, {"name": "RelatedTo"}, SEED_DEFAULTS),
-        (True, {"name": "Citation", "aliases": ["related to"]}, {"inverse": "", "from_types": []}),
+        (None, {"name": "RelatedTo"}, {"inverse": "", "from_types": []}),
+        (None, {"name": "RelatedTo"}, SEED_DEFAULTS),
+        (OWN_FIELDS, {"name": "RelatedTo"}, SEED_DEFAULTS),
+        (
+            OWN_FIELDS,
+            {"name": "Citation", "aliases": ["related to"]},
+            {"inverse": "", "from_types": []},
+        ),
+        # A term held or retired with the alias as its only relation field, accepted with
+        # another one: the removal itself leaves it following the seed.
+        ({**ONLY_ALIAS, "status": "pending"}, {"name": "RelatedTo"}, {"inverse": "cited_by"}),
+        ({**ONLY_ALIAS, "status": "tombstoned"}, {"name": "RelatedTo"}, {"inverse": "cited_by"}),
     ],
 )
 def test_the_command_a_refusal_of_an_unsent_alias_names_lets_the_write_register(
@@ -1135,13 +1149,12 @@ def test_the_command_a_refusal_of_an_unsent_alias_names_lets_the_write_register(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    own_fields: bool,
+    stored: dict[str, Any] | None,
     other: dict[str, Any],
     fields: dict[str, Any],
 ) -> None:
-    if own_fields:
-        # `references` stores its own relation fields and no alias, so serves none.
-        asyncio.run(_register(name="references", aliases=[]))
+    if stored is not None:
+        asyncio.run(_register(name="references", **stored))
     asyncio.run(_entity(**other))
     with pytest.raises(ValidationError) as refused:
         asyncio.run(_register(name="references", **fields))

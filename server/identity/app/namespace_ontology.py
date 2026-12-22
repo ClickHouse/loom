@@ -107,11 +107,10 @@ _TEXT = {
         "of {kind_word} {other}; remove the alias from {name}: in Structure, or with `{set}`."
     ),
     "alias_seed": (
-        "Not registered: {name} would serve the seed relation's alias {alias}, which is "
-        "already {held} of {kind_word} {other}, and with no other relation field set it "
-        "serves that alias even without holding it, as it then follows the seed relation; "
-        "keep another relation field or alias of {name} set, or {fix}: in Structure, or "
-        "with `{command}`."
+        "Not registered: with no other relation field set, {name} follows the seed "
+        "relation and serves its alias {alias}, which is already {held} of {kind_word} "
+        "{other}; keep another relation field or alias of {name} set, or {fix}: in "
+        "Structure, or with `{command}`."
     ),
     "alias_taken_name": (
         "Not registered: {name} is already an alias of {kind_word} {other}; edit {other} "
@@ -436,12 +435,13 @@ def _check_names(
             theirs, other = aliases[key]
         else:
             continue
-        words = {"alias": alias, "held": "the name" if theirs is None else "an alias"}
-        words |= _other(other)
+        held = "the name" if theirs is None else "an alias"
+        words = {"alias": alias, "held": held, **_other(other)}
         if alias in (input.aliases or ()):
             text = _TEXT["alias_taken"].format(**words)
         else:
-            text = _unsent_alias(input, stored, relation, other, theirs, words)
+            template, extra = _unsent_alias(input, stored, alias, other, theirs)
+            text = _TEXT[template].format(**words, **extra)
         raise ValidationError(
             text, reason="alias_taken", field=f"aliases[{i}]", alias=alias, **_who(other)
         )
@@ -467,44 +467,44 @@ def _check_names(
 def _unsent_alias(
     input: NamespaceRegisterOntologyInput,
     stored: Mapping[str, Any] | None,
-    relation: RelationDef | None,
+    alias: str,
     other: Mapping[str, Any],
     theirs: str | None,
-    words: dict[str, str],
-) -> str:
-    """The refusal of an alias the write did not send, which `other` holds as its name, or
-    as its alias `theirs`, with a fix that works. Removing the alias from the entry, in
-    Structure or with `--remove-alias`, which find it among the aliases the list serves,
-    lets the write register unless the relation verb still serves it after
-    (`_serves_without`): then the entry keeps another relation field set, or `other` gives
-    the alias up."""
-    alias, name = words["alias"], input.name
-    if relation is None or not _serves_without(input, relation, alias):
+) -> tuple[str, dict[str, str]]:
+    """The refusal of `alias`, which the write did not send and `other` holds as its name,
+    or as its alias `theirs`: the key of its text and the words that text adds to the
+    alias and the term holding it, with a fix that works. Removing the alias from the
+    entry, in Structure or with `--remove-alias`, lets the write register unless the
+    relation verb serves it even so (`_serves_without`): then the entry keeps another
+    relation field set, or `other` gives the alias up."""
+    if input.kind != "relation_verb" or not _serves_without(input, stored, alias):
         stored_aliases = (stored or {}).get("aliases") or ()
         source = "its stored" if alias in stored_aliases else "the seed relation's"
-        command = _commands({"kind": input.kind, "name": name}, input.namespace)["set"]
+        command = _commands({"kind": input.kind, "name": input.name}, input.namespace)["set"]
         remove = f"{command} --remove-alias {shlex.quote(alias)}"
-        return _TEXT["alias_kept"].format(**words, name=name, source=source, set=remove)
+        return "alias_kept", {"name": input.name, "source": source, "set": remove}
     commands = _commands(other, input.namespace)
     if theirs is None:
         fix, command = f"retire {other['name']}", commands["retire"]
     else:
         fix = f"remove the alias from {other['name']}"
         command = f"{commands['set']} --remove-alias {shlex.quote(theirs)}"
-    return _TEXT["alias_seed"].format(**words, name=name, fix=fix, command=command)
+    return "alias_seed", {"name": input.name, "fix": fix, "command": command}
 
 
 def _serves_without(
-    input: NamespaceRegisterOntologyInput, relation: RelationDef, alias: str
+    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None, alias: str
 ) -> bool:
-    """Whether the relation verb the write stores, `relation`, still serves `alias` once
-    the alias is removed from the entry. The removal stores the relation the entry serves
-    without it; a write that sends relation fields replaces them over that, so stores
-    `relation` without it, and one that sends none keeps it. A relation left with no
+    """Whether the relation verb serves `alias` after the alias is removed from the entry
+    and the write is sent again. The removal sends the aliases the entry serves less
+    `alias`, so stores the relation the entry serves without it (`removed`); the write
+    then stores its own relation over `removed` (`_written`). Either one left with no
     relation field set follows the seed relation and serves the seed's aliases."""
-    after = relation if input.relation_fields() else relations.inherited(relation)
-    after = replace(after, aliases=tuple(a for a in after.aliases if a != alias))
-    return alias in relations.inherited(after).aliases
+    parsed = relations.from_row(stored) if stored is not None else None
+    served = relations.inherited(parsed or RelationDef(input.name))
+    removed = replace(served, aliases=tuple(a for a in served.aliases if a != alias))
+    after = _written(input, removed, input.relation_fields())
+    return any(alias in relations.inherited(r).aliases for r in (removed, after))
 
 
 def _other(row: Mapping[str, Any]) -> dict[str, str]:
@@ -663,11 +663,8 @@ async def ref_view(org: str, refs: Sequence[str], *, admin: bool = False) -> Ref
 def _candidate(
     input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None, sent: dict[str, Any]
 ) -> RelationDef:
-    """The entry this call stores, under the call's name, status, description and
-    cardinality. Without a relation field it keeps the stored ones, so an entry at their
-    defaults goes on following the seed. Each one sent replaces its own over the fields
-    the list serves for the name: the stored entry's, or the seed's when the namespace
-    has none, which this call then copies."""
+    """The entry this call stores over the stored one (`_written`). A stored entry this
+    build cannot read is replaced only by a call that sends all seven relation fields."""
     kept = RelationDef(input.name)
     if stored is not None:
         parsed = relations.from_row(stored)
@@ -676,8 +673,19 @@ def _candidate(
                 _TEXT["relation_unreadable"].format(name=input.name), reason="relation_unreadable"
             )
         kept = parsed or kept
+    return _written(input, kept, sent)
+
+
+def _written(
+    input: NamespaceRegisterOntologyInput, base: RelationDef, sent: dict[str, Any]
+) -> RelationDef:
+    """The entry a call that sends the relation fields `sent` stores over `base`, under
+    the call's name, status, description and cardinality. Without a relation field it
+    keeps `base`'s, so an entry at their defaults goes on following the seed. Each one
+    sent replaces its own over the fields the list serves for the name: `base`'s, or the
+    seed's when `base` follows it, which this call then copies."""
     if sent:
-        kept = relations.inherited(kept)
+        base = relations.inherited(base)
     changed: dict[str, Any] = {}
     for name, value in sent.items():
         if name == "direction":
@@ -688,7 +696,7 @@ def _candidate(
             value = tuple(value)
         changed[name] = value
     return replace(
-        kept,
+        base,
         name=input.name,
         status=input.status,
         description=input.description,
