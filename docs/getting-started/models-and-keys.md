@@ -567,13 +567,14 @@ environment, the settings file and the YAML file `LOOM_SETTINGS_FILE` names that
 wins, even with an empty value, and an empty provider or model is none. A key counts as
 choosing its provider: the server Lite starts copies the settings file's keys into its
 environment before it chooses one, all but those the environment sets, even empty, and
-none while `PYTHON_DOTENV_DISABLED` is set. The variable and the question wait for a new
-directory because one Lite has served can hold an LLM saved in Models & keys, which a
-start does not read. Once written, the preset is the choice: later starts with the
-variable (or `local_llm="ollama"`) keep your edits to its lines and the model you pulled;
-the option writes the preset again. `off`, as the option or the variable, writes nothing
-and never asks. A start with no terminal (the user service, the SDK's), in the background
-of a shell (`&`), ephemeral or with `--stop-on-stdin-close` is never asked.
+none while `PYTHON_DOTENV_DISABLED` is true (`1`, `true` or `yes`). The variable and the
+question wait for a new directory because one Lite has served can hold an LLM saved in
+Models & keys, which a start does not read. Once written, the preset is the choice: later
+starts with the variable (or `local_llm="ollama"`) keep your edits to its lines and the
+model you pulled; the option writes the preset again. `off`, as the option or the
+variable, writes nothing and never asks. A start with no terminal (the user service, the
+SDK's), in the background of a shell (`&`), ephemeral or with `--stop-on-stdin-close` is
+never asked.
 
 When the variable writes nothing, Lite says why and what to run instead (in `lite.log`
 for a Lite the SDK starts); the

@@ -670,7 +670,7 @@ def _key_copied(env_file: str | None) -> bool:
         return False
     keys = set(KEY_ENV_BY_PROVIDER.values())
     return any(
-        value and (name.upper() if os.name == "nt" else name) in keys
+        value and (name.upper() if _WINDOWS else name) in keys
         for name, value in dotenv_copies(env_file).items()
     )
 

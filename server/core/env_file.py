@@ -18,26 +18,32 @@ def env_file_path() -> str | None:
 
 # The values of PYTHON_DOTENV_DISABLED that python-dotenv's `load_dotenv` reads as true.
 _DOTENV_DISABLED = frozenset({"1", "true", "t", "yes", "y"})
+# Where os.environ reads a name in any letter case, so `load_dotenv` sets only the first
+# spelling of one that the file repeats in another case.
+_CASE_BLIND = os.name == "nt"
 
 
 def dotenv_copies(env_file: str) -> dict[str, str]:
     """The names and values the `loom` CLI copies from `env_file` into os.environ: those
     python-dotenv's `load_dotenv(env_file, override=False)` sets (none while
-    PYTHON_DOTENV_DISABLED is true, and `${VAR}` filled from the environment first),
-    less one beside a LOOM_* name the environment holds in another letter case, which
-    `Settings` would read in place of the shell's. Lite reads here which provider key
-    the server it starts gets."""
+    PYTHON_DOTENV_DISABLED is true, `${VAR}` filled from the environment first, and on
+    Windows a name's first spelling alone), less one beside a LOOM_* name the environment
+    holds in another letter case, which `Settings` would read in place of the shell's.
+    Lite reads here which provider key the server it starts gets."""
     from dotenv.main import DotEnv
 
     if os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold() in _DOTENV_DISABLED:
         return {}
     held = {name.upper() for name in os.environ if name.upper().startswith("LOOM_")}
-    read = DotEnv(env_file, encoding="utf-8", override=False).dict()
-    return {
-        name: value
-        for name, value in read.items()
-        if value is not None and name not in os.environ and name.upper() not in held
-    }
+    copies: dict[str, str] = {}
+    taken: set[str] = set()
+    for name, value in DotEnv(env_file, encoding="utf-8", override=False).dict().items():
+        seen = name.upper() if _CASE_BLIND else name
+        if value is None or name in os.environ or seen in taken or name.upper() in held:
+            continue
+        copies[name] = value
+        taken.add(seen)
+    return copies
 
 
 def settings_file_path(from_dotenv: str | None) -> str | None:

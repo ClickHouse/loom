@@ -288,3 +288,21 @@ def test_a_value_the_file_fills_from_another_takes_the_environments_first(
     monkeypatch.setenv("ZZ_DOTENV_A", "shell")
     _load_dotenv_like_the_container()
     assert os.environ["ZZ_DOTENV_B"] == "shell"
+
+
+def test_a_name_the_file_repeats_in_another_case_keeps_its_first_spelling_on_windows(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the environment reads a name in any letter case, `load_dotenv` sets its first
+    spelling and skips a later one: fails when the copy also takes the later spelling,
+    whose value would replace the first's there."""
+    from server.core import env_file
+
+    for k in ("ZZ_DOTENV_A", "zz_dotenv_a", "ZZ_DOTENV_B"):
+        monkeypatch.delenv(k, raising=False)
+    (cwd / ".env").write_text("ZZ_DOTENV_A=file\nzz_dotenv_a=\nZZ_DOTENV_B=b\n")
+    monkeypatch.setattr(env_file, "_CASE_BLIND", True)
+    copies = env_file.dotenv_copies(str(cwd / ".env"))
+    assert copies == {"ZZ_DOTENV_A": "file", "ZZ_DOTENV_B": "b"}
+    monkeypatch.setattr(env_file, "_CASE_BLIND", False)
+    assert env_file.dotenv_copies(str(cwd / ".env"))["zz_dotenv_a"] == ""
