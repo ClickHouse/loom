@@ -2194,10 +2194,13 @@ def sources_moved_for(
     alias names under `.native`, and under suffixes with no empty entry, where none finds
     the file, the alias's name with each extension it adds, `src/index.native.tsx` among
     them, so a file it adds or deletes of such a name moves the import too (`_suffixed`,
-    `_each_extension`). The rewrite patches the config of each of
-    `projects`, or without them each package's `tsconfig.json`, so a package no other
-    config takes the aliases of, such as
-    the one package of a checkout, moves no alias. It reads the packages with the stub
+    `_each_extension`). The configs read are those of `projects`, or without them the
+    ones the indexer builds with no member list: the checkout's `tsconfig.json`, where
+    discovery reads it as one project, whether a `package.json` lies beside it or not,
+    and each package's, which a workspace's listing gives it. The rewrite patches the
+    config of each of `projects`, or without them each package's `tsconfig.json`, so a
+    package no other config takes the aliases of, such as the one package of a checkout,
+    moves no alias. It reads the packages with the stub
     `package.json` the harness writes into a member that holds neither a `tsconfig.json`
     nor a `package.json` (`_stubbed`), which owns its generated config then: such a
     member `packages/lib/examples`, inside `@x/lib`, takes the aliases of `@x/lib`. A
@@ -2230,12 +2233,11 @@ def sources_moved_for(
     packages = [package for package in scopes if package[0]]  # `workspace_packages`
     real = {pkg_dir for _name, pkg_dir, _data in packages}
     projects = list(projects)
-    # each config with the project it is of, "" for a package scope's config with no
-    # project, which the rewrite patches where the package has a name
+    # each config with the project it is of, "" for each config of no project read with
+    # no member list, which the rewrite patches where it lies beside a named package
+    tops = dict.fromkeys([root, *(pkg_dir for _name, pkg_dir, _data in scopes)])
     configs = [(root / project_scope(p), _indexer_config(root, p), p) for p in projects] or [
-        (pkg_dir, pkg_dir / "tsconfig.json", "")
-        for _name, pkg_dir, _data in scopes
-        if (pkg_dir / "tsconfig.json").exists()
+        (top, top / "tsconfig.json", "") for top in tops if (top / "tsconfig.json").exists()
     ]
     members = [root / posix_path(project).rstrip("/") for project in projects]
     seen = [*packages, *(("", member, {}) for member in members if _stubbed(member))]

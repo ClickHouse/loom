@@ -483,6 +483,42 @@ def test_an_added_suffixed_source_of_its_own_export_converts_a_package_whole(
 
 
 @pytest.mark.parametrize("rewrite", ["0", "1"], ids=["linked", "rewrite"])
+def test_an_added_suffixed_source_of_a_hash_import_converts_a_root_project_whole(
+    tmp_path: Path, rewrite: str
+) -> None:
+    """The checkout's `tsconfig.json`, beside no `package.json`, is one project, which the
+    pass indexes with no member list, and includes `packages/lib/src` under NodeNext and
+    `[".native", ""]`. `lib`'s `src/use.ts` imports `#feature`, which `lib`'s manifest maps
+    to `./src/index.js`, so adding `src/index.native.ts` moves that import, though `use.ts`
+    did not change: the window converts the whole index. An added file of a suffix the
+    root config does not set converts the files the window changed."""
+    repo = tmp_path / "repo"
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    root = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
+    manifest = {"name": "@x/lib", "imports": {"#feature": "./src/index.js"}}
+    files = {
+        "tsconfig.json": json.dumps({**root, "include": ["packages/lib/src"]}),
+        "packages/lib/package.json": json.dumps(manifest),
+        "packages/lib/src/index.ts": "export const f = 1;\n",
+        "packages/lib/src/use.ts": 'import { f } from "#feature";\nexport const u = f;\n',
+    }
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    base = _commit(repo, "a root project that includes a package's sources")
+    (repo / "packages/lib/src/index.native.ts").write_text("export const f = 2;\n")
+    head = _commit(repo, "a suffixed source")
+    env = {"SCIP_TS_PATHS": rewrite}
+    log = _run(tmp_path, repo, base, head, env)
+    assert [_project_args(run) for run in _runs(log)] == [[]]
+    assert "--changed-files" not in _convert_args(log)
+    (repo / "packages/lib/src/index.web.ts").write_text("export const f = 3;\n")
+    web = _commit(repo, "a suffix the root config does not set")
+    assert "--changed-files" in _convert_args(_run(tmp_path, repo, head, web, env))
+
+
+@pytest.mark.parametrize("rewrite", ["0", "1"], ids=["linked", "rewrite"])
 @pytest.mark.parametrize("missed", ["project-alias", "no-empty-suffix"])
 def test_an_added_suffixed_source_rebuilds_a_member_whose_alias_resolves_to_no_file(
     tmp_path: Path, rewrite: str, missed: str

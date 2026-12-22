@@ -4445,6 +4445,42 @@ def test_a_hash_import_reads_a_package_json_after_its_byte_order_mark(
     assert _run("has-config", tmp_path, added, "--base", base, "packages/lib").returncode == 0
 
 
+@pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("root_manifest", [False, True], ids=["no-root-manifest", "root-manifest"])
+def test_a_hash_import_counts_for_the_root_config_with_no_member_list(
+    tmp_path: Path, root_manifest: bool, rewrite: bool
+) -> None:
+    """The checkout's `tsconfig.json`, which discovery reads as one project, so the pass
+    has no member list, includes `packages/lib/src` under NodeNext and `[".native", ""]`.
+    `lib` maps `#feature` to `./src/index.js`, which its `src/use.ts` imports, so adding
+    `src/index.native.ts` moves that import (tsc 5.9.3 `--traceResolution`), whether a
+    `package.json` lies beside the root config or not: the window names the root config,
+    of no project, with the paths rewrite or without it, and `has-config --discovered`
+    counts it."""
+    if root_manifest:
+        _write(tmp_path, "package.json", json.dumps({"private": True}))
+    manifest = {"name": "@x/lib", "imports": {"#feature": "./src/index.js"}}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    options |= {"moduleSuffixes": [".native", ""]}
+    config = {"compilerOptions": options, "include": ["packages/lib/src"]}
+    _write(tmp_path, "tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/lib/src/use.ts", 'import { f } from "#feature";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    assert discover_umbrella_projects(tmp_path) == []
+    added = ["packages/lib/src/index.native.ts"]
+    assert _MOD.sources_moved_for(tmp_path, base, added, [], [], paths=rewrite) == (
+        False,
+        frozenset({""}),
+    )
+    flags = ["--discovered", "--base", base, *(["--workspace-paths"] if rewrite else [])]
+    out = _run("has-config", tmp_path, added[0], *flags)
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("hoisted", [False, True], ids=["unlinked", "hoisted-link"])
 def test_a_package_linked_back_to_itself_imports_its_own_name_by_every_entry(
     tmp_path: Path, hoisted: bool

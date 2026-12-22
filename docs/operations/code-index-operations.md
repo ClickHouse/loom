@@ -1110,8 +1110,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   package with the target's file name, and any module of it for a pattern target. A
   window that moves such an import rebuilds
   those configs' projects, not every member, and the config check then counts it: every
-  member the window rebuilds converts whole, and with no member list the whole
-  workspace. Without the rewrite only a
+  member the window rebuilds converts whole, and with no member list, where the configs
+  read are the checkout's `tsconfig.json`, with a `package.json` beside it or not, and
+  each package's, the whole workspace. Without the rewrite only a
   package a `node_modules/<name>` in a member's directory or above it leads to counts,
   and the compiler resolves it by the importing file's conditions, so the window moves
   its imports where it adds or deletes a file the compiler can take for one of the
