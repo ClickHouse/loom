@@ -11905,7 +11905,7 @@ export interface KnowledgeSourceUpdateInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged. */
   include?: string[] | null;
-  /** A recording source's whole config, replacing the stored one (the add's config rules); null keeps it. A scope that reads more people or days than before needs pa */
+  /** Recording only: the whole config, replacing the stored one and checked as on add; default unchanged. */
   config?: Record<string, unknown> | null;
   /** Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves  */
   mine_decisions?: boolean | null;

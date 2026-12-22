@@ -80,6 +80,9 @@ class Probe:
     # Recording read by scope: the people whose meetings it reads, exclusions removed;
     # None otherwise.
     users: int | None = None
+    # Recording read by scope: the index in `config.users` of the first person looked up
+    # whom the store does not know; None when it knows each (`unknown_user`).
+    unknown_user: int | None = None
 
 
 class SourceUnreachable(Exception):
@@ -333,9 +336,11 @@ async def _probe_recording(
         session = await source_sync_recording.open_session(str(config.get("provider")), credential)
         rs = recording_scope.parse(config)[0]
         read = recording_scope.first_named(config, rs)
+        unknown = None
         if rs.scope == "ids":
             found, lost = await source_sync_recording.list_recordings(session, list(rs.ids))
         else:
+            unknown = await _look_up(session.token, read[:PROBE_USERS])
             found, lost = await _probe_users(session.token, read, rs.backfill_days), []
     except recording.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
@@ -354,20 +359,14 @@ async def _probe_recording(
         participants=people.state,
         missing_scope=people.missing_scope,
         users=len(read) if rs.scope != "ids" else None,
+        unknown_user=unknown,
     )
 
 
-async def _probe_users(
-    token: str, read: list[tuple[int, str]], backfill_days: int
-) -> list[dict[str, Any]]:
-    """A users scope's probe over the users the source reads, each with its index in
-    `config.users` (`recording_scope.first_named`): the store looks up each of the first
-    PROBE_USERS, _PROBE_AT_ONCE at a time, and lists the newest window of the first. A user
-    the store does not know refuses BAD_CONFIG `unknown_user` with that index, never its
-    value: an add's and an update's probe read the config as sent, a check's the stored
-    one."""
+async def _look_up(token: str, looked: list[tuple[int, str]]) -> int | None:
+    """The index in `config.users` of the first of `looked` whom the store does not know,
+    None when it knows each: every one looked up, _PROBE_AT_ONCE at a time."""
     from server.clients import recording
-    from server.knowledge.app.recording_discovery import listing_entry
 
     gate = asyncio.Semaphore(_PROBE_AT_ONCE)
 
@@ -375,33 +374,51 @@ async def _probe_users(
         async with gate:
             return await recording.get_user(token, user) is not None
 
-    looked = read[:PROBE_USERS]
     try:
         with upstream_draw.step(batch=len(looked)):
             async with asyncio.TaskGroup() as group:
                 lookups = [group.create_task(known(u)) for _, u in looked]
     except ExceptionGroup as failed:
         raise failed.exceptions[0] from None
-    unknown = next((n for (n, _), t in zip(looked, lookups, strict=True) if not t.result()), None)
-    if unknown is not None:
-        raise BadConfigError(
-            f"config.users[{unknown}] is not a user of this account",
-            reason="unknown_user",
-            index=unknown,
-        )
+    return next((n for (n, _), t in zip(looked, lookups, strict=True) if not t.result()), None)
+
+
+async def _probe_users(
+    token: str, read: list[tuple[int, str]], backfill_days: int
+) -> list[dict[str, Any]]:
+    """The listing items of the newest window of the first of the users a scope reads
+    (`recording_scope.first_named`)."""
+    from server.clients import recording
+    from server.knowledge.app.recording_discovery import listing_entry
+
     if not read:
         return []
     window = recording_scope.plan_windows(datetime.now(UTC), backfill_days)[0]
-    pages = -(-PROBE_DOCUMENTS // recording_scope.LISTING_PAGE) + 1
+    pages = -(-PROBE_DOCUMENTS // recording.RECORDINGS_PAGE) + 1
     try:
         listing = await recording.user_recordings(
             token, read[0][1], start=window[0], end=window[1], max_pages=pages
         )
     except recording.UserGone:
-        return []  # removed since the lookup: each sync pass counts it
+        return []  # unknown to the store: each sync pass counts the user
     except recording.PageTokenExpired:
         raise SourceUnreachable("the store refused a page token; retry") from None
     return [f for e in listing.meetings if (f := listing_entry(e, user_key="")) is not None]
+
+
+def unknown_user(found: Probe) -> BadConfigError | None:
+    """The refusal of a probe that found a person the store does not know, naming their
+    index in `config.users`, never their value; None when it found none. An add and an
+    update refuse with it, and a check answers it as unreachable. A rotation goes on: the
+    walk counts such a person (`users_gone`), who must not hold back the credential that
+    replaces a revoked one."""
+    if found.unknown_user is None:
+        return None
+    return BadConfigError(
+        f"config.users[{found.unknown_user}] is not a user of this account",
+        reason="unknown_user",
+        index=found.unknown_user,
+    )
 
 
 def _slack_refusal(e: Exception) -> Exception:
@@ -575,4 +592,5 @@ __all__ = [
     "probe",
     "resolve",
     "sample",
+    "unknown_user",
 ]

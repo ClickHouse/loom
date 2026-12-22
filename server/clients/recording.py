@@ -56,7 +56,7 @@ PARTICIPANT_SCOPES = frozenset(
 PARTICIPANTS_SCOPE_NAMED = "meeting:read:list_past_participants:admin"
 MAX_PARTICIPANTS = 1000  # not a setting: bounds the pages one instance's read takes
 _PARTICIPANTS_PAGE = 300  # not a setting: the store's largest page
-_RECORDINGS_PAGE = 300  # not a setting: the store's largest page
+RECORDINGS_PAGE = 300  # not a setting: the store's largest page
 
 
 @dataclass(frozen=True)
@@ -179,7 +179,7 @@ async def user_recordings(
     params: dict[str, Any] = {
         "from": start.isoformat(),
         "to": end.isoformat(),
-        "page_size": _RECORDINGS_PAGE,
+        "page_size": RECORDINGS_PAGE,
     }
     meetings: list[dict[str, Any]] = []
     for _ in range(max_pages):
@@ -315,6 +315,7 @@ __all__ = [
     "MAX_PARTICIPANTS",
     "PARTICIPANTS_SCOPE_NAMED",
     "PARTICIPANT_SCOPES",
+    "RECORDINGS_PAGE",
     "CredentialRefused",
     "Listing",
     "NotFound",

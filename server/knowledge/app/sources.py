@@ -468,6 +468,8 @@ async def _probe_items(
     checked = source_probes.sample(items, kind)
     with _store_refusals(suffix):
         found = await source_probes.probe(kind, config, credential, items=checked)
+    if refused := source_probes.unknown_user(found):
+        raise refused
     if found.trashed:
         message = f"the source could not be listed: file {found.trashed[0]}: in the trash"
         raise ValidationError(f"{message}; restore it first{suffix}", code="SOURCE_UNREACHABLE")
@@ -2428,15 +2430,13 @@ async def _check(
         return KnowledgeSourceCheckOutput(
             name=src.name, reachable=False, summary=f"unreachable: {e}", checked_at=checked_at
         )
-    except BadConfigError as e:
-        # A recording scope's user the store no longer knows answers, as an unreachable
-        # store does; any other refusal is the caller's.
-        if e.extra.get("reason") != "unknown_user":
-            raise
+    if refused := source_probes.unknown_user(found):
+        # A recording scope's person the store no longer knows answers, as an unreachable
+        # store does.
         return KnowledgeSourceCheckOutput(
             name=src.name,
             reachable=False,
-            summary=f"refused: {caller_text(e)}",
+            summary=f"refused: {caller_text(refused)}",
             checked_at=checked_at,
         )
     plus = "+" if found.more else ""
@@ -2517,6 +2517,8 @@ async def _rotate(
         found = await source_probes.probe(
             src.kind, config, input.credential, items=checked, private=domain.private_slack(src)
         )
+    # A person of the stored config whom the store no longer knows refuses nothing here:
+    # the walk counts them (`source_probes.unknown_user`).
     probe = _probe_answer(found, len(checked), _probed_of(src))
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed

@@ -13715,9 +13715,12 @@ in ClickHouse as before.
      Rolled back to N-1 with scoped rows stored, N-1 reads such a row by `source_kind`
      as a recording source whose config names no meeting id: its turns list, write and
      retire nothing, so the source keeps its copies and stops syncing, and its `check`
-     fails, since its probe reads the config's `ids`. N-1 keeps the walk's state keys
-     (`window_cursor`, `users_gone`, `config_sha256`, `full_walked_from`) as N wrote
-     them, so N redeployed resumes at the cursor.
+     fails, since its probe reads the config's `ids`. N-1's `knowledge.source.list` and
+     `inspect` answer a scoped source's stored config whole, so every reader of its
+     namespace is shown its `users` and `exclude_users`, which N shows only to an
+     administrator of the namespace. N-1 keeps the walk's state keys (`window_cursor`,
+     `users_gone`, `config_sha256`, `full_walked_from`) as N wrote them, so N redeployed
+     resumes at the cursor.
      `tests/unit/test_knowledge_sources.py`, `tests/unit/test_recording_discovery.py`
      and `tests/unit/test_recording_budget_key.py` check N's side; the mixed-version
      gate does not check this rule.

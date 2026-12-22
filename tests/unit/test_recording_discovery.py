@@ -1,16 +1,19 @@
 """A `recording` source read by scope: its sync turns walk month windows of named users,
 newest first and window-major, survive refused page tokens and rate limits at the last
-listed user, count users the store no longer knows, and record their progress; and the
-stall gauge reads that progress. Over the in-memory registry and documents of
+listed user, pause with every source of their store account and app on a rate limit,
+count users the store no longer knows, and record their progress; and the stall gauge
+reads that progress. Over the in-memory registry and documents of
 test_knowledge_source_sync and a meeting store answered by a mock transport
 (tests/fixtures/recording_store.py)."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -115,7 +118,8 @@ def test_a_first_full_listing_walks_month_windows_newest_first_for_every_user(
     today = datetime.now(UTC).date()
     assert (windows[0][1], windows[-1][0]) == (today, today - timedelta(days=89))
     detail = _detail(world, NAME)
-    assert (detail["status"], detail["days_listed"], detail["days_total"]) == ("ok", 0, 90)
+    # Incremental now: its window runs from two days before the walk's start to today.
+    assert (detail["status"], detail["days_listed"], detail["days_total"]) == ("ok", 0, 3)
     assert recording_scope.window_shown(detail["window_cursor"])["window_phase"] == "incremental"
     # Every listed meeting is seen, and the stamp is the newest listed start.
     listed = [m["start_time"] for ms in store.meetings.values() for m in ms]
@@ -232,6 +236,48 @@ def test_a_rate_limit_ends_the_turn_at_the_last_listed_user_and_the_next_turn_re
     assert _written(world) == ["m-0", "m-1", "m-2"]
 
 
+def _on_account(name: str, users: list[str], **key: str) -> KnowledgeSource:
+    """Another source read by scope, on ZOOM_KEY's store account and app with `key`'s
+    changes."""
+    credential = json.dumps(json.loads(ZOOM_KEY) | key)
+    return dataclasses.replace(
+        _scoped(users=users, backfill_days=30),
+        name=name,
+        source_id=f"id-{name}",
+        credential_enc=seal("knowledge_sources.credential", credential),
+    )
+
+
+def test_a_rate_limit_pauses_every_source_on_the_same_store_account_and_app(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    upstream_budgets: FakeBudgets,
+) -> None:
+    """A 429 one source meets pauses the budget of its store account and app: a source on
+    the same account and app with its own secret then ends its turn rate_limited without
+    one request to the store's API, and a source on another app is not refused."""
+    store.add_user("u-sam", "sam@example.com")
+    store.add_user("u-kim", "kim@example.com")
+    first = _scoped(backfill_days=30)
+    same_app = _on_account("sales-calls", ["sam@example.com"], client_secret="another")
+    other_app = _on_account("ops-calls", ["kim@example.com"], client_id="zc-2")
+    window = (datetime.now(UTC).date() - timedelta(days=29)).isoformat()
+    store.rate_limited.add((ORDER[0], window))
+    world.sources = [first]
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world, NAME)["status"] == "rate_limited"
+    store.requests.clear()
+    world.sources = [same_app, other_app]
+    asyncio.run(source_sync.run_sync())
+    held = _detail(world, "sales-calls")
+    assert held["status"] == "rate_limited"
+    paused = datetime.fromisoformat(held["paused_until"]).timestamp()
+    assert paused == pytest.approx(upstream_budgets.now + store.retry_after_s, abs=2)
+    assert _detail(world, "ops-calls")["status"] == "ok"
+    asked = [unquote(r.url.path) for r in store.requests if r.url.host == "api.zoom.us"]
+    assert asked == ["/v2/users/kim@example.com/recordings"]
+
+
 def test_a_user_the_store_no_longer_knows_is_counted_once_and_keeps_their_copies(
     world: _World,  # noqa: F811
     store: RecordingStore,
@@ -321,6 +367,45 @@ def test_a_changed_config_starts_a_full_listing_once(
     assert len(store.listings()) == len(USERS)  # incremental again
 
 
+def test_a_config_changed_during_a_full_walk_starts_it_again_once(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A walk stopped inside a window and a changed `users`: the next turn walks a full
+    listing from its newest window and its first user, under the new config's digest, and
+    the turn after it goes on with that walk."""
+    world.sources = [_scoped()]
+    _cut_after(monkeypatch, 4, store)  # the first window, then the first user of the second
+    asyncio.run(source_sync.run_sync())
+    assert (_cursor(world).phase, _cursor(world).window, _cursor(world).user_key) == (
+        "full",
+        1,
+        KEYS[0],
+    )
+    changed = _scoped(users=USERS[:2])
+    world.sources = [changed]
+    store.requests.clear()
+    _cut_after(monkeypatch, 1, store)  # the new walk's first user
+    asyncio.run(source_sync.run_sync())
+    first = recording_scope.walk_order(SOURCE_ID, USERS[:2], frozenset())[0]
+    today = datetime.now(UTC).date().isoformat()
+    assert [(user, b) for user, _, b, _ in store.listings()] == [(first[1], today)]
+    cursor = _cursor(world)
+    assert (cursor.phase, cursor.window, cursor.user_key, cursor.listed_to) == (
+        "full",
+        0,
+        first[0],
+        None,
+    )
+    digest = recording_scope.config_sha256(recording_scope.parse(changed.config)[0])
+    assert _detail(world, NAME)["config_sha256"] == digest
+    store.requests.clear()
+    _cut_after(monkeypatch, 1, store)
+    asyncio.run(source_sync.run_sync())
+    assert (_cursor(world).window, _cursor(world).user_key) == (1, "")
+
+
 def test_a_source_paused_past_a_window_lists_in_full(
     world: _World,  # noqa: F811
     store: RecordingStore,
@@ -365,6 +450,39 @@ def test_a_full_walk_whose_last_turn_ends_short_is_not_walked_again(
     store.requests.clear()
     asyncio.run(source_sync.run_sync())
     assert len(store.listings()) == 3 * len(USERS)
+
+
+@pytest.mark.parametrize("short", [False, True], ids=["complete", "short"])
+def test_a_full_sync_asked_for_during_a_walk_starts_another_however_the_walk_ends(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+    short: bool,
+) -> None:
+    """A full sync asked for after a walk began is served by a walk that begins after it:
+    the next turn walks from the newest window again, and once that walk ends, complete or
+    short of complete, the turn after it lists incrementally."""
+    world.sources = [_scoped()]
+    uncut = source_sync.Pass.cut_by
+    _cut_after(monkeypatch, 4, store)  # the first window, then the first user of the second
+    asyncio.run(source_sync.run_sync())
+    _with_detail(world, full=True, requested_at=datetime.now(UTC).isoformat())
+    monkeypatch.setattr(source_sync.Pass, "cut_by", uncut)
+    if short:
+        store.add_meeting(ORDER[0], store.meeting("m-broken", _days_ago(70)))
+        store.broken.add("m-broken")
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    today = datetime.now(UTC).date().isoformat()
+    assert store.listings()[0][2] == today and len(store.listings()) == 3 * len(USERS)
+    detail = _detail(world, NAME)
+    assert (detail["status"], _cursor(world).phase) == (
+        ("failed" if short else "ok"),
+        "incremental",
+    )
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(store.listings()) == len(USERS)  # one incremental window, not a third walk
 
 
 def test_a_walk_longer_than_the_full_interval_whose_last_turn_ends_short_is_not_walked_again(
@@ -495,18 +613,22 @@ def test_checkpoints_are_saved_at_most_every_thirty_seconds_and_at_each_window_e
     store: RecordingStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """130 users listed one second apart in one window: four saves by the throttle and one
-    at the window's end."""
+    """130 users listed one second apart in one window: a save after each 30 seconds of
+    listing, four, and one at the window's end."""
     users = [f"person{n}@example.com" for n in range(130)]
     for n, email in enumerate(users):
         store.add_user(f"p-{n}", email)
     world.sources = [_scoped(users=users, backfill_days=30)]
     clock = {"t": 0.0}
 
-    def monotonic() -> float:
-        clock["t"] += 1.0
-        return clock["t"]
+    def listed(request: httpx.Request) -> httpx.Response:
+        # Each listing takes a second, however often the walk reads the clock.
+        if request.url.path.endswith("/recordings"):
+            clock["t"] += 1.0
+        return store.answer(request)
 
+    client = httpx.AsyncClient(transport=httpx.MockTransport(listed))
+    monkeypatch.setattr(recording, "get_client", lambda: client)
     saves: list[dict[str, Any]] = []
     real = recording_discovery.source_ops.save_sync_detail
 
@@ -514,10 +636,10 @@ def test_checkpoints_are_saved_at_most_every_thirty_seconds_and_at_each_window_e
         saves.append(changes)
         return await real(src, changes)
 
-    monkeypatch.setattr(recording_discovery, "_monotonic", monotonic)
+    monkeypatch.setattr(recording_discovery, "_monotonic", lambda: clock["t"])
     monkeypatch.setattr(recording_discovery.source_ops, "save_sync_detail", save)
     asyncio.run(source_sync.run_sync())
-    assert len(saves) == 5
+    assert len(saves) == len(users) // int(recording_scope.CHECKPOINT_EVERY_S) + 1
     assert not any("@" in json.dumps(s) for s in saves)
 
 
@@ -584,7 +706,6 @@ def test_the_probe_looks_up_twenty_people_eight_at_once_and_names_an_unknown_one
     draw_scope: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.core.errors import BadConfigError
     from server.knowledge.app import source_probes
 
     people = [f"person{n}@example.com" for n in range(25)]
@@ -605,9 +726,10 @@ def test_the_probe_looks_up_twenty_people_eight_at_once_and_names_an_unknown_one
     client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
     monkeypatch.setattr(recording, "get_client", lambda: client)
     config = _scoped(users=people).config
-    with pytest.raises(BadConfigError) as refused:
-        asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
-    detail = refused.value.to_detail()
+    found = asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
+    refused = source_probes.unknown_user(found)
+    assert refused is not None
+    detail = refused.to_detail()
     assert (detail["reason"], detail["index"]) == ("unknown_user", 4)
     assert "person4" not in detail["message"]
     lookups = [r for r in store.requests if r.url.path.count("/") == 3 and "/users/" in r.url.path]
@@ -623,14 +745,12 @@ def test_the_probe_names_an_unknown_user_by_their_index_as_sent_and_skips_exclud
     """A user named twice before the unknown one, and an excluded one, move the index of
     no user: it is the position in the list the request sent. An excluded user is never
     looked up."""
-    from server.core.errors import BadConfigError
     from server.knowledge.app import source_probes
 
     sent = [USERS[0], USERS[0].upper(), "left@example.com", USERS[1], "stranger@example.com"]
     config = _scoped(users=sent, exclude_users=["left@example.com"]).config
-    with pytest.raises(BadConfigError) as refused:
-        asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
-    assert refused.value.to_detail()["index"] == 4
+    found = asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
+    assert found.unknown_user == 4
     looked = [r.url.path for r in store.requests if r.url.path.count("/") == 3]
     assert len(looked) == 3 and not any("left" in path for path in looked)
 

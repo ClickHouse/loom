@@ -67,6 +67,7 @@ from tests.unit.single_user import serve
 ORG, NS = "acme", "code-acme-app"
 FOLDER = "1AbCdEfGhIjKlMnOp"
 SECRET = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
+REAL_PROBE = source_probes.probe
 
 
 class _Store:
@@ -5074,14 +5075,12 @@ def test_a_check_answers_a_user_the_store_does_not_know_and_raises_any_other_ref
     asyncio.run(
         app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
     )
-    refusal = {
-        "raised": BadConfigError(
-            "config.users[1] is not a user of this account", reason="unknown_user", index=1
-        )
-    }
+    refusal: dict[str, Exception | None] = {"raised": None}
 
     async def _probe(kind: str, config: dict[str, Any], credential: str, **_: Any) -> Any:
-        raise refusal["raised"]
+        if refusal["raised"] is not None:
+            raise refusal["raised"]
+        return source_probes.Probe(documents=4, users=3, unknown_user=1)
 
     monkeypatch.setattr(source_probes, "probe", _probe)
     check = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="calls")
@@ -5090,6 +5089,40 @@ def test_a_check_answers_a_user_the_store_does_not_know_and_raises_any_other_ref
     refusal["raised"] = BadConfigError("config.provider: one of zoom")
     with pytest.raises(BadConfigError, match="config.provider"):
         asyncio.run(app.handle_knowledge_source_check(check))
+
+
+def test_a_scoped_source_rotates_past_a_person_the_store_no_longer_knows(
+    fake: _Store, scoped: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new credential is probed against the stored config, and a person who left the
+    store account, whom the walk counts, does not refuse it: an update could not drop that
+    person while the stored credential is revoked, so a refusal here would leave no way
+    out but removing the source."""
+    import httpx
+
+    from server.clients import recording
+    from tests.fixtures.recording_store import RecordingStore
+
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+    store = RecordingStore()
+    store.add_user("u-ada", PEOPLE[0])  # the other two have left the account
+    client = httpx.AsyncClient(transport=httpx.MockTransport(store.answer))
+    monkeypatch.setattr(recording, "get_client", lambda: client)
+    monkeypatch.setattr(source_probes, "probe", REAL_PROBE)
+    new = json.dumps({"account_id": "acc", "client_id": "zc", "client_secret": "rotated"})
+    body = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="calls", credential=new)
+    out = asyncio.run(app.handle_knowledge_source_rotate(body))
+    assert out.probe.users == 3
+    assert app.credential_of(fake.rows[(ORG, NS, "calls")]) == new
+    assert [user for user, *_ in store.listings()] == [PEOPLE[0]]
+    # An add of the same people is refused, naming the first unknown one by index.
+    config = BY_SCOPE | {"participants_notified": True}
+    again = _add(name="calls-2", kind="recording", config=config, credential=new)
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(again))
+    assert refused.value.to_detail()["index"] == 1
 
 
 def test_only_a_namespace_administrator_is_shown_the_people_a_source_reads(

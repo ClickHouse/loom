@@ -3797,8 +3797,9 @@ people, not of named meetings. Every recording option goes in `config`, none in
 - **During an upgrade** such a config is written only once every Loom process runs a
   build that reads it; until then `add` and `update` answer `OVERLOADED` reason
   `rollout_incomplete` with `retry_after_s` 30.
-- `knowledge.source.update` replaces the stored config with `config`, probed first; a
-  changed config lists every window again at the next sync.
+- `knowledge.source.update` replaces the stored config with `config`, checked as an add
+  checks one and probed first; a changed config lists every window again at the next
+  sync. A source of another kind refuses `config`.
 
 The source lists in windows of at most 30 days, newest first: each window for every person
 before the next older one, so the newest meetings of everyone come first. It records where
@@ -3808,7 +3809,9 @@ the first full listing is done, each listing reaches from two days before the st
 last one that finished to the day it starts, and lists 50 people before it writes their
 meetings, so a pass that runs out of time keeps what the batches before it wrote. A full
 listing walks every window again once `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`
-has passed since the last one ended, however many turns that one took. A person the store
+has passed since the last one ended, however many turns that one took. A full sync request
+starts one at the next turn; made while a full listing runs, it starts that listing again
+from the newest window. A person the store
 answers as unknown is counted in `users_not_found`; their stored copies stay, and they are
 asked about again at the next full listing. A page token the store answers as expired
 starts that person's window again, up to three times, after which the turn ends
@@ -3821,11 +3824,13 @@ starts that person's window again, up to three times, after which the turn ends
 `window_end`, `window_advanced_at` (when a window was last listed to its end; the alert
 [`LoomRecordingDiscoveryStalled`](../operations/alerts.md#loomrecordingdiscoverystalled)
 reads it), `page_token_expired` and `users_not_found`. The probe looks up the first 20
-people the source reads, exclusions skipped, refusing `BAD_CONFIG` reason
-`unknown_user` with `detail.index`, the person's position in `config.users` as sent
-(as stored for a check), for one the store does not know; it then lists the newest
-month of the first person: `documents` counts that month and `users` how many people
-the source reads.
+people the source reads, exclusions skipped, and lists the newest month of the first
+person: `documents` counts that month and `users` how many people the source reads. For a
+person the store does not know, an add or an update refuses `BAD_CONFIG` reason
+`unknown_user` with `detail.index`, the person's position in `config.users` as sent, and
+a check answers `reachable: false` with that refusal, by the position as stored. A
+rotation goes on: the walk counts such a person, so one who left the store account never
+holds back the credential that replaces a revoked one.
 
 A recording copy is created at the meeting's start and last changed when its transcript
 was finished. A search with `since` or `until` and no `date` compares each

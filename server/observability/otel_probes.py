@@ -501,6 +501,8 @@ def _probe_slack_follow(now: Any = None) -> _Series:
 # end, in full-listing intervals. An id list walks no windows, and its config names no
 # scope. ClickHouse-only, as the Slack follow lag: under the Postgres authority both tables'
 # rows are the first boot's frozen copy, so no gauge is registered there.
+# not a setting: a bound on one gauge's read, far above any deployment's recording sources.
+_RECORDING_STALL_LIMIT = 100_000
 _RECORDING_STALL_SQL = f"""
         SELECT JSONExtractString(detail, 'window_advanced_at') AS advanced
         FROM loom.code_index_state FINAL
@@ -510,7 +512,7 @@ _RECORDING_STALL_SQL = f"""
               FROM loom.knowledge_sources FINAL
               WHERE active AND source_kind = 'recording'
                 AND JSONExtractString(config_json, 'scope') NOT IN ('', 'ids'))
-        LIMIT {SLACK_FOLLOW_LIMIT}
+        LIMIT {_RECORDING_STALL_LIMIT}
 """
 
 

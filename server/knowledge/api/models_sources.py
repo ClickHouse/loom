@@ -2003,9 +2003,8 @@ class KnowledgeSourceUpdateInput(PerItemInput):
     )
     config: dict[str, Any] | None = Field(
         default=None,
-        description="A recording source's whole config, replacing the stored one (the add's "
-        "config rules); null keeps it. A scope that reads more people or days than before "
-        "needs participants_notified: true in it. Another kind is refused.",
+        description="Recording only: the whole config, replacing the stored one and checked "
+        "as on add; default unchanged.",
     )
     mine_decisions: bool | None = Field(
         None,

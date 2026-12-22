@@ -39,7 +39,6 @@ MAX_USERS = 500  # not a setting: the wire bound of config.users
 MAX_EXCLUDED = 500  # not a setting: the wire bound of config.exclude_users
 MAX_BACKFILL_DAYS = 3_650  # not a setting: the wire bound of config.backfill_days
 DEFAULT_BACKFILL_DAYS = 30  # not a setting: the wire default of config.backfill_days
-LISTING_PAGE = 300  # not a setting: the store's largest page
 MAX_WINDOW_PAGES = 34  # not a setting: about 10,000 meetings of one user in one window
 PAGE_RESTARTS = 3  # not a setting: expired-token restarts of one window in one turn
 # The most listing a crash repeats; it bounds the state rows a turn inserts.
@@ -411,7 +410,6 @@ __all__ = [
     "ID_RE",
     "INCREMENTAL_BATCH",
     "KEYS",
-    "LISTING_PAGE",
     "MAX_BACKFILL_DAYS",
     "MAX_EXCLUDED",
     "MAX_IDS",

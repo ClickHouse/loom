@@ -10,9 +10,10 @@ its first page and never writes a meeting twice; after PAGE_RESTARTS restarts th
 before the start of the last complete one to the day it starts, however many turns it
 takes; it lists INCREMENTAL_BATCH users before it writes them, so it reads the stored
 copies at what it listed once a batch, and a pass bound reached while it lists costs at
-most one batch's listing. A full listing starts again when one is asked for after the last
-full walk began, or is due a full interval after it ended, when the source was paused past
-a window, and when its config changed.
+most one batch's listing. A full listing starts when one is due a full interval after the
+last full walk ended, when the source was paused past a window, and when its config
+changed. A full sync request is served by the first full walk that begins after it: one
+made while a walk runs starts another at the next turn, from wherever that walk stands.
 
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
@@ -124,10 +125,16 @@ class _Walk:
             # It ends on the day it started, so a user it lists in a later turn is listed
             # to the day the next one reaches back from.
             window = incremental_window(cursor.listed_to or cursor.started_at, cursor.started_at)
+        began = (
+            cursor.started_at
+            if cursor is not None and cursor.phase == "full"
+            else parse_iso_aware(detail.get("full_walked_from"))
+        )
         if (
             cursor is None
             or changed
-            or (cursor.phase == "incremental" and (window is None or _full_asked(detail)))
+            or _full_asked(detail, began)
+            or (cursor.phase == "incremental" and (window is None or sync.full_due(detail)))
         ):
             # A changed config lists as a first listing does, so the people it adds read
             # as a backfill; every full listing asks once more the users the store did not
@@ -186,7 +193,8 @@ class _Walk:
         """The whole listing is walked. A full one records when it ended, from which the
         next full listing is due, and when it began, so a full request made before then is
         served. It hands over to incremental listings from its start, and an incremental
-        one's start is where the next one reaches back from."""
+        one's start is where the next one reaches back from: the next listing's days, as
+        of now, are the ones the state counts."""
         start = self.cursor.started_at
         if self.cursor.phase == "full":
             # The walk's own record: its last turn may end short of complete (a meeting
@@ -204,6 +212,8 @@ class _Walk:
             }
         else:
             self.cursor = replace(self.cursor, listed_to=start, window=0, user_key="")
+        upcoming = incremental_window(start, self.now)
+        self.result.kind_state["days_total"] = window_days(upcoming) if upcoming else 0
         self.advance(window=True)
 
     async def checkpoint(self) -> None:
@@ -226,14 +236,13 @@ class _Walk:
             raise sync.SourceGone(source_key(self.src.org, self.src.namespace, self.src.name))
 
 
-def _full_asked(detail: dict[str, Any]) -> bool:
-    """Whether a full listing is asked for or due. A request counts only when it was made
-    after the last full walk began: one whose last turn ended short leaves the request it
-    served standing."""
-    walked = parse_iso_aware(detail.get("full_walked_from"))
+def _full_asked(detail: dict[str, Any], began: datetime | None) -> bool:
+    """Whether a full sync was asked for after `began`, the start of the running full walk
+    or of the last one. A walk serves the requests made before it began, also when its
+    last turn ends short and leaves the one it served standing; one made after it began is
+    served by the next walk."""
     asked = parse_iso_aware(detail.get("requested_at"))
-    requested = bool(detail.get("full")) and (walked is None or asked is None or asked > walked)
-    return requested or sync.full_due(detail)
+    return bool(detail.get("full")) and (began is None or (asked is not None and asked > began))
 
 
 def _older(wait: object, oldest: date) -> bool:
@@ -335,8 +344,10 @@ async def _write(
             fetch_and_write, src, source, f, meta, run, result, new=prior is None
         )
         source.listed[f["id"]] = f  # what `describe` reads, held only while it is handled
-        handled = await sync.sync_item(src, f, f["uri"], prior, run, result, write, meta=meta)
-        del source.listed[f["id"]]
+        try:
+            handled = await sync.sync_item(src, f, f["uri"], prior, run, result, write, meta=meta)
+        finally:
+            del source.listed[f["id"]]
         if not handled:
             return False
     return True

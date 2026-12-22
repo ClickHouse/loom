@@ -59,10 +59,12 @@ def _chunk(
     written: str = "now()",
     tags: tuple[str, ...] = (),
     created: str | None = None,
+    kind: str | None = None,
 ) -> str:
     """One embedded chunk of `uri`, its document dated `source_date` and created `created`
-    by its source (ISO 8601 texts, as a write stores them) and written at `written` (SQL)."""
-    fields = {"source_modified_at": source_date, "source_created_at": created}
+    by its source (ISO 8601 texts, as a write stores them), of source kind `kind`, and
+    written at `written` (SQL)."""
+    fields = {"source_modified_at": source_date, "source_created_at": created, "source_kind": kind}
     metadata = json.dumps({key: value for key, value in fields.items() if value is not None})
     listed = "[" + ", ".join(f"'{t}'" for t in tags) + "]"
     return (
@@ -319,11 +321,14 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
 
 
 def test_a_date_range_reads_the_created_date_of_the_kinds_dated_by_it() -> None:
+    """Each bound compares the arm, bound by parameter with no kind named in the text, and
+    `since` first passes the column the arm can only narrow."""
     where, params = _common_where(_q(dated=RANGE, created_kinds=("recording",)))
     dated = [term for term in where if "dated_since" in term or "dated_until" in term]
-    assert len(dated) == 2
-    assert all("source_kind') IN {created_kinds:Array(String)}" in term for term in dated)
-    assert all("source_created_at" in term and "dated_at)" in term for term in dated)
+    assert dated[0] == "dated_at >= {dated_since:DateTime}" and len(dated) == 3
+    assert all("source_kind') IN {created_kinds:Array(String)}" in term for term in dated[1:])
+    assert all("source_created_at" in term and "dated_at)" in term for term in dated[1:])
+    assert not any("'recording'" in term for term in where)
     assert params["created_kinds"] == ["recording"]
     # Without a range the kinds bind nothing: no term reads a date.
     where, params = _common_where(_q(created_kinds=("recording",)))
@@ -404,6 +409,32 @@ def test_a_creation_range_keeps_the_documents_created_inside_it() -> None:
         _chunk("not-a-time", created="soon"),
     )
     assert found == {"inside", "no-creation-time", "not-a-time"}
+
+
+def _dated_by_kind() -> tuple[str, ...]:
+    """A meeting copy that started an hour before SINCE and was finished an hour after it, a
+    meeting copy with no start, finished an hour after, and a page created an hour before
+    and changed an hour after."""
+    before, after = _iso(SINCE - timedelta(hours=1)), _iso(SINCE + timedelta(hours=1))
+    return (
+        _chunk("meeting", kind="recording", created=before, source_date=after),
+        _chunk("meeting-no-start", kind="recording", source_date=after),
+        _chunk("page", kind="gdrive", created=before, source_date=after),
+    )
+
+
+@needs_clickhouse
+def test_an_unset_date_bounds_a_meeting_by_its_start_and_the_rest_by_their_change() -> None:
+    """With the kinds an unset date resolves, the meeting copy falls on the far side of
+    each bound by its start, while the copy with no start and the page are judged by their
+    change; `modified` resolves none, so every row is judged by its change."""
+    rows = _dated_by_kind()
+    kinds = ("recording",)
+    since, until = DateRange(since=SINCE), DateRange(until=SINCE)
+    assert _found(_q(dated=since, created_kinds=kinds), *rows) == {"meeting-no-start", "page"}
+    assert _found(_q(dated=until, created_kinds=kinds), *rows) == {"meeting"}
+    assert _found(_q(dated=since), *rows) == {"meeting", "meeting-no-start", "page"}
+    assert _found(_q(dated=until), *rows) == set()
 
 
 def test_a_cursor_holds_to_the_sources_kinds_and_date_it_was_cut_for() -> None:
