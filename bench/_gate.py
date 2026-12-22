@@ -301,7 +301,7 @@ def parse_calibration(spec: str) -> JudgeCalibration | None:
         return None
     p = Path(s)
     # Python's own text for the errors caught below says neither that the value was read as
-    # a calibration file nor which four fields that file holds.
+    # a calibration file nor which four fields it needs.
     try:
         if p.exists():
             obj = json.loads(p.read_text())

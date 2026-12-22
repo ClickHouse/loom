@@ -1490,15 +1490,47 @@ STORED_ALIASED_TWICE = (
 # `Unpaid Bills` folds as the alias `unpaid bill` of the entity type `invoice`, so the
 # command that retires it names `invoice` too.
 INVOICE_NOTED = "also matches: invoice (pending)\n"
+# `Citation` stored pending with the alias `related_to`, then `references` stored holding
+# that alias. Stored with only a description, `references` follows the seed and serves its
+# `related_to`; removing that alias copies the seed's other relation fields, so the message
+# names the removal. Stored with `inverse` and `from_types` cleared, the seed's alias it
+# copied is its only relation field: without it `references` follows the seed, which serves
+# `related_to` again, so the message names the retire of `references` instead.
+CITATION_PENDING: dict[str, Any] = {
+    "kind": "entity_type",
+    "name": "Citation",
+    "aliases": ["related_to"],
+    "status": "pending",
+}
+SEED_FOLLOWED_BY_COPY: dict[str, Any] = {"name": "references", "description": "Ours."}
+SEED_ALIAS_LEFT: dict[str, Any] = {"name": "references", "inverse": "", "from_types": []}
+ACCEPT_CITATION: dict[str, Any] = {"kind": "entity_type", "name": "Citation"}
+REMOVE_FROM_REFERENCES_COMMAND = (
+    "loom ontology set references --kind relation_verb --namespace eng --remove-alias related_to"
+)
+RETIRE_REFERENCES_COMMAND = "loom ontology retire references --kind relation_verb --namespace eng"
+CITATION_HELD = (
+    "Not registered: Citation would serve its stored alias related_to, which is already an "
+    "alias of relation references; remove the alias from Citation in the same write: in "
+    "Structure, or by sending `aliases: []`, or, if `loom ontology set` sent this write, by "
+    "adding `--remove-alias related_to` to that command; or "
+)
+CITATION_FREED = (
+    f"{CITATION_HELD}remove the alias from references: in Structure, or with "
+    f"`{REMOVE_FROM_REFERENCES_COMMAND}`."
+)
+CITATION_RETIRED = (
+    f"{CITATION_HELD}retire references: in Structure, or with `{RETIRE_REFERENCES_COMMAND}`."
+)
 
 
 # A write refused for an alias it did not send, the command that has the term holding that
 # alias give it up and what it prints on standard error, the refusal's message, and the
 # alias the same write is refused for once that command ran: another one the write serves
-# that another term holds, the same one when another word holds it too, or None when it
-# registers. The message names the command only when it frees every alias the write serves
-# that another term holds; in each case here whose message names it, the write then
-# registers.
+# that another term holds, the same one when another word holds it too or the other term
+# serves it again, or None when it registers. The message names the command only when it
+# frees every alias the write serves that another term holds; in each case here whose
+# message names it, the write then registers.
 @pytest.mark.parametrize(
     ("before", "write", "command", "noted", "message", "then"),
     [
@@ -1549,6 +1581,30 @@ INVOICE_NOTED = "also matches: invoice (pending)\n"
             RETIRE_RELATED_TO_COMMAND,
             "",
             STORED_KEPT,
+            None,
+        ),
+        (
+            [CITATION_PENDING, SEED_FOLLOWED_BY_COPY],
+            ACCEPT_CITATION,
+            REMOVE_FROM_REFERENCES_COMMAND,
+            "",
+            CITATION_FREED,
+            None,
+        ),
+        (
+            [CITATION_PENDING, SEED_ALIAS_LEFT],
+            ACCEPT_CITATION,
+            REMOVE_FROM_REFERENCES_COMMAND,
+            "",
+            CITATION_RETIRED,
+            "related_to",
+        ),
+        (
+            [CITATION_PENDING, SEED_ALIAS_LEFT],
+            ACCEPT_CITATION,
+            RETIRE_REFERENCES_COMMAND,
+            "",
+            CITATION_RETIRED,
             None,
         ),
     ],

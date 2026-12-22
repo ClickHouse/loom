@@ -494,13 +494,14 @@ def _unsent_alias(
     of `own`, the aliases the term serves after the write; the write did not send it, and
     another term holds it. `relation` is the relation verb the write stores, None for
     another kind. `held` and `holders` come from `_check_names`: for each folded word other
-    terms hold, its holder, and how many of their words fold to it, a term's name and an
-    alias that folds as that name counted once. The first fix changes no other term: the
-    same write sending `rest`, with another relation field or alias set when that write
-    would follow the seed and serve an alias another term holds (`_still_held`). The second
-    has the holder give `alias` up, and is named only when no other alias of `own` is held
-    and `holders` counts one word for `alias`, so that one command frees every alias of
-    `own` other terms hold."""
+    terms hold, its holder, and how many of their words fold to it, counted as
+    `_check_names` says. The first fix changes no other term: the same write sending `rest`,
+    with another relation field or alias set when that write would follow the seed and
+    serve an alias another term holds (`_still_held`). The second has the holder give
+    `alias` up: by removing it where the holder then serves only its other aliases
+    (`_frees`), by retiring otherwise. It is named only when no other alias of `own` is
+    held and `holders` counts one word for `alias`, so that one command frees every alias
+    of `own` other terms hold."""
     key = key_text(alias)
     # `rest` leaves out every alias another term holds, so the same write sending it is not
     # refused for the next one.
@@ -510,11 +511,11 @@ def _unsent_alias(
     if not others and holders[key] == 1:
         theirs, other = held[key]
         commands = _commands(other, input.namespace)
-        if theirs is None:
-            fix, command = f"retire {other['name']}", commands["retire"]
-        else:
+        if theirs is not None and _frees(theirs, other):
             fix = f"remove the alias from {other['name']}"
             command = f"{commands['set']} --remove-alias {shlex.quote(theirs)}"
+        else:
+            fix, command = f"retire {other['name']}", commands["retire"]
         or_fix = f"; or {fix}: in Structure, or with `{command}`"
     words = {"name": input.name, "or_fix": or_fix}
     # The write keeps the stored aliases only when it sends none.
@@ -568,6 +569,19 @@ def _still_held(
     serves the seed's."""
     after = _candidate(input, stored, {**input.relation_fields(), "aliases": rest})
     return next((a for a in relations.inherited(after).aliases if key_text(a) in held), None)
+
+
+def _frees(theirs: str, other: Mapping[str, Any]) -> bool:
+    """Whether removing the alias `theirs` from `other`, as `loom ontology set
+    --remove-alias` does, leaves it serving only its other aliases. Another kind serves its
+    stored aliases. A relation verb is stored as `_candidate` builds it, over the fields it
+    serves, and one left with no relation field follows the seed relation and serves the
+    seed's aliases: `theirs` again where it is the seed's, so the refusal comes back."""
+    rel = _served_relation(other)
+    if rel is None:
+        return True
+    left = replace(rel, aliases=tuple(a for a in rel.aliases if a != theirs))
+    return relations.inherited(left).aliases == left.aliases
 
 
 def _held_words(theirs: str | None, other: Mapping[str, Any]) -> dict[str, str]:
