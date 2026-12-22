@@ -276,8 +276,11 @@ def test_the_page_a_question_is_asked_from_stays_out_of_its_plan(
         ("loom_memory_search", query),
         ("loom_knowledge_search", query),
     ]
-    # The model still reads the question as it was sent, its page included.
-    assert {"role": "user", "content": sent} in messages
+    # The model still reads the question as it was sent, its page included, after the
+    # caller's line.
+    assert [m for m in messages if m["role"] == "user"] == [
+        {"role": "user", "content": f"Caller context: viewer\n\n{sent}"}
+    ]
 
 
 @pytest.mark.parametrize(
@@ -294,9 +297,7 @@ def test_incomplete_page_context_stays_in_the_question(message: str) -> None:
 
 
 def test_the_model_is_offered_no_input_the_mcp_listing_hides() -> None:
-    offered = tools.Tools("org", "ns", "t", "r").descriptors(
-        context.relevant({"code.symbol", "insights.catalog", "help.search"})
-    )
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     by_name = {t["function"]["name"]: t["function"]["parameters"]["properties"] for t in offered}
     # `lead` is accepted when a call names it and costs the model no schema text.
     assert set(by_name["loom_code_symbol"]) == {
@@ -322,10 +323,9 @@ def test_every_tool_the_model_may_be_offered_says_what_it_does(
 ) -> None:
     # With a ClickHouse user per statement the SQL tool is offered too.
     monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
-    every = context.relevant({"insights.catalog", "help.search"})
-    offered = tools.Tools("org", "ns", "t", "r").descriptors(every)
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     assert {t["function"]["name"] for t in offered} == {
-        OPERATIONS_BY_NAME[op].mcp_tool_name for op in every
+        OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER
     }
     for tool in offered:
         name, text = tool["function"]["name"], tool["function"]["description"]
@@ -353,25 +353,46 @@ def test_the_assistant_connection_accepts_the_planned_symbol_read() -> None:
 
 
 @pytest.mark.parametrize(
-    ("question", "offered"),
-    [("How many memories are still waiting for an embedding?", True), ("What waits here?", False)],
+    "question",
+    [
+        "How many memories are still waiting for an embedding?",
+        "What waits here?",
+        "Who calls `authorize_request`?",
+        "How do I rotate a token?",
+        "hello",
+        "our deployment policy",
+    ],
 )
-def test_a_count_of_what_waits_keeps_the_sql_tools(question: str, offered: bool) -> None:
-    plan = {op for op, _ in context.initial([question])}
-    names = {
-        t["function"]["name"]
-        for t in tools.Tools("org", "ns", "t", "r").descriptors(context.relevant(plan))
+def test_the_roster_is_the_same_whatever_the_question(
+    question: str, offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With a ClickHouse user per statement the SQL tools are offered too.
+    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    sent: list[list[dict[str, Any]]] = []
+
+    class Replay:
+        async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
+            sent.append(descriptors)
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.text = "Nothing stored in Loom answers this."
+            yield turn.text
+
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+    run(question)
+    # The tools lead the prefix the provider caches: only the host's first reads follow
+    # the question.
+    (descriptors,) = sent
+    assert {t["function"]["name"] for t in descriptors} == {
+        OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER
     }
-    # `agent._arguments` refuses a call to a tool the plan did not offer.
-    assert ({"loom_insights_catalog", "loom_insights_query"} <= names) is offered
-    assert "loom_namespace_worklist" in names
+    assert {"loom_insights_catalog", "loom_insights_query", "loom_namespace_worklist"} <= {
+        t["function"]["name"] for t in descriptors
+    }
 
 
-@pytest.mark.parametrize(
-    "plan", [set(_SEARCHES), {"code.symbol"}, {"help.search"}, {"insights.catalog"}, set()]
-)
-def test_the_worklist_is_offered_whatever_the_plan(plan: set[str]) -> None:
-    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.relevant(plan))
+def test_the_roster_offers_the_worklist() -> None:
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     by_name = {t["function"]["name"]: t["function"] for t in offered}
     # A question the rule missed still has the tool; its limit is the connection's, and
     # its one input names at most one kind, with no null alternative.

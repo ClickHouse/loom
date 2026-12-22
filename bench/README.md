@@ -329,6 +329,14 @@ External harnesses with loom plugged in live in their own folders:
   graded passes?
 - **`ask_cost_rollup.py`** — what a `memory.ask` outcome costs per consumer
   per day, joined to the `used` / `evidence` events.
+- **`assistant_cache_replay.py`** — what prompt caching saves the answer loop on the
+  `anthropic` and `bedrock` routes: 20 questions over a synthetic corpus
+  (`fixtures/assistant_cache_replay/`) asked through `assistant.ask` with
+  `assistant_prompt_cache` off, then on, priced from `cost.summary`, with each answer's
+  support and verified refs checked against its golden answer. `--pair` also reads from
+  the ledger that a question after a greeting reads the prefix the greeting cached.
+  Spends model money and changes two live settings while it runs, caching and its
+  lifetime (pinned to `5m`), putting both back at its end.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired

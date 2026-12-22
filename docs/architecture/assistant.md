@@ -72,10 +72,12 @@ Every native tool request goes through `/mcp?toolset=assistant` in process, in a
 child task with the answer's bearer and run id. It passes token verification,
 revocation, namespace and row-reach checks, role gates, idempotency and operation
 accounting. The existing assistant roster and forced arguments prevent writes,
-reinforcement, arbitrary run ids and recursive assistant calls. The model sees a
-bounded subset of schemas for relevant read operations, without provider overrides,
-each with one sentence on what the tool does that names no other tool, since the model
-may not be offered it.
+reinforcement, arbitrary run ids and recursive assistant calls. Every answer offers the
+model one fixed roster of read operations, whatever its question (`ROSTER` in
+`server/assistant/domain/context.py`: 20 operations, the SQL tool only where each
+statement runs as its own database user). Each comes with a bounded schema, without
+provider overrides, and with one sentence on what the tool does that names no other
+tool, since a deployment may not offer that other tool.
 Tool results and history are untrusted data and confer no authority.
 
 ### Support
@@ -210,7 +212,10 @@ The answer's ledger row, the op's and the chat route's alike, carries
 (`server/assistant/app/ledger_facts.py`); the last holds each leg as `leg=state[:reason]`,
 as a search's own row does. They are counts and states: no source name or filter
 reaches the ledger. A failed answer's row counts the searches it made before it failed.
-A mirrored answer's row is marked and keeps none of them (`event_args.marked_request_args`).
+The same row carries `out_cache_read_tokens` and `out_cache_write_tokens`, the prompt
+tokens its model turns read from the provider's cache and wrote to it, both lifetimes
+summed ([Prompt caching](#prompt-caching)). A mirrored answer's row is marked and keeps
+none of them (`event_args.marked_request_args`).
 
 ### What an abstention lists
 
@@ -334,10 +339,10 @@ search, and an item's words never choose the kind of read. Questions about what 
 for a decision, or about conflicts unless the question reads as help (how to settle
 one), read
 `namespace.worklist`, and that rule is checked before the count rule; one that also asks
-for a count or a trend reads the analysis catalog after the worklist, because the SQL
-tools are offered only with the catalog and the worklist counts conflicts, disputed
-definitions, changed evidence, open reports, stale verifications, reviews, proposals,
-drafted answers, skill drafts and waiting corrections alone. Named code
+for a count or a trend reads the analysis catalog after the worklist, because the
+worklist counts conflicts, disputed definitions, changed evidence, open reports, stale
+verifications, reviews, proposals, drafted answers, skill drafts and waiting corrections
+alone. Named code
 questions use a symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.
@@ -920,6 +925,17 @@ cancellable state is put in an analytical table. Existing request and cost ledge
 audit and exposure records keep their current storage and erasure rules. This change
 adds no content table, identity database or schema migration.
 
+A provider that caches the answer loop's prompt prefix ([Prompt caching](#prompt-caching))
+holds the instructions, the tool descriptors and, for the turns of one answer, its
+messages, read results included. Loom cannot delete that copy; erasure does not reach
+it. On the `anthropic` and `bedrock` routes the provider caches only what Loom marks, and
+keeps it at most for the lifetime the marker asks for (`assistant_prompt_cache_ttl`, five
+minutes or one hour after the last read); `assistant_prompt_cache` set to false sends no
+marker. The `openai`, `vertex` and `local` providers cache a stable prefix by their own
+rules and for their own lifetime, which no Loom setting turns off or bounds. Where a
+residual copy is not acceptable, pick the route by its provider's caching terms, and on
+`anthropic` or `bedrock` set `assistant_prompt_cache` to false.
+
 Caller-held dashboard history is still managed by its existing protected session
 rules. External chat archives stay outside Loom; the offline history converter checks
 owner bindings and retains stable conversation, message and parent identities. It
@@ -980,6 +996,55 @@ token counts. Known charges are never reported a second time. Reservations are
 conservative and can refuse further work before actual reported spend reaches the
 ceiling. A zero cost ceiling refuses calls.
 
+### Prompt caching
+
+Every answer sends the same prefix: the fixed tool roster in registry order, then a
+system block of the instructions alone. What differs per caller or question comes after
+it: the caller context line opens the final user message, before the question. The
+descriptors are built once per answer and sent unchanged on every turn, so the prefix is
+byte-identical across turns and across answers on the same provider and model.
+
+With `assistant_prompt_cache` on (the default), the routes that take explicit markers
+mark the prefix. The `anthropic` route puts `cache_control` on the system block, which
+caches the tools with it, and on the last block of the last message, which caches the
+conversation so far for the answer's next turn: two of the provider's four breakpoints,
+on one lifetime. The `bedrock` route ends the system block and the last message with a
+cache point. The tools carry no marker. The `openai`, `local` and `vertex` routes send
+no marker: those providers cache a stable prefix by themselves. The provider ignores a
+prefix shorter than its model's minimum. A route whose endpoint refuses the markers, such
+as a Bedrock model without prompt caching, fails its answers with `provider_refused` and
+runs with `assistant_prompt_cache` false, which sends none.
+
+`assistant_prompt_cache_ttl` is `5m`, the provider's default, sent as no lifetime, or
+`1h`: a write then costs twice the input rate against 1.25 times, and each read within
+the hour the cached rate. A model that Loom has learned refuses the lifetime is sent
+none. The answer loop never re-sends a refused request, so a `1h` that a model refuses
+fails its answers with `provider_refused` until the setting goes back to `5m`.
+
+A provider can read a prefix only once the response that wrote it has begun. So within
+one process, the first answer on a prefix (`prefix_digest` over the route and model, the
+tools and the system text, in `server/assistant/app/prompt_cache.py`) sends at once, and
+later answers on it hold their first model call until that answer's response begins, at
+most `assistant_prompt_cache_wait_s` (10 seconds by default), inside the answer's
+deadline. Each route marks the moment right after its response's status check. A first
+answer whose request fails or is cancelled before its response begins releases the
+others at once, and the next answer writes; on the offline `fake` route, which sends no
+request, the others go when its first turn ends. The host's reads before the first model
+call never wait. The gate remembers a prefix for as long as the provider keeps it,
+counted from the last answer that used it as the provider counts it: on the `anthropic`
+and `bedrock` routes the lifetime their marker asks for, and on a route that sends no
+marker five minutes, since `assistant_prompt_cache_ttl` does not reach that provider. It
+remembers at most 1,024 prefixes, the least recently used forgotten first;
+`process_cache_entries` changes that bound under the name `assistant.prompt_prefixes`.
+It holds no state outside the process, and caching off turns it off.
+
+Usage records cache reads and both write lifetimes, priced at their rates. The answer's
+ledger row books them per model in `cost_by_model`, as every row that calls a model
+does, and carries the answer loop's own totals beside its other facts as
+`out_cache_read_tokens` and `out_cache_write_tokens`.
+`bench/assistant_cache_replay.py` measures the saving on a deployment, on its owner's
+request.
+
 ## Who can use it
 
 Viewer access to the namespace is required. With auth off, the single user asks, and
@@ -1004,6 +1069,13 @@ read them as empty and null; a ledger row such a build writes lacks the answer's
 citation without the display fields reads as its address, linked to the Library, with no
 month and year.
 
+Prompt caching changes no stored or wire shape. A replica of the build before it sends
+its own prefix, with the caller context line in the system block, a roster planned from
+the question and no marker, so each build's answers read only that build's prefix from
+the provider's cache. That build ignores an override of `assistant_prompt_cache`,
+`assistant_prompt_cache_ttl` or `assistant_prompt_cache_wait_s`, and its ledger rows
+carry no cache counts. The gate between answers is per process.
+
 The analyst's main profile is at version 11, whose statements start with the operator's
 profile. A build at version 10 never writes over it, so during the roll the inherited
 profile stays in force, and that build's `insights.query` statements run on the serving
@@ -1018,6 +1090,8 @@ compute until it is replaced, since it does not read `LOOM_CH_ANALYST_HOST`.
 - `server/assistant/domain/searched.py`, `app/ledger_facts.py`: what an answer
   searched, its coverage and its ledger facts.
 - `server/assistant/app/search_results.py`: document reads as provider search results.
+- `server/assistant/app/prompt_cache.py`: the cached prefix's digest and the gate that
+  lets one answer write it.
 - `server/llm/agent.py`, `agent_http.py`, `agent_bedrock.py`, `agent_vertex.py`:
   streaming model protocol.
 - `server/assistant/app/routes.py`, `ask.py`: chat and op surfaces.

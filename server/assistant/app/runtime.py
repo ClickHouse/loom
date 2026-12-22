@@ -96,8 +96,8 @@ class Ticket:
     # The delegated token stays out of logs and assertion representations.
     token: str = field(repr=False)
     slot: int
-    # Caller-credential context (`asker_line`) in the native run's system message,
-    # before the supplied history.
+    # Caller-credential context (`asker_line`), which opens the native run's final user
+    # message, after the cached prefix.
     asker: str
     mirrored: bool = False
     # Whether its token reads the namespace's mirrors: a `mirrored` answer under the
