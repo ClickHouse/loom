@@ -266,7 +266,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
     auth = auth_context.current_auth()
     if input.scope_type == "speaker":
         return await _request_speaker(input, auth)
-    # Only a platform admin's token names a mirror or a code store; with auth off nobody does.
+    # Only a platform admin's token names a reserved name; with auth off nobody does.
     if names_reserved(input.scope_type, input.scope_value) and not authz.is_platform_admin(auth):
         refused = f"{RESERVED_REFUSED}: only a platform admin erases one"
         raise AuthInsufficientError(
@@ -599,13 +599,17 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     # namespace export is authorized against the namespace itself (a restricted one needs
     # the two-factor ADMIN check). A user export spans every namespace of the org, and a
     # namespace-list export names several: both need the org-wide view, and read less the
-    # restricted namespaces, the repositories its reach does not cover and the collections
-    # this caller may not read (an org admin may erase what it may not read).
+    # restricted namespaces, the repositories its reach does not cover, the namespaces the
+    # gate refuses for their label settings and the collections this caller may
+    # not read (an org admin may erase what it may not read). With auth off no check names
+    # a namespace, so every export leaves the label-hidden ones out by name.
     auth = auth_context.current_auth()
     hidden: set[str] = set()
     # The collections the export may show; None: every one (no auth, a platform admin).
     readable_collections: list[str] | None = None
-    if auth is not None:
+    if auth is None:
+        hidden = set(await auth_context.org_wide_hidden_names(input.org))
+    else:
         if input.scope_type == "namespace":
             try:
                 await authz.check_authorized(
@@ -616,7 +620,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
             if input.scope_value == "-":
                 # The org's own audit rows hold the erasures that span namespaces, shown as
                 # an org-wide read shows them (`erasure_audit.erasure_rows_shown`).
-                hidden = set(await auth_context.org_wide_read_hidden(input.org))
+                hidden = set(await auth_context.org_wide_hidden_names(input.org))
                 readable_collections = await auth_context.readable_collections(input.org)
         else:
             if not authz.org_wide_admin(auth, input.org):
@@ -628,7 +632,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                         auth,
                     )
                 )
-            hidden = set(await auth_context.org_wide_read_hidden(input.org))
+            hidden = set(await auth_context.org_wide_hidden_names(input.org))
             if "*" in hidden:  # the restricted set or the registry is unread: an outage
                 raise AuthInsufficientError(
                     f"cannot export {quoted_name(input.org)}: Loom could not tell which "

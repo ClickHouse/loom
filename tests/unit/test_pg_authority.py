@@ -2652,8 +2652,10 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
     # A namespace's sources stop first, so no sync turn writes into what the steps erase:
     # the Postgres rows, then the rows the first boot left in ClickHouse.
     names = [name for name, _ in authority_steps(NAMESPACE_STEPS)]
-    # The workers delete the tokens before the step that deletes the account rows.
-    assert names[:11] == [
+    # The workers delete the tokens before the step that deletes the account rows. The
+    # namespaces' new incarnations come first, before any of their rows is erased.
+    assert names[:12] == [
+        "namespace_incarnations.bump",
         "memory.refusals",
         "pg_knowledge_sources.retire",
         "knowledge_sources.retire",

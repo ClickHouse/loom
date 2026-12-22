@@ -21714,6 +21714,7 @@ export interface OpsCapabilitiesOutput {
   bot_flags?: "pending" | "enforced";
   audience?: "pending" | "enforced";
   assistant_audience?: "unsupported" | "enforced";
+  write_labels?: "pending" | "enforced";
 }
 
 export interface OpsHealthInput {

@@ -25,10 +25,10 @@ LISTED_LIMIT = 100
 async def sources_without_reader(org: str) -> tuple[list[tuple[str, str, str]], bool]:
     """(`(namespace, name, kind)` of the first `LISTED_LIMIT` active sources of `org`'s
     collections that no person, group, agent or everyone grant reads, whether more exist
-    than were examined or listed). A restricted collection hidden from the caller is left
-    out. Raises what its reads raise, and when the restricted set could not be read: the
-    caller answers no list rather than a partial one."""
-    hidden = await auth_context.restricted_namespaces_hidden_from(org)
+    than were examined or listed). A restricted collection hidden from the caller, and one
+    with a default label, is left out. Raises what its reads raise, and when the restricted
+    set could not be read: the caller answers no list rather than a partial one."""
+    hidden = await auth_context.listing_hidden_from(org)
     if hidden == ["*"]:
         raise RuntimeError("restricted_set_unread")
     sources = await sources_repo.collection_sources(org, hidden=hidden, limit=EXAMINED_LIMIT + 1)

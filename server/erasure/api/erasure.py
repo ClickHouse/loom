@@ -72,14 +72,14 @@ class ErasureRequestInput(BaseModel):
     # The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or
     # {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ...,
     # "session_id": ...}, whose session id is never "-"; only a platform admin with auth on
-    # may name a mirror or a code store (`acl-` or `crs-` and 24 hex digits), and no session
-    # scope does. A list is one saga, one mutation per table. For `speaker`, the JSON the
-    # preview's answer builds (`loom.erasure.speaker_request_from_preview`): preview_id,
-    # namespaces, identifiers, selection (only the documents left out or narrowed; every
-    # other document the preview listed keeps the names it selected), titles,
-    # include_naming_decisions and retitle_later; the ledger stores it hashed. A
-    # preview_turns key is accepted, never read, and named in `ignored_args`. A later
-    # minor release changes the `speaker` JSON further
+    # may name a mirror, a code store or a derived shadow (`acl-` or `crs-` and 24 hex digits,
+    # or a name ending in `~derived`), and no session scope does. A list is one saga, one
+    # mutation per table. For `speaker`, the JSON the preview's answer builds
+    # (`loom.erasure.speaker_request_from_preview`): preview_id, namespaces, identifiers,
+    # selection (only the documents left out or narrowed; every other document the preview
+    # listed keeps the names it selected), titles, include_naming_decisions and retitle_later;
+    # the ledger stores it hashed. A preview_turns key is accepted, never read, and named in
+    # `ignored_args`. A later minor release changes the `speaker` JSON further
     # (docs/operations/upgrades.md#the-speaker-erasure-request).
     scope_value: str
     requester: str = Field(..., description="email or service account that requested the erasure")
@@ -357,8 +357,8 @@ class ErasureStatusOutput(BaseModel):
     # `speaker`); `None` when not found.
     scope_type: str | None = None
     # The saga's scope (user id, namespace, the JSON list, the session's JSON object, or a
-    # speaker scope's namespaces and identifier counts, never its hashes); a list leaves out
-    # any mirror's or code store's name but for a platform admin.
+    # speaker scope's namespaces and identifier counts, never its hashes); a list shows a
+    # reserved name (`acl-`, `crs-`, `~derived`) only to a platform admin.
     scope_value: str | None = None
     # Who asked for the erasure, as given in the request.
     requester: str | None = None
@@ -488,8 +488,8 @@ class ErasureExportInput(PerItemInput, AudienceInput):
     # is no session export.
     scope_type: ExportScopeType
     # The user id, the namespace, or (for `namespace_list`) a JSON array of 1–500 names or
-    # {"namespaces": [...]}; never a mirror's or code store's name (`acl-` or `crs-` and 24
-    # hex digits).
+    # {"namespaces": [...]}; never a mirror's, code store's or derived shadow's name (`acl-`
+    # or `crs-` and 24 hex digits, or a name ending in `~derived`).
     scope_value: str
     requester: str = Field(..., description="email or service account requesting the export")
     include_tombstoned: bool = Field(
@@ -574,8 +574,8 @@ class ErasureListInput(ReplyResume):
 class ErasureListRow(BaseModel):
     erasure_id: str
     scope_type: str
-    # As `erasure.status` answers it: a list leaves out any mirror's or code store's name
-    # but for a platform admin.
+    # As `erasure.status` answers it: a list shows a reserved name (`acl-`, `crs-`,
+    # `~derived`) only to a platform admin.
     scope_value: str
     requester: str
     status: ErasureStatus

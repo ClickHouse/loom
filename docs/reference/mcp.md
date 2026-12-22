@@ -999,8 +999,8 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,832 bytes, `tasks` 14,129,
 `tracker` 14,275, `readonly` 41,918, `assistant` 45,528, `all` 84,602, `context` 10,095,
-`core+context` 19,937 and `coding+context` 38,354. `full` on `all` is 486,813 bytes
-(121,703 tokens).
+`core+context` 19,937 and `coding+context` 38,354. `full` on `all` is 486,896 bytes
+(121,724 tokens).
 
 What selects the array:
 
@@ -1280,8 +1280,9 @@ arguments."` followed by each field error, every unknown key with the field
   namespace the token neither names nor holds a grant on answers
   `NAMESPACE_NOT_ACCESSIBLE`. On a code or tracker namespace, or a shared
   collection (not someone else's personal one), the refusal says how to get access.
-  A mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) takes no grant,
-  so its refusal gives the reason HTTP gives and no way in. A
+  A mirror's, code store's or derived shadow's name (`acl-` or `crs-` and 24 hex digits,
+  or a name ending in `~derived`) takes no grant, so its refusal gives the reason HTTP
+  gives and no way in. A
   `namespace`, `from_namespace`, `to_namespace` or `target_namespace` argument longer than
   128 characters, or an `org` or `from_org` longer than 2,048 UTF-8 bytes, is refused
   `VALIDATION_FAILED` on every tool, `loom_search` and `loom_op` included, before the
