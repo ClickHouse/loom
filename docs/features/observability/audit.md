@@ -396,21 +396,23 @@ Who reads which receipts:
   admin reads every namespace `audit.list` shows it. An org admin reads the org's namespaces
   less the restricted namespaces, repositories and collections it does not administer: a
   restricted namespace needs its direct admin grant and a token that names it, and a
-  collection an admin grant in its tree. So does a token of the org with the admin role and a
-  claim of `*`, which makes it admin of every namespace its claim reaches, and an org admin's
-  token with a claim of `*` that its principal does not use itself, a session of another
-  application or a call acting for another subject; such a token also leaves out each
-  namespace it names where the person's grant is below admin, as that grant caps the claim
-  there. Any other caller, a token scoped to namespaces or made from another token included,
-  reads the namespaces its grants or token make it admin of. A caller who administers no
-  namespace of the org is refused with 403.
+  collection an admin grant in its tree. A token of the org with the admin role and a claim
+  of `*` reads the same view: the claim makes it admin of every namespace it reaches. So does
+  an org admin's token with a claim of `*` that its principal does not use itself, such as a
+  session of another application or a call acting for another subject. Such a token also
+  leaves out each namespace it names where the person's grant is below admin, as that grant
+  caps the claim there. Any other caller, a token scoped to namespaces or made from another
+  token included, reads the namespaces its grants or token make it admin of. A caller who
+  administers no namespace of the org is refused with 403.
 - A write claim (`ns_write`) that names namespaces keeps a token's admin authority to them,
   a platform or org admin's too: with no `namespace`, the token reads those of them it can
   read and the namespaces its grants make it admin of, and no private receipts.
 - Only a platform admin also reads the org's private receipts: those of mirror legs, of
   private work and of reserved names. Such a row has `store: "private"`, its namespace reads
   `mirror` or `private`, and it carries no version and no content hash. The answer's
-  `private_read` says whether the page read them.
+  `private_read` says whether the page read them. A token whose platform admin role counts
+  lower reads none: a session of another application counts it as writer, and a call on an
+  [org host](../../architecture/cells.md#org-hosts) as org admin.
 
 | Field        | Meaning                                                                                                                                                |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |

@@ -21,7 +21,9 @@ import { autoResolveReasonText, listAuditLog, type AuditEntry } from "../../api"
 import { listKnowledgeSources } from "../../api/knowledgeSources";
 import { ExposurePanel } from "./Exposure";
 import { AuditReads } from "./AuditReads";
-import { setViewParam, urlParam, useStore, useIdentity } from "../../lib/state";
+import { setViewParam, useStore, useIdentity } from "../../lib/state";
+import { oneOf } from "../../lib/oneOf";
+import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { sharedHealth } from "../../lib/sharedReads";
 import { canSeeReads, hasOrgAdminClaim } from "../../lib/role";
@@ -411,7 +413,7 @@ type ActivityTab = "events" | "exposure" | "reads";
 // One name per tab, for its trigger and the document title. Erasures sit with the legal
 // holds they wait on, on Holds and erasures.
 const ACTIVITY_TABS: Record<ActivityTab, string> = { events: "Events", exposure: "Exposure", reads: "Reads" };
-const activityTab = (v: string): ActivityTab | null => (Object.hasOwn(ACTIVITY_TABS, v) ? (v as ActivityTab) : null);
+const ACTIVITY_TAB_IDS = Object.keys(ACTIVITY_TABS) as ActivityTab[];
 
 /** The period the address names: 30 or 90 days, and 7 for anything else. */
 function periodOf(raw: string | null): words.AuditPeriodDays {
@@ -428,18 +430,13 @@ interface SentFilters {
 export function Audit() {
   const identity = useIdentity();
   // `?tab=reads` and `?tab=exposure` open those tabs; Events is no key in the address.
-  const [tab, setTab] = useState<ActivityTab>(() => activityTab(urlParam("tab") ?? "") ?? "events");
+  const [tab, pickTab] = usePageTab(ACTIVITY_TAB_IDS, "events");
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   // Reads is an admin's, of any namespace of the org: the server answers each admin the
   // receipts of what it administers.
   const seesReads = canSeeReads(whoami, mine);
   const shownTab: ActivityTab = tab === "reads" && !seesReads ? "events" : tab;
-  const selectTab = (value: string) => {
-    const t = activityTab(value) ?? "events";
-    setTab(t);
-    setViewParam("tab", t === "events" ? null : t);
-  };
   const [rows, setRows] = useState<AuditEntry[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   // Bumped by Retry after a failed first read.
@@ -818,7 +815,13 @@ export function Audit() {
         </div>
       </div>
 
-      <Tabs value={shownTab} onValueChange={selectTab}>
+      <Tabs
+        value={shownTab}
+        onValueChange={(v) => {
+          const picked = oneOf(ACTIVITY_TAB_IDS, v);
+          if (picked) pickTab(picked);
+        }}
+      >
         <Tabs.TriggersList className="mb-5" aria-label="Audit log">
           <TabTrigger value="events" icon="history">
             {ACTIVITY_TABS.events}

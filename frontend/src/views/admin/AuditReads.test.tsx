@@ -1,6 +1,6 @@
 /** The Audit log's Reads tab: who sees it, what each control sends, the pages of a query and
  *  of one request, and the states a read can end in. */
-import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
@@ -132,6 +132,25 @@ describe("who sees the Reads tab", () => {
     reads.mockImplementation(serve([receipt(1)]));
     render(<Audit />);
     expect(await screen.findByRole("table", { name: words.READS_TABLE })).toBeTruthy();
+  });
+
+  it("follows the address on Back and Forward", async () => {
+    window.history.replaceState(null, "", "/admin/activity?tab=reads");
+    reads.mockImplementation(serve([receipt(1)]));
+    render(<Audit />);
+    await screen.findByRole("table", { name: words.READS_TABLE });
+    act(() => {
+      window.history.replaceState(null, "", "/admin/activity?tab=exposure");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(screen.getByRole("tab", { name: /Exposure/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("drops a tab another page left in the address", async () => {
+    window.history.replaceState(null, "", "/admin/activity?tab=queue");
+    render(<Audit />);
+    await waitFor(() => expect(new URLSearchParams(window.location.search).has("tab")).toBe(false));
+    expect(screen.getByRole("tab", { name: /Events/ })).toHaveAttribute("aria-selected", "true");
   });
 });
 

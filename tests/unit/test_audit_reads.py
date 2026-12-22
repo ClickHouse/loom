@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError as InputError
 
-from server.auth import authz, context, fail_closed, machines, sharing
+from server.auth import authz, context, fail_closed, machines, org_host, sharing
 from server.auth import directory as directory_module
 from server.auth.context import OrgScopeFilter, collections_where
 from server.auth.directory import ClassificationUnavailable
@@ -503,6 +503,36 @@ async def test_only_a_platform_admins_org_level_view_reads_the_private_store(
     world.admin["n1"] = True
     named = await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace="n1"))
     assert world.pages[-1]["scope"].private is False and named.private_read is False
+
+
+@pytest.mark.parametrize(
+    ("auth", "host"),
+    [(_auth((Role.PLATFORM_ADMIN,), session_id="s-1"), ""), (_auth((Role.PLATFORM_ADMIN,)), ORG)],
+    ids=["third_party_session", "org_host"],
+)
+async def test_a_platform_admin_role_that_counts_lower_reads_no_private_receipt(
+    world: World, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, host: str
+) -> None:
+    """A session of another application counts its platform admin role as writer, and a
+    call on an org host as org admin: its page reads the ordinary table alone."""
+    statements: list[str] = []
+
+    class Client:
+        async def query_all(self, sql: str, params: dict[str, Any], **k: Any) -> list[Any]:
+            statements.append(sql)
+            return []
+
+    monkeypatch.setattr(receipts, "read_page", _READ_PAGE)
+    monkeypatch.setattr(reads, "get_client", Client)
+    world.auth = auth
+    bound = org_host.bind(host)
+    try:
+        assert not auth.has_role(Role.PLATFORM_ADMIN)
+        out = await reads.handle_audit_reads(AuditReadsInput(org=ORG))
+    finally:
+        org_host.unbind(bound)
+    assert out.private_read is False
+    assert statements and not any(receipts.TABLES["private"] in sql for sql in statements)
 
 
 async def test_a_closed_fleet_refuses_before_any_read(world: World) -> None:

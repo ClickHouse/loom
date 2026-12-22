@@ -156,9 +156,11 @@ Outside [private work](live-broker.md#private-work), the leg's `live.leg` audit 
 `from_cache: true` for a cached answer; a shared answer's row is not marked.
 
 No row holds a parameter or a returned value. The digest of a short parameter set can
-be matched by guessing the parameters; no op answers a row's `op_digest`. A connected
-source's search marks its request as reading a mirror, so those rows go to the private
-store ([the private store](#the-private-store)).
+be matched by guessing the parameters, so `audit.reads` answers a row's `op_digest` and
+`content_sha256` only to a caller that administers the row's namespace, and a private
+row only to a platform admin ([the op that lists receipts](#the-op-that-lists-receipts)).
+A connected source's search marks its request as reading a mirror, so those rows go to
+the private store ([the private store](#the-private-store)).
 
 ### Which revision an item takes
 
@@ -332,7 +334,9 @@ The private table has the same columns as the ordinary one. It is sorted by
 `(org, namespace, ts, item_key)`, so a namespace's rows are one range read by time, with
 bloom filters on `run_id`, `request_id` and `item_key`, and the same reader indexes as
 the ordinary table ([the receipt row](#the-receipt-row)). It has no projection, and its
-erasure deletes are lightweight, as the ordinary table's are. No op reads it yet.
+erasure deletes are lightweight, as the ordinary table's are. `audit.reads` reads it
+for a platform admin alone, and not for one whose token's write claim (`ns_write`) names
+namespaces ([the op that lists receipts](#the-op-that-lists-receipts)).
 
 ## What gets none
 

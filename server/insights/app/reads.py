@@ -203,7 +203,8 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
             unadministered = await _kept_unadministered(gate, org, view.hidden)
         if unadministered is None:
             return None
-        where, params = view.where, dict[str, Any](view.params)
+        where = view.where
+        params: dict[str, Any] = dict(view.params)
         if unadministered:
             term, bound = none_of("namespace", unadministered, "ns_unadmin")
             where += f" AND {term}"
