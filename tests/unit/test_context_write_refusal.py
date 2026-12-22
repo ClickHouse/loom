@@ -27,19 +27,13 @@ from tests.unit.principals import principal
 NOT_READS = tuple(op for op in ALL_OPERATIONS if not op.read_only)
 
 
-def _delegated() -> AuthInfo:
-    token = auth_shapes("helper")["delegation"]
-    # A delegation token reads as the person who consented: its creator.
-    return dataclasses.replace(token, creator=token.subject)
-
-
 PRINCIPALS: dict[str, AuthInfo] = {
     "viewer": principal(Role.VIEWER, org=ORG, namespaces=("team",)),
     "writer": principal(Role.WRITER, org=ORG, namespaces=("team",)),
     "admin": principal(Role.ORG_ADMIN, org=ORG, namespaces=("team",)),
     "bot": auth_shapes("helper")["own"],
     "acting_for": auth_shapes("helper")["acting_for"],
-    "delegated": _delegated(),
+    "delegated": auth_shapes("helper")["delegation"],
 }
 
 

@@ -40,31 +40,46 @@ RESOLVERS: dict[str, frozenset[str]] = {
 }
 
 
+# The packages above a resolver module, which an import can bind and read it through
+# (`from server import auth`, then `auth.context`).
+PACKAGES = frozenset(
+    name.rsplit(".", depth)[0] for name in RESOLVERS for depth in range(1, name.count(".") + 1)
+)
+
+
 def resolver_calls(source: str) -> list[tuple[int, str]]:
     """Each `(line, module.name)` the source takes from a resolver module beyond what
-    `RESOLVERS` allows of it: a name it imports from one, or an attribute it reads on a
-    module alias of one (`from server.auth import context` then
-    `context.resolve_my_namespaces`)."""
+    `RESOLVERS` allows of it: a name it imports from one, or an attribute it reads on one
+    through any name an import binds to it or to a package above it
+    (`from server.auth import context` then `context.resolve_my_namespaces`,
+    `import server.auth` then `server.auth.context.resolve_my_namespaces`)."""
     tree = ast.parse(source)
-    aliases: dict[str, str] = {}
+    bound: dict[str, str] = {}
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             module = node.module or ""
             for alias in node.names:
-                if f"{module}.{alias.name}" in RESOLVERS:
-                    aliases[alias.asname or alias.name] = f"{module}.{alias.name}"
+                name = f"{module}.{alias.name}"
+                if name in RESOLVERS or name in PACKAGES:
+                    bound[alias.asname or alias.name] = name
                 elif module in RESOLVERS and alias.name not in RESOLVERS[module]:
-                    found.append((node.lineno, f"{module}.{alias.name}"))
+                    found.append((node.lineno, name))
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name in RESOLVERS:
-                    aliases[alias.asname or alias.name] = alias.name
+                # `import a.b as m` binds `m` to `a.b`; `import a.b` binds `a` to `a`.
+                local = alias.asname or alias.name.split(".")[0]
+                name = alias.name if alias.asname else local
+                if name in RESOLVERS or name in PACKAGES:
+                    bound[local] = name
     for node in ast.walk(tree):
         if not isinstance(node, ast.Attribute):
             continue
-        module = aliases.get(ast.unparse(node.value))
-        if module and node.attr not in RESOLVERS[module]:
+        head, _, rest = ast.unparse(node.value).partition(".")
+        if head not in bound:
+            continue
+        module = f"{bound[head]}.{rest}" if rest else bound[head]
+        if module in RESOLVERS and node.attr not in RESOLVERS[module]:
             found.append((node.lineno, f"{module}.{node.attr}"))
     return sorted(found)
 
@@ -92,30 +107,38 @@ def test_another_resolver_is_found_in_every_spelling() -> None:
     seeded = """
 from server.auth.context import current_auth, resolve_my_namespaces
 from server.auth import context, fanout as f, reach, sharing
+from server import auth
+import server.auth
 import server.auth.authz as authz
 from server.knowledge.app.readable import readable_named
 from server.tracker.app.dupcheck_fanout import readable_tracker_namespaces
 
 
-async def leg(org, auth):
+async def leg(org, token):
     current_auth()
     await readable_named(org, "n", [])
     await f.namespaces_to_search(org, "n", "all_mine")
     await readable_tracker_namespaces(org, "", [], 8)
     (await sharing.tree(org)).below("n")
     reach.narrowed()
+    await auth.fanout.resolve_fanout(org, "n", "all_mine")
+    await server.knowledge.app.readable.readable_subset(org, [])
     await context.readable_collections(org)
     await authz.accessible_namespaces(org)
-    await sharing.readable(auth, org)
+    await sharing.readable(token, org)
     await reach.audience_namespaces(org, None)
     await f.tree(org)
+    await auth.context.resolve_my_namespaces(org)
+    await server.auth.context.resolve_my_namespaces(org)
     return await resolve_my_namespaces(org)
 """
     assert resolver_calls(seeded) == [
         (2, "server.auth.context.resolve_my_namespaces"),
-        (16, "server.auth.context.readable_collections"),
-        (17, "server.auth.authz.accessible_namespaces"),
-        (18, "server.auth.sharing.readable"),
-        (19, "server.auth.reach.audience_namespaces"),
-        (20, "server.auth.fanout.tree"),
+        (20, "server.auth.context.readable_collections"),
+        (21, "server.auth.authz.accessible_namespaces"),
+        (22, "server.auth.sharing.readable"),
+        (23, "server.auth.reach.audience_namespaces"),
+        (24, "server.auth.fanout.tree"),
+        (25, "server.auth.context.resolve_my_namespaces"),
+        (26, "server.auth.context.resolve_my_namespaces"),
     ]

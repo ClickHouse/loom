@@ -3132,8 +3132,6 @@ def test_the_card_reads_match_the_bot_and_person_a_receipt_of_the_call_names(
     from tests.unit.bot_auth_shapes import auth_shapes
 
     token = auth_shapes("helper")[shape]
-    if shape == "delegation":
-        token = dataclasses.replace(token, creator=token.subject)
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     cards = [("n", "source:chat")]
     asyncio.run(rr.card_reads("o", cards, days=30))
@@ -3398,12 +3396,11 @@ def test_a_callers_own_card_read_counts_toward_its_card_reads(
     from tests.unit.bot_auth_shapes import auth_shapes
 
     shapes = auth_shapes("helper")
-    delegation = dataclasses.replace(shapes["delegation"], creator="u1@example.com")
     for token, read_for, bot in [
         (_auth(), "alice", ""),
         (_auth(subject="sa:helper", is_service_account=True), "", "helper"),
         (shapes["acting_for"], "u1@example.com", "helper"),
-        (delegation, "u1@example.com", "helper"),
+        (shapes["delegation"], "u1@example.com", "helper"),
     ]:
         monkeypatch.setattr(auth_context, "current_auth", lambda token=token: token)
         written.clear()

@@ -190,24 +190,6 @@ async def test_a_long_document_read_through_next_joins_to_the_stored_text(tenant
     assert pages[-1]["complete"] is True
 
 
-async def test_a_write_on_context_is_refused_with_the_toolset_that_serves_it(
-    tenant: Tenant,
-) -> None:
-    from loom.errors import LoomError
-
-    planted = {"op": "memory.set", "arguments": {"memory_key": "planted", "value": "x"}}
-    async with _agent(tenant) as agent:
-        async with agent.tools(toolset="context") as tools:
-            refusal = await tools.execute("loom_op", dict(planted))
-        assert "core+context" in refusal
-        async with agent.tools(toolset="context", raise_errors=True) as raising:
-            with pytest.raises(LoomError) as raised:
-                await raising.execute("loom_op", dict(planted))
-        assert raised.value.code == "UNKNOWN_OP"
-    got = tenant.post("memory.get", {"agent": "toolset-bot", "memory_key": "planted"})
-    assert not got.get("found")
-
-
 async def test_a_search_over_200_namespaces_fans_out_past_its_limit(
     tenant: Tenant, mint_test_token: Any
 ) -> None:
