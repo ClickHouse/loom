@@ -785,7 +785,6 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary(
         "loom.delegation_consents",
         _BOOK,
-        "granted_by",
         "granted_at",
         "revoked_by",
         "revoked_at",

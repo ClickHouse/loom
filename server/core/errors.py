@@ -836,8 +836,9 @@ class PreconditionFailedError(LoomServerError):
     `seen_commits` (`reason: "ontology_changed_since_seen"`, with `unseen`, each `{ref,
     commit}`: read those changes and confirm again).
     `delegation.grant` answers it with `reason: "link_expired"` for a consent link past its
-    expiry and `reason: "link_spent"` for one approved already: nothing was recorded; ask
-    the bot for a new link. `delegation.consent_link` answers it with `reason:
+    expiry and `reason: "link_spent"` for one used already, by an approval, a denial or an
+    approval that could not be recorded: nothing was recorded now; ask the bot for a new
+    link. `delegation.consent_link` answers it with `reason:
     "no_public_address"` on a server that names no address of its own
     (`public_base_url`, `oauth_issuer`), where a link would be a path no person can open:
     an operator sets one.
@@ -1765,9 +1766,11 @@ class BackendUnavailableError(LoomServerError):
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's
     settings, and nothing was written.
-    `delegation.grant` answers it with `reason: "bot_not_told"` and `retryable: false`
-    when the consent was recorded and the link spent but no code could be signed for the
-    bot: ask the bot for a new link, whose approval renews the consent.
+    `delegation.grant` answers it with `retryable: false` and no retry hint once it has
+    spent the consent link: `reason: "not_recorded"` when the consent could not be
+    recorded, and `reason: "bot_not_told"` when it was recorded but no code could be signed
+    for the bot. A resend finds the link spent: ask the bot for a new link, whose approval
+    records or renews the consent.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

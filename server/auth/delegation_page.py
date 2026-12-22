@@ -17,7 +17,7 @@ approves or denies.
    `consent.deny`, recording no consent, with `error=access_denied`. Either spends the
    link, so it gets one answer. An approval of a sign-in through an org connection that
    no longer serves at the version the sign-in started at records nothing, as a connect
-   approval mints nothing then (`oauth._pending_connection`).
+   approval mints nothing then (`oauth.pending_connection`).
 
 Every page after the sign-in says who is signed in. A page that refuses records nothing. The
 link's state is never logged: it names the person's address.
@@ -399,7 +399,7 @@ async def decide(request: Request) -> Response:
     sign_in = ticket.get("sign_in") or {}
     try:
         changed = bool(org_connections.Via.from_pending(sign_in).connection_id) and (
-            await oauth._pending_connection(sign_in) is None
+            await oauth.pending_connection(sign_in) is None
         )
     except LoomServerError as e:
         return _failed(e, rid, shown)
@@ -409,7 +409,7 @@ async def decide(request: Request) -> Response:
     held = [(str(ns), str(role)) for ns, role in ticket["roles"]]
 
     async def on_the_page(_: machines.Machine) -> list[tuple[str, str]]:
-        return held  # what the page showed, less what the bot no longer holds
+        return held  # what the page showed; approve drops what the bot no longer holds
 
     # The consent's journal records name the writing principal: the person.
     set_current_auth(_person(identity, datetime.now(UTC)))

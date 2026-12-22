@@ -784,9 +784,11 @@ from it is refused. A link whose redirect URI the bot no longer registers sends 
 there: the page refuses it, Approve and Deny alike. An Approve after a sign-in through the
 org's identity provider records nothing once the org's connection is disabled or changed
 since the sign-in started, and asks the person to open the bot's link again. Nothing is
-spent while no code can be signed; a code that cannot be signed once the consent is
-recorded gets a page that says the approval was recorded but the bot was not told, and
-`delegation.grant` answers 503 with `reason: bot_not_told`. No endpoint exchanges the code
+spent while no code can be signed. Once the link is spent, a consent that could not be
+recorded gets the page that asks for a new link, and `delegation.grant` answers 503 with
+`reason: not_recorded`; a code that cannot be signed once the consent is recorded gets a
+page that says the approval was recorded but the bot was not told, and `delegation.grant`
+answers 503 with `reason: bot_not_told`. Neither is retryable. No endpoint exchanges the code
 for a token: Loom records the consent, and the bot reads with its own roles.
 
 The page shows only what the person reads themself, through their own grants and their

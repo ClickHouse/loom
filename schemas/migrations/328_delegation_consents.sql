@@ -4,9 +4,10 @@
 -- person's live consent for a bot, a prefix of the key. The TTL clears versions a year past
 -- their expiry: 365 days is the longest a consent lasts, and the audit log and the
 -- governance journal keep the history. A user erasure deletes the consents the person gave,
--- approved or revoked, and a namespace erasure those whose newest version names the
--- namespace, each revoked first; of a consent narrowed since, only the older versions that
--- name it.
+-- approved or revoked, and those the user ended as an operator (`revoked_by` names them),
+-- which grant nothing and keep their revocation list entry; a namespace erasure deletes
+-- those whose newest version names the namespace, each revoked first, and of a consent
+-- narrowed since only the older versions that name it.
 -- The consent link and the authorization page wait until every live process runs this
 -- migration, so no process without the page sees a delegation sign-in.
 CREATE TABLE IF NOT EXISTS loom.delegation_consents
@@ -21,7 +22,6 @@ CREATE TABLE IF NOT EXISTS loom.delegation_consents
     -- each namespace and the role the person approved on it, as the page showed them: the
     -- bot's role there, cut to what the person does there themself
     `ns_roles` Array(Tuple(String, String)),
-    `granted_by` String,
     `granted_at` DateTime64(3),
     `expires_at` DateTime64(3),
     `revoked` UInt8 DEFAULT 0,

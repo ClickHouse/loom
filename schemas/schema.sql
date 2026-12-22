@@ -2234,7 +2234,6 @@ CREATE TABLE IF NOT EXISTS loom.delegation_consents
     `ns_roles` Array(Tuple(
         String,
         String)),
-    `granted_by` String,
     `granted_at` DateTime64(3),
     `expires_at` DateTime64(3),
     `revoked` UInt8 DEFAULT 0,

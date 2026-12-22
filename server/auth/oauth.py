@@ -1033,7 +1033,7 @@ async def _finish_oidc_login(request: Request) -> Response:
     connection = None
     if org_connections.Via.from_pending(pending).connection_id:
         # Changed, disabled or gone since the start: its code is exchanged nowhere.
-        connection = await _pending_connection(pending)
+        connection = await pending_connection(pending)
         if connection is None:
             return expired_sign_in()
     provider = connection.provider() if connection else oidc.env()
@@ -1156,7 +1156,7 @@ async def no_account(
     return denied_page(f"{reason}; ask your Loom operator for access")
 
 
-async def _pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:
+async def pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:
     """The org connection a sign-in in flight started at, while it serves at the version
     it had then; None once it changed, was disabled or is gone."""
     via = org_connections.Via.from_pending(pending)
@@ -1485,7 +1485,7 @@ async def _link_proven(
 
     subject, org, namespaces, _ = proven
     via = org_connections.Via.from_pending(sign_in)
-    if via.connection_id and await _pending_connection(sign_in) is None:
+    if via.connection_id and await pending_connection(sign_in) is None:
         # Changed since the callback: nothing is linked through it.
         await revoke_at(sign_in, upstream)
         return expired_sign_in()
@@ -1533,7 +1533,7 @@ async def _declined_password_account(
 
     connection = None
     if org_connections.Via.from_pending(sign_in).connection_id:
-        connection = await _pending_connection(sign_in)
+        connection = await pending_connection(sign_in)
         if connection is None:  # changed since the callback: nothing is made through it
             await revoke_at(sign_in, upstream)
             return expired_sign_in()
@@ -1654,7 +1654,7 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
     approved = f.get("decision") == "approve"
     sign_in = pending.get("sign_in", {})
     via = org_connections.Via.from_pending(sign_in)
-    if approved and via.connection_id and await _pending_connection(sign_in) is None:
+    if approved and via.connection_id and await pending_connection(sign_in) is None:
         # Changed since the callback: nothing is minted through it.
         if await store.take_pending(ticket) is not None:
             await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))

@@ -29,6 +29,7 @@ from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     GovernanceOutboxUnavailable,
+    OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
@@ -476,19 +477,17 @@ async def test_an_offer_whose_reads_fail_is_unavailable(
 async def test_every_version_is_a_whole_row(store: Store) -> None:
     """A consent's row carries every column of the table, so FINAL never serves a column's
     default over what an earlier version held."""
-    await consent.grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada")
+    await consent.grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90)
     assert sorted(store.rows[0]) == sorted(column_names("delegation_consents"))
 
 
 async def test_a_grant_writes_its_row_then_its_widening_record_then_its_audit_row(
     store: Store,
 ) -> None:
-    c = await consent.grant(
-        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada"
-    )
+    c = await consent.grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90)
     assert [step for step, _ in store.log] == ["write", "widening", "auth.delegation_granted"]
     row = store.log[0][1]
-    assert (row["bot_id"], row["person_id"], row["granted_by"]) == ("helpdesk", "ada", "ada")
+    assert (row["bot_id"], row["person_id"]) == ("helpdesk", "ada")
     assert row["ns_roles"] == [("support", "viewer")] and row["revoked"] == 0
     record = store.log[1][1]
     assert record.kind == "delegation_consents" and record.org == "acme"
@@ -498,12 +497,8 @@ async def test_a_grant_writes_its_row_then_its_widening_record_then_its_audit_ro
 
 
 async def test_a_second_grant_keeps_the_consent_id_at_a_higher_version(store: Store) -> None:
-    first = await consent.grant(
-        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada"
-    )
-    second = await consent.grant(
-        "acme", "helpdesk", "ada", roles=[("faq", "viewer")], days=90, by="ada"
-    )
+    first = await consent.grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90)
+    second = await consent.grant("acme", "helpdesk", "ada", roles=[("faq", "viewer")], days=90)
     assert second.consent_id == first.consent_id
     v1, v2 = (r["version"] for r in store.rows)
     assert v2 > v1
@@ -520,18 +515,14 @@ async def test_a_grant_whose_widening_record_fails_keeps_its_row(
         raise GovernanceOutboxUnavailable()
 
     monkeypatch.setattr(governance_journal, "record", refuse)
-    c = await consent.grant(
-        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada"
-    )
+    c = await consent.grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90)
     assert [r["consent_id"] for r in store.rows] == [c.consent_id]
 
 
 async def test_a_revoke_ends_the_tokens_then_records_then_writes_its_tombstone(
     store: Store,
 ) -> None:
-    c = await consent.grant(
-        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada"
-    )
+    c = await consent.grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90)
     del store.log[:]
     await consent.revoke("acme", _key(c), by="admin", reason="test")
     steps = [step for step, _ in store.log]
@@ -540,7 +531,7 @@ async def test_a_revoke_ends_the_tokens_then_records_then_writes_its_tombstone(
     assert token_id == c.consent_id
     assert kw["expires_at"] == c.expires_at + timedelta(seconds=consent.TOKEN_TTL_MAX_S)
     tombstone = store.log[2][1]
-    assert (tombstone["revoked"], tombstone["revoked_by"], tombstone["granted_by"]) == (
+    assert (tombstone["revoked"], tombstone["revoked_by"], tombstone["person_id"]) == (
         1,
         "admin",
         "ada",
@@ -553,9 +544,7 @@ async def test_a_revoke_ends_the_tokens_then_records_then_writes_its_tombstone(
 async def test_a_revoke_whose_record_fails_leaves_the_revocation_and_no_tombstone(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    c = await consent.grant(
-        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada"
-    )
+    c = await consent.grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90)
 
     async def refuse(changes: Any, *, pg_conn: Any = None) -> list[str]:
         raise GovernanceOutboxUnavailable()
@@ -575,7 +564,7 @@ async def test_two_approvals_at_once_write_versions_of_one_consent(store: Store)
     store.slow_reads = True
     first, second = await asyncio.gather(
         *(
-            consent.grant("acme", "helpdesk", "ada", roles=[(ns, "viewer")], days=90, by="ada")
+            consent.grant("acme", "helpdesk", "ada", roles=[(ns, "viewer")], days=90)
             for ns in ("support", "faq")
         )
     )
@@ -588,9 +577,7 @@ async def test_a_renewal_beside_a_revoke_never_writes_the_consent_live_again(
 ) -> None:
     """Fails when a renewal that read the live consent writes its version after a revoke's
     tombstone: the consent would be live again under an id whose revocation lapses."""
-    c = await consent.grant(
-        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, by="ada"
-    )
+    c = await consent.grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90)
     read = store.query_all
     revoking: list[asyncio.Task[None]] = []
 
@@ -603,7 +590,7 @@ async def test_a_renewal_beside_a_revoke_never_writes_the_consent_live_again(
         return answer
 
     monkeypatch.setattr(store, "query_all", query_all)
-    await consent.grant("acme", "helpdesk", "ada", roles=[("faq", "viewer")], days=90, by="ada")
+    await consent.grant("acme", "helpdesk", "ada", roles=[("faq", "viewer")], days=90)
     await revoking[0]
     newest = await consent._by_key("acme", _key(c))
     assert newest is not None and newest.revoked and newest.namespaces == ("faq",)
@@ -647,12 +634,10 @@ async def test_a_bot_s_consents_are_revoked_while_a_token_minted_under_one_may_l
     may outlive it by `TOKEN_TTL_MAX_S`, or touches another bot's."""
     people = ("ada", "bob", "cy", "dee")
     given = {
-        p: await consent.grant("acme", "helpdesk", p, roles=[("support", "viewer")], days=90, by=p)
+        p: await consent.grant("acme", "helpdesk", p, roles=[("support", "viewer")], days=90)
         for p in people
     }
-    other = await consent.grant(
-        "acme", "triage", "ada", roles=[("support", "viewer")], days=90, by="ada"
-    )
+    other = await consent.grant("acme", "triage", "ada", roles=[("support", "viewer")], days=90)
     now = datetime.now(UTC).replace(tzinfo=None)
     for person, ago in (("cy", timedelta(minutes=1)), ("dee", timedelta(hours=1))):
         next(r for r in store.rows if r["person_id"] == person)["expires_at"] = now - ago
@@ -673,9 +658,7 @@ async def test_a_bot_s_consents_are_revoked_while_a_token_minted_under_one_may_l
 async def test_a_consent_read_by_its_key_answers_revoked_and_expired_ones(
     store: Store,
 ) -> None:
-    c = await consent.grant(
-        "acme", "helpdesk", "ada", roles=[("support", "viewer")], days=1, by="ada"
-    )
+    c = await consent.grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=1)
     await consent.revoke("acme", _key(c), by="admin", reason="test")
     found = await consent._by_key("acme", _key(c))
     assert found is not None and found.revoked and found.bot == "helpdesk"
@@ -867,6 +850,8 @@ async def test_an_approval_whose_code_is_not_signed_says_it_was_recorded(
     detail = raised.value.to_detail()
     assert raised.value.status_code == 503 and "was recorded" in str(raised.value)
     assert detail["reason"] == "bot_not_told" and detail["retryable"] is False
+    # A resend cannot pass, so no retry hint beside `retryable: false`.
+    assert "retry_after_s" not in detail and raised.value.headers() is None
     assert len(store.rows) == 1
     monkeypatch.setattr(keyring, "signing_key", signing_key)
     with pytest.raises(consent.LinkSpent):  # the link is spent: the bot sends a new one
@@ -904,6 +889,31 @@ async def test_a_deny_reads_the_bot_and_spends_the_link_under_its_claim(
     url = await consent.deny(consent.read_link(_link(), now=_now()))
     assert "error=access_denied" in url
     assert events == ["claim helpdesk", "spend", "released"] and store.rows == []
+
+
+async def test_an_approval_not_recorded_after_its_link_is_spent_is_not_retryable(
+    store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a consent that cannot be recorded once the link is spent answers a
+    retryable 503: the resend it invites can only find the link spent."""
+    from server.auth import oauth
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    link = consent.read_link(_link(), now=_now())
+    shown = AsyncMock(return_value=[("support", "viewer")])
+    approval = {"person": "ada", "org": "acme", "verified_email": "", "shown": shown}
+    store.fail_reads = True  # the consent's own read, past the spend
+    with pytest.raises(consent.LinkSpentUnrecorded) as raised:
+        await consent.approve(link, signed_in_at=_iat(), **approval)
+    detail = raised.value.to_detail()
+    assert raised.value.status_code == 503 and "new link" in str(raised.value)
+    assert detail["reason"] == "not_recorded" and detail["retryable"] is False
+    assert "retry_after_s" not in detail and raised.value.headers() is None
+    assert store.rows == []
+    store.fail_reads = False
+    with pytest.raises(consent.LinkSpent):
+        await consent.approve(link, signed_in_at=_iat(), **approval)
 
 
 async def test_an_approval_records_only_what_the_bot_still_holds(
@@ -1068,6 +1078,71 @@ async def test_consent_link_names_the_fields_of_a_link_too_long_and_refuses_anot
         assert raised.value.message.startswith("return_url, client_state, platform_user_hint:")
         with pytest.raises(AuthInsufficientError, match="in its own org"):
             await delegation.handle_consent_link(asked.model_copy(update={"org": "other"}))
+
+
+async def test_consent_link_signs_no_link_until_every_replica_runs_the_migration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `delegation.consent_link` issues a link while a replica of the previous
+    build serves: that replica answers the page 404 and fails the sign-in's callback."""
+    from server.identity.app import delegation
+
+    asked_at: list[int] = []
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        asked_at.append(migration)
+        return False
+
+    signed = Mock(wraps=consent.link)
+    monkeypatch.setattr(consent, "link", signed)
+    monkeypatch.setattr(consent, "consented_bot", AsyncMock(return_value=_bot()))
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(ch, "get_client", lambda: None)
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")
+    asked = DelegationConsentLinkInput(
+        platform_user_hint="ada@example.com", return_url=RETURN, code_challenge=CHALLENGE
+    )
+    with acting_as(principal(subject="sa:helpdesk")):
+        with pytest.raises(OverloadedError) as raised:
+            await delegation.handle_consent_link(asked)
+    assert raised.value.extra["reason"] == "rollout_incomplete"
+    assert asked_at == [consent.DELEGATION_CONSENTS_MIGRATION] and not signed.called
+
+
+async def test_delegation_grant_records_nothing_until_every_replica_runs_the_migration(
+    store: Store,
+    directory: dict[str, Any],
+    gate: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `delegation.grant` records a consent while a replica of the previous
+    build serves, which neither counts nor erases the table's rows."""
+    from server.auth import oauth
+    from server.identity.app import delegation
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    monkeypatch.setattr(machines, "fleet_at", AsyncMock(return_value=False))
+    monkeypatch.setattr(settings, "auth_required", True)
+    state = _link()
+    ada = principal(
+        "writer",
+        subject="ada",
+        org="acme",
+        service_account=False,
+        first_party=True,
+        session_id="s-1",
+        issued_at=_iat(),
+    )
+    with acting_as(ada):
+        with pytest.raises(OverloadedError) as raised:
+            await delegation.handle_grant(DelegationGrantInput(state=state))
+    assert raised.value.extra["reason"] == "rollout_incomplete" and store.rows == []
+    # Nothing was spent: once every replica runs the migration, the same link approves.
+    monkeypatch.setattr(machines, "fleet_at", AsyncMock(return_value=True))
+    with acting_as(ada):
+        answer = await delegation.handle_grant(DelegationGrantInput(state=state))
+    assert answer.ns_roles and len(store.rows) == 1
 
 
 async def test_delegation_grant_answers_the_roles_the_consent_records(
