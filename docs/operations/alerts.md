@@ -359,7 +359,10 @@ interval. A pass with a failed leg is no success, so a worker that keeps finishi
 failed leg fires here even while its passes end. The age starts at the worker's last
 successful pass in the deployment when the process starts it, or at the process start when
 none is recorded, and a process that stops running the worker (a lost lease) stops
-exporting it, so the new holder's passes decide.
+exporting it, so the new holder's passes decide. A worker held for an LLM under
+`LOOM_LLM_PROVIDER=none` exports no age from the moment `none` takes effect, since it runs
+no pass and `workers.status` reads it off; its age starts again at its first look once an
+LLM is in force.
 
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, its status and its error ([worker status](monitoring.md#worker-status)). A worker

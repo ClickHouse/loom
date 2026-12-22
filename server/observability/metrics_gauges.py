@@ -2062,9 +2062,20 @@ def set_worker_success(name: str, finished: float | None, objective_s: float) ->
 
 
 def clear_worker_success(name: str) -> None:
-    """Stop exporting a worker's success age: this process runs it no more."""
+    """Stop exporting a worker's success age: this process runs it no more, or not while
+    it is held for an LLM."""
     with _worker_failure_lock:
         _worker_success.pop(_short_label(name), None)
+
+
+def start_worker_success(name: str, at: float, objective_s: float) -> None:
+    """Publish a worker's success age from `at` (Unix seconds) unless one is exported: a
+    worker whose hold for an LLM ended starts a new age then. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _worker_success.setdefault(_short_label(name), (float(at), float(objective_s)))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
 
 
 def set_source_freshness(

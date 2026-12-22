@@ -300,12 +300,14 @@ class WorkerSupervisor:
         self._tasks = [t for t in self._tasks if not t.done()]
 
     def publish_llm_holds(self) -> None:
-        """Publish a zero failure streak for each supervised worker held for an LLM
-        (`held_for_llm`). A configuration applied at runtime calls it, since a held worker
-        in a wait publishes nothing of its own."""
+        """Publish a zero failure streak, and stop exporting the success age
+        (`_hold_success`), for each supervised worker held for an LLM (`held_for_llm`). A
+        configuration applied at runtime calls it, since a held worker in a wait publishes
+        nothing of its own."""
         for spec in self._workers:
             if held_for_llm(spec.needs_llm):
                 _publish_streak(spec.name, 0)
+                _hold_success(spec)
 
     def status(self) -> list[dict[str, object]]:
         """Snapshot for `/v1/admin/workers.status`. Reads from the existing
@@ -495,11 +497,14 @@ def _hold_back(spec: WorkerSpec) -> float | None:
     """How long to wait before looking again when no pass may start now, else None: a
     holder that missed its renewals starts nothing until it renews, and a `needs_llm`
     worker starts no pass while LOOM_LLM_PROVIDER=none, so an LLM put in force at runtime
-    starts it within a minute (`_llm_recheck_seconds`)."""
+    starts it within a minute (`_llm_recheck_seconds`). A held worker exports no success
+    age, and its first look once the hold ends starts one (`_resume_success`)."""
     if not _lease_fresh(spec):
         return _STALE_LEASE_RECHECK_SECONDS
     if held_for_llm(spec.needs_llm):
+        _hold_success(spec)
         return _llm_recheck_seconds(spec)
+    _resume_success(spec)
     return None
 
 
@@ -1100,12 +1105,38 @@ def _success_objective(spec: WorkerSpec) -> float | None:
 
 def _publish_success(spec: WorkerSpec, finished: float | None) -> None:
     """`loom.worker.success_age_seconds{worker}` and its objective — fail-quiet; nothing
-    for a worker with no cadence."""
+    for a worker with no cadence, or one held for an LLM (`_hold_success`)."""
+    try:
+        from server.observability import metrics_gauges as _gauges
+
+        if held_for_llm(spec.needs_llm):
+            return
+        if (objective := _success_objective(spec)) is not None:
+            _gauges.set_worker_success(spec.name, finished, objective)
+    except Exception:  # noqa: BLE001 — telemetry never breaks the loop
+        pass
+
+
+def _hold_success(spec: WorkerSpec) -> None:
+    """Stop exporting the success age of a worker held for an LLM: it runs no pass that
+    could end the age, and `/v1/admin/workers.status` reads it off — fail-quiet."""
+    try:
+        from server.observability import metrics_gauges as _gauges
+
+        _gauges.clear_worker_success(spec.name)
+    except Exception:  # noqa: BLE001 — telemetry never breaks the loop
+        pass
+
+
+def _resume_success(spec: WorkerSpec) -> None:
+    """Start the success age now for a worker that may start a pass and exports none, one
+    whose hold for an LLM ended, so a worker held past its objective is not late the
+    moment an LLM comes into force — fail-quiet; nothing for a worker with no cadence."""
     try:
         from server.observability import metrics_gauges as _gauges
 
         if (objective := _success_objective(spec)) is not None:
-            _gauges.set_worker_success(spec.name, finished, objective)
+            _gauges.start_worker_success(spec.name, time.time(), objective)
     except Exception:  # noqa: BLE001 — telemetry never breaks the loop
         pass
 
