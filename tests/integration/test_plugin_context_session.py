@@ -106,10 +106,11 @@ def reach(control_plane_url: str) -> Iterator[_Reach]:
 
 def _agent_token(c: httpx.Client, r: _Reach, mint: Callable[..., str]) -> str:
     """A personal agent token for the engineer, listing two namespaces on `coding+context`,
-    minted from a sign-in session as the dashboard mints one."""
+    minted from a sign-in session that reaches every namespace the engineer holds, so the
+    token's own list is all that keeps the third one out."""
     parent = mint(
         org=r.org,
-        namespaces=list(r.listed),
+        namespaces=["*"],
         subject=r.person,
         is_service_account=False,
         session_id=f"sign-in-{uuid.uuid4().hex}",

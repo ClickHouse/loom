@@ -522,7 +522,9 @@ header, which the coding-agent plugins' hooks send with the listing their MCP en
 mounts; a value that names no listing is left out, and so is the key on a request that
 sends none. It is a label for attribution, not a boundary: what the call may read is the
 token's. A server that predates the key writes rows without it, so a report reads a
-missing key as unknown.
+missing key as unknown. A marked request, one that touched a
+[mirror](../../architecture/document-sources.md), files its row in
+`loom.agent_events_private` with the key; the query below reads the ordinary store.
 
 ```sql
 SELECT args['toolset'] AS toolset, agent, count() AS calls, sum(upstream_cost_usd) AS cost_usd

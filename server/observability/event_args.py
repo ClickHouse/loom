@@ -49,7 +49,7 @@ from server.core.fresh import outcome as fresh_outcome
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.audit import marks_credential
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
-from server.operations.toolsets import ASSISTANT_FOUND_FIELD
+from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
 from server.settings.catalog import DOC_SETS_CEILING
 
 # Copied verbatim (bounded). Names, not values — `pattern` is an
@@ -1383,8 +1383,8 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
 
 
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
-    """A marked row keeps numeric work and a closed outcome status, never result
-    identifiers or error prose."""
+    """A marked row keeps numeric work, a closed outcome status and the MCP listing the
+    request came from (a closed label), never result identifiers or error prose."""
     integer_fields = (
         "out_ch_statements",
         "out_ch_read_rows",
@@ -1415,6 +1415,8 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
             kept[key] = ms
     if args.get("out_status") in PRIVATE_STATUSES:
         kept["out_status"] = args["out_status"]
+    if toolset := named_toolset(args.get("toolset")):
+        kept["toolset"] = toolset
     return kept
 
 

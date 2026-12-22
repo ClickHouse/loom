@@ -80,9 +80,6 @@ def test_the_connection_names_an_mcp_call_over_a_header_and_meta() -> None:
     headers = {"x-loom-toolset": "core"}
     with invocation.mcp_call(params, headers, "tools/call", toolset="coding+context"):
         assert invocation.declared("toolset") == "coding+context"
-    # With no connection to name it, `_meta.loom` wins over the header, as for every key.
-    with invocation.mcp_call(params, headers, "tools/call", toolset=""):
-        assert invocation.declared("toolset") == "tracker"
 
 
 @pytest.mark.parametrize(

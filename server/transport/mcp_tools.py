@@ -716,14 +716,14 @@ def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation
     union with it keeps its other part's."""
     ops = listed_ops(resolved, hook_ops=PLUGIN_HOOK_OPS if plugin else frozenset())
     if plane == "code":
-        keep = has_context(resolved)
+        context = has_context(resolved)
         ops = [
             op
             for op in ops
-            if op.name.startswith("code.") or (keep and op.name in _MCP_CONTEXT_OPS)
+            if op.name.startswith("code.") or (context and op.name in _MCP_CONTEXT_OPS)
         ]
         names = {op.mcp_tool_name for op in ops}
-        if keep:
+        if context:
             names |= {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME}
         return ops, names
     if plane == "memory":

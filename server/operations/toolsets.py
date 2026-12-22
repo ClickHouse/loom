@@ -829,6 +829,14 @@ def canonical_toolset(toolset: str | None) -> str:
 TOOLSET_MAX_CHARS = 64
 
 
+def named_toolset(value: object) -> str:
+    """`value` as the listing names it (`coding context` is `coding+context`) when it is
+    a string of at most TOOLSET_MAX_CHARS that names a listing, else ''."""
+    if isinstance(value, str) and len(value) <= TOOLSET_MAX_CHARS and is_toolset(value):
+        return canonical_toolset(value)
+    return ""
+
+
 def is_curated(toolset: str) -> bool:
     """Whether every part of the value is a curated roster (a fixed set)."""
     parts = toolset_parts(toolset)
