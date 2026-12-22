@@ -4122,7 +4122,8 @@ class McpSettings(BaseModel):
     # server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on
     # "assistant", nor where "coding" lists the code tools alone); on every toolset but
     # "assistant" this is visibility only and every op stays callable by name over MCP and
-    # /v1/*, except that loom_op on "readonly" routes read ops only.
+    # /v1/*, except that loom_op on "readonly" and "context" routes read ops only, and
+    # "context" refuses a direct call of any other op too.
     #   "core"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when
     #                 mcp_code_tools is on).
     #   "coding"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it
@@ -4134,6 +4135,10 @@ class McpSettings(BaseModel):
     #                 policy-shaped descriptions.
     #   "readonly"  — the "all" listing without the tools whose readOnlyHint is false;
     #                 loom_op routes read ops only.
+    #   "context"   — the typed read tools loom_search and loom_fetch, each with its fixed
+    #                 set of options, and loom_op, which routes read ops only. It joins
+    #                 any curated roster: "core+context" and "coding+context" keep their
+    #                 other part's tools and route writes by role.
     #   "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on a connection
     #                 that resolves to it. Not a server-wide read-only switch: a request
     #                 naming another toolset gets it, and the token is the boundary.

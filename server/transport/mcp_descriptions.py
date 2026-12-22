@@ -107,6 +107,102 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
 }
 
 
+# The field descriptions of the typed tools on a `context` listing, by (tool, option), for
+# each option of the tool's fixed set (server/transport/mcp_context.py): one sentence each,
+# what the value does, its unit and its default, within the 120 characters the compact
+# profile keeps whole. They name no namespace, source, org or date, so the listing is the
+# same for every caller.
+CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
+    ("loom_search", "query"): (
+        "Words or a question; empty lists documents newest first and then needs contains or "
+        "a filter."
+    ),
+    ("loom_search", "top_k"): (
+        "Most hits per section, default 5; a value past the deployment's maximum is served "
+        "at it and named in applied."
+    ),
+    ("loom_search", "contains"): (
+        "Exact text every hit must hold, in any case (an error string, an id); sections that "
+        "cannot hold text are skipped."
+    ),
+    ("loom_search", "contains_whole"): (
+        "With contains: match it only as a whole identifier, never inside a longer one; "
+        "default false."
+    ),
+    ("loom_search", "match"): (
+        "all keeps only document passages holding every query word and skips the other "
+        "sections; default any."
+    ),
+    ("loom_search", "order"): (
+        "relevance (best first) or recent (newest first); unset is relevance with a query "
+        "word, recent without one."
+    ),
+    ("loom_search", "since"): (
+        "ISO time with an offset: only memory and documents dated at or after it."
+    ),
+    ("loom_search", "until"): (
+        "ISO time with an offset: only memory and documents dated at or before it."
+    ),
+    ("loom_search", "date"): (
+        "The document date since and until compare: modified (the default) or created at "
+        "its source."
+    ),
+    ("loom_search", "tags"): "Only memory and documents carrying any one of these tags.",
+    ("loom_search", "page"): "The page of a previous answer's cut.next, to read what it left out.",
+    ("loom_search", "sources"): (
+        "Only documents from these sources, by name; the other sections are skipped."
+    ),
+    ("loom_search", "kinds"): (
+        "Only documents from sources of these kinds; with sources, both must hold."
+    ),
+    ("loom_search", "sections"): "The corpora to search, each named once; unset searches all.",
+    ("loom_search", "exclude"): (
+        "Refs not to serve again, such as an earlier answer's hit refs or memory keys."
+    ),
+    ("loom_search", "collapse_documents"): (
+        "Keep one knowledge hit per document, its best-ranked passage; default false."
+    ),
+    ("loom_search", "fields"): (
+        "Only these hit fields; each hit keeps its address, namespace, ref and next."
+    ),
+    ("loom_search", "bodies"): (
+        "Memory hit bodies: excerpt (the default, 200 characters), full, unit (whole values "
+        "in a budget) or none."
+    ),
+    ("loom_search", "snippet_chars"): (
+        "Cut each document hit's text to this many characters around the match."
+    ),
+    ("loom_search", "reply_chars"): (
+        "At most this many characters in the reply; cut.next reads what it left out."
+    ),
+    ("loom_search", "format"): (
+        "table: each section's hits as columns, rows and constants; default objects."
+    ),
+    ("loom_search", "live"): (
+        "Also search the asker's connected sources, storing none of their results; default false."
+    ),
+    (
+        "loom_fetch",
+        "source_uri",
+    ): "The document's address, as a search hit names it; not with items.",
+    ("loom_fetch", "namespace"): (
+        "The namespace that holds the document, as a search hit names it; unset is your default."
+    ),
+    ("loom_fetch", "items"): (
+        "Several documents in one call; those past the reply budget come back deferred, and "
+        "cut.next reads them."
+    ),
+    ("loom_fetch", "chars"): (
+        "Only this span of the text in characters, from 0 with end exclusive; not with lines."
+    ),
+    ("loom_fetch", "lines"): "Only these lines of the text, from 1, both ends included.",
+    ("loom_fetch", "revision"): "The document as it was at this published revision (1, 2, ...).",
+    ("loom_fetch", "fields"): (
+        "Only these answer fields; each answer keeps found, its address and the span it holds."
+    ),
+}
+
+
 # What a search tool's description says of an empty answer, in one wording: its coverage
 # summary says what the search read and left out.
 EMPTY_RESULT_RULE = f"{ABSENCE_SENTENCE} Read coverage.summary before saying nothing exists."

@@ -542,7 +542,7 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
 Three synthetic tools are listed on every toolset but `assistant`, except on the
 listing of code tools alone ([Endpoint](#endpoint)), where they stay callable by name.
 A `plugin` connection on a toolset with a `coding` part leaves `loom_activate` out
-of every listing, callable by name:
+of every listing, and so does `context` alone; it stays callable by name:
 
 | Tool            | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -669,10 +669,12 @@ the default: they report the four ops as hidden whatever the setting.
 ### Toolsets
 
 A toolset decides what is **listed**; every non-hidden op stays callable by
-tool name, or through `loom_op`, whatever the toolset. Two exceptions: on
-`assistant` only its own reads are callable, and on `readonly`, named by
+tool name, or through `loom_op`, whatever the toolset. Three exceptions: on
+`assistant` only its own reads are callable; on `readonly`, named by
 `?toolset=` or by `LOOM_MCP_TOOLSET` when the request names none, `loom_op`
-routes read ops only.
+routes read ops only; and on `context`, named either way, `loom_op` routes read ops
+only and a tool whose op is not a read is refused when called by name too
+([the `context` toolset](#the-context-toolset)).
 
 | Toolset     | Lists                                                                                                                                                                                                                                                                                                                                                                                                                                              | For                                            |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
@@ -682,6 +684,7 @@ routes read ops only.
 | `tasks`     | `task.pull/create/complete/fail/wont_do/defer/heartbeat/updates/list/get`, `inbox.list`, `run.active`, `question.ask`.                                                                                                                                                                                                                                                                                                                             | a session acting as an agent with a task inbox |
 | `atomic`    | `memory.set/get/delete/ask`, `working_memory.set/append`, `run.begin/complete`.                                                                                                                                                                                                                                                                                                                                                                    | minimal, policy-shaped agents                  |
 | `readonly`  | The `all` listing minus every tool whose `readOnlyHint` is false; `loom_op` routes read ops only.                                                                                                                                                                                                                                                                                                                                                  | read-only registrations                        |
+| `context`   | The typed read tools `loom_search` (`search.query`) and `loom_fetch` (`knowledge.get`), each with its fixed set of options, then `loom_op`, which routes read ops only; no `loom_activate`. A write or `assistant.ask` is refused, through `loom_op` or called by its tool name, whatever the token's role. Joins any curated roster: `core+context` and `coding+context` keep the other roster's tools and route writes by role.                  | agents that read a team's content              |
 | `assistant` | A fixed set of reads for investigating Loom on a person's behalf: `namespace.get/summary/inventory/worklist/tune/taxonomy/audit/validate/guide_get/guide_history/list_categories`, `mentor.brief/guide`, `help.search/get`, `grants.list`, `memory.inspect/search/ask/get/list/history/provenance/aggregate`, `facts.traverse/path`, `knowledge.search/get/list/grep/inspect`, `code.search/symbol`, `insights.catalog/query`. No synthetic tools. | a chat client acting for a signed-in person    |
 | `all`       | Every non-hidden op whose `maturity` is `stable`, plus the `experimental` ops the core or atomic roster lists. An experimental op that neither roster lists is left out; it is still callable by name or through `loom_op`. Code tools only with `LOOM_MCP_CODE_TOOLS=true`.                                                                                                                                                                       | operators                                      |
 
@@ -700,6 +703,111 @@ accuracy falls as the list grows. The measured size of each listing is
 holds each roster under a token ceiling. Prefer leaving an op callable by name
 over listing it; [Adding an operation](../development/adding-an-operation.md) covers
 when and how to list one.
+
+### The `context` toolset
+
+`?toolset=context` lists `loom_search`, `loom_fetch` and `loom_op`, in that order. Each
+typed tool lists a fixed set of options, each with one sentence (`CONTEXT_FIXED_SETS` in
+`server/transport/mcp_context.py`, `CONTEXT_FIELD_DESCRIPTIONS` in
+`server/transport/mcp_descriptions.py`). Every other option of its op is hidden from the
+listing and served when sent, under its own rules. The listing is built from the op
+models alone, so it is the same bytes for every org, namespace and caller, whatever
+sources or live registrations exist. `tests/unit/test_context_fixed_sets.py` fails on an
+option in neither list, and on a hidden option missing from the tables below.
+
+`loom_op` routes read ops only. A write op, or `assistant.ask`, which is not idempotent,
+answers `UNKNOWN_OP` with an `error` that names the read-only connection and
+`?toolset=core+context`, with `did_you_mean`, `ops` and `hint`, and nothing runs. A
+direct `tools/call` of such an op's tool by name gets the same refusal before anything of
+the call runs: the read-only rule binds the connection, whatever the token's role. HTTP
+has no toolset and serves each op by role. `readonly` keeps its own rule: every op that
+is not hidden stays callable by tool name there.
+
+`core+context` and `coding+context` list the other roster's tools and `loom_fetch` with
+its fixed set, and their `loom_search` lists the fixed set followed by every other field
+the other roster's `loom_search` lists. Both route writes by role. `context` alone makes
+no startup recall in the `initialize` instructions, and `core+context` recalls as `core`
+does.
+
+#### `loom_search` on `context`
+
+| Option               | Listed | Does                                                                                              |
+| -------------------- | ------ | ------------------------------------------------------------------------------------------------- |
+| `query`              | yes    | Words or a question; empty lists documents newest first under `contains` or a filter.             |
+| `top_k`              | yes    | Most hits per section; past `search_top_k_max` it is served at that value and named in `applied`. |
+| `contains`           | yes    | Exact text every hit holds, in any case; the sections that cannot hold text are skipped.          |
+| `contains_whole`     | yes    | With `contains`, a match only as a whole identifier.                                              |
+| `match`              | yes    | `all` keeps document passages holding every query word.                                           |
+| `order`              | yes    | `relevance` or `recent`.                                                                          |
+| `since`              | yes    | Memory and documents dated at or after this ISO time.                                             |
+| `until`              | yes    | Memory and documents dated at or before this ISO time.                                            |
+| `date`               | yes    | The document date `since` and `until` compare: `modified` or `created`.                           |
+| `tags`               | yes    | Memory and documents carrying any one of these tags.                                              |
+| `page`               | yes    | The page of an earlier answer's `cut.next`.                                                       |
+| `sources`            | yes    | Documents from these sources, by name.                                                            |
+| `kinds`              | yes    | Documents from sources of these kinds.                                                            |
+| `sections`           | yes    | The corpora to search.                                                                            |
+| `exclude`            | yes    | Refs not to serve again.                                                                          |
+| `collapse_documents` | yes    | One knowledge hit per document.                                                                   |
+| `fields`             | yes    | Only these hit fields.                                                                            |
+| `bodies`             | yes    | What each memory hit carries: `excerpt`, `full`, `unit` or `none`.                                |
+| `snippet_chars`      | yes    | Each document hit's text cut around the match.                                                    |
+| `reply_chars`        | yes    | At most this many characters in the reply.                                                        |
+| `format`             | yes    | `table` sends each section's hits as columns and rows.                                            |
+| `live`               | yes    | Also search the asker's connected sources.                                                        |
+| `uri_prefix`         | hidden | Documents whose address starts with one of these prefixes.                                        |
+| `literal`            | hidden | `auto` also runs identifier-shaped query words as whole-identifier passes.                        |
+| `min_similarity`     | hidden | The knowledge similarity floor of this call; 0 turns it off.                                      |
+| `tags_every`         | hidden | Every one of `tags`, not any one.                                                                 |
+| `exclude_tags`       | hidden | Leave out memory and documents carrying any of these tags.                                        |
+| `kinds_first`        | hidden | Memory rows of these `kind:` tags first on the first page.                                        |
+| `namespace_scope`    | hidden | `this` or `all_mine`.                                                                             |
+| `namespaces`         | hidden | Only these namespaces; one the caller cannot read is counted, never named.                        |
+| `known_as_of`        | hidden | Answer from what was recorded by this ISO time.                                                   |
+| `as_of`              | hidden | Answer about what held on this ISO date, from memory.                                             |
+| `recipe`             | hidden | A memory retrieval preset.                                                                        |
+| `explain`            | hidden | Every section unwithheld, with each memory hit's ranking terms.                                   |
+| `live_deadline_ms`   | hidden | Milliseconds `live` may take.                                                                     |
+| `reviewed_only`      | hidden | Only memory a person other than its writer verified.                                              |
+| `include_scoped`     | hidden | Also memories kept for one session, branch or person.                                             |
+| `include_turns`      | hidden | Every cited turn of a meeting or chat document hit.                                               |
+| `coverage`           | hidden | `full` lists every leg, source and namespace.                                                     |
+| `lifecycle`          | hidden | How hits of archived sources rank.                                                                |
+| `dedupe`             | hidden | Fold copies of one passage into one hit.                                                          |
+| `prefer`             | hidden | Bounded ranking preferences.                                                                      |
+| `rewrite`            | hidden | Also rank by a model's hypothetical answer, where the deployment allows it.                       |
+| `search_mode`        | hidden | The knowledge leg's mode: `hybrid`, `semantic` or `lexical`.                                      |
+| `lexical_weight`     | hidden | The lexical leg's weight in hybrid fusion.                                                        |
+| `narrow_spans`       | hidden | Each knowledge hit's two-sentence window nearest the query.                                       |
+| `collapse_sections`  | hidden | One knowledge hit per document section.                                                           |
+| `session_ids`        | hidden | Only documents written in these sessions.                                                         |
+| `source_classes`     | hidden | Only document passages of these classes.                                                          |
+| `formats`            | hidden | Only documents in these formats.                                                                  |
+| `block_types`        | hidden | Only document passages of these block types.                                                      |
+| `brute_force`        | hidden | Rank documents by brute force where an index is on.                                               |
+
+#### `loom_fetch` on `context`
+
+| Option               | Listed | Does                                                                          |
+| -------------------- | ------ | ----------------------------------------------------------------------------- |
+| `source_uri`         | yes    | The document's address.                                                       |
+| `namespace`          | yes    | The namespace that holds it.                                                  |
+| `items`              | yes    | Several documents in one call.                                                |
+| `chars`              | yes    | A span of the text in characters.                                             |
+| `lines`              | yes    | A range of the text's lines.                                                  |
+| `revision`           | yes    | The document at this published revision.                                      |
+| `fields`             | yes    | Only these answer fields.                                                     |
+| `reply_chars`        | hidden | At most this many characters in the reply.                                    |
+| `reply_offset`       | hidden | Sent only by a `cut.next`.                                                    |
+| `reply_item_offset`  | hidden | Sent only by a `cut.next`.                                                    |
+| `reply_set`          | hidden | Sent only by a `cut.next`.                                                    |
+| `include_superseded` | hidden | Also a soft-deleted or superseded version.                                    |
+| `known_as_of`        | hidden | The document as recorded at this ISO time.                                    |
+| `include_hidden`     | hidden | The passages the original hid: a person's option over HTTP, refused over MCP. |
+| `include_turns`      | hidden | Every turn of a meeting or chat document, a page at a time.                   |
+| `turns_cursor`       | hidden | The cursor of the page of turns before.                                       |
+| `draft`              | hidden | `mine` also serves your open draft.                                           |
+| `draft_id`           | hidden | Read this draft of the document.                                              |
 
 ### Tool-schema footprint
 
@@ -785,7 +893,8 @@ What selects the array:
   ([Endpoint](#endpoint)).
 - `POST /v1/<op>`, the SDKs and the `loom` CLI send no MCP tool schema. An unlisted
   op stays callable by name and through `loom_op`, except on `assistant`, and
-  `loom_op` on `readonly` routes reads only.
+  `loom_op` on `readonly` routes reads only. On `context` an unlisted read op stays
+  callable both ways, and a write is refused both ways.
 
 ## Results
 
