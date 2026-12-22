@@ -53,6 +53,9 @@ const LINES_EXT = ".writes.jsonl";
 const SPOOL_RE = /^loom-write-spool-[0-9a-f]{12}\.writes\.jsonl$/;
 const CLAIM_RE = /^loom-write-spool-claim-[0-9a-f]{12}\.writes\.jsonl$/;
 const DROPS_RE = /^loom-write-spool-[0-9a-f]{12}\.drops\.json$/;
+// The temporary file addDrops renames into place, left by a process that stopped before the rename.
+const DROPS_TMP_RE = /^loom-write-spool-[0-9a-f]{12}\.drops\.json\.\d+\.[0-9a-f]{6}\.tmp$/;
+const TMP_STALE_MS = 60 * 1000;
 const DROP_KEYS = ["evicted", "expired", "refused", "conflict", "off_record"];
 // Headers a line never keeps: nothing in it may let another process act as the token.
 const SECRET_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "set-cookie"]);
@@ -142,13 +145,33 @@ function addDrops(srv, tid, counts, { tmp, now }) {
   writeDurable(file, next);
 }
 
+/** Whether `file` ends inside a line: a short or failed earlier append left a
+ *  fragment. One stat and a one-byte read; false for a missing or empty file. */
+function endsMidLine(file) {
+  try {
+    const c = fs.constants;
+    const fd = fs.openSync(file, c.O_RDONLY | (c.O_NOFOLLOW ?? 0) | (c.O_NONBLOCK ?? 0));
+    try {
+      const { size } = fs.fstatSync(fd);
+      const last = Buffer.alloc(1);
+      return size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false; // missing, or not ours: the write below refuses it
+  }
+}
+
 /** Append `text` to the spool at `file`, again when a claim (a replay's or a
  *  trim's rename) moved the file between the open and the write: the claimer
  *  may have read it before the line landed. A line it did read is posted twice
- *  under one Idempotency-Key, which the server stores once. */
+ *  under one Idempotency-Key, which the server stores once. A fragment an
+ *  earlier failed append left gets a newline first, so it stays one unparseable
+ *  line (settle skips it) and does not swallow this write. */
 function appendLines(file, text) {
   for (let tries = 0; tries < 4; tries += 1) {
-    const written = writePrivateFile(file, text, { append: true });
+    const written = writePrivateFile(file, endsMidLine(file) ? `\n${text}` : text, { append: true });
     try {
       const at = fs.statSync(file);
       if (at.dev === written.dev && at.ino === written.ino) return;
@@ -548,7 +571,9 @@ export function startReplay({
  * nothing else would end them), the other lines go back to their spools, and
  * only the claim is removed, so a line appended meanwhile is never lost. A drop
  * count file whose `ts` (its mtime when it has none) is older than MAX_AGE_MS is
- * removed, as spoolBacklog forgets it. A file written within that time is taken
+ * removed, as spoolBacklog forgets it, and so is a drop count's temporary file
+ * a minute old. A claim younger than CLAIM_STALE_MS (by ctime) is left to its
+ * owner, as replayWrites leaves it. A file written within that time is taken
  * too when its first line is older (a spool of another token mixes ages): its old
  * lines are counted and its fresh ones stay. One directory listing and a stat
  * each, a 64-byte read of each file's first line, and a full read only of a file
@@ -563,7 +588,12 @@ export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {})
       const ts = Number(readJsonFile(file, {}).ts);
       if ((ts > 0 ? ts : st.mtimeMs) <= now - MAX_AGE_MS) removeFile(file);
     }
-    for (const { file, st } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
+    for (const { file, st } of ownFiles(tmp, DROPS_TMP_RE)) {
+      if (now - st.mtimeMs >= TMP_STALE_MS) removeFile(file);
+    }
+    for (const { name, file, st } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
+      // A young claim (ctime, the rename's) is a live replayer's or trim's: taking it counts its lines twice.
+      if (CLAIM_RE.test(name) && now - st.ctimeMs < CLAIM_STALE_MS) continue;
       // Lines are oldest first: a file written today holds a day-old line when its first one is.
       if (now - st.mtimeMs <= MAX_AGE_MS && !firstLineOld(file, now)) continue;
       const taken = claimOf(file, tmp);

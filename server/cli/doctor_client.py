@@ -2040,9 +2040,10 @@ def _age(seconds: float) -> str:
 def write_spool_check(tmp: Path, now: float) -> Check:
     """Writes the hooks kept for a server that did not answer (`observe.record`,
     `cost.record_turns`; `loom-write-spool-<h>.writes.jsonl` and its claims) and what the
-    spool dropped (`loom-write-spool-<h>.drops.json`), from the files themselves. A line or
-    a drop count older than a day counts for nothing, as in the hooks. A warning when the
-    oldest write waits over an hour or any was dropped; no body, header or key is shown."""
+    spool dropped (`loom-write-spool-<h>.drops.json`), from the files themselves. A line older
+    than a day counts for nothing, and so does a drop count last added to over a day ago (each
+    drop restarts its day), as in the hooks. A warning when the oldest write waits over an
+    hour or any was dropped; no body, header or key is shown."""
     name = "client:write-spool"
     now_ms = now * 1000
     max_ms = WRITE_SPOOL_MAX_AGE_S * 1000

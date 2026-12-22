@@ -332,11 +332,13 @@ test("sweepExpiredSpools removes a spool of another token or server a day old, a
     assert.equal(named(tmp, SPOOL_RE).length, 2);
     // Counted under the identity of the lines, and shown by the backlog.
     assert.equal(spoolBacklog({ tmp, now }).drops.expired, 2);
-    // A claim a dead replayer left is swept the same way, and a second sweep finds nothing.
+    // A claim a dead replayer left is swept the same way once it is stale (its ctime is the
+    // rename's, so the clock moves, not the file), and a second sweep finds nothing.
     const claim = claimFile(spoolFile(tmp), { kind: "write-spool-claim", ext: ".writes.jsonl", tmp });
     fs.utimesSync(claim, old, old);
-    assert.equal(sweepExpiredSpools({ tmp, now }), 1);
-    assert.equal(sweepExpiredSpools({ tmp, now }), 0);
+    const later = now + 11 * 60 * 1000;
+    assert.equal(sweepExpiredSpools({ tmp, now: later }), 1);
+    assert.equal(sweepExpiredSpools({ tmp, now: later }), 0);
     assert.equal(spoolBacklog({ tmp, now }).drops.expired, 2);
   }));
 
@@ -1227,7 +1229,8 @@ test("a sweep that cannot read its claim leaves it, and the next sweep counts an
     failNextRead(t);
     assert.equal(sweepExpiredSpools({ tmp, now }), 0);
     assert.deepEqual(claimKeys(tmp), ["stale", "fresh"]);
-    assert.equal(sweepExpiredSpools({ tmp, now }), 1);
+    // The claim's ctime is the rename's: the next sweep is once it is stale.
+    assert.equal(sweepExpiredSpools({ tmp, now: now + 11 * 60 * 1000 }), 1);
     assert.deepEqual(
       lines(tmp, "u").map((l) => l.key),
       ["fresh"],
@@ -1258,4 +1261,62 @@ test("sweepExpiredSpools expires a day-old line in a spool written today, and ke
     assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
     assert.deepEqual(named(tmp, CLAIM_RE), []);
     assert.equal(fs.statSync(spoolFile(tmp, "v")).ino, before, "a spool of fresh lines is not taken");
+  }));
+
+test("an append after a failed one that left a fragment starts a new line, and a replay posts it", (t) =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const real = fs.writeSync;
+    let calls = 0;
+    // The first write takes half its bytes, and the next one fails, as a disk that fills does.
+    t.mock.method(fs, "writeSync", (fd, data, ...rest) => {
+      calls += 1;
+      if (calls === 1) {
+        const buf = Buffer.from(data);
+        return real(fd, buf, 0, Math.floor(buf.length / 2));
+      }
+      throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+    });
+    assert.equal(appendWrite(write({ key: "torn", ts_ms: now - 2000 }), { tmp, now }), false);
+    t.mock.restoreAll();
+    assert.ok(!fs.readFileSync(spoolFile(tmp), "utf8").endsWith("\n"), "a fragment with no newline");
+    assert.equal(appendWrite(write({ key: "whole", ts_ms: now - 1000 }), { tmp, now }), true);
+    assert.equal(spoolBacklog({ tmp, now }).events, 1);
+    const s = server();
+    const out = await replayWrites({ tmp, now, post: s.post, isOff: () => false });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["whole"],
+    );
+    assert.equal(out.sent, 1);
+  }));
+
+test("sweepExpiredSpools removes a drop count's temporary file a minute old, and keeps a fresh one", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    const dropsFile = tmpStatePath("write-spool", `${URL_}|t`, { ext: ".drops.json", tmp });
+    const left = `${dropsFile}.4242.a1b2c3.tmp`;
+    const live = `${dropsFile}.4243.d4e5f6.tmp`;
+    fs.writeFileSync(left, "{}");
+    fs.writeFileSync(live, "{}");
+    const aged = new Date(now - 2 * 60 * 1000);
+    fs.utimesSync(left, aged, aged);
+    sweepExpiredSpools({ tmp, now });
+    assert.ok(!fs.existsSync(left), "a temporary file a process left");
+    assert.ok(fs.existsSync(live), "one a writer may be about to rename");
+  }));
+
+test("sweepExpiredSpools leaves a claim whose ctime is young to its owner, whatever its lines' age", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    const old = new Date(now - 25 * HOUR);
+    seed(tmp, [{ key: "stale", ts_ms: now - 25 * HOUR }]);
+    const claim = claimFile(spoolFile(tmp), { kind: "write-spool-claim", ext: ".writes.jsonl", tmp });
+    fs.utimesSync(claim, old, old);
+    assert.equal(sweepExpiredSpools({ tmp, now }), 0);
+    assert.deepEqual(claimKeys(tmp), ["stale"]);
+    assert.equal(spoolBacklog({ tmp, now }).drops.expired, 0);
+    assert.equal(sweepExpiredSpools({ tmp, now: now + 11 * 60 * 1000 }), 1);
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+    assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
   }));

@@ -3576,7 +3576,7 @@ answer a question on the dashboard or with `loom questions answer`.
   `client:write-spool` line: how many writes wait for a server that did not answer, how
   long the oldest has waited, and how many were dropped, by reason (evicted, expired,
   refused, conflict, off record). It warns when the oldest has waited over an hour or any
-  write was dropped; counts older than a day are not shown.
+  write was dropped; a drop count is forgotten a day after the last drop added to it.
 
 ## Troubleshooting
 
