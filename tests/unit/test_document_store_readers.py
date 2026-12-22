@@ -1002,7 +1002,7 @@ from server.knowledge.store import pg_documents
 
 async def page(org, namespaces, keys):
     held = await copy_freshness.withheld(org, namespaces)
-    return await _batch(org, [key for key in keys if not held.hides(*key)])
+    return await _batch(org, [key for key in keys if not held.hides_address(*key, tags=())])
 
 
 async def _batch(org, keys):

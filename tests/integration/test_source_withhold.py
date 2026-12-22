@@ -6,11 +6,13 @@ worklist's stale sections and drafts leave its documents out and keep another so
 the namespace. A clocks row 1,900 s old whose deletion time is within its bound serves
 them; `flag` serves them and shows the clock `behind`; a search of a namespace read
 through its vector index scans it and names it `filtered`; and a source removed and added
-again under the same name is served.
+again under the same name is served while the removed source's card still holds
+`withhold`.
 
 A defect these fail on: a read that serves a withheld source's document, or one that
 leaves out another source's; a withhold judged from the age of the clocks row rather than
-its deletion time; `flag` that withholds; and a withheld namespace read through its index.
+its deletion time; `flag` that withholds; a withheld namespace read through its index; and
+a removed source's card that counts for a source added again under its name.
 
 The clocks rows are written as the governance refresh writes them, and this process's
 withhold answers are dropped after each write, so the next read sees it.
@@ -325,7 +327,7 @@ async def test_a_search_scans_an_indexed_namespace_while_a_source_is_withheld(
     model = await _model(world.org)
     await _vector_index.build_until_ready(world.org, NS, model=model)
 
-    semantic = {"search_mode": "semantic", "collapse_sections": False}
+    semantic: dict[str, Any] = {"search_mode": "semantic", "collapse_sections": False}
     through = await world.op(
         "knowledge.search", query=TEXT, top_k=5, namespace_scope="this", **semantic
     )
@@ -360,9 +362,27 @@ async def test_a_source_removed_and_added_again_under_its_name_is_served(
 
     removed = await world.post("knowledge.source.remove", world.admin, name="wiki", confirm="wiki")
     assert removed.status_code == 200, removed.text[:500]
+    # The removal writes the card back blank, `flag`; a build a release behind writes it
+    # without the column, which keeps `withhold`.
+    old = world.ids["wiki"]
+    version = await catalog_store.card_next_version(world.org, NS, "wiki", old)
+    await catalog_store.write_card(
+        catalog_store.card_row(
+            None,
+            world.org,
+            NS,
+            "wiki",
+            source_id=old,
+            changes={"deletion_lag_action": "withhold"},
+            actor="admin@example.com",
+            version=version,
+        )
+    )
+    cards = await catalog_store.withholding_cards(world.org, [NS], limit=10)
+    assert cards == [(NS, "wiki", old)]
     await world.source("wiki", WIKI_DOC)
-    # The answer this process kept names the removed source's card; the next read finds
-    # no card of the new one.
+    # The new source has no clocks row: the removed source's card, were it to count for
+    # it, would withhold it. The answer this process kept is dropped for the next read.
     copy_freshness.reset()
     assert await world.listed(limit=100) == {WIKI_DOC, NOTES_DOC}
     assert await world.searched() == {WIKI_DOC, NOTES_DOC}
