@@ -1622,10 +1622,10 @@ def test_a_check_indexes_a_meeting_once_for_all_its_quotes(monkeypatch: pytest.M
 
 def test_only_a_found_quote_of_a_meeting_is_placed() -> None:
     """`_cited_span` records the stored address, revision and served link and date of a
-    found meeting quote, and nothing for a document that is no meeting or chat."""
+    found meeting quote, and nothing when the check passes no discussion kind."""
     from server.knowledge.store.documents import DocumentRow
 
-    # a recording source's meeting, as its sync stores it
+    # a recording source's meeting
     row = DocumentRow(
         org="acme",
         namespace="team",
