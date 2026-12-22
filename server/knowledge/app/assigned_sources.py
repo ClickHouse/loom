@@ -110,6 +110,7 @@ from server.knowledge.domain.assigned_source import (
     default_bound_s,
     encode_assigned_source,
     with_discovery,
+    with_reads_as,
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import sources as store
@@ -424,6 +425,10 @@ async def _planned(request: _Request) -> _Plan:
         row = _kept(request, assigned)
     if assigned is not None and not request.discovery_sent:
         row = with_discovery(row, assigned.discover_org_wide)
+    if assigned is not None:
+        # The assign op sends no mapping: a re-sent assignment keeps the held one, and a
+        # switch to namespace access drops it, since only a mirrored source holds one.
+        row = with_reads_as(row, assigned.reads_as if row.access == MIRRORED_ACCESS else {})
     # Before the fleet gates on what the assignment asks for (access lists, discovery, an
     # access switch): a change the held source refuses is refused for good, never answered
     # with one of their retries. The gate above answers first, before the held row is read.
@@ -743,6 +748,7 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             config=config.model_copy(update={"paused": paused}),
             items=items,
             discover_org_wide=held.discover_org_wide,
+            reads_as=held.reads_as,
         )
         changed = _change(held, row, registrant)
         if not paused:
@@ -792,6 +798,21 @@ async def set_discovery(src: KnowledgeSource, on: bool) -> None:
             await store.insert_assigned_source(changed)
 
 
+async def set_reads_as(held: KnowledgeSource, mapping: dict[str, tuple[str, ...]]) -> None:
+    """Store `mapping` as the assigned source `held`'s `reads_as`, in its history options,
+    for `knowledge.source.update`. The caller holds the sources lease, read `held` under
+    it and checked the namespace administrator role: any administrator of the namespace
+    maps, not only the subject that assigned it, since the mapping is no part of the
+    assignment that subject sends."""
+    try:
+        decode_assigned_source(held)
+    except AssignedSourceRefused:
+        # A worker row this build does not read as an assignment is not changed.
+        source_ops._require_native(held)
+        raise
+    await store.insert_assigned_source(with_reads_as(held, mapping))
+
+
 async def holds_assigned_source(org: str, namespace: str) -> bool:
     """Whether the namespace holds an active source assigned to a worker subject, read
     so that one written on another replica is found."""
@@ -838,5 +859,6 @@ __all__ = [
     "holds_assigned_source",
     "set_discovery",
     "set_paused",
+    "set_reads_as",
     "worker_assign_audit_subject",
 ]

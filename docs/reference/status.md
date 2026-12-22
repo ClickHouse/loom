@@ -110,7 +110,7 @@ default is `off`) are not listed here.
 | `LOOM_ASSISTANT_ENABLED` | Serve the assistant with its explicitly configured provider; false refuses chat. |
 | `LOOM_AUTH_DELEGATION_ENABLED` | Lets bots registered with delegation consented ask people for consent to read as them, records each approval and issues the tokens it allows. |
 | `LOOM_CH_LOG_COMMENT_SEQ_SITE` | Append `seq@<module.function>` to the `log_comment` of a sequentially consistent read: the code that asked for it, which entered its innermost sequential scope or set the setting on the statement. |
-| `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST` | Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment` ("<op> <request_id>"), so query_log rows group by shape. |
+| `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST` | Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment` ("&lt;op> &lt;request_id>"), so query_log rows group by shape. |
 | `LOOM_CODE_CALIBRATION_ENABLED` | Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change), or holds one recorded as taken from the fixed corpus that its… |
 | `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` | Hard-link each compiler-tier checkout's packs to its mirror's, so a tier costs its working tree, not a second copy. |
 | `LOOM_CODE_COVERAGE_IMPORT_ENABLED` | Import per-test line coverage from an instrumented CI run into the test map (`method='coverage'`) and the per-file executed lines (`code_coverage_files`). |

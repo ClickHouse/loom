@@ -1,16 +1,23 @@
 """server/code/app/search/ (lexical.py, vector.py, gather.py) — the lexical and
 vector legs of code.search run side by side and fuse to the result the serial order
-produced."""
+produced, and a failed vector leg returns no query vector but the served model's."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from server.code.app import search as cs
 from server.code.app.index import corpus_stats
+from server.code.app.search import vector
+from server.core.errors import ModelEndpointInsecure
+from server.embedding.prefix import PrefixEmbedder
+from server.observability import degradations
 from server.settings import settings
 
 _UNIT = dict(
@@ -218,3 +225,167 @@ def test_a_failed_vector_leg_marks_the_answer_partial() -> None:
     assert res.retrieval_work["vector_leg_failed"] == 1
     assert res.epistemic == "partial"
     assert _search(_Repo(), _Embedder()).epistemic == ""
+
+
+def test_a_query_embedding_held_for_its_endpoint_drops_the_vector_leg(caplog) -> None:
+    """A query embedding held for its endpoint sent nothing, and the search answers from
+    its lexical leg, partial, as for a failed vector leg, with no log line of the leg's
+    own."""
+    error = ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+
+    class _Held(_Embedder):
+        async def embed(self, text: str) -> list[float]:
+            raise error
+
+    with degradations.unit(), caplog.at_level(logging.INFO, logger=vector.logger.name):
+        res = _search(_Repo(), _Held())
+        dropped = [n for n in degradations.current() if "vector" in n]
+    assert dropped == [f"code_index: vector_leg_dropped (MODEL_ENDPOINT_INSECURE: {error})"]
+    assert [u.unit_id for u in res.units] == ["a", "b"]
+    assert res.retrieval_work["vector_leg_failed"] == 1 and res.epistemic == "partial"
+    assert [r for r in caplog.records if r.name == vector.logger.name] == []
+
+
+# -- the query vector the vector leg returns -------------------------------------------
+
+_SERVED_VEC = [0.1, 0.2, 0.3]
+
+
+class _LegRepo:
+    """The vector leg's reads; the one named by `fails` raises, and with `shortlist`
+    false the shortlist comes back empty."""
+
+    def __init__(self, fails: str = "", *, shortlist: bool = True) -> None:
+        self.fails, self.shortlist = fails, shortlist
+
+    def _read(self, name: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if name == self.fails:
+            raise RuntimeError(f"{name} read refused")
+        return rows
+
+    async def vector_shortlist_ids(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        hits = [{"chunk_id": "c", "path": "src/c.cpp", "distance": 0.3}]
+        return self._read("shortlist", hits if self.shortlist else [])
+
+    async def exact_rerank_by_ids(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        return self._read("exact", [_vec("c", 0.05)])
+
+    async def vector_search_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        return self._read("scan", [_vec("c", 0.1)])
+
+
+class _LegEmbedder:
+    def __init__(self, name: str, vec: list[float], error: Exception | None = None) -> None:
+        self.model_name, self.dim, self.vec, self.error = name, len(vec), vec, error
+
+    async def embed(self, text: str) -> list[float]:
+        if self.error is not None:
+            raise self.error
+        return self.vec
+
+
+async def _leg(
+    arm: str, shortlist_n: int, repo: _LegRepo, served_error: Exception | None = None
+) -> tuple[list[dict[str, Any]], list[float] | None, dict[str, Any], list[Any]]:
+    """The leg's rows, returned vector, work counters and degradation notes, with the
+    served model's embedder and the leg's first embedder, which `arm` picks: the served
+    model's, a second model's or the twin's."""
+    served = _LegEmbedder("served", _SERVED_VEC, served_error)
+    vec_embedder: Any = served
+    if arm == "second":
+        vec_embedder = _LegEmbedder("second", [0.9, 0.8])
+    elif arm == "twin":
+        vec_embedder = PrefixEmbedder(base=served, spec="prefix:2:served")
+    work: dict[str, Any] = {"vector_queries": 0, "embedding_calls": 0}
+    query_vec = vector._QueryVecMemo("where do we retry uploads", work)
+    with degradations.scoped() as notes:
+        try:
+            rows, qvec = await vector._vector_leg_rows(
+                repo,
+                "o",
+                "n",
+                "served",
+                embedder=served,
+                vec_embedder=vec_embedder,
+                run_vector=True,
+                shortlist_n=shortlist_n,
+                path_prefix="",
+                scope=None,
+                query_vec=query_vec,
+                work=work,
+            )
+        finally:
+            query_vec.release()
+    return rows, qvec, work, list(notes)
+
+
+@pytest.mark.parametrize(
+    ("arm", "shortlist_n", "repo", "served_error", "returned"),
+    [
+        pytest.param("second", 100, _LegRepo("shortlist"), None, None, id="shortlist-read-raises"),
+        pytest.param(
+            "twin", 100, _LegRepo("shortlist"), None, None, id="twin-shortlist-read-raises"
+        ),
+        pytest.param(
+            "second",
+            100,
+            _LegRepo(),
+            ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0),
+            None,
+            id="served-embed-held",
+        ),
+        pytest.param(
+            "second", 100, _LegRepo(), RuntimeError("embedder down"), None, id="served-embed-fails"
+        ),
+        pytest.param("second", 0, _LegRepo("scan"), None, None, id="second-model-scan-raises"),
+        pytest.param("twin", 0, _LegRepo("scan"), None, None, id="twin-scan-raises"),
+        pytest.param(
+            "second", 100, _LegRepo("exact"), None, _SERVED_VEC, id="exact-rescore-raises"
+        ),
+        pytest.param(
+            "second",
+            100,
+            _LegRepo("scan", shortlist=False),
+            None,
+            _SERVED_VEC,
+            id="fallback-scan-raises",
+        ),
+        pytest.param("served", 0, _LegRepo("scan"), None, _SERVED_VEC, id="served-scan-raises"),
+    ],
+)
+async def test_a_failed_leg_returns_only_the_served_models_query_vector(
+    arm: str,
+    shortlist_n: int,
+    repo: _LegRepo,
+    served_error: Exception | None,
+    returned: list[float] | None,
+) -> None:
+    """track_path scores the served model's rows with the vector the leg returns, so a
+    failed leg returns the vector of its read on the served model's vectors when it
+    reached that read, and None when a read on a second model's or the twin's vectors,
+    or the served embed, failed first."""
+    rows, qvec, work, notes = await _leg(arm, shortlist_n, repo, served_error)
+    assert qvec == returned
+    assert rows == [] and work["vector_leg_failed"] == 1
+    assert len(notes) == 1 and "code_index: vector_leg_dropped (" in str(notes[0])
+
+
+@pytest.mark.parametrize(
+    ("arm", "shortlist_n", "shortlist", "returned"),
+    [
+        pytest.param("second", 0, True, None, id="second-model-scan"),
+        pytest.param("twin", 0, True, None, id="twin-scan"),
+        pytest.param("second", 100, True, _SERVED_VEC, id="shortlist-rescored"),
+        pytest.param("second", 100, False, _SERVED_VEC, id="empty-shortlist-scanned"),
+        pytest.param("twin", 100, True, _SERVED_VEC, id="twin-shortlist-rescored"),
+        pytest.param("served", 0, True, _SERVED_VEC, id="served-scan"),
+    ],
+)
+async def test_a_leg_that_answers_returns_the_vector_of_its_served_read(
+    arm: str, shortlist_n: int, shortlist: bool, returned: list[float] | None
+) -> None:
+    """A scan of a second model's or the twin's vectors reads no served vectors, so it
+    returns no vector; every other arm returns the served model's."""
+    rows, qvec, work, notes = await _leg(arm, shortlist_n, _LegRepo(shortlist=shortlist))
+    assert qvec == returned
+    assert rows and "vector_leg_failed" not in work and notes == []

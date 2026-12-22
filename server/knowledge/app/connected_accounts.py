@@ -688,14 +688,34 @@ async def _erase_worker_owners(
         revoked, before = await worker_erasure_cutoff(spellings[owner_org, owner], org=owner_org)
         if not revoked:
             continue
-        if pg.enabled():
-            # The workers delete the owner's tokens first: an unconfirmed one raises, and
-            # the retry erases the owner's remaining rows, sources and copies.
-            from server.knowledge.app.mcp_worker_credentials import revoke_for_owner
+        # Recorded once the owner is found revoked, before a worker is asked and a row
+        # goes: a refused record leaves the owner's rows as they were.
+        async with worker_owner_removal(owner_org, owner, before):
+            if pg.enabled():
+                # The workers delete the owner's tokens first: an unconfirmed one raises,
+                # and the retry erases the owner's remaining rows, sources and copies.
+                from server.knowledge.app.mcp_worker_credentials import revoke_for_owner
 
-            await revoke_for_owner(owner_org, owner, before=before, until=until)
-            await worker_accounts.erase_subject(owner_org, owner, before=before)
-        await erase_worker_sources(owner_org, owner, before)
+                await revoke_for_owner(owner_org, owner, before=before, until=until)
+                await worker_accounts.erase_subject(owner_org, owner, before=before)
+            await erase_worker_sources(owner_org, owner, before)
+
+
+def worker_owner_removal(
+    org: str, owner: str, before: int | None
+) -> AbstractAsyncContextManager[list[str]]:
+    """The removal of an owner's source worker accounts, enrollment challenges, reader
+    links and worker source rows written before the cutoff `before` (None: every one). Its
+    record names the owner and the cutoff, which is what the deletes take, so a restore
+    past it takes the same rows out again."""
+    return governance_journal.removal(
+        "source_worker.owner_delete",
+        org=org,
+        namespace="",
+        body={"owner": owner, "before": before},
+        actor=writer_actor(),
+        filed_on="org",
+    )
 
 
 async def erase_worker_sources(org: str, owner: str, before: int | None) -> None:

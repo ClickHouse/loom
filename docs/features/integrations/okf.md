@@ -181,9 +181,9 @@ A row no import wrote that Loom changed after the export (its `updated_at` later
 file's `loom.updated_at`) is not written, so the import does not undo that change: it
 names the file and exits 1. Keep any edit of that file, export again (the export rewrites
 it) and re-apply the edit. A supersession, a conflict flag or a verification leaves
-`updated_at` as it was, so it does not count. A row deleted or rejected after the export
-is not among the live rows, so the import writes it again, active: delete or reject it
-where the bundle comes from too, or remove its file.
+`updated_at` as it was, so it does not count. A previous deletion still blocks the same value.
+The import counts that refusal separately and skips the file without failing. A rejected
+row can return as active on import. Reject it at the source too, or remove its file.
 
 A row an import wrote (an `okf:` trace) is the bundle's copy: the next import puts the
 file back over an edit made to it in Loom that keeps the trace (the dashboard's edit,

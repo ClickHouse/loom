@@ -3825,7 +3825,8 @@
           "turns_cursor",
           "draft",
           "draft_id",
-          "machine_authored"
+          "machine_authored",
+          "fields"
         ],
         "get_pages": [
           "source_uri",
@@ -3833,7 +3834,8 @@
           "lines",
           "reply_chars",
           "include_hidden",
-          "include_superseded"
+          "include_superseded",
+          "fields"
         ],
         "grep": [
           "pattern",

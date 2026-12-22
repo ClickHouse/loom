@@ -1,6 +1,7 @@
-"""What a served item says about where its text came from: whether a bot or an agent
-wrote it, whether it was written outside Loom, and how its writer knows it. No I/O:
-every plane's domain and api code may import this module."""
+"""Information flow control (IFC): the labels a served item carries about where its text
+came from, which decide how a reader treats it. They say whether a bot or an agent wrote
+it, whether it was written outside Loom, and how its writer knows it. No I/O: every
+plane's domain and api code may import this module."""
 
 from __future__ import annotations
 
