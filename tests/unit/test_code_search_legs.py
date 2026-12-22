@@ -337,6 +337,7 @@ async def _leg(
             "model", 100, _LegRepo(), RuntimeError("embedder down"), None, id="served-embed-fails"
         ),
         pytest.param("model", 0, _LegRepo("scan"), None, None, id="second-model-scan-raises"),
+        pytest.param("twin", 0, _LegRepo("scan"), None, None, id="twin-scan-raises"),
         pytest.param("model", 100, _LegRepo("exact"), None, _SERVED_VEC, id="exact-rescore-raises"),
         pytest.param(
             "model",
@@ -370,6 +371,7 @@ async def test_a_failed_leg_returns_only_the_served_models_query_vector(
     ("second", "shortlist_n", "shortlist", "returned"),
     [
         pytest.param("model", 0, True, None, id="second-model-scan"),
+        pytest.param("twin", 0, True, None, id="twin-scan"),
         pytest.param("model", 100, True, _SERVED_VEC, id="shortlist-rescored"),
         pytest.param("model", 100, False, _SERVED_VEC, id="empty-shortlist-scanned"),
         pytest.param("twin", 100, True, _SERVED_VEC, id="twin-shortlist-rescored"),
@@ -379,8 +381,8 @@ async def test_a_failed_leg_returns_only_the_served_models_query_vector(
 async def test_a_leg_that_answers_returns_the_vector_of_its_served_read(
     second: str, shortlist_n: int, shortlist: bool, returned: list[float] | None
 ) -> None:
-    """A second model's scan reads no served vectors, so it returns no vector; every
-    other arm returns the served model's."""
+    """A scan of a second model's or the twin's vectors reads no served vectors, so it
+    returns no vector; every other arm returns the served model's."""
     rows, qvec, work, notes = await _leg(second, shortlist_n, _LegRepo(shortlist=shortlist))
     assert qvec == returned
     assert rows and "vector_leg_failed" not in work and notes == []
