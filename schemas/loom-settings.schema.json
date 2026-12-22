@@ -8801,7 +8801,14 @@
           "maximum": 86400,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds between two golden-parameter probes of one approved operation of a ready live source; the live_registration_check worker passes every 60 s and probes the operations this spacing makes due."
+          "description": "Seconds between two scheduled probes: of one approved operation of a ready live source (the live_registration_check worker), and of one document source whose last turn failed or whose upstream API is turned off (knowledge_source_probes). Both workers pass every 60 s and probe what this spacing makes due."
+        },
+        "source_probe_timeout_s": {
+          "default": 120.0,
+          "maximum": 600.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Seconds one scheduled probe of a document source may take in all; past it the probe's status is timeout. A request's probe (add, update, check, rotate) keeps knowledge_source_probe_timeout_s."
         },
         "sql_surface_pg_ca_pem": {
           "default": "",

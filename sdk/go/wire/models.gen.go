@@ -12538,6 +12538,7 @@ type KnowledgeSourceSync struct {
 	HeldNow                       Optional[int64]                     `json:"held_now,omitempty"`
 	DependencyHold                Optional[DependencyHoldOut]         `json:"dependency_hold,omitempty"`
 	Disabled                      Optional[KnowledgeSourceDisabled]   `json:"disabled,omitempty"`
+	Probe                         Optional[ProbeOut]                  `json:"probe,omitempty"`
 	FailedCounts                  Optional[FailedCountsOut]           `json:"failed_counts,omitempty"`
 	CutReason                     *string                             `json:"cut_reason,omitempty"`
 	PendingExtract                *int64                              `json:"pending_extract,omitempty"`
@@ -20781,6 +20782,14 @@ type Principal struct {
 	LastSeen       Optional[string] `json:"last_seen,omitempty"`
 	CanAlreadyPost *bool            `json:"can_already_post,omitempty"`
 	Listed         *bool            `json:"listed,omitempty"`
+}
+
+// ProbeOut is a model used by Loom operations.
+type ProbeOut struct {
+	Status   string  `json:"status"`
+	At       string  `json:"at"`
+	Failures *int64  `json:"failures,omitempty"`
+	Reason   *string `json:"reason,omitempty"`
 }
 
 // ProbeView is a model used by Loom operations.

@@ -38,7 +38,6 @@ from server.core.read_envelope import (
     CoverageView,
     Cut,
     NextCall,
-    SourceState,
 )
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_conversations import _ConversationHit
@@ -66,7 +65,7 @@ from server.knowledge.api.models_docset import (
 )
 from server.knowledge.api.models_knowledge import NamedNamespaces, _SearchHit
 from server.knowledge.api.models_legal_holds import omit_none
-from server.knowledge.domain.catalog_card import IndexCardType
+from server.knowledge.domain.catalog_card import CardState, IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain import cards
@@ -568,7 +567,8 @@ class CatalogSearchHit(BaseModel):
     # How the source is read (`index`, `rolling(<days>)`, `cache(<ttl>s)`, `live`,
     # `none`); null for an item the reader sees by name alone.
     mode: str | None = None
-    state: SourceState
+    # The card's state (`CatalogCard.state`).
+    state: CardState
     # The card's address, which `knowledge.get` reads in `namespace`: an item's is its
     # source's card, and an operation's its live source's.
     source_uri: str = ""

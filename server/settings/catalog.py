@@ -3572,10 +3572,15 @@ class KnowledgeSettings(BaseModel):
     # and check answers reachable: false; on a crawl source each of them answers
     # BACKEND_UNAVAILABLE.
     knowledge_source_probe_timeout_s: Annotated[float, LIVE] = Field(default=20.0, gt=0, le=25.0)
-    # Seconds between two golden-parameter probes of one approved operation of a ready live
-    # source; the live_registration_check worker passes every 60 s and probes the
-    # operations this spacing makes due.
+    # Seconds between two scheduled probes: of one approved operation of a ready live source
+    # (the live_registration_check worker), and of one document source whose last turn
+    # failed or whose upstream API is turned off (knowledge_source_probes). Both workers pass
+    # every 60 s and probe what this spacing makes due.
     source_probe_interval_seconds: Annotated[int, LIVE] = Field(default=300, ge=60, le=86_400)
+    # Seconds one scheduled probe of a document source may take in all; past it the probe's
+    # status is timeout. A request's probe (add, update, check, rotate) keeps
+    # knowledge_source_probe_timeout_s.
+    source_probe_timeout_s: Annotated[float, LIVE] = Field(default=120.0, ge=1.0, le=600.0)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's
     # credential, spends embedding calls on every changed document and model calls
@@ -8369,6 +8374,13 @@ def links_per_item_cap() -> int:
     whatever its value now, since lowering the setting keeps the links an unchanged item
     holds past it. A source's retraction sizes its first page of items by it."""
     return _upper_bound(KnowledgeSettings, "knowledge_links_per_item_max")
+
+
+def source_probe_timeout_cap_s() -> int:
+    """The longest one scheduled probe of a document source may take: the upper bound of
+    `source_probe_timeout_s`, whatever its value now. The probe worker's pass deadline
+    counts on it."""
+    return _upper_bound(KnowledgeSettings, "source_probe_timeout_s")
 
 
 # ===== Task ===================================================================

@@ -19817,7 +19817,7 @@ class CatalogCard(TypedDict, total=False):
     engine: Required[Literal["native", "worker"]]
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
     owner: Required[Literal["namespace", "person", "worker"]]
-    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown", "failed"]]
     description: NotRequired[Optional[str]]
     tags: NotRequired[list[str]]
     date_kind: NotRequired[str]
@@ -24537,6 +24537,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     held_now: NotRequired[Optional[int]]
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
     disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
+    probe: NotRequired[Optional["ProbeOut"]]
     failed_counts: NotRequired[Optional["FailedCountsOut"]]
     cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
@@ -24570,6 +24571,15 @@ class KnowledgeSourceDisabled(TypedDict, total=False):
     reason: Required[str]
     action: Required[str]
     at: Required[str]
+
+
+class ProbeOut(TypedDict, total=False):
+    "A document source's last probe (`source_probe_state.ProbeRecord`)."
+
+    status: Required[Literal["ok", "failed", "timeout", "unconfigured", "skipped"]]
+    at: Required[str]
+    failures: NotRequired[int]
+    reason: NotRequired[str]
 
 
 class FailedCountsOut(TypedDict, total=False):
@@ -39814,7 +39824,7 @@ class CatalogSearchHit(TypedDict, total=False):
     kind: Required[str]
     description: NotRequired[Optional[str]]
     mode: NotRequired[Optional[str]]
-    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown", "failed"]]
     source_uri: NotRequired[str]
     ref: NotRequired[str]
     matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title"]]]

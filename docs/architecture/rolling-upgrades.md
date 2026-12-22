@@ -14544,6 +14544,28 @@ in ClickHouse as before.
      `tests/integration/test_reply_budget.py` check N's side; the mixed-version gate does
      not check this rule.
 
+647. **Scheduled probes of failed sources, and a failed live registration** (no
+     migration; the `knowledge_source_probes` worker; the sync-state key `probe` and
+     `KnowledgeSourceSync.probe`; the catalogue `state` `failed`). N probes each document
+     source in `failed` or `upstream_disabled` on the probe schedule and writes the
+     outcome as the source's `probe`; N-1 has no such worker, so while both serve only
+     N's replicas probe, and each probe runs under the source's turn lease, which both
+     builds' turns take. N-1's native turn and worker commit carry `probe` through their
+     merge (rule 643); N shows it as `sync.probe` and N-1 shows nothing of it. A passing
+     probe that releases a turned-off API leaves the status `""` and a sync request,
+     which N-1 reads as a requested source not synced since (rule 643). N answers a live
+     registration's catalogue card, and its operations' search hits, with `state`
+     `failed` while one of its operations counts three failing probes in a row; N-1
+     answers `current` from the same rows. The Python, TypeScript and Go clients read the
+     value as a string. N-1's Rust crate has closed `CatalogCardState` and
+     `CatalogSearchHitState` enums, so it fails to parse a `knowledge.catalog` answer or
+     a search answer that carries a `failed` card or hit: upgrade Rust clients together
+     with the server; N's crate reads a state it does not know as `Unknown`. A rollback
+     leaves the `probe` records, which N-1 carries and does not show, and stops the
+     probes. `tests/unit/test_scheduled_probes.py` checks the writes and
+     `tests/unit/test_live_cards_probe.py` the card; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
