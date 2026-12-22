@@ -15563,7 +15563,6 @@ in ClickHouse as before.
      `tests/unit/test_audit_chain.py` checks the record hash, the note and the verdicts,
      `tests/unit/test_audit_chain_markers.py` that every receipt delete marks first; the
      mixed-version gate does not check this rule.
-
 681. **An SDK connection's calls take the run they claim, and `initialize` names the
      listing it applied** (`POST /mcp`; no migration, no stored form): on N a call that
      names no run or names the claimed one, on a connection that declares
@@ -15607,6 +15606,23 @@ in ClickHouse as before.
      before, and its next rewrite of the row drops the age.
      `tests/unit/test_source_recheck.py` checks the gate; the mixed-version gate does
      not check this rule.
+
+683. **An org's evidence pack is exported once every process knows its table**
+     (`357_compliance_exports.sql`, a new table; `COMPLIANCE_EXPORTS_MIGRATION` in
+     `server/insights/domain/compliance.py`). N adds `compliance.export` and its stream
+     route `POST /v1/compliance/pack`; N-1 serves neither, so a call that reaches an N-1
+     replica answers as for an unknown op or route. N answers both with 503 `OVERLOADED`,
+     `reason: "rollout_incomplete"` and `retry_after_s` 30 until `machines.fleet_at` says
+     every live process runs migration 357: an N-1 process neither reads the table nor
+     scrubs its `actor` in a user erasure, so no export row is written while one serves.
+     One export per org runs under the lease `compliance.export:<org>`, a name N-1 never
+     takes. A pack is never stored: a replica that stops mid-stream leaves the client a
+     file with no central directory, which `loom compliance verify` answers as incomplete,
+     and its row `running`; the org's next export writes that row `failed` with
+     `abandoned` before it starts. A rollback leaves the table, which N-1 neither reads nor
+     erases and whose rows hold ids, the window, sizes and the manifest's digest, never a
+     pack's content. `tests/unit/test_compliance_window.py` checks the gate's migration
+     and refusal; the mixed-version gate does not check this rule.
 
 ## What checks them
 

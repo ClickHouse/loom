@@ -74,9 +74,9 @@
     "compliance": {
      "prog": "loom compliance",
      "usage": null,
-     "description": "Check the audit checkpoint chain with database access (verify-chain).",
+     "description": "`loom compliance export | verify`: an org's evidence pack, exported and checked offline.\n\n  loom compliance export --from 2026-01-01 --to 2026-01-31\n  loom compliance export --from 2026-01-01 --to 2026-01-31 --check\n  loom compliance verify evidence-acme-20260101-20260201.zip\n\n`export` asks `compliance.export` for the plan (the window as the pack covers it and each\nfile's size estimate), prints it, then streams the pack from POST /v1/compliance/pack into\nthe file through `<file>.partial`, renamed once the stream ended. A date --from starts at\nthat day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC\nwhen it names no zone. --check stops after the plan. Org admin of the org, or platform\nadmin for any org (--org). Exit 0 when written, 1 on a refusal or a server out of reach,\n2 when the stream was cut short (the partial file is deleted).\n\n`verify` needs no login, no configuration and no network: it checks the manifest's\nsignature under the pack's key history (or the keys --trusted-key pins), the manifest's\ndigest and every file's digest and size. Exit 0 verified, 1 altered or signed by another\nkey, 2 incomplete or unreadable.\n\nThe operator's `loom compliance verify-chain` is a server command: it checks the audit\ncheckpoint chain with database access, and is not part of this family.\n",
      "epilog": null,
-     "formatter_class": "argparse:HelpFormatter",
+     "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
      "allow_abbrev": true,
      "defaults": {},
@@ -85,7 +85,7 @@
        "title": "positional arguments",
        "description": null,
        "dests": [
-        "subcommand"
+        "action"
        ]
       },
       {
@@ -116,7 +116,7 @@
       },
       {
        "option_strings": [],
-       "dest": "subcommand",
+       "dest": "action",
        "action": "_SubParsersAction",
        "default": null,
        "const": null,
@@ -125,8 +125,285 @@
        "type": null,
        "required": true,
        "help": null,
-       "metavar": "SUBCOMMAND",
+       "metavar": "ACTION",
        "subcommands": {
+        "export": {
+         "prog": "loom compliance export",
+         "usage": null,
+         "description": "Ask compliance.export for the pack's plan, print the window and each file's size estimate, then stream the pack from /v1/compliance/pack into the file.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "from_",
+            "to",
+            "sections",
+            "read_rows",
+            "out",
+            "check",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "from_",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_compliance:_datetime_arg",
+           "required": true,
+           "help": "window start: a date (its 00:00 UTC) or an ISO 8601 time",
+           "metavar": "DATE"
+          },
+          {
+           "option_strings": [
+            "--to"
+           ],
+           "dest": "to",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_compliance:_datetime_arg",
+           "required": true,
+           "help": "window end: a date (the whole day is covered) or an ISO 8601 time (excluded)",
+           "metavar": "DATE"
+          },
+          {
+           "option_strings": [
+            "--sections"
+           ],
+           "dest": "sections",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_compliance:_sections",
+           "required": false,
+           "help": "the sections, of audit, reads_summary, erasures (default: every section)",
+           "metavar": "A,B"
+          },
+          {
+           "option_strings": [
+            "--read-rows"
+           ],
+           "dest": "read_rows",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "add the read-audit rows file after the summary (default: the summary only)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--out"
+           ],
+           "dest": "out",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the pack's file (default: the server's name)",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--check"
+           ],
+           "dest": "check",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the plan only; write no file",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the plan, with path and bytes once written",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        },
+        "verify": {
+         "prog": "loom compliance verify",
+         "usage": null,
+         "description": "Check an evidence pack with no login, configuration or network. Exit 0 verified, 1 altered or signed by another key, 2 incomplete or unreadable.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "pack"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "trusted_key"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "pack",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the pack's zip file",
+           "metavar": "PACK"
+          },
+          {
+           "option_strings": [
+            "--trusted-key"
+           ],
+           "dest": "trusted_key",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a verifier key the signature must be by (repeatable; default: the pack's key history)",
+           "metavar": "VKEY"
+          }
+         ]
+        },
         "verify-chain": {
          "prog": "loom compliance verify-chain",
          "usage": null,
@@ -238,13 +515,20 @@
         }
        },
        "aliases_of": {
+        "export": "loom compliance export",
+        "verify": "loom compliance verify",
         "verify-chain": "loom compliance verify-chain"
        },
        "choices_help": [
         {
-         "dest": "verify-chain",
-         "help": "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read.",
-         "metavar": "verify-chain"
+         "dest": "export",
+         "help": "write the org's evidence pack for a window to a file",
+         "metavar": "export"
+        },
+        {
+         "dest": "verify",
+         "help": "check a pack offline: its signature, manifest and every file",
+         "metavar": "verify"
         }
        ]
       }
@@ -75646,7 +75930,7 @@
    "choices_help": [
     {
      "dest": "compliance",
-     "help": "Check the audit checkpoint chain with database access (verify-chain).",
+     "help": "Export an org's evidence pack and verify a pack offline (loom compliance --help); the operator's loom compliance verify-chain checks the audit chain with database access.",
      "metavar": "compliance"
     },
     {

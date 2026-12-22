@@ -105,6 +105,8 @@
  "code_tier_failing_error_lag_commits",
  "code_tier_failing_warn_hours",
  "code_tier_failing_warn_passes",
+ "compliance_export_max_bytes",
+ "compliance_export_max_window_days",
  "context_offload_max_bytes",
  "conversation_search_excerpt_chars",
  "conversation_search_max_candidates",

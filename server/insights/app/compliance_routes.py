@@ -1,0 +1,340 @@
+"""``POST /v1/compliance/pack``: the evidence pack `compliance.export` plans, streamed as a
+zip. Nothing is stored but the export's row of ids, sizes and the manifest's digest.
+
+One export per org runs at a time, under the org's lease, renewed while the response
+streams. Every section is read for its first page before the first byte is sent, so a
+section that cannot be read refuses the pack whole. The manifest names the audit key read
+at signing, after the files, and the `compliance.exported` audit row is written before the
+central directory: a pack whose row was not written never verifies.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Annotated, Any, Final
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import Response, StreamingResponse
+
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
+from server.core import audit_keys, leases, shielded
+from server.core.datetimes import utc_now
+from server.core.errors import BackendUnavailableError, LoomServerError, PreconditionFailedError
+from server.core.logging_config import log_value
+from server.core.request_ids import bind_request, request_id_from
+from server.insights.api.models_compliance import PACK_PATH, ComplianceExportInput
+from server.insights.app import compliance as pack
+from server.insights.app.admin_routes import admit_org, require_org_admin
+from server.insights.domain.compliance import (
+    Manifest,
+    PackFile,
+    iso,
+    manifest_bytes,
+    note_body,
+)
+from server.insights.store import compliance as store
+from server.memory.app.provenance import writer_actor
+from server.memory.domain.trust import fold_principal
+from server.observability import audit
+from server.observability.metrics import record_compliance_export
+
+log = logging.getLogger(__name__)
+
+router = APIRouter()
+
+EXPORT_LEASE_TTL_S: Final = 120.0  # not a setting: renewed every ttl/6 while streaming
+PREPARE_TIMEOUT_S: Final = 60.0  # not a setting: the steps before the stream, inside the TTL
+TIMEOUT_TEXT: Final = "The pack could not be prepared in time; no pack was exported."
+LEASE_TEXT: Final = "The export lease could not be read; no pack was exported."
+
+
+@dataclass
+class _Hold:
+    """What one admitted export holds until its response ends: the org's lease, the
+    sections' open reads and the export's row."""
+
+    lease: leases.Lease
+    plan: pack.Plan
+    opened: dict[str, pack.Opened]
+    export_id: str
+    actor: str
+    request_id: str
+    created_at: datetime
+    started: float  # time.monotonic() of the request
+    sink: pack.PackSink
+    files: list[PackFile] = field(default_factory=list)
+    finished: bool = False
+
+    def row(self, state: str, **values: Any) -> dict[str, Any]:
+        return store.row(
+            self.plan.org,
+            self.export_id,
+            # Case-folded, as a user erasure spells the user's principals.
+            actor=fold_principal(self.actor),
+            window=self.plan.window,
+            sections=self.plan.sections,
+            state=state,
+            created_at=self.created_at,
+            **values,
+        )
+
+    def subject(self) -> dict[str, Any]:
+        return {
+            "export_id": self.export_id,
+            "since": iso(self.plan.window.since),
+            "until": iso(self.plan.window.until),
+            "sections": list(self.plan.sections),
+        }
+
+    async def close_reads(self) -> None:
+        for opened in self.opened.values():
+            try:
+                await opened.aclose()
+            except Exception as e:  # noqa: BLE001 — a read's cleanup never hides the outcome
+                log.debug("compliance pack: a section read did not close: %s", e)
+
+    async def fail(self, error: BaseException | None) -> None:
+        """Record a pack that did not reach its end: the row `failed` with the reason, the
+        `compliance.export_failed` audit row and the metric."""
+        if isinstance(error, pack.PackAborted):
+            reason: str = error.reason
+        elif isinstance(error, leases.LeaseLost):
+            reason = "lease_lost"
+        else:
+            reason = "client_gone"
+        self.sink.discard()
+        await self.close_reads()
+        try:
+            await store.insert([self.row("failed", bytes_=self.sink.sent, error=reason)])
+        except Exception as e:  # noqa: BLE001 — the audit row below still records the failure
+            log.warning("compliance pack %s: failed row not written: %s", self.export_id, e)
+        await audit.emit(
+            "compliance.export_failed",
+            org=self.plan.org,
+            namespace="-",
+            actor=self.actor,
+            subject={**self.subject(), "reason": reason, "bytes": self.sink.sent},
+            request_id=self.request_id,
+        )
+        self.record("failed")
+
+    def record(self, result: str) -> None:
+        seconds = time.monotonic() - self.started
+        record_compliance_export(result, self.sink.sent, seconds)
+        log.info(
+            "compliance pack %s: %s, %d bytes, %.1f s",
+            log_value(self.plan.org),
+            result,
+            self.sink.sent,
+            seconds,
+        )
+
+
+class _PackStream(StreamingResponse):
+    """A streamed pack whose lease and row are settled however the response ends: its
+    `__call__` runs in the request's task, so the lease is renewed only while a response
+    is being sent, and a client that leaves before the first chunk, which never starts the
+    body, still releases it."""
+
+    def __init__(self, body: AsyncIterator[bytes], hold: _Hold, filename: str) -> None:
+        super().__init__(
+            body,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+                "X-Request-Id": hold.request_id,
+                # The zip is compressed already: no middleware buffers it to compress again.
+                "Content-Encoding": "identity",
+            },
+        )
+        self.hold = hold
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        error: BaseException | None = None
+        try:
+            async with self.hold.lease.renewed():  # a loss cancels this task: LeaseLost
+                await super().__call__(scope, receive, send)
+        except BaseException as e:  # a cut stream still records its failure
+            error = e
+            raise
+        finally:
+            if not self.hold.finished:
+                await shielded.to_its_end(self.hold.fail(error), name="compliance.pack.fail")
+
+
+async def _signing_key() -> tuple[audit_keys.AuditKey, tuple[tuple[str, str], ...]]:
+    """The key signing now and every key's public half, read when the files are whole: a
+    rotation during the stream then names the key that signs."""
+    try:
+        key = await audit_keys.active()
+        history = tuple(await audit_keys.public_keys())
+    except Exception as e:  # a key that does not open leaves the pack unsigned
+        raise pack.PackAborted("audit_failed") from e
+    return key, history
+
+
+async def _body(hold: _Hold) -> AsyncIterator[bytes]:
+    plan, sink = hold.plan, hold.sink
+    async for chunk in pack.write_pack(
+        plan, hold.opened, sink, hold.files, request_id=hold.request_id
+    ):
+        yield chunk
+    key, history = await _signing_key()
+    manifest = manifest_bytes(
+        Manifest(
+            org=plan.org,
+            window=plan.window,
+            role=plan.role,
+            sections=plan.sections,
+            read_rows=plan.read_rows,
+            files=tuple(hold.files),
+            key_id=key.kid,
+            key_history=history,
+            created_at=utc_now(),
+        )
+    )
+    msha = hashlib.sha256(manifest).hexdigest()
+    try:
+        note = await audit_keys.sign_note(note_body(msha), kids=[key.kid])
+    except Exception as e:  # a key that does not sign leaves the pack unsigned
+        raise pack.PackAborted("audit_failed") from e
+    yield pack.write_manifest(sink, manifest, note)
+    try:
+        await audit.emit_strict(
+            "compliance.exported",
+            org=plan.org,
+            namespace="-",
+            actor=hold.actor,
+            subject={
+                **hold.subject(),
+                "manifest_sha256": msha,
+                "bytes": sink.sent,
+                "key_id": key.kid,
+            },
+            request_id=hold.request_id,
+        )
+    except Exception as e:  # an unaudited pack never gets its central directory
+        raise pack.PackAborted("audit_failed") from e
+    yield sink.close()
+    hold.finished = True
+    hold.record("ok")
+    try:
+        await store.insert(
+            [hold.row("done", bytes_=sink.sent, manifest_sha256=msha, key_id=key.kid)]
+        )
+    except Exception as e:  # noqa: BLE001 — the audit row is the export's record
+        log.warning("compliance pack %s: done row not written: %s", hold.export_id, e)
+
+
+async def _take(org: str) -> leases.Lease:
+    try:
+        lease = await leases.take(pack.lease_name(org), ttl_s=EXPORT_LEASE_TTL_S, raise_busy=True)
+    except leases.LeaseBusy as e:
+        raise PreconditionFailedError(
+            pack.RUNNING_TEXT.format(org=org), reason="export_running"
+        ) from e
+    except leases.LeaseUnavailable as e:
+        raise BackendUnavailableError(
+            LEASE_TEXT, reason="evidence_unavailable", retry_after_s=5
+        ) from e
+    assert lease is not None  # raise_busy: a busy lease raised
+    return lease
+
+
+async def _open(plan: pack.Plan, lease: leases.Lease, request_id: str, started: float) -> _Hold:
+    """Steps after the lease: the org's abandoned exports failed, every section's first
+    page read, the export's row and its `compliance.export` audit row written."""
+    await store.fail_running(plan.org, reason="abandoned")
+    opened: dict[str, pack.Opened] = {}
+    try:
+        for section in plan.sections:
+            try:
+                opened[section] = await pack.open_section(section, plan)
+            except Exception as e:  # any section that cannot be read refuses the pack
+                raise pack.section_unavailable(section) from e
+        hold = _Hold(
+            lease=lease,
+            plan=plan,
+            opened=opened,
+            export_id=str(uuid.uuid4()),
+            actor=writer_actor(),
+            request_id=request_id,
+            created_at=utc_now(),
+            started=started,
+            sink=pack.PackSink(plan.max_bytes),
+        )
+        await store.insert([hold.row("running")])
+        try:
+            await audit.emit_strict(
+                "compliance.export",
+                org=plan.org,
+                namespace="-",
+                actor=hold.actor,
+                subject={**hold.subject(), "read_rows": plan.read_rows, "role": plan.role},
+                request_id=request_id,
+            )
+        except Exception as e:  # an export that cannot be audited is refused
+            try:
+                await store.insert([hold.row("failed", error="audit_failed")])
+            except Exception as row_error:  # noqa: BLE001 — the refusal stands either way
+                log.warning("compliance pack: failed row not written: %s", row_error)
+            raise BackendUnavailableError(
+                pack.AUDIT_TEXT, reason="evidence_unavailable", retry_after_s=5
+            ) from e
+    except BaseException:
+        for read in opened.values():
+            await read.aclose()
+        raise
+    return hold
+
+
+def _filename(plan: pack.Plan) -> str:
+    since, until = plan.window.since, plan.window.until
+    return f"evidence-{plan.org}-{since:%Y%m%d}-{until:%Y%m%d}.zip"
+
+
+@router.post(PACK_PATH)
+async def compliance_pack(
+    request: Request,
+    input: ComplianceExportInput,
+    info: Annotated[AuthInfo | None, Depends(require_org_admin)],
+) -> Response:
+    """Stream one org's evidence pack, the zip `compliance.export` plans: an org admin of
+    the org, or a platform admin. The body is the plan's `stream.body`."""
+    started = time.monotonic()
+    request_id = request_id_from(request.headers.get("X-Request-Id"))
+    await admit_org(info, input.org, "export the evidence pack of")
+    set_current_auth(info)
+    bind_request("compliance.pack", request_id)
+    try:
+        async with asyncio.timeout(PREPARE_TIMEOUT_S):
+            plan = await pack.prepare(info, input, now=utc_now())
+            lease = await _take(input.org)
+            try:
+                hold = await _open(plan, lease, request_id, started)
+            except BaseException:
+                await lease.release()
+                raise
+    except TimeoutError as e:
+        record_compliance_export("failed", 0, time.monotonic() - started)
+        raise BackendUnavailableError(
+            TIMEOUT_TEXT, reason="evidence_unavailable", retry_after_s=5
+        ) from e
+    except LoomServerError as e:
+        result = "refused" if 400 <= e.status_code < 500 else "failed"
+        record_compliance_export(result, 0, time.monotonic() - started)
+        raise
+    return _PackStream(_body(hold), hold, _filename(plan))
+
+
+def attach(app: Any) -> None:
+    app.include_router(router)

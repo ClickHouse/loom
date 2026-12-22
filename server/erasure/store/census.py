@@ -1243,6 +1243,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # user erasure blanks the user's name on the decisions they made, as
     # living_documents.delete blanks a rules setter.
     "archive_imports.delete": ("loom.knowledge_source_archive_imports",),
+    # One row per evidence pack export: ids, the window, sections, sizes and the manifest's
+    # digest, and the exporting principal; never pack content. A user erasure blanks the
+    # user's name on the exports they made, as archive_imports.delete blanks a decider.
+    "compliance_exports.scrub": ("loom.compliance_exports",),
     # A matter name and admin subjects; a hold released before its namespace's erasure is
     # scrubbed to its number and its older versions deleted; an active hold outlives the
     # erasure by design, is marked erased_at and is written scrubbed when it is released.

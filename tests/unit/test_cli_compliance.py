@@ -1,0 +1,194 @@
+"""`loom compliance export` and the `loom compliance` family: the window the dates name,
+the org the session holds, the plan printed before any download, `--check` writing
+nothing, the file written whole or not at all, refusals and an unreachable server exiting
+1, and the SDK's and the server's `compliance` parsers building side by side."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from loom import cli as sdk_cli
+from loom.cli_compliance import window_of
+
+from server.cli import app
+from server.insights.domain.compliance import MANIFEST_SENTENCES
+from tests.unit.cli_notes import sdk_answers
+
+SERVER = "https://loom.example"
+
+
+def _jwt(org: str) -> str:
+    def part(value: dict[str, Any]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+    return f"{part({'alg': 'HS256'})}.{part({'sub': 'ana', 'org': org})}.sig"
+
+
+def _plan(sent: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "org": sent["org"],
+        "since": sent["since"],
+        "until": sent["until"],
+        "role": "org_admin",
+        "scope": "caller_reach",
+        "scope_statement": MANIFEST_SENTENCES["org_admin"],
+        "sections": [{"section": "audit", "bytes": 2048}],
+        "estimated_bytes": 2048,
+        "max_bytes": 2 * 1024**3,
+        "key_id": "ak-1",
+        "stream": {"path": "/v1/compliance/pack", "body": sent},
+    }
+
+
+@pytest.fixture
+def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    monkeypatch.setenv("LOOM_API_KEY", _jwt("acme"))
+    monkeypatch.setenv("LOOM_BASE_URL", SERVER)
+    monkeypatch.delenv("LOOM_PROFILE", raising=False)
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, pack: bytes = b"PK-pack") -> list[tuple[str, dict]]:
+    """A fake server: the plan op answers the plan of what it was sent, the stream route
+    the pack's bytes."""
+    seen: list[tuple[str, dict]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent = json.loads(request.content) if request.content else {}
+        seen.append((request.url.path, sent))
+        if request.url.path == "/v1/compliance.export":
+            return httpx.Response(200, json=_plan(sent))
+        if request.url.path == "/v1/compliance/pack":
+            return httpx.Response(200, content=pack, headers={"content-type": "application/zip"})
+        return httpx.Response(404, json={})
+
+    real = httpx.AsyncClient
+
+    def client(*args: Any, **kw: Any) -> httpx.AsyncClient:
+        kw["transport"] = httpx.MockTransport(respond)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    return seen
+
+
+def test_dates_name_whole_days_and_a_time_is_taken_as_given() -> None:
+    assert window_of("2026-01-01", "2026-01-31") == (
+        datetime(2026, 1, 1, tzinfo=UTC),
+        datetime(2026, 2, 1, tzinfo=UTC),
+    )
+    assert window_of("2026-01-01T06:00:00Z", "2026-01-31T18:30:00+00:00") == (
+        datetime(2026, 1, 1, 6, tzinfo=UTC),
+        datetime(2026, 1, 31, 18, 30, tzinfo=UTC),
+    )
+
+
+def test_export_sends_the_sessions_org_and_writes_the_pack(env, monkeypatch, capsys) -> None:
+    seen = _serve(monkeypatch, b"PK" + b"\x00" * 100)
+    code = sdk_cli.main(["compliance", "export", "--from", "2026-01-01", "--to", "2026-01-31"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert [path for path, _ in seen] == ["/v1/compliance.export", "/v1/compliance/pack"]
+    sent = seen[0][1]
+    assert sent["org"] == "acme"
+    assert (sent["since"], sent["until"]) == (
+        "2026-01-01T00:00:00+00:00",
+        "2026-02-01T00:00:00+00:00",
+    )
+    assert seen[1][1] == sent
+    # The window is printed before the download, and the file holds what was streamed.
+    assert out.index("Window: 2026-01-01T00:00:00Z to 2026-02-01T00:00:00Z") < out.index("Wrote")
+    written = env / "evidence-acme-20260101-20260201.zip"
+    assert written.read_bytes() == b"PK" + b"\x00" * 100
+    assert written.stat().st_mode & 0o777 == 0o600
+    assert not (env / "evidence-acme-20260101-20260201.zip.partial").exists()
+    assert "loom compliance verify" in out
+
+
+def test_check_plans_and_writes_nothing(env, monkeypatch, capsys) -> None:
+    seen = _serve(monkeypatch)
+    argv = ["compliance", "export", "--from", "2026-01-01", "--to", "2026-01-31", "--check"]
+    assert sdk_cli.main([*argv, "--org", "globex", "--json"]) == 0
+    assert [path for path, _ in seen] == ["/v1/compliance.export"]
+    assert seen[0][1]["org"] == "globex"
+    assert json.loads(capsys.readouterr().out)["key_id"] == "ak-1"
+    assert list(env.glob("*.zip*")) == []
+
+
+def test_sections_and_read_rows_are_sent_as_given(env, monkeypatch) -> None:
+    seen = _serve(monkeypatch)
+    argv = ["compliance", "export", "--from", "2026-01-01", "--to", "2026-01-31", "--check"]
+    assert sdk_cli.main([*argv, "--sections", "erasures,audit", "--read-rows"]) == 0
+    assert seen[0][1]["sections"] == ["erasures", "audit"] and seen[0][1]["read_rows"] is True
+    with pytest.raises(SystemExit) as wrong:
+        sdk_cli.main([*argv, "--sections", "reads"])
+    assert wrong.value.code == 2
+
+
+@pytest.mark.parametrize("unreachable", [False, True], ids=["refused", "unreachable"])
+def test_a_refusal_or_no_server_exits_1(env, monkeypatch, capsys, unreachable: bool) -> None:
+    def answer(called: str, sent: dict) -> tuple[int, dict]:
+        if unreachable:
+            raise httpx.ConnectError("connection refused")
+        return 409, {"detail": {"code": "PRECONDITION_FAILED", "message": "an export runs"}}
+
+    sdk_answers(monkeypatch, answer)
+    argv = ["compliance", "export", "--from", "2026-01-01", "--to", "2026-01-31"]
+    assert sdk_cli.main(argv) == 1
+    assert capsys.readouterr().err
+    assert list(env.glob("*.zip*")) == []
+
+
+def test_a_stream_cut_short_exits_2_and_leaves_no_file(env, monkeypatch, capsys) -> None:
+    class Cut(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"PK\x03\x04"
+            raise httpx.RemoteProtocolError("peer closed connection")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent = json.loads(request.content)
+        if request.url.path == "/v1/compliance.export":
+            return httpx.Response(200, json=_plan(sent))
+        return httpx.Response(200, stream=Cut(), headers={"content-type": "application/zip"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real(*a, **{**kw, "transport": httpx.MockTransport(respond)}),
+    )
+    argv = ["compliance", "export", "--from", "2026-01-01", "--to", "2026-01-31"]
+    assert sdk_cli.main([*argv, "--out", "pack.zip"]) == 2
+    assert "the partial file was deleted" in capsys.readouterr().err
+    assert list(env.glob("pack.zip*")) == []
+
+
+def _help(parser: argparse.ArgumentParser, *words: str) -> str:
+    for word in words:
+        sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+        parser = sub.choices[word]
+    return parser.format_help()
+
+
+def test_the_family_names_verify_chain_and_both_parsers_build() -> None:
+    """The SDK's `loom compliance` and the server package's (`verify-chain`) share the
+    word: each CLI builds its own, with no conflicting subparser."""
+    sdk = sdk_cli.build_parser()
+    assert "verify-chain" in _help(sdk, "compliance")
+    assert "compliance.export" in _help(sdk, "compliance", "export")
+    server = argparse.ArgumentParser(prog="loom")
+    sub = server.add_subparsers(dest="cmd", required=True)
+    for add in app._SUBCOMMAND_BUILDERS:
+        add(sub)
+    assert "compliance" in _help(server)
+    _help(server, "doctor")

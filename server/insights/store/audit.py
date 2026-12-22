@@ -162,6 +162,7 @@ async def list_page(
     event_type: str | None = None,
     actors: list[str] | None = None,
     since: datetime | None = None,
+    until: datetime | None = None,
     before: tuple[datetime, str, str | None] | None = None,
     write: tuple[datetime, str] | None = None,
     document: tuple[list[str], list[str]] | None = None,
@@ -194,6 +195,9 @@ async def list_page(
         # clickhouse-connect binds naive datetimes as client-local; pin UTC.
         where += " AND ts >= {since:DateTime64(3)}"
         params["since"] = since if since.tzinfo is not None else since.replace(tzinfo=UTC)
+    if until is not None:
+        where += " AND ts < {until:DateTime64(3)}"
+        params["until"] = until if until.tzinfo is not None else until.replace(tzinfo=UTC)
     if before is not None:
         cur_ts, cur_rid, cur_hash = before
         # Keyset via tuple comparison.

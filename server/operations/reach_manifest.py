@@ -304,6 +304,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "compliance.export": (
+        "sdk_method",
+        "dashboard",
+    ),
     "conflicts.allowlist_list": (
         "sdk_method",
         "dashboard",

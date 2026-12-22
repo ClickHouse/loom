@@ -1,0 +1,195 @@
+"""`compliance.export`'s plan: the window (clamped to now, at most
+`compliance_export_max_window_days`), each file's size estimate against
+`compliance_export_max_bytes`, and the refusals the plan and the stream route share."""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from server.auth.jwt import AuthInfo
+from server.core import audit_keys
+from server.core.errors import (
+    BackendUnavailableError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.insights.api.models_compliance import PACK_PATH, ComplianceExportInput
+from server.insights.app import compliance as pack
+from server.insights.domain.compliance import (
+    COMPLIANCE_EXPORTS_MIGRATION,
+    MANIFEST_SENTENCES,
+    SECTIONS,
+    check_window,
+)
+from server.operations.base import Role
+from tests.unit._audit_key_fake import fake_audit_key
+
+NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
+SINCE = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def test_the_fleet_gate_names_the_migration_that_creates_the_table() -> None:
+    """Fails when a renumbered migration leaves the gate waiting on another file."""
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    creates = re.compile(r"CREATE TABLE IF NOT EXISTS loom\.compliance_exports\b")
+    files = [f.name for f in sorted(migrations.glob("*.sql")) if creates.search(f.read_text())]
+    assert files == [f"{COMPLIANCE_EXPORTS_MIGRATION:03d}_compliance_exports.sql"]
+
+
+def test_a_window_of_the_limit_passes_and_one_day_more_names_both_sizes() -> None:
+    until = SINCE + timedelta(days=366)
+    window = check_window(SINCE, until, now=NOW + timedelta(days=400), max_days=366)
+    assert (window.since, window.until) == (SINCE, until)
+    with pytest.raises(ValidationError) as wide:
+        check_window(SINCE, until + timedelta(days=1), now=NOW + timedelta(days=400), max_days=366)
+    assert wide.value.to_detail()["reason"] == "window_too_wide"
+    assert (wide.value.to_detail()["days"], wide.value.to_detail()["max_days"]) == (367, 366)
+    assert "367 days" in wide.value.message and "366 days" in wide.value.message
+    with pytest.raises(ValidationError) as second:
+        check_window(
+            SINCE, until + timedelta(seconds=1), now=NOW + timedelta(days=400), max_days=366
+        )
+    assert second.value.to_detail()["days"] == 367
+
+
+def test_until_is_clamped_to_now_and_cut_to_the_millisecond() -> None:
+    now = NOW.replace(microsecond=123456)
+    window = check_window(SINCE, NOW + timedelta(days=30), now=now, max_days=366)
+    assert window.until == NOW.replace(microsecond=123000)
+    late = SINCE.replace(microsecond=999999)
+    assert check_window(late, NOW, now=NOW, max_days=366).since == SINCE.replace(microsecond=999000)
+
+
+@pytest.mark.parametrize(
+    ("since", "until"),
+    [
+        (SINCE, SINCE),
+        (SINCE, SINCE - timedelta(days=1)),
+        (NOW + timedelta(days=1), NOW + timedelta(days=2)),
+    ],
+    ids=["empty", "backwards", "in the future"],
+)
+def test_an_empty_window_is_refused(since: datetime, until: datetime) -> None:
+    with pytest.raises(ValidationError) as refused:
+        check_window(since, until, now=NOW, max_days=366)
+    assert refused.value.to_detail()["reason"] == "window_invalid"
+
+
+def _auth(role: Role) -> AuthInfo:
+    return AuthInfo(
+        subject="ana", org="acme", namespaces=("team",), roles=(role,), is_service_account=False
+    )
+
+
+class _Reader:
+    def __init__(self, size: int, fails: bool = False) -> None:
+        self.size, self.fails = size, fails
+
+    async def estimate(self, org, window) -> int:
+        if self.fails:
+            raise RuntimeError("store down")
+        return self.size
+
+
+@pytest.fixture
+def ready(monkeypatch: pytest.MonkeyPatch) -> dict[str, _Reader]:
+    """A fleet at the export table, a working audit key and a reader of each section."""
+
+    async def fleet_at(ch, migration):
+        return migration <= COMPLIANCE_EXPORTS_MIGRATION
+
+    monkeypatch.setattr(pack.machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(pack, "get_client", lambda: None)
+    fake_audit_key(monkeypatch)
+    readers = {s: _Reader(1024) for s in SECTIONS}
+    monkeypatch.setattr(pack, "READERS", readers)
+    return readers
+
+
+def _input(**fields) -> ComplianceExportInput:
+    return ComplianceExportInput(org="acme", since=SINCE, until=NOW + timedelta(days=1), **fields)
+
+
+async def test_a_plan_estimates_each_file_and_states_the_role(ready) -> None:
+    plan = await pack.prepare(_auth(Role.ORG_ADMIN), _input(read_rows=True), now=NOW)
+    assert plan.sections == SECTIONS and plan.estimates == dict.fromkeys(SECTIONS, 1024)
+    assert plan.window.until == NOW and plan.role == "org_admin"
+    assert plan.key_id == "ak-test0"
+    platform = await pack.prepare(_auth(Role.PLATFORM_ADMIN), _input(), now=NOW)
+    assert platform.role == "platform_admin"
+
+
+async def test_the_plan_names_the_stream_route_and_its_body(ready, monkeypatch) -> None:
+    async def no_holder(name: str) -> bool:
+        assert name == "compliance.export:acme"
+        return False
+
+    monkeypatch.setattr(pack.leases, "has_live_holder", no_holder)
+    monkeypatch.setattr(pack, "utc_now", lambda: NOW)
+    monkeypatch.setattr(pack, "current_auth", lambda: _auth(Role.ORG_ADMIN))
+    out = await pack.handle_compliance_export(_input(sections=["erasures", "audit"]))
+    assert [s.section for s in out.sections] == ["audit", "erasures"]
+    assert out.estimated_bytes == 2048 and out.scope == "caller_reach"
+    assert out.scope_statement == MANIFEST_SENTENCES["org_admin"]
+    assert out.stream.path == PACK_PATH
+    assert out.stream.body["until"] == "2026-06-01T12:00:00.000Z"
+    assert out.stream.body["sections"] == ["erasures", "audit"]
+    # The body the route takes is a valid input.
+    ComplianceExportInput.model_validate(out.stream.body)
+
+
+async def test_an_export_running_refuses_the_plan(ready, monkeypatch) -> None:
+    async def holder(name: str) -> bool:
+        return True
+
+    monkeypatch.setattr(pack.leases, "has_live_holder", holder)
+    monkeypatch.setattr(pack, "current_auth", lambda: _auth(Role.ORG_ADMIN))
+    with pytest.raises(PreconditionFailedError) as running:
+        await pack.handle_compliance_export(_input())
+    assert running.value.to_detail()["reason"] == "export_running"
+
+
+async def test_a_pack_over_max_bytes_is_refused_with_each_files_estimate(ready, monkeypatch):
+    monkeypatch.setattr(pack.settings, "compliance_export_max_bytes", 67_108_864)
+    ready["audit"].size = 80 * 1024 * 1024
+    with pytest.raises(ValidationError) as large:
+        await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+    detail = large.value.to_detail()
+    assert detail["reason"] == "pack_too_large" and detail["max_bytes"] == 67_108_864
+    assert detail["sections"]["audit"] == 80 * 1024 * 1024
+    assert "80.0 MiB" in large.value.message and "64.0 MiB" in large.value.message
+    # The message reads in sizes, never a raw byte count.
+    assert str(80 * 1024 * 1024) not in large.value.message
+
+
+async def test_a_section_that_cannot_be_estimated_refuses_naming_it(ready) -> None:
+    ready["erasures"].fails = True
+    with pytest.raises(BackendUnavailableError) as down:
+        await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+    assert down.value.to_detail()["reason"] == "evidence_unavailable"
+    assert down.value.to_detail()["section"] == "erasures"
+
+
+async def test_no_audit_key_refuses_the_plan(ready, monkeypatch) -> None:
+    async def unavailable():
+        raise audit_keys.AuditKeyUnavailable()
+
+    monkeypatch.setattr(audit_keys, "active", unavailable)
+    with pytest.raises(BackendUnavailableError) as down:
+        await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+    assert down.value.to_detail()["reason"] == "evidence_unavailable"
+
+
+async def test_a_fleet_short_of_the_table_refuses_with_a_wait(ready, monkeypatch) -> None:
+    async def behind(ch, migration):
+        return False
+
+    monkeypatch.setattr(pack.machines, "fleet_at", behind)
+    with pytest.raises(OverloadedError) as rollout:
+        await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+    assert rollout.value.to_detail()["reason"] == "rollout_incomplete"

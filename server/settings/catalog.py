@@ -6272,6 +6272,14 @@ class ObservabilitySettings(BaseModel):
     # Seconds between audit verifier passes while closed windows wait to be verified
     # (a catch-up), instead of `audit_verifier_interval_seconds`.
     audit_verifier_behind_interval_seconds: int = Field(default=60, ge=1)
+    # Most days one evidence pack (`compliance.export`) covers; a wider window is refused
+    # with its size and this one, 1 to 1096.
+    compliance_export_max_window_days: Annotated[int, LIVE] = Field(default=366, ge=1, le=1096)
+    # Most bytes one evidence pack holds, estimated before it starts and counted while it
+    # streams; a larger pack is refused or cut short, 64 MiB to 20 GiB.
+    compliance_export_max_bytes: Annotated[int, LIVE] = Field(
+        default=2_147_483_648, ge=67_108_864, le=21_474_836_480
+    )
 
     # OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and
     # `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same
@@ -9247,6 +9255,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # account lock, the row read and one insert. Not measured.
     "collection.settings_set": 800,
     "collection.move": 80,
+    # An evidence pack's plan: a count over each section's window, up to 1096 days.
+    "compliance.export": 2000,
     "conflicts.allowlist_list": 80,
     "conflicts.allowlist_remove": 80,
     "conflicts.list": 80,

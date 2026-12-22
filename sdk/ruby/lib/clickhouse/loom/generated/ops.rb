@@ -17,7 +17,7 @@ module ClickHouse
         "admin.users" => OpSpec.new("admin.users", "admin", "users", true, false, "org_admin", "experimental", %w[org namespace include_service_accounts limit cursor].freeze, %w[org].freeze, false),
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace window_hours count_only].freeze, %w[org].freeze),
         "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[audience org namespace question history answer_chars turn_key history_budget_chars effort include_per_item].freeze, %w[org namespace question].freeze, false),
-        "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type actor since limit cursor fields document document_source document_day].freeze, %w[org].freeze),
+        "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type actor since until limit cursor fields document document_source document_day].freeze, %w[org].freeze),
         "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id since until limit cursor].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
         "blacklist.list" => OpSpec.new("blacklist.list", "blacklist", "list", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace scope limit include_per_item].freeze, %w[org namespace].freeze),
@@ -105,6 +105,7 @@ module ClickHouse
         "collection.list" => OpSpec.new("collection.list", "collection", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org limit include_document_counts cursor include_per_item].freeze, %w[org].freeze),
         "collection.move" => OpSpec.new("collection.move", "collection", "move", true, false, "admin", "experimental", %w[org namespace parent].freeze, %w[org namespace].freeze),
         "collection.settings_set" => OpSpec.new("collection.settings_set", "collection", "settings_set", true, false, "admin", "experimental", %w[org namespace archived_on preferred_namespaces archived_down_rank_factor attribution_opt_out_add attribution_opt_out_remove dry_run preview_sha256].freeze, %w[org namespace].freeze),
+        "compliance.export" => OpSpec.new("compliance.export", "compliance", "export", true, false, "org_admin", "experimental", %w[org since until sections read_rows].freeze, %w[org since until].freeze, false),
         "conflicts.allowlist_list" => OpSpec.new("conflicts.allowlist_list", "conflicts", "allowlist_list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace limit include_per_item].freeze, %w[org namespace].freeze),
         "conflicts.allowlist_remove" => OpSpec.new("conflicts.allowlist_remove", "conflicts", "allowlist_remove", true, false, "admin", "experimental", %w[org namespace memory_key_a memory_key_b removed_by reason].freeze, %w[org namespace memory_key_a memory_key_b].freeze),
         "conflicts.bulk_accept" => OpSpec.new("conflicts.bulk_accept", "conflicts", "bulk_accept", true, false, "admin", "experimental", %w[org namespace items].freeze, %w[org namespace items].freeze),
@@ -744,6 +745,7 @@ module ClickHouse
         "code.verify_citations" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "code.why" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "collection.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
+        "compliance.export" => { "audience" => "audience" }.freeze,
         "conflicts.allowlist_list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "conflicts.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "conflicts.propose_revision" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -1631,6 +1633,16 @@ module ClickHouse
         # Required: org, namespace.
         def settings_set(body = nil, request_options: nil, **fields)
           call_op("collection.settings_set", body, fields, request_options)
+        end
+      end
+
+      # The `compliance.*` operations.
+      class ComplianceOps < OpGroup
+        # `compliance.export` (org_admin, Idempotency-Key, no replay, experimental).
+        # Plans one org's evidence pack for a window and answers the plan: per-section size
+        # Required: org, since, until.
+        def export(body = nil, request_options: nil, **fields)
+          call_op("compliance.export", body, fields, request_options)
         end
       end
 
@@ -5090,6 +5102,7 @@ module ClickHouse
         "calibration" => CalibrationOps,
         "code" => CodeOps,
         "collection" => CollectionOps,
+        "compliance" => ComplianceOps,
         "conflicts" => ConflictsOps,
         "connection" => ConnectionOps,
         "consolidations" => ConsolidationsOps,
@@ -5174,6 +5187,10 @@ module ClickHouse
 
         def collection
           op_group("collection")
+        end
+
+        def compliance
+          op_group("compliance")
         end
 
         def conflicts

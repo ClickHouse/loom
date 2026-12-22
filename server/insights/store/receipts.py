@@ -1,6 +1,7 @@
 """The read receipts of both receipt tables as `audit.reads` pages them, newest first in
 month slices (`read_page`), and as a file of receipts reads them, in each table's key order
-(`read_export_page`). Both read the same rows for the same scope, filters and window.
+(`read_export_page`). Both read the same rows for the same scope, filters and window. The
+evidence pack's summary groups the same rows by day (`summary_page`).
 
 Every value is bound and every identifier is a constant. The tables are partitioned by
 month and carry no projection, so a statement prunes a window by its months' partitions
@@ -11,12 +12,14 @@ returns.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from server.core.naming import reserved_name_sql
+from server.core.ch import CHClient
+from server.core.naming import mirror_name_sql, reserved_name_sql
 from server.core.repo_base import _CHClient
 
 Store = Literal["ordinary", "private"]
@@ -286,3 +289,120 @@ async def read_export_page(
         if len(got) >= want:
             return rows, ExportPosition(store, _key_of(store, got[-1]))
     return rows, None
+
+
+# The summary's groups: a receipt's day (UTC) and who read what through which leg, for whom.
+SUMMARY_GROUP = "day, namespace, operation, bot, leg, person"
+SUMMARY_PAGE = 1000  # not a setting: groups per page the summary hands its file
+
+
+def _summary_branch(store: Store, scope: ReadsScope) -> str:
+    """One store's rows of [lo, hi) in the scope, with the namespace as the page shows it:
+    a private receipt's as `mirror` or `private`. The union takes its column names from
+    the ordinary branch, so the private one aliases nothing a PREWHERE could mistake for
+    the stored column."""
+    shown = (
+        f"if({mirror_name_sql('namespace')}, 'mirror', 'private')"
+        if store == "private"
+        else "namespace"
+    )
+    return (
+        f"SELECT ts, {shown}, operation, bot, leg, person, request_id FROM {TABLES[store]}"
+        " PREWHERE org = {org:String} AND ts >= {lo:DateTime} AND ts < {hi:DateTime}"
+        f"{_prewhere(store, scope)}"
+    )
+
+
+def _summary_rows(scope: ReadsScope) -> str:
+    stores: tuple[Store, ...] = ("ordinary", "private") if scope.private else ("ordinary",)
+    return " UNION ALL ".join(_summary_branch(s, scope) for s in stores)
+
+
+def summary_sql(scope: ReadsScope) -> str:
+    """One month's groups of receipts, oldest day first, as JSON lines: each receipt counted
+    once, with the distinct requests that read it."""
+    return (
+        "SELECT toDate(ts, 'UTC') AS day, namespace, operation, bot, leg, person,"
+        " count() AS receipts, uniqExact(request_id) AS requests"
+        f" FROM ({_summary_rows(scope)})"
+        f" GROUP BY {SUMMARY_GROUP} ORDER BY {SUMMARY_GROUP}"
+        " FORMAT JSONEachRow"
+    )
+
+
+def months(since: datetime, until: datetime) -> list[tuple[datetime, datetime]]:
+    """[since, until) cut at each calendar month's start (UTC), oldest first."""
+    out: list[tuple[datetime, datetime]] = []
+    lo = since
+    while lo < until:
+        hi = min(_months_before(_month_start(lo), -1), until)
+        out.append((lo, hi))
+        lo = hi
+    return out
+
+
+async def _json_lines(body: AsyncIterator[bytes]) -> AsyncIterator[dict[str, Any]]:
+    pending = b""
+    async for block in body:
+        lines = (pending + block).split(b"\n")
+        pending = lines.pop()
+        for line in lines:
+            if line:
+                yield json.loads(line)
+    if pending.strip():
+        yield json.loads(pending)
+
+
+async def summary_page(
+    org: str,
+    scope: ReadsScope,
+    *,
+    since: datetime,
+    until: datetime,
+    ch: CHClient,
+    limit: int = SUMMARY_PAGE,
+) -> AsyncIterator[list[dict[str, Any]]]:
+    """The summary of [since, until), one calendar month at a time, oldest first, in pages
+    of at most `limit` groups. A month is a partition, so one statement per month reads
+    each receipt once; its groups are streamed, so the process holds one page."""
+    for lo, hi in months(since, until):
+        params = {**scope.params, "org": org, "lo": lo, "hi": hi}
+        page: list[dict[str, Any]] = []
+        async with ch.raw_stream(summary_sql(scope), params) as body:
+            async for group in _json_lines(body):
+                page.append(group)
+                if len(page) >= limit:
+                    yield page
+                    page = []
+        if page:
+            yield page
+
+
+async def summary_estimate(
+    org: str, scope: ReadsScope, *, since: datetime, until: datetime, ch: _CHClient
+) -> int:
+    """How many groups the summary of [since, until) holds, the person included."""
+    found = await ch.query_one(
+        f"SELECT uniqExact((toDate(ts, 'UTC'), namespace, operation, bot, leg, person)) AS n"
+        f" FROM ({_summary_rows(scope)})",
+        params={**scope.params, "org": org, "lo": since, "hi": until},
+    )
+    return int((found or {}).get("n") or 0)
+
+
+async def count_window(
+    org: str, scope: ReadsScope, *, since: datetime, until: datetime, ch: _CHClient
+) -> int:
+    """How many receipts of [since, until) the scope reads in both stores."""
+    stores: tuple[Store, ...] = ("ordinary", "private") if scope.private else ("ordinary",)
+    counts = " UNION ALL ".join(
+        f"SELECT count() AS n FROM {TABLES[s]}"
+        " PREWHERE org = {org:String} AND ts >= {lo:DateTime} AND ts < {hi:DateTime}"
+        f"{_prewhere(s, scope)}"
+        for s in stores
+    )
+    found = await ch.query_one(
+        f"SELECT sum(n) AS n FROM ({counts})",
+        params={**scope.params, "org": org, "lo": since, "hi": until},
+    )
+    return int((found or {}).get("n") or 0)

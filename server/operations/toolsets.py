@@ -227,6 +227,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A paged browse of read receipts: an admin reads them on the dashboard or with
         # the CLI. A placement for the browse, not an access rule.
         "audit.reads",
+        # An evidence pack is a file an admin downloads and keeps: exported on the
+        # dashboard or with the CLI, outside the chat. A placement, not an access rule.
+        "compliance.export",
         "cost.summary",
         "ops.health",
         # The repair queue of failed projections: an org-wide operator view that carries

@@ -682,6 +682,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DISCUSSION_TURNS_USER,
     *_ITEM_LINKS,
     _ARCHIVE_IMPORTS_USER,
+    # The user's name blanked on the evidence pack exports they made: no live row names
+    # them here, so no older version is deleted.
+    ("compliance_exports.scrub", (("OTHER", "INSERT"),)),
     # The user's email aliases, then their name off the aliases they entered for others,
     # under the org's alias lease.
     (

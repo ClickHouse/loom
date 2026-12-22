@@ -1,0 +1,353 @@
+"""`compliance.export`: the plan of one org's evidence pack, and the pack writer the stream
+route (`compliance_routes`) runs.
+
+The plan and the route run the same `prepare`: the fleet gate, the window, the audit key,
+each file's size estimate against `compliance_export_max_bytes`. The writer streams a zip
+of one JSON-lines file per section, each line a row as the caller's own read answers it,
+then the manifest and its signed note; the central directory comes last, after the export's
+audit row, so a pack cut short or left unaudited has none and never verifies.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import zipfile
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import IO, Any, Final, Literal
+
+from server.auth import machines
+from server.auth.context import current_auth
+from server.auth.jwt import AuthInfo
+from server.core import audit_keys, leases
+from server.core.ch import get_client, set_query_tag
+from server.core.datetimes import utc_now
+from server.core.errors import (
+    BackendUnavailableError,
+    LoomServerError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.insights.api.models_compliance import (
+    ComplianceExportInput,
+    ComplianceExportOutput,
+    SectionEstimate,
+    StreamPlan,
+)
+from server.insights.app.compliance_sections import READERS
+from server.insights.domain.compliance import (
+    COMPLIANCE_EXPORTS_MIGRATION,
+    MANIFEST_SENTENCES,
+    ZIP_TIME,
+    PackFile,
+    Role,
+    Window,
+    check_window,
+    files_of,
+    iso,
+    readable_bytes,
+)
+from server.observability.metrics import record_compliance_export
+from server.operations.base import Role as AuthRole
+from server.settings import settings
+
+KEY_TEXT: Final = "The audit key could not be opened; no pack was exported."
+SECTION_TEXT: Final = "The {section} section could not be read; no pack was exported."
+AUDIT_TEXT: Final = "The export could not be audited; no pack was exported."
+RUNNING_TEXT: Final = (
+    "An evidence pack of org {org} is being exported; one export per org runs at a time."
+    " Try again when it ends."
+)
+TOO_LARGE_TEXT: Final = (
+    "The pack would be about {total}, over compliance_export_max_bytes ({limit}): {parts}."
+    " Narrow the window or the sections."
+)
+# The zip's own mode bits of every entry: a regular file its owner reads and writes.
+_ENTRY_MODE: Final = 0o100600
+
+
+def lease_name(org: str) -> str:
+    """The lease one export of `org` holds while it runs."""
+    return f"compliance.export:{org}"
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    org: str
+    window: Window
+    sections: tuple[str, ...]  # the pack's files, in their order
+    read_rows: bool
+    role: Role
+    estimates: dict[str, int]
+    # The key active at prepare, which the plan answers; the manifest names the key read
+    # at signing, after the files.
+    key_id: str
+    max_bytes: int
+
+
+def _too_large(total: int, limit: int, estimates: Mapping[str, int]) -> str:
+    parts = ", ".join(f"{s} {readable_bytes(n)}" for s, n in estimates.items())
+    return TOO_LARGE_TEXT.format(
+        total=readable_bytes(total), limit=readable_bytes(limit), parts=parts
+    )
+
+
+def section_unavailable(section: str) -> BackendUnavailableError:
+    """The refusal of a pack whose `section` could not be read, naming it."""
+    error = BackendUnavailableError(
+        SECTION_TEXT.format(section=section), reason="evidence_unavailable", retry_after_s=5
+    )
+    error.extra["section"] = section
+    return error
+
+
+def role_of(auth: AuthInfo | None) -> Role:
+    """The role a pack is written for: a platform admin's, or the auth-off single user's,
+    or an org admin's."""
+    return (
+        "platform_admin" if auth is None or auth.has_role(AuthRole.PLATFORM_ADMIN) else "org_admin"
+    )
+
+
+async def prepare(auth: AuthInfo | None, input: ComplianceExportInput, *, now: datetime) -> Plan:
+    """The pack's plan, or the refusal the plan and the route both answer."""
+    if not await machines.fleet_at(get_client(), COMPLIANCE_EXPORTS_MIGRATION):
+        raise OverloadedError(
+            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+        )
+    window = check_window(
+        input.since, input.until, now=now, max_days=settings.compliance_export_max_window_days
+    )
+    try:
+        key = await audit_keys.active()
+    except audit_keys.AuditKeyUnavailable as e:
+        raise BackendUnavailableError(
+            KEY_TEXT, reason="evidence_unavailable", retry_after_s=5
+        ) from e
+    sections = files_of(input.sections, input.read_rows)
+    estimates: dict[str, int] = {}
+    for section in sections:
+        try:
+            estimates[section] = await READERS[section].estimate(input.org, window)
+        except Exception as e:  # any section that cannot be read refuses the pack
+            raise section_unavailable(section) from e
+    total, limit = sum(estimates.values()), settings.compliance_export_max_bytes
+    if total > limit:
+        raise ValidationError(
+            _too_large(total, limit, estimates),
+            reason="pack_too_large",
+            sections=estimates,
+            max_bytes=limit,
+        )
+    return Plan(
+        input.org, window, sections, input.read_rows, role_of(auth), estimates, key.kid, limit
+    )
+
+
+async def handle_compliance_export(input: ComplianceExportInput) -> ComplianceExportOutput:
+    try:
+        plan = await prepare(current_auth(), input, now=utc_now())
+        if await leases.has_live_holder(lease_name(input.org)):
+            raise PreconditionFailedError(
+                RUNNING_TEXT.format(org=input.org), reason="export_running"
+            )
+    except LoomServerError as e:
+        if 400 <= e.status_code < 500:
+            record_compliance_export("refused", 0, 0.0)
+        raise
+    return ComplianceExportOutput(
+        org=plan.org,
+        since=plan.window.since,
+        until=plan.window.until,
+        role=plan.role,
+        scope_statement=MANIFEST_SENTENCES[plan.role],
+        sections=[SectionEstimate(section=s, bytes=n) for s, n in plan.estimates.items()],
+        estimated_bytes=sum(plan.estimates.values()),
+        max_bytes=plan.max_bytes,
+        key_id=plan.key_id,
+        stream=StreamPlan(body={**input.model_dump(mode="json"), "until": iso(plan.window.until)}),
+    )
+
+
+PackFailure = Literal["pack_too_large", "section_failed", "lease_lost", "audit_failed"]
+
+
+class PackAborted(Exception):
+    """The pack stopped before its central directory: no manifest, or no audit row."""
+
+    def __init__(self, reason: PackFailure, section: str = "") -> None:
+        super().__init__(reason if not section else f"{reason}: {section}")
+        self.reason: PackFailure = reason
+        self.section = section
+
+
+class _Pipe(io.RawIOBase):
+    """An unseekable sink that keeps what was written until it is taken: zipfile then
+    writes each entry's sizes in a data descriptor after it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._buf = bytearray()
+        self._pos = 0
+        self.dropping = False  # a discarded pack: what is written goes nowhere
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, b: Any) -> int:
+        data = bytes(b)
+        if not self.dropping:
+            self._buf += data
+        self._pos += len(data)
+        return len(data)
+
+    def tell(self) -> int:
+        return self._pos
+
+    def take(self) -> bytes:
+        out, self._buf = bytes(self._buf), bytearray()
+        return out
+
+
+class PackSink:
+    """A zip over an unseekable in-memory pipe (ZIP64, deflate, data descriptors);
+    `drain()` hands the written bytes to the response and counts them against
+    `max_bytes`, which the compressed bytes sent may not pass."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max_bytes
+        self.sent = 0
+        self._pipe = _Pipe()
+        self._zip = zipfile.ZipFile(
+            self._pipe, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True
+        )
+
+    def open_file(self, name: str) -> IO[bytes]:
+        """A new entry, stamped `ZIP_TIME` and mode 0600."""
+        info = zipfile.ZipInfo(name, date_time=ZIP_TIME)
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.create_system = 3  # Unix: the mode bits below are read
+        info.external_attr = _ENTRY_MODE << 16
+        return self._zip.open(info, "w", force_zip64=True)
+
+    def drain(self) -> bytes:
+        """The bytes written since the last drain; PackAborted past `max_bytes`."""
+        out = self._pipe.take()
+        if self.sent + len(out) > self.max_bytes:
+            raise PackAborted("pack_too_large")
+        self.sent += len(out)
+        return out
+
+    def close(self) -> bytes:
+        """The central directory: the last bytes of the pack."""
+        self._zip.close()
+        return self.drain()
+
+    def discard(self) -> None:
+        """Close a pack that stopped without its central directory ever being sent (a
+        zip closed later, as it is collected, would write one into the pipe)."""
+        self._pipe.dropping = True
+        try:
+            self._zip.close()
+        except ValueError:
+            # A file still open for writing: the zip stays unclosed, and its pipe drops
+            # whatever its collection writes.
+            pass
+
+
+@dataclass
+class Opened:
+    """A section's read as the probe left it: its first page, and the rest to come."""
+
+    first: list[dict[str, Any]]
+    rest: AsyncIterator[list[dict[str, Any]]] | None = None
+    closed: bool = field(default=False)
+
+    async def pages(self) -> AsyncIterator[list[dict[str, Any]]]:
+        yield self.first
+        if self.rest is not None:
+            async for page in self.rest:
+                yield page
+
+    async def aclose(self) -> None:
+        """Give back what the read still holds (a stream from the store)."""
+        if self.rest is not None and not self.closed:
+            self.closed = True
+            aclose = getattr(self.rest, "aclose", None)
+            if aclose is not None:
+                await aclose()
+
+
+async def open_section(section: str, plan: Plan) -> Opened:
+    """The section's first page, read before anything is streamed (empty when the window
+    holds none)."""
+    pages = READERS[section].pages(plan.org, plan.window)
+    try:
+        first = await anext(pages)
+    except StopAsyncIteration:
+        return Opened([], None)
+    return Opened(first, pages)
+
+
+def _iso_default(value: Any) -> str:
+    if isinstance(value, datetime):
+        return iso(value)
+    raise TypeError(f"{type(value).__name__} is not JSON")
+
+
+def json_line(row: Mapping[str, Any]) -> bytes:
+    """One row as its file holds it: sorted keys, no spaces, UTF-8, a newline."""
+    return (
+        json.dumps(
+            row, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=_iso_default
+        )
+        + "\n"
+    ).encode()
+
+
+async def write_pack(
+    plan: Plan,
+    opened: Mapping[str, Opened],
+    sink: PackSink,
+    files: list[PackFile],
+    *,
+    request_id: str = "",
+) -> AsyncIterator[bytes]:
+    """Each section's file in the plan's order, yielded as the sink drains; each file's
+    name, sha256 and size appended to `files` once it is whole. A read that fails raises
+    PackAborted("section_failed") and stops the pack."""
+    for section in plan.sections:
+        set_query_tag(f"compliance.pack.{section} {request_id}".strip())
+        digest, size = hashlib.sha256(), 0
+        with sink.open_file(f"{section}.jsonl") as out:
+            pages = opened[section].pages()
+            while True:
+                try:
+                    page = await anext(pages)
+                except StopAsyncIteration:
+                    break
+                except Exception as e:  # a failed read stops the pack unsigned
+                    raise PackAborted("section_failed", section) from e
+                for row in page:
+                    line = json_line(row)
+                    out.write(line)
+                    digest.update(line)
+                    size += len(line)
+                if chunk := sink.drain():
+                    yield chunk
+        if chunk := sink.drain():
+            yield chunk
+        files.append(PackFile(f"{section}.jsonl", digest.hexdigest(), size))
+
+
+def write_manifest(sink: PackSink, manifest: bytes, note: str) -> bytes:
+    """`manifest.json` and `manifest.sig` into the pack; the bytes they drained."""
+    with sink.open_file("manifest.json") as out:
+        out.write(manifest)
+    with sink.open_file("manifest.sig") as out:
+        out.write(note.encode())
+    return sink.drain()

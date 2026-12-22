@@ -433,6 +433,7 @@ def test_the_journal_files() -> None:
         "354_repo_audience.sql",
         "355_audit_chain_receipts.sql",
         "356_source_recheck_age_gate.sql",
+        "357_compliance_exports.sql",
     ]
 
 

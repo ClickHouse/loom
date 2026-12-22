@@ -1,0 +1,218 @@
+"""Checks an evidence pack offline: no token, no configuration, no network.
+
+A pack is a zip of JSON-lines files, `manifest.json` (each file's sha256 and size, the
+window, the signing key's id and the audit key's public-key history) and `manifest.sig`,
+a signed note (https://c2sp.org/signed-note) whose body names the manifest's sha256. The
+check verifies the note under a key of the history (or of the keys pinned), the manifest's
+digest and every file's digest and size, and that the zip holds nothing else.
+
+Exit codes: 0 verified, 1 the pack was altered or is signed by another key, 2 the pack is
+incomplete or unreadable (an export cut short has no central directory).
+
+Uses the standard library and the `cryptography` package (`clickhouse-loom[compliance]`),
+imported only when a signature is checked.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import zipfile
+import zlib
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any, Final
+
+EXIT_VERIFIED, EXIT_INVALID, EXIT_UNREADABLE = 0, 1, 2
+FORMAT: Final = "loom-evidence-pack/1"
+MANIFEST: Final = "manifest.json"
+SIGNATURE: Final = "manifest.sig"
+_SIG_PREFIX: Final = "\u2014 "  # an em dash and a space open each signature line
+_ED25519: Final = b"\x01"
+NEEDS_CRYPTOGRAPHY: Final = (
+    "loom compliance verify needs the cryptography package: install clickhouse-loom[compliance]"
+)
+
+
+@dataclass(frozen=True)
+class Result:
+    code: int
+    message: str
+    file: str = ""
+    kid: str = ""
+    vkey: str = ""
+
+
+def note_body(manifest_sha256: str) -> str:
+    return f"{FORMAT}\nsha256:{manifest_sha256}\n"
+
+
+def _key_hash(name: str, public: bytes) -> int:
+    digest = hashlib.sha256(name.encode() + b"\n" + _ED25519 + public).digest()
+    return int.from_bytes(digest[:4], "big")
+
+
+def _parse_vkey(text: str) -> tuple[str, int, bytes] | None:
+    """(name, key hash, public key) of a well-formed Ed25519 verifier key, else None."""
+    name, _, rest = text.partition("+")
+    hash_hex, _, encoded = rest.partition("+")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+        stated = int(hash_hex, 16)
+    except ValueError:
+        return None
+    if not name or len(hash_hex) != 8 or raw[:1] != _ED25519 or len(raw) != 33:
+        return None
+    public = raw[1:]
+    if stated != _key_hash(name, public):
+        return None
+    return name, stated, public
+
+
+def _signature_lines(note: str) -> tuple[str, list[str]] | None:
+    """The note's body and its signature lines, split at the blank line before them."""
+    split = note.rfind("\n\n")
+    if split < 0 or not note.endswith("\n"):
+        return None
+    lines = note[split + 2 : -1].split("\n")
+    if not lines or not all(line.startswith(_SIG_PREFIX) for line in lines):
+        return None
+    return note[: split + 1], lines
+
+
+def _signer(body: str, lines: list[str], history: list[tuple[str, str]]) -> tuple[str, str] | None:
+    """(kid, vkey) of the history key that signed `body`: at least one line verifies under
+    a history key and no line by a history key fails. None otherwise."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    keys: dict[tuple[str, int], tuple[str, str, Any]] = {}
+    for kid, vkey in history:
+        parsed = _parse_vkey(vkey)
+        if parsed is not None:
+            name, khash, public = parsed
+            keys[(name, khash)] = (kid, vkey, Ed25519PublicKey.from_public_bytes(public))
+    signed: tuple[str, str] | None = None
+    for line in lines:
+        name, _, encoded = line[len(_SIG_PREFIX) :].partition(" ")
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            return None
+        if len(raw) != 68:
+            return None
+        key = keys.get((name, int.from_bytes(raw[:4], "big")))
+        if key is None:
+            continue  # a line by a key outside the history, as the note format allows
+        try:
+            key[2].verify(raw[4:], body.encode())
+        except InvalidSignature:
+            return None
+        signed = signed or (key[0], key[1])
+    return signed
+
+
+class _Altered(Exception):
+    """A member that does not read back as it was written (its CRC or its deflate
+    stream is broken): it was changed inside the archive."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.name = name
+
+
+def _read(pack: zipfile.ZipFile, name: str) -> bytes:
+    try:
+        return pack.read(name)
+    except (zipfile.BadZipFile, zlib.error, EOFError) as e:
+        raise _Altered(name) from e
+
+
+def _history(manifest: dict[str, Any]) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for entry in manifest.get("key_history") or []:
+        if isinstance(entry, dict):
+            out.append((str(entry.get("kid", "")), str(entry.get("vkey", ""))))
+    return out
+
+
+def verify_pack(path: str, *, trusted_keys: Sequence[str] = ()) -> Result:
+    """Check the pack at `path`; `trusted_keys` (verifier keys) narrows the keys a valid
+    signature may be by."""
+    try:
+        with zipfile.ZipFile(path) as pack:
+            return _verify(pack, trusted_keys)
+    except _Altered as e:
+        return Result(EXIT_INVALID, f"{e.name} was changed: it does not read back", e.name)
+    except (zipfile.BadZipFile, OSError, EOFError):
+        return Result(
+            EXIT_UNREADABLE,
+            "incomplete or unreadable pack: no central directory (an export cut short leaves none)",
+        )
+    except ImportError:
+        return Result(EXIT_UNREADABLE, NEEDS_CRYPTOGRAPHY)
+
+
+def _verify(pack: zipfile.ZipFile, trusted_keys: Sequence[str]) -> Result:
+    names = pack.namelist()
+    if MANIFEST not in names or SIGNATURE not in names:
+        return Result(EXIT_UNREADABLE, "incomplete pack: it has no manifest")
+    manifest_bytes = _read(pack, MANIFEST)
+    try:
+        manifest = json.loads(manifest_bytes)
+    except ValueError:
+        return Result(EXIT_INVALID, "manifest.json is not JSON", file=MANIFEST)
+    if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
+        return Result(EXIT_UNREADABLE, f"not an evidence pack of format {FORMAT}", file=MANIFEST)
+    try:
+        note = _read(pack, SIGNATURE).decode()
+    except UnicodeDecodeError:
+        return Result(EXIT_INVALID, "manifest.sig is not a signed note", file=SIGNATURE)
+    split = _signature_lines(note)
+    if split is None:
+        return Result(EXIT_INVALID, "manifest.sig is not a signed note", file=SIGNATURE)
+    body, lines = split
+    if body != note_body(hashlib.sha256(manifest_bytes).hexdigest()):
+        return Result(
+            EXIT_INVALID, "manifest.json was changed: its digest is not the one signed", MANIFEST
+        )
+    # The import that needs `cryptography`; ImportError is answered by the caller.
+    signer = _signer(body, lines, _history(manifest))
+    if signer is None:
+        return Result(
+            EXIT_INVALID,
+            "manifest.sig is not signed by a key of the pack's key history",
+            file=SIGNATURE,
+        )
+    kid, vkey = signer
+    if trusted_keys and vkey not in trusted_keys:
+        return Result(
+            EXIT_INVALID,
+            f"signed by key {kid}, which is not among the keys you pinned",
+            file=SIGNATURE,
+            kid=kid,
+            vkey=vkey,
+        )
+    listed: set[str] = set()
+    for entry in manifest.get("files") or []:
+        name = str(entry.get("name", "")) if isinstance(entry, dict) else ""
+        listed.add(name)
+        if name not in names:
+            return Result(EXIT_INVALID, f"{name} is listed in the manifest but missing", name)
+        data = _read(pack, name)
+        if len(data) != entry.get("bytes") or hashlib.sha256(data).hexdigest() != entry.get(
+            "sha256"
+        ):
+            return Result(EXIT_INVALID, f"{name} was changed: its digest or size differs", name)
+    for name in names:
+        if name not in listed and name not in (MANIFEST, SIGNATURE):
+            return Result(EXIT_INVALID, f"{name} is not listed in the manifest", name)
+    window = manifest.get("window") or {}
+    return Result(
+        EXIT_VERIFIED,
+        f"verified: {len(listed)} files, window {window.get('since')}..{window.get('until')},"
+        f" org {manifest.get('org')}, signed by {kid}",
+        kid=kid,
+        vkey=vkey,
+    )

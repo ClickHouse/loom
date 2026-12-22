@@ -507,6 +507,10 @@ _INSTEAD: dict[str, str] = {
     "audit.reads": operator_read(
         "on the dashboard's Audit log → Reads tab", "the CLI's `loom call` with this operation"
     ),
+    "compliance.export": operator_read(
+        "on the dashboard's Audit log → Evidence pack tab",
+        "`loom compliance export --from <date> --to <date>`",
+    ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
         "erasures, under Words kept out after erasures, or with `loom erasure suppressions "

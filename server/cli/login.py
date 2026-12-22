@@ -2,7 +2,7 @@
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 erasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |
 rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
-git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
+git-hook | runs | guardrails | why | pr | catch-up | questions | parity | compliance`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -113,7 +113,14 @@ SDK_COMMANDS = {
     "(`loom questions --help`).",
     "parity": "Replay a baseline system's recorded queries under read-only tokens and report "
     "coverage, recall and identifier parity (`loom parity --help`).",
+    "compliance": "Export an org's evidence pack and verify a pack offline (loom compliance "
+    "--help); the operator's loom compliance verify-chain checks the audit chain with "
+    "database access.",
 }
+# The SDK families whose name a server command family shares: `loom --help` lists the
+# server's parser, whose help is the SDK's line, and `main` hands every subcommand but the
+# server's own to the SDK.
+SHARED_FAMILIES = frozenset({"compliance"})
 
 
 def run_sdk_command(argv: list[str]) -> int:

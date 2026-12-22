@@ -192,6 +192,24 @@ async def _document_match(input: AuditListInput, ns: str) -> tuple[list[str], li
     return hashes, []
 
 
+async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
+    """The predicate and its parameters of an `audit.list` that names no namespace: the
+    rows of every namespace the caller reads; None when it reads none of the org."""
+    from server.auth.context import readable_collections, resolve_org_scope
+
+    scope = await resolve_org_scope(org)
+    if not scope.accessible:
+        return None
+    where, params = scope.where, dict(scope.params)
+    if scope.names is None:
+        # An erasure that spans namespaces files its rows under `-`, which a scope of the
+        # whole org admits; a member's lists namespaces only.
+        term, bound = erasure_rows_shown(org, scope.hidden, await readable_collections(org))
+        where += term
+        params.update(bound)
+    return where, params
+
+
 async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     checked = await _document_check(input)
     ch = get_client()
@@ -224,21 +242,11 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             scope_where += term
             params.update(bound)
     else:
-        from server.auth.context import readable_collections, resolve_org_scope
-
-        scope = await resolve_org_scope(input.org)
-        if not scope.accessible:
+        org_wide = await org_wide_scope(input.org)
+        if org_wide is None:
             return AuditListOutput(rows=[], next_cursor=None)
-        scope_where = scope.where
-        params.update(scope.params)
-        if scope.names is None:
-            # An erasure that spans namespaces files its rows under `-`, which a scope of the
-            # whole org admits; a member's lists namespaces only.
-            term, bound = erasure_rows_shown(
-                input.org, scope.hidden, await readable_collections(input.org)
-            )
-            scope_where += term
-            params.update(bound)
+        scope_where, bound = org_wide
+        params.update(bound)
     # Read after the scope gate: a call a history rule refuses reads no store.
     document = await _document_match(input, checked) if checked is not None else None
     matched = document[0] if document is not None else None
@@ -253,6 +261,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         event_type=input.event_type,
         actors=input.actor,
         since=input.since,
+        until=input.until,
         document=document,
         limit=input.limit + 1,  # +1 to detect "more"
         ch=ch,

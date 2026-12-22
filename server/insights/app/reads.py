@@ -331,6 +331,11 @@ def _shape_private(row: dict[str, Any]) -> ReceiptRow:
     return ReceiptRow(**{**row, "namespace": namespace, "version": None, "content_sha256": None})
 
 
+def receipt_row(row: dict[str, Any]) -> ReceiptRow:
+    """A row of either store as `audit.reads` answers it."""
+    return _shape_private(row) if row["store"] == "private" else ReceiptRow(**row)
+
+
 async def handle_audit_reads(input: AuditReadsInput) -> AuditReadsOutput:
     # Every live process reads the private store and the reader columns first.
     await machines.require_fleet_cached(MIGRATION_V2)
@@ -353,10 +358,7 @@ async def handle_audit_reads(input: AuditReadsInput) -> AuditReadsOutput:
         limit=input.limit + 1,  # one more than a page: another page follows
         ch=get_client(),
     )
-    rows = [
-        _shape_private(r) if r["store"] == "private" else ReceiptRow(**r)
-        for r in page[: input.limit]
-    ]
+    rows = [receipt_row(r) for r in page[: input.limit]]
     more = len(page) > input.limit
     return AuditReadsOutput(
         rows=rows,

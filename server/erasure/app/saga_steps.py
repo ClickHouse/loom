@@ -46,6 +46,7 @@ from server.erasure.store import hold_waits as wait_store
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import speaker_suppressions
 from server.erasure.store import steps_archive_imports as archive_steps
+from server.erasure.store import steps_compliance_exports as compliance_export_steps
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
@@ -426,6 +427,12 @@ async def _step_delete_archive_imports_by_user(org: str, user_id: str) -> int:
     """The user's name on the archive import decisions they made, blanked under any
     spelling the directory ties to the user."""
     return await archive_steps.blank_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_scrub_compliance_exports_by_user(org: str, user_id: str) -> int:
+    """The user's name on the evidence pack exports they made, blanked under any spelling
+    the directory ties to the user; the exports stay."""
+    return await compliance_export_steps.blank_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_archive_imports_by_ns(org: str, namespace: _NS) -> int:
@@ -1906,6 +1913,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("link_audits.delete", _step_delete_link_audits_by_user),
     # The user's name on the archive import decisions they made; the decisions stay.
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
+    # The user's name on the evidence pack exports they made; the exports stay.
+    ("compliance_exports.scrub", _step_scrub_compliance_exports_by_user),
     # The user's email aliases, found by the spellings the directory ties to them while it
     # still does, and their name on the aliases they entered for others: the head's rows
     # under Postgres, then the ClickHouse rows.

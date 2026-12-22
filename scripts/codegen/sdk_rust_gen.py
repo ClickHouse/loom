@@ -182,6 +182,7 @@ def rust_string(value: str) -> str:
 def factory_defaults() -> dict[tuple[str, str], object]:
     """Read constants without invoking model factories or validators."""
     from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
+    from server.insights.domain.compliance import Section
     from server.memory.domain.webhook_events import EVENT_TYPES
     from server.tasks.api.models_task import Disclosure
 
@@ -197,6 +198,7 @@ def factory_defaults() -> dict[tuple[str, str], object]:
         ("CostSummaryInput", "group_by"): ["operation"],
         ("InboxRegisterInput", "accept_disclosure"): list(get_args(Disclosure)),
         ("NamespaceTuneInput", "sources"): ["memories"],
+        ("ComplianceExportInput", "sections"): list(get_args(Section)),
     }
 
 

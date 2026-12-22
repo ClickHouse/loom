@@ -1,0 +1,142 @@
+---
+description: Export a signed zip of an org's audit rows, read receipts and erasure receipts for a window, and check it offline with no token or network.
+seo:
+  title: Signed evidence pack of the audit trail
+---
+
+# Evidence pack
+
+An org admin, or a platform admin for any org, exports an evidence pack: a zip of what
+their own reads of the audit trail return for a window, with a manifest that names each
+file's SHA-256 and size and a signed note over the manifest. `loom compliance verify`
+checks a pack offline: no login, no configuration, no network.
+
+```bash
+loom compliance export --from 2026-01-01 --to 2026-01-31
+loom compliance verify evidence-acme-20260101-20260201.zip
+```
+
+A pack is never stored on the server. Loom keeps one row per export in
+`loom.compliance_exports`: its id, the window, the sections, the bytes sent, the
+manifest's SHA-256 and the signing key's id. A user erasure blanks the row's `actor`. A
+downloaded pack is outside Loom: no erasure reaches it.
+
+## What a pack holds
+
+| File                  | Rows                                                                                                                                                        |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `audit.jsonl`         | the [audit log](./audit.md) rows `audit.list` answers the caller over the window, org-wide, newest first                                                    |
+| `reads_summary.jsonl` | the [read receipts](./audit.md#read-receipts) `audit.reads` answers the caller, counted by day, namespace, operation, bot, leg and person, oldest first     |
+| `reads.jsonl`         | with `read_rows` (`--read-rows`) only: those receipts one per line, in each receipt table's key order                                                       |
+| `erasures.jsonl`      | each erasure `erasure.list` shows the caller, requested in the window, as `erasure.status` answers it, newest first                                         |
+| `manifest.json`       | the format, org, window, role and its scope sentence, the integrity sentence, each file's `name`, `sha256` and `bytes`, the signing key and the key history |
+| `manifest.sig`        | a signed note whose body is `loom-evidence-pack/1` and `sha256:<the manifest's SHA-256>`, signed by the audit key                                           |
+
+`sections` selects among `audit`, `reads_summary` and `erasures` (default: all three);
+the files keep the order above whatever order they were sent in. Each line is one row as
+JSON with sorted keys, keeping only the fields its section lists: no stored row hash,
+content hash or digest of an operation's input reaches a pack. Every zip entry carries
+the same timestamp, so two exports of the same rows differ only in the manifest's
+`created_at` and its signature.
+
+### What the caller's reads leave out
+
+The pack holds what the exporting admin's own reads return, so its rows are those the
+dashboard's Audit log shows them. The manifest states the limit in one fixed sentence per
+role, the same bytes in every pack of that role:
+
+- Org admin: "This pack holds what an org admin's own reads return for the window. Those
+  reads leave out restricted namespaces without the admin's direct grant and literal
+  claim, and collections the admin holds no grant on."
+- Platform admin: "This pack holds what a platform admin's own reads return for the
+  window. Those reads leave out restricted namespaces other than repositories without the
+  admin's direct grant and literal claim, bot ceilings and bot keys' uses aside, which
+  are listed to platform admins as the bot registry lists them."
+
+### What the signature proves
+
+`manifest.json` states it: "The manifest signature proves the files unaltered since
+export. The integrity of the audit history before export is Loom's checkpoint chain,
+checked by the operator's loom compliance verify-chain." The pack shows that its files
+are those the server wrote; [`loom compliance verify-chain`](./audit.md#verifying-offline)
+shows, with database access, that the stored rows were not edited before the export.
+
+## Exporting
+
+`compliance.export` answers the plan and writes nothing: the window as the pack covers
+it (`until` clamped to now), each file's estimated size, the role and its sentence, the
+active audit key and the stream route with the body to send it. `POST
+/v1/compliance/pack` with that body streams the zip. The SDK's `agent.compliance.export(path,
+since=..., until=...)` and `loom compliance export` do both, writing `<file>.partial` and
+renaming it once the stream ended whole. `--check` prints the plan only.
+
+`loom compliance export` takes dates: `--from 2026-01-01` starts at that day's 00:00Z and
+`--to 2026-01-31` covers that whole day (the window ends at 2026-02-01T00:00:00Z); a
+time is taken as given, UTC when it names no zone. `--org` defaults to the token's org,
+`--out` to `evidence-<org>-<since>-<until>.zip`, and `--json` prints the plan with the
+`path` and `bytes` written.
+
+The plan and the stream refuse the same way:
+
+- **One window at most `compliance_export_max_window_days` long** (default 366): a wider
+  one answers 422 `window_too_wide` with `days` and `max_days`; an empty one,
+  `window_invalid`.
+- **One pack at most `compliance_export_max_bytes`** (default 2 GiB): the estimate is the
+  rows each file's read counts times a fixed size per row (`audit` 220 bytes,
+  `reads_summary` 160, `reads` 420, `erasures` 2,048), and a larger one answers 422
+  `pack_too_large` with each file's estimate in `sections`. A pack that grows past the
+  limit while it streams stops there.
+- **One export per org at a time**: another answers 409 `export_running`.
+- **Every section readable before the first byte**: each section's first page is read
+  before the stream starts, so a section that cannot be read answers 503
+  `evidence_unavailable` naming it, as does an audit key that does not open.
+
+Each export writes a `compliance.export` audit row when it starts and a
+`compliance.exported` row naming the manifest's SHA-256 before the zip's central
+directory is sent. A pack whose stream stopped, for a failed read, the size limit, a lost
+lease or a client that left, has no central directory and never verifies; its export
+row is `failed` and a `compliance.export_failed` audit row names the reason.
+
+## Verifying
+
+```bash
+loom compliance verify evidence-acme-20260101-20260201.zip
+loom compliance verify evidence-acme-20260101-20260201.zip --trusted-key 'loom.audit+1a2b3c4d+AQ...'
+```
+
+`verify` reads the signature against the pack's own key history, checks the manifest's
+SHA-256 against the signed note, then each listed file's SHA-256 and size, and refuses a
+file the manifest does not list. It needs the `cryptography` package
+(`pip install 'clickhouse-loom[compliance]'`).
+
+| Exit | Meaning                                                                                                                   |
+| ---- | ------------------------------------------------------------------------------------------------------------------------- |
+| 0    | verified                                                                                                                  |
+| 1    | a file or the manifest was changed, a file is missing or unlisted, or the signature is by no key of the history or pinned |
+| 2    | incomplete or unreadable: no central directory (an export cut short), no manifest or signature, or no `cryptography`      |
+
+A pack signed before a key rotation verifies after it: the manifest carries every key's
+public half. The key history travels with the pack, so whoever rewrites the history and
+signs again makes a pack that checks against itself. Pin the deployment's keys with
+`--trusted-key` (repeatable) to refuse any other: the operator's `loom secrets rotate
+--audit-key` prints every key's verifier key, the form the manifest's `key_history`
+holds ([audit key](../../architecture/security.md#audit-key)).
+
+## Metrics
+
+`loom.compliance.exports` counts exports by `result` (`ok`, `refused`, `failed`);
+`loom.compliance.export_bytes` and `loom.compliance.export_duration` record each pack's
+size and time ([telemetry](./telemetry.md)).
+
+## Where to use it
+
+- `compliance.export` ([reference](../../reference/operations/compliance.md#complianceexport)):
+  in the dashboard, Audit log → Evidence pack; `loom compliance export`, and
+  `loom compliance verify` offline; `loom call compliance.export` answers the plan. Not
+  served over MCP: an admin exports the pack outside the chat.
+
+## Related
+
+- [Audit log](./audit.md): the rows, the checkpoint chain and `verify-chain`.
+- [Retention and erasure](../memory/retention-and-erasure.md).
+- [Security architecture](../../architecture/security.md).
