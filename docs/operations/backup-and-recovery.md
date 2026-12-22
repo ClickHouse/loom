@@ -1161,57 +1161,60 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
   `344_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
-  the last `loom` command of such a build stopped, or its last server when no such
-  command ran after it (the file's `receipts_from`, below), and refuses a time later than
-  now. The file holds every refusal fingerprint, the tombstone of
-  each delete, clear and blacklist sweep, an earlier apply's included at the version of
-  the last delete of its key it carried, and for a `memory.delete_version` the version it
-  checked: the apply removes no later version, since a write that call did not see was
-  written again above its tombstone. It also names each erasure but a session's that the
-  store completed and whose request is older than the ledger it reads, with its scope and
-  its latest completion, by its `erasure.completed` receipt, which a saga writes before
-  its completed row (a build before migration 344 wrote it best effort after), or by its
-  ledger row in the day before the ledger's TTL drops it. A delete is
-  told by the hash of the value its refusal holds, and a refusal names no key: an expiry
-  or a supersession of a key keeps a value its identity deleted under another key, and no
-  time tells them apart (a `memory.clear` stamps all its tombstones with its start and
-  records each page's refusals as it writes them). A tombstone a sweep, a
-  `memory.delete_version` or an apply wrote names its own removal. Any other is a delete
-  when the store's audit log holds a call that asked for it, from the tombstone's second
-  on: a `memory.delete` naming its namespace, user and key, or a `memory.clear` of its
-  namespace whose user and agent, where it names them, are the tombstone's. A delete call
-  removes one row at most, its own identity's or, failing that, one of the user's, and its
-  audit row names the version, agent and session of the tombstone it wrote, or that it
-  wrote none: it counts for that tombstone alone, its own identity's included (an expiry
-  of a later version may land before the row, and after a clear, writes under the clocks'
-  skew can give two identities' tombstones of a key one version). A row an older build
-  wrote names none of them: that call counts under its own agent and session, and for no
-  other identity's tombstone, since a delete records its call after it retires what was
-  derived from the row, so an expiry may land between its tombstone and that row, and a
-  token whose read scope is its own session reads only that session.
-  Without one its entry says `unproven`: the apply leaves the copy's head of
-  its key, names the line of the file that holds the entry, and exits 3; delete the key if
-  its writer did. When the copy holds no live row of the key, and rows a backup copied
-  before the delete hold its value, it leaves them, names the line and exits 3 too, unless
-  a delete of the key the file proves is as late; write the key again and delete it if its
-  writer did, which retires them. The live search rows of a summary built from the key
-  that the copy holds tombstoned go either way, as that tombstone removed the summary.
-  A delete no op call made (the extraction's forget, a procedure's
-  supersession), or older than the audit log keeps, is unproven too. A delete of a row stored with no hash is told by the hash of its value;
-  once a redaction replaced that value, any such tombstone in a scope with a point refusal
-  is matched, and needs a call as above. Neither holds for the tombstone `memory.move`
-  wrote of the key it moved, whose row names the row it moved to (`duplicate_of`) where
-  the version below it names none or another, when that row, followed through each later
-  move under the identity it moved in (or, when no row of it holds the row a merge or a
-  duplicate's write named, the one other identity that does), leads to a live head the
-  store still serves: the writer deleted no value of that key, and a copy from before the
-  move keeps the key, whatever value it holds there. A delete of a duplicate, or of the
-  redirect a move left, whatever its status since, keeps the row's `duplicate_of` on both
-  versions and is matched as a delete; nothing stored tells the two apart, so a move whose row was deleted so is
-  followed on only to a live head that serves the deleted row's own value, by its hash. A
-  row a fresh row took the key of since, after it moved on, is read from its last version
-  in the history. A move whose row leads to no such head, deleted or gone, is matched,
-  and needs a call naming its own key as any other. A redaction of a version whose key moved, its last version there a move's
+  the last `loom` command of such a build stopped, or its last server when no such command
+  ran after it (the file's `receipts_from`, below), and refuses a time later than now. The
+  file holds every refusal fingerprint, the tombstone of each delete, clear and blacklist
+  sweep, an earlier apply's included at the version of the last delete of its key it
+  carried, and for a `memory.delete_version` the version it checked: the apply removes no
+  later version, since a write that call did not see was written again above its
+  tombstone. It also names each erasure but a session's that the store completed and whose
+  request is older than the ledger it reads, with its scope and its latest completion, by
+  its `erasure.completed` receipt, which a saga writes before its completed row (a build
+  before migration 344 wrote it best effort after), or by its ledger row in the day before
+  the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
+  and a refusal names no key: an expiry or a supersession of a key keeps a value its
+  identity deleted under another key, and no time tells them apart (a `memory.clear`
+  stamps all its tombstones with its start and records each page's refusals as it writes
+  them). A tombstone a sweep, a `memory.delete_version` or an apply wrote names its own
+  removal. Any other is a delete when the store's audit log holds a call that asked for
+  it, from the tombstone's second on: a `memory.delete` naming its namespace, user and
+  key, or a `memory.clear` of its namespace whose user and agent, where it names them, are
+  the tombstone's. A delete call removes one row at most, its own identity's or, failing
+  that, one of the user's, and its audit row names the version, agent and session of the
+  tombstone it wrote, or that it wrote none: it counts for that tombstone alone, its own
+  identity's included (an expiry of a later version may land before the row, and after a
+  clear, writes under the clocks' skew can give two identities' tombstones of a key one
+  version). A row an older build wrote names none of them: that call counts under its own
+  agent and session, and for no other identity's tombstone, since a delete records its
+  call after it retires what was derived from the row, so an expiry may land between its
+  tombstone and that row, and a token whose read scope is its own session reads only that
+  session. Without one its entry says `unproven`: the apply leaves the copy's head of its
+  key, names the line of the file that holds the entry, and exits 3; delete the key if its
+  writer did. When the copy holds no live row of the key, and rows a backup copied before
+  the delete hold its value, it leaves them, names the line and exits 3 too, unless a
+  delete of the key the file proves is as late; write the key again and delete it if its
+  writer did, which retires them. Under a later head of the key it leaves those of the
+  value it removed beside that head, names the line and exits 3 too. It counts only what
+  its own delete removed past the file's proven deletes of the key, which their carry
+  retires. The live search rows of a summary built from the key that the copy holds
+  tombstoned go either way, as that tombstone removed the summary. A delete no op call
+  made (the extraction's forget, a procedure's supersession), or older than the audit log
+  keeps, is unproven too. A delete of a row stored with no hash is told by the hash of its
+  value; once a redaction replaced that value, any such tombstone in a scope with a point
+  refusal is matched, and needs a call as above. Neither holds for the tombstone
+  `memory.move` wrote of the key it moved, whose row names the row it moved to
+  (`duplicate_of`) where the version below it names none or another, when that row,
+  followed through each later move under the identity it moved in (or, when no row of it
+  holds the row a merge or a duplicate's write named, the one other identity that does),
+  leads to a live head the store still serves: the writer deleted no value of that key,
+  and a copy from before the move keeps the key, whatever value it holds there. A delete
+  of a duplicate, or of the redirect a move left, whatever its status since, keeps the
+  row's `duplicate_of` on both versions and is matched as a delete; nothing stored tells
+  the two apart, so a move whose row was deleted so is followed on only to a live head
+  that serves the deleted row's own value, by its hash. A row a fresh row took the key of
+  since, after it moved on, is read from its last version in the history. A move whose row
+  leads to no such head, deleted or gone, is matched, and needs a call naming its own key
+  as any other. A redaction of a version whose key moved, its last version there a move's
   tombstone, compares the copy's head with the live head the move leads to. It holds each
   redaction, the live blacklist patterns, the completed erasures of the ledger's last 89
   days and the grant revocations, each with its time. In a copy an earlier apply wrote to,
@@ -1232,17 +1235,17 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   Each also names its run, whose `erasure.started` row the run wrote before its steps: the
   file carries the latest start of a run a receipt names as the erasure's `run_from`, as
   that run deleted from then on, and none when no receipt names a run whose start the
-  audit log holds (an older build's receipt, or an apply's).
-  Its time in the file is its last receipt's when that is later than its completed ledger
-  row: that receipt follows the last run's census. The export also refuses a session saga
-  that wrote its `erasure.started` row and that nothing closes: one whose receipt failed
-  until the recovery worker abandoned it, one the ledger dropped unfinished, a request
-  that failed after the row, or a run again of a completed saga that stopped before its
-  first checkpoint, as long as the audit log keeps the row. Each run of the saga writes a
-  start row before its steps, a resumed one too, and one not written fails the run before
-  any delete, and each start must be closed. A resumed run writes its `in_progress` row
-  after its start. Only a row that shows what the run deleted is carried closes its start:
-  the `erasure.completed` row of the run that wrote it, which names the run; its
+  audit log holds (an older build's receipt, or an apply's). Its time in the file is its
+  last receipt's when that is later than its completed ledger row: that receipt follows
+  the last run's census. The export also refuses a session saga that wrote its
+  `erasure.started` row and that nothing closes: one whose receipt failed until the
+  recovery worker abandoned it, one the ledger dropped unfinished, a request that failed
+  after the row, or a run again of a completed saga that stopped before its first
+  checkpoint, as long as the audit log keeps the row. Each run of the saga writes a start
+  row before its steps, a resumed one too, and one not written fails the run before any
+  delete, and each start must be closed. A resumed run writes its `in_progress` row after
+  its start. Only a row that shows what the run deleted is carried closes its start: the
+  `erasure.completed` row of the run that wrote it, which names the run; its
   `erasure.failed` row, after which it deletes no more, once a receipt of the saga names a
   census more than the erasure ledger's 60-second clock bound and its second after that
   row; or a receipt `loom restore-carry apply` wrote in its own process after it, since
@@ -1288,28 +1291,27 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   from migration `205_session_erasure.sql` to 343 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
   the saga, and every build to 343 wrote any other saga's receipt the same way, so an
-  erasure it completed whose request is older than the ledger the export reads may have
-  no receipt once the ledger drops its row. The file holds erasures from the last beat of
-  a process of any build to 343 in `loom.instances`, which keeps it for good, plus the
-  time it may have run on after it, or from when migration `344_erasure_receipts.sql` was
+  erasure it completed whose request is older than the ledger the export reads may have no
+  receipt once the ledger drops its row. The file holds erasures from the last beat of a
+  process of any build to 343 in `loom.instances`, which keeps it for good, plus the time
+  it may have run on after it, or from when migration `344_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
   each saga it completes before its completed row. A `loom` command of such a build beats
   into no row, and `loom erasure-re-verify --resume` runs its saga in its own process, so
   once a process of such a build beat into the store the export refuses without
   `--older-commands-stopped <time>`, when the last such command stopped; the file holds
-  erasures from that time when it is later. Any other erasure requested before
-  those 89 days is not in it: restore a backup younger than that less the longest an
-  erasure runs. It holds no memory value,
-  but it holds unsalted SHA-256 digests of the deleted and redacted values, of the value
-  the head of a redacted version's key, or the live head a move of that key leads to,
-  serves when the version's row or the head has no hash, and of the evidence, rejection
-  reason, set-aside note and extracted terms that head holds when it may serve the
-  version's value, which give away a short or guessable value to anyone who hashes the
-  candidates, and in clear the keys, the ids of the typed records the store holds of such
-  a key or of a redacted version's key that a typed record may copy, with that key's
-  versions and their content hashes, the keys and versions of the shared copies a
-  redaction scrubbed, user ids, erasure scopes and the reference (ticket id) a request
+  erasures from that time when it is later. Any other erasure requested before those 89
+  days is not in it: restore a backup younger than that less the longest an erasure runs.
+  It holds no memory value, but it holds unsalted SHA-256 digests of the deleted and
+  redacted values, of the value the head of a redacted version's key, or the live head a
+  move of that key leads to, serves when the version's row or the head has no hash, and of
+  the evidence, rejection reason, set-aside note and extracted terms that head holds when
+  it may serve the version's value, which give away a short or guessable value to anyone
+  who hashes the candidates, and in clear the keys, the ids of the typed records the store
+  holds of such a key or of a redacted version's key that a typed record may copy, with
+  that key's versions and their content hashes, the keys and versions of the shared copies
+  a redaction scrubbed, user ids, erasure scopes and the reference (ticket id) a request
   named, blacklist patterns, grant subjects, the actors and requesters of the removals and
   the reasons given for redactions and patterns: keep it as you keep the blacklist, off
   the machine with the backup.

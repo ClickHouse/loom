@@ -84,8 +84,17 @@ def copy(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def _retire(
     kinds: tuple[str, ...], *, apply: bool, checked: bool = False, head: Any = None
 ) -> bool:
-    return await handlers.retire_headless(
-        KEY, kinds, version=10, before=BEFORE, checked=checked, apply=apply, head=head
+    return bool(
+        await handlers.retire_headless(
+            KEY,
+            kinds,
+            version=10,
+            before=BEFORE,
+            checked=checked,
+            apply=apply,
+            head=head,
+            summaries=True,
+        )
     )
 
 

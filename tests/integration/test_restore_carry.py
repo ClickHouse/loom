@@ -1218,6 +1218,7 @@ async def test_a_delete_a_split_backup_copied_across_leaves_none_of_the_value_li
         "a summary of it",
         "an unproven delete",
         "an unproven delete of a summarized key",
+        "an unproven delete of a summarized key, under a later head",
     ],
 )
 async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_key(
@@ -1261,8 +1262,9 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
     # Longer than a search row's excerpt: it is chunked too.
     value = f"the long head: {_HEAD_SECRET}. " + " ".join(f"note {i}" for i in range(400))
     written = await o.call("memory.set", {**k, "value": value})
-    later, unproven = case.startswith("a later head"), case.startswith("an unproven")
-    summarized = case in ("a summary of it", "an unproven delete of a summarized key")
+    later = case.startswith("a later head") or case.endswith("under a later head")
+    unproven = case.startswith("an unproven")
+    summarized = "summar" in case
     if summarized:
         tags = ["consolidated", f"src:{key}"]
         built = {**k, "memory_key": summary, "value": "a summary of the vault", "tags": tags}
@@ -1330,6 +1332,9 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
         assert bool(await traced()) is not gone, out
     if unproven:
         assert all(s.startswith("not carried: ") and f"line {n} " in s for s in statuses)
+        if later:  # the copy's later head stays, and the rows beside it
+            assert (await o.call("memory.get", k))["value"] == "a later head"
+            return
         await o.call("memory.set", {**k, "value": "written to be deleted"})
         assert (await o.call("memory.delete", k))["tombstoned"]
         assert held() == {"search": 0, "chunks": 0, "summary": 0}

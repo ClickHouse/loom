@@ -1156,8 +1156,8 @@ async def retire_headless(
     checked: bool,
     apply: bool,
     head: Any = None,
-    summaries: bool = True,
-) -> bool:
+    summaries: bool,
+) -> int:
     """What the deletes of `key` retired, the last of them tombstoning it at `version` and
     `before` (naive UTC, to the second), a memory.delete_version when `checked`, when a
     restored copy holds no live row of the value they removed: a backup that copied
@@ -1172,14 +1172,14 @@ async def retire_headless(
     records its writer wrote below `version` and a procedure's runs recorded by `before`;
     and, with `summaries`, the live search rows of the summaries built from the key that
     the copy holds tombstoned, as the delete tombstoned them
-    (`retire_tombstoned_dependents`). Without `apply`, counted and left. Returns whether
-    the copy held any. `loom restore-carry` runs it on the ClickHouse authority only."""
+    (`retire_tombstoned_dependents`). Without `apply`, counted and left. Returns how many
+    rows the copy held. `loom restore-carry` runs it on the ClickHouse authority only."""
     import server.memory.store as memory_repo
 
     org, namespace, agent, user_id, session_id, memory_key = key
     ch = get_client()
     live = await memory_repo.live_rows_for_keys([key], ch=ch, sequential=True, columns=("version",))
-    vectors = any(int(r.get("version") or 0) < version for r in live)
+    vectors = sum(int(r.get("version") or 0) < version for r in live)
     if vectors and apply:
         ts = datetime.now(UTC).replace(tzinfo=None)
         await memory_repo.tombstone_embeddings_for_key(*key, ts=ts, version=version, ch=ch)
@@ -1206,7 +1206,7 @@ async def retire_headless(
         held += await memory_repo.delete_procedure_runs_before(
             org, namespace, memory_key, before, apply=apply, ch=ch
         )
-    return vectors or chunks > 0 or held > 0
+    return int(vectors) + chunks + held
 
 
 async def retire_unheaded_chunks(

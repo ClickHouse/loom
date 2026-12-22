@@ -2710,28 +2710,53 @@ class _Bound(NamedTuple):
 def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
     """`_Bound` of a delete entry, or None when its carry retires none so. With no live
     row of the key (`_unheaded`): the record's deletes of the key (`_newest_deletes`,
-    `_deletes_of_keys`); for an entry the record does not prove, its own delete, unless a
-    proven one is as late. Under a later live head (`_later_head`): the entry's own
-    delete, below the head's version, since a write a memory.delete_version did not see
-    is put back above its tombstone; an unproven entry leaves it."""
+    `_deletes_of_keys`). Under a later live head (`_later_head`): the entry's own delete,
+    below the head's version, since a write a memory.delete_version did not see is put
+    back above its tombstone. An entry the record does not prove has its own, unless a
+    proven delete of the key is as late, which carries it: under any head but one older
+    than it that no proven delete removes, which it leaves (`_memory_delete`)."""
     from server.memory.store.rows import identity_key
 
-    key, unproven = identity_key(e), bool(e.get("unproven"))
+    key = identity_key(e)
     own = _Bound(
         int(e["version"]),
         e["checked"] is not None,
         to_naive_utc(_at(e["at"])),
         frozenset({str(e["memory_type"])}),
     )
-    if _unheaded(run, e, head):
-        if not unproven:
-            version, checked = run.newest[key]
-            return _Bound(version, checked is not None, *run.deleted[key])
+    later = head is not None and head.tombstoned_at is None and int(head.version) > _removed(e)
+    if later:
+        own = own._replace(version=min(own.version, int(head.version)))
+    if e.get("unproven"):
         newest = run.newest.get(key)
-        return own if newest is None or newest[0] < own.version else None
-    if head.tombstoned_at is None and int(head.version) > _removed(e) and not unproven:
-        return own._replace(version=min(own.version, int(head.version)))
-    return None
+        if newest is not None and newest[0] >= own.version:
+            return None
+        if head is None or head.tombstoned_at is not None or later:
+            return own
+        proven = newest is not None and _removed(_as_entry(newest)) >= int(head.version)
+        return own if proven else None
+    if _unheaded(run, e, head):
+        version, checked = run.newest[key]
+        return _Bound(version, checked is not None, *run.deleted[key])
+    return own if later else None
+
+
+def _as_entry(newest: tuple[int, int | None]) -> dict[str, Any]:
+    """A delete the record proves (`_newest_deletes`) as `_removed` reads an entry."""
+    return {"version": newest[0], "checked": newest[1]}
+
+
+def _floor(run: _Apply, e: dict[str, Any], derived: _Bound) -> _Bound | None:
+    """What an entry the record does not prove counts is above the bound of the record's
+    proven deletes of its key, which their carry retires: `derived` at their version and
+    time, else None. Counted at both bounds, the rows only its own delete removed are the
+    difference, in the dry run as in the apply."""
+    from server.memory.store.rows import identity_key
+
+    key = identity_key(e)
+    if key not in run.newest:
+        return None
+    return derived._replace(version=run.newest[key][0], before=run.deleted[key][0])
 
 
 def _entry_at(e: dict[str, Any]) -> tuple[Any, ...]:
@@ -2991,7 +3016,7 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if identity_key(e) in run.tombstoned and not (e.get("unproven") and derived is not None):
         return "skipped: deleted in the copy"
     if head.tombstoned_at is not None:
-        if not _record_tombstone(run, e, head):  # the store's
+        if not _record_tombstone(run, e, head) or (e.get("unproven") and derived is not None):
             return await _headless(run, e, derived=derived, summarized=summarized, deleted=True)
         if carried or not _own_tombstone(run, e, head):
             return "skipped: deleted in the copy"
@@ -2999,10 +3024,10 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if int(head.version) > _removed(e):
         return await _later_head(run, e, head, derived, summarized)
     if e.get("unproven"):
+        if derived is not None:  # a delete the record proves removes the head (`_bound`)
+            return await _headless(run, e, derived=derived, summarized=summarized, deleted=True)
         newest = run.newest.get(identity_key(e))
-        if newest is not None and _removed({"version": newest[0], "checked": newest[1]}) >= int(
-            head.version
-        ):
+        if newest is not None and _removed(_as_entry(newest)) >= int(head.version):
             return "skipped: a delete of the key the record proves removes the copy's head"
         run.deletes_left.add(identity_key(e))
         line = run.lines[_entry_at(e)]
@@ -3036,7 +3061,6 @@ async def _headless(
     copy holds any, names its line for the operator to carry. A summary built from the key
     that the copy holds tombstoned is removed whatever removed the key: its live search
     rows go either way (`summarized`)."""
-    import server.memory.store as memory_repo
     from server.memory.app import handlers
     from server.memory.store.rows import identity_key
 
@@ -3047,35 +3071,79 @@ async def _headless(
     unproven = bool(e.get("unproven"))
     if derived is None or (key in run.tombstoned and not unproven):
         return left
+    if unproven:
+        return await _unproven_rows(run, e, derived, summarized, left=left)
     found = await handlers.retire_headless(
         key,
         derived.types,
         version=derived.version,
         before=derived.before,
         checked=derived.checked,
-        apply=run.apply and not unproven,
-        summaries=summarized and not unproven,
+        apply=run.apply,
+        summaries=summarized,
     )
-    if unproven:
-        retired = summarized and await memory_repo.retire_tombstoned_dependents(
-            key[0], key[1], key[5], ch=run.ch, apply=run.apply
-        )
-        done = f"{ISSUED if run.apply else WOULD}, {_SUMMARY_ROWS}" if retired else ""
-        if not found:
-            return done or left
-        run.deletes_left.add(key)
-        line = run.lines[_entry_at(e)]
-        also = f"; {done}" if done else ""
-        return (
-            "not carried: no mark and no call of its writer's in the store's audit log proves "
-            "it a delete, and an expiry or a supersession keeps a value another key's delete "
-            "refused: the rows derived from the key are left; if its writer deleted it, "
-            f"write the key again and delete it, line {line} of the record names it{also}"
-        )
     run.tombstoned.add(key)
     if not found:
         return left
     return f"{ISSUED if run.apply else WOULD}, {_DELETED_ROWS if deleted else _DERIVED_ROWS}"
+
+
+async def _unproven_rows(
+    run: _Apply,
+    e: dict[str, Any],
+    derived: _Bound,
+    summarized: bool,
+    *,
+    left: str,
+    head: Any = None,
+) -> str:
+    """An entry the record does not prove whose value the copy holds no live row of: the
+    rows derived from it that only its own delete removed (`_floor`), counted and left,
+    its line named for the operator; the live search rows of a summary built from the key
+    that the copy holds tombstoned retired, as that tombstone removed it (`summarized`);
+    `left` when it holds neither. `head` is a later live head of the key, which keeps its
+    own."""
+    import server.memory.store as memory_repo
+    from server.memory.app import handlers
+    from server.memory.store.rows import identity_key
+
+    key = identity_key(e)
+
+    async def count(bound: _Bound) -> int:
+        return await handlers.retire_headless(
+            key,
+            derived.types,
+            version=bound.version,
+            before=bound.before,
+            checked=derived.checked,
+            apply=False,
+            head=head,
+            summaries=False,
+        )
+
+    found = await count(derived)
+    if found and (floor := _floor(run, e, derived)) is not None:
+        found -= await count(floor)
+    retired = summarized and await memory_repo.retire_tombstoned_dependents(
+        key[0], key[1], key[5], ch=run.ch, apply=run.apply
+    )
+    done = f"{ISSUED if run.apply else WOULD}, {_SUMMARY_ROWS}" if retired else ""
+    if found <= 0:
+        return done or left
+    run.deletes_left.add(key)
+    line = run.lines[_entry_at(e)]
+    also = f"; {done}" if done else ""
+    advice = (
+        "they are left beside the copy's later head"
+        if head is not None
+        else "if its writer deleted it, write the key again and delete it"
+    )
+    return (
+        "not carried: no mark and no call of its writer's in the store's audit log proves "
+        "it a delete, and an expiry or a supersession keeps a value another key's delete "
+        f"refused: the rows derived from the key are left; {advice}, line {line} of the "
+        f"record names it{also}"
+    )
 
 
 async def _later_head(
@@ -3092,6 +3160,8 @@ async def _later_head(
     later = "skipped: the copy holds a later version"
     if derived is None:
         return later
+    if e.get("unproven"):
+        return await _unproven_rows(run, e, derived, summarized, left=later, head=head)
     found = await handlers.retire_headless(
         identity_key(e),
         derived.types,
