@@ -137,12 +137,12 @@ function bracketOutsideHost(remoteUrl) {
 const SCHEMED = /^(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*:\/\//i;
 
 /** Whether a git remote has one of three forms the lookup reads no host from
- *  and takes no candidate from: a value the reader (`readReference`) removes a
- *  character from, or strips an end of; a value that starts with no scheme
- *  (`SCHEMED`) and holds a `://`; and a value with no scheme and no square
- *  bracket where a `:` stands before the last `@` of the text before its
- *  first `/`. A value with a bracket is `bracketOutsideHost`'s. Each test
- *  reads the value once. */
+ *  and takes no candidate from: a value `stripped` changes, which holds a
+ *  character that renders as nothing, or white space at an end; a value that
+ *  starts with no scheme (`SCHEMED`) and holds a `://`; and a value with no
+ *  scheme and no square bracket where a `:` stands before the last `@` of
+ *  the text before its first `/`. A value with a bracket is
+ *  `bracketOutsideHost`'s. Each test reads the value once. */
 function readOtherwise(remoteUrl) {
   const remote = String(remoteUrl || "");
   if (stripped(remote) !== remote) return true;
@@ -547,10 +547,11 @@ export const LOOKUP_ENTRY_CHARS_MAX = 256;
  * from (`namesNoHost`): one that holds a square bracket anywhere but around
  * its host, one whose text before its host holds a `/` or a square bracket,
  * written or percent-encoded, and one git reads otherwise than the lookup
- * would (a character the reader removes, a `://` after a start with no
- * scheme, or a `:` before the last `@` of a host written with no scheme and
- * no brackets). Nor is a configured name of two parts with an `@` in its
- * first and no `:` before its `/` (`configuredParts`).
+ * would (a character that renders as nothing or white space at an end, a
+ * `://` after a start with no scheme, or a `:` before the last `@` of a host
+ * written with no scheme and no brackets). Nor is a configured name of two
+ * parts with an `@` in its first and no `:` before its `/`
+ * (`configuredParts`).
  * The answer is what one lookup takes (`withinLookup`), so every caller names
  * the candidates that are asked about.
  */

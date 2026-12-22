@@ -664,8 +664,8 @@ test("no reduction of a remote holds a part of the user info the rule cuts", () 
     assert.doesNotMatch(reduced, /made|ci[:@[%]/, shown);
   }
   // git prints most of the rows as one word, which is what a candidate is read from;
-  // a row the reader removes a character from, or whose start the lookup takes as no
-  // scheme, is no candidate as an origin.
+  // a row that holds a character that renders as nothing, or whose start the lookup
+  // takes as no scheme, is no candidate as an origin.
   assert.ok(candidates >= 18, String(candidates));
 });
 
