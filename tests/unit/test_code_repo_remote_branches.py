@@ -239,7 +239,9 @@ async def test_the_branch_listing_reads_the_remote_of_a_host_in_brackets(monkeyp
 
     monkeypatch.setattr(sandbox, "run_job", _job)
     spec = parse_remote("https://[2001:db8::1]:8443/acme/api.git")
-    head = await reg.remote_has_branch(spec.repo, "main", "made-up", git_remote=spec.url)
+    head = await reg.remote_has_branch(
+        spec.repo, "main", "made-up", git_remote=spec.url, by_path=False
+    )
     assert head == "abc123"
     assert seen["argv"] == [
         "git",
@@ -476,7 +478,7 @@ async def test_a_path_remote_is_read_as_its_clone_and_fetch_read_it(
     named = remote if written == "file-url" else mirror
     started = _jobs(monkeypatch, sandbox.JobResult(0, b"abc123\trefs/heads/main\n", b""))
     head = await reg.remote_has_branch(
-        "acme/widgets", "main", "ghp_unused", git_remote=remote, timeout_s=7.0
+        "acme/widgets", "main", "ghp_unused", git_remote=remote, timeout_s=7.0, by_path=False
     )
     assert head == "abc123"
     ((argv, options),) = started
@@ -487,6 +489,48 @@ async def test_a_path_remote_is_read_as_its_clone_and_fetch_read_it(
     assert options == {"timeout_s": 7.0, "keep_stdout": True, "readonly": [Path(mirror)]}
     assert _git_config(env)["protocol.file.allow"] == "always"
     assert "ghp_unused" not in " ".join([*argv, *env.values()])  # no token reads a path
+
+
+def _a_directory_to_list(tmp_path: Path) -> Path:
+    """A directory that is there, with its links resolved, as the setting holds a
+    listed one."""
+    src = Path(os.path.realpath(tmp_path)) / "work" / "src"
+    src.mkdir(parents=True)
+    return src
+
+
+@pytest.mark.asyncio
+async def test_a_path_under_a_listed_directory_is_read_with_that_directory_mounted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A repository the one user of a single-user server added by path sits under a
+    directory LOOM_CODE_LOCAL_ROOTS lists. Fails when a read of it, the branch listing
+    or the check of one branch, mounts the path itself or anything beside the listed
+    directory, has the network, or lets git fetch an object the repository lacks; or
+    when a path under no listed directory is mounted any other way than itself."""
+    from server.code.app.index import sandbox
+
+    src = _a_directory_to_list(tmp_path)
+    monkeypatch.setattr(settings, "code_local_roots", str(src))
+    started = _jobs(monkeypatch, sandbox.JobResult(0, LS_REMOTE.encode(), b""))
+    name, path, elsewhere = "local/0123456789/widgets", f"{src}/team/widgets", "/srv/widgets.git"
+    listed = await reg.remote_branches(name, "", git_remote=path, by_path=True)
+    assert listed["default_branch"] == "master"
+    await reg.remote_has_branch(name, "master", "", git_remote=path, by_path=True)
+    await reg.remote_has_branch("acme/widgets", "master", "", git_remote=elsewhere, by_path=False)
+    assert [(path in argv, elsewhere in argv) for argv, _options in started] == [
+        (True, False),
+        (True, False),
+        (False, True),
+    ]
+    mounted = []
+    for _argv, options in started:
+        env = options.pop("env")
+        assert env["GIT_NO_LAZY_FETCH"] == "1"
+        assert _git_config(env)["protocol.allow"] == "never"
+        mounted.append(options.pop("readonly"))
+        assert options == {"timeout_s": 25.0, "keep_stdout": True}  # no network
+    assert mounted == [[src], [src], [Path(elsewhere)]]
 
 
 @pytest.mark.asyncio
@@ -506,6 +550,7 @@ async def test_a_network_remote_is_read_through_the_egress_proxy(
         git_remote=remote,
         proxy_identity="acme.indexer",
         timeout_s=7.0,
+        by_path=False,
     )
     assert listed["default_branch"] == "master" and len(listed["branches"]) == 6
     ((argv, options),) = started
@@ -524,7 +569,7 @@ async def test_a_network_remote_is_read_through_the_egress_proxy(
     assert "secret" not in " ".join(argv)
     # a bare name is GitHub's, read at the remote derived from it
     started.clear()
-    await reg.remote_has_branch("acme/app", "master", "")
+    await reg.remote_has_branch("acme/app", "master", "", by_path=False)
     ((argv, options),) = started
     remote = "https://github.com/acme/app.git"
     assert argv == ["git", "ls-remote", "--heads", remote, "refs/heads/master"]
@@ -545,14 +590,22 @@ _PATH_UNREAD = (
 )
 
 
+def _resolved(path: Path) -> Path:
+    """`path` with its links resolved, as the listed directories are held."""
+    return Path(os.path.realpath(path))
+
+
 @pytest.mark.asyncio
 async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
     """git's words for a path with no repository are its words for a private remote. For
     a path the sentence names the entry and says whom to ask; it holds no path (the
     operator's, which the caller did not name) and no advice about a token. git's words,
-    which name the path, are in the server log, where the operator reads them."""
+    which name the path, are in the server log, where the operator reads them. The
+    sentence for an entry added by path says no one to ask: its reader named the path.
+    The caller says which entry it reads, and the name does not: an operator's entry
+    named in the form of one added by path is read as the operator's."""
     from server.code.app.index import sandbox
 
     def _logged() -> list[str]:
@@ -564,7 +617,7 @@ async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
     path = "/srv/mirrors/widgets.git"
     _jobs(monkeypatch, sandbox.JobResult(128, b"", _NO_REPOSITORY))
     with pytest.raises(ValueError) as local:
-        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path)
+        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path, by_path=False)
     assert str(local.value) == _PATH_UNREAD
     assert _logged() == [
         f"git ls-remote of acme/widgets at {path} exited 128: " + _NO_REPOSITORY.decode().strip()
@@ -572,7 +625,7 @@ async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
     # a remote over the network keeps its sentence, and its words are not logged: they
     # can hold what the remote sent
     with pytest.raises(ValueError) as network:
-        await reg.remote_has_branch("acme/widgets", "main", "")
+        await reg.remote_has_branch("acme/widgets", "main", "", by_path=False)
     assert str(network.value) == (
         "github remote refused acme/widgets: the repository does not exist, or it is "
         "private and the token has no access to it"
@@ -581,16 +634,44 @@ async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
     # any other failure of a path reads the same, with its own words in the log
     _jobs(monkeypatch, sandbox.JobResult(1, b"", b"fatal: unable to read tree\n"))
     with pytest.raises(ValueError) as other:
-        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path)
+        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path, by_path=False)
     assert str(other.value) == _PATH_UNREAD
     assert _logged() == [
         f"git ls-remote of acme/widgets at {path} exited 1: fatal: unable to read tree"
     ]
+    # an entry added by path is read for the one who named the path: the sentence sends
+    # its reader to no one, and git's words go to the log all the same. Its job mounts
+    # a listed directory, so its path is under one.
+    name = "local/0123456789/widgets"
+    listed = _resolved(tmp_path)
+    monkeypatch.setattr(settings, "code_local_roots", str(listed))
+    under = f"{listed}/widgets.git"
+    with pytest.raises(ValueError) as added:
+        await reg.remote_has_branch(name, "main", "", git_remote=under, by_path=True)
+    assert str(added.value) == (
+        f"could not read the repository {name!r} at its path (the server log has git's reason)"
+    )
+    assert _logged() == [f"git ls-remote of {name} at {under} exited 1: fatal: unable to read tree"]
+    # the operator's entry of that name, at a path no listed directory holds: the job
+    # starts, and the sentence says whom to ask
+    with pytest.raises(ValueError) as named_so:
+        await reg.remote_has_branch(name, "main", "", git_remote=path, by_path=False)
+    assert str(named_so.value) == _PATH_UNREAD.replace("acme/widgets", name)
+    assert _logged() == [f"git ls-remote of {name} at {path} exited 1: fatal: unable to read tree"]
+    # under no listed directory its job does not start: the rule's sentence, nothing logged
+    started = _jobs(monkeypatch, sandbox.JobResult(1, b"", b"fatal: unable to read tree\n"))
+    with pytest.raises(ValueError) as unlisted:
+        await reg.remote_has_branch(name, "main", "", git_remote=path, by_path=True)
+    assert str(unlisted.value) == (
+        "repository added by path, no clone or fetch: no repository job reads its path under "
+        "a directory LOOM_CODE_LOCAL_ROOTS lists"
+    )
+    assert started == [] and _logged() == []
     # the log keeps the end of what git printed, where its `fatal:` line is
     printed = "warning: " + "x" * 700 + "\nfatal: unable to read tree\n"
     _jobs(monkeypatch, sandbox.JobResult(1, b"", printed.encode()))
     with pytest.raises(ValueError):
-        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path)
+        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path, by_path=False)
     kept = printed.strip()[-600:]
     assert len(kept) == 600 and kept.endswith("\nfatal: unable to read tree")
     assert _logged() == [f"git ls-remote of acme/widgets at {path} exited 1: {kept}"]
@@ -599,5 +680,7 @@ async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
     _jobs(monkeypatch, TimeoutError())
     for remote in (path, "mirrors/widgets.git"):
         with pytest.raises(ValueError) as slow:
-            await reg.remote_has_branch("acme/widgets", "main", "", git_remote=remote)
+            await reg.remote_has_branch(
+                "acme/widgets", "main", "", git_remote=remote, by_path=False
+            )
         assert str(slow.value) == "git remote did not answer in time; try again"

@@ -1309,6 +1309,8 @@ class DocumentOwnerRow(TypedDict):
     source_uri: str
     superseded_at: datetime | None
     tags: list[str]
+    # `imported` or `external` for text copied from outside Loom or read live.
+    source_class: str
     # What the document's `metadata` holds under `source_link` and `source_modified_at`,
     # '' for none: unchecked, so a read serves them through `source_fields.served`.
     source_link: str
@@ -1368,7 +1370,8 @@ class DocumentListRow(DocumentOwnerRow):
 
 
 # What `DocumentOwnerRow` reads of loom.documents.
-_OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags, source_link,
+_OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags,
+               toString(source_class) AS source_class, source_link,
                JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
                actor, toString(format) AS format, ingestion_id,
                JSONExtractString(metadata, 'source_name') AS source_name,
@@ -1710,7 +1713,8 @@ async def list_deleted(
         where += " AND (superseded_at, source_uri) < ({c_at:DateTime}, {c_uri:String})"
     where += excluded_sql(params, exclude)
     return await (ch or _default_client()).query_all(
-        f"""SELECT namespace, source_uri, title, description, tags, ingested_at,
+        f"""SELECT namespace, source_uri, title, toString(source_class) AS source_class,
+               description, tags, ingested_at,
                superseded_at AS deleted_at, toString(doc_id) AS doc_id,
                blob_path != '' AS has_blob, blob_size,
                toString(blob_content_type) AS blob_content_type, original_filename,

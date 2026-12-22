@@ -64,6 +64,9 @@ class GrepLine(BaseModel):
     # Why the original hid the passage the line lies in (`hidden_slide`, `hidden_sheet`;
     # any reason with include_hidden); '' for none.
     hidden: str = ""
+    # The document's source class: `imported` or `external` for text copied from outside
+    # Loom, whose line and context lines an MCP reply fences.
+    source_class: str = ""
 
 
 class KnowledgeGrepOutput(BaseModel):

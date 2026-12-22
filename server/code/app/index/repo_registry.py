@@ -753,18 +753,21 @@ def parse_ls_remote(text: str) -> dict[str, Any]:
     return {"default_branch": default, "branches": branches}
 
 
-def _path_unread(repo: str, remote: str, returncode: int, said: str) -> ValueError:
+def _path_unread(repo: str, remote: str, returncode: int, said: str, by_path: bool) -> ValueError:
     """A failed read of the repository at a path on this host. git's words name the path,
-    which the operator configured and the caller did not name, so they go to the server
-    log, the operator's, and the sentence says whom to ask. No token and no proxy
-    password reaches the read of a path, so the words hold neither."""
+    so they go to the server log. The sentence says whom to ask, the operator who
+    configured the entry, unless the read is of an entry added by path (`by_path`): the
+    one user of a single-user server named that path and reads that log, so the
+    sentence sends the reader to no one. No token and no proxy password reaches the
+    read of a path, so the words hold neither."""
     logger.warning(
         "git ls-remote of %s at %s exited %s: %s", repo, remote, returncode, said.strip()[-600:]
     )
-    return ValueError(
+    unread = (
         f"could not read the repository {quoted_name(repo)} at its path (the server log "
-        "has git's reason); ask the operator who configured it"
+        "has git's reason)"
     )
+    return ValueError(unread if by_path else f"{unread}; ask the operator who configured it")
 
 
 async def _ls_remote(
@@ -773,6 +776,7 @@ async def _ls_remote(
     flag: str,
     *refs: str,
     timeout_s: float,
+    by_path: bool,
     git_remote: str = "",
     proxy_identity: str = "",
 ) -> str:
@@ -780,15 +784,21 @@ async def _ls_remote(
     stdout, or ValueError with a sentence a person can act on. Authenticates through the
     environment (the token never reaches argv); the child never outlives the call.
     `proxy_identity` names the repository to an operator's git proxy: no row holds it yet.
-    A remote that is a path on this host (an operator entry's, or the copy of it a
-    branch's row holds) is named as the clone and the fetch name it (`job_remote`,
-    `upload_pack_args`), so the three read one repository."""
+    A remote that is a path on this host (an operator entry's, the copy of it a
+    branch's row holds, or the stored path of an entry added by path) is named as the
+    clone and the fetch name it (`job_remote`, `upload_pack_args`), so the three read
+    one repository. `by_path` says the read is of an entry added by path, as the
+    caller's own rule found it (`gitrepo.is_path_entry`, or the route `code.repo.add`
+    took for a path): it mounts a listed directory or does not start
+    (`gitrepo.remote_access`)."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
     from server.code.app.index.gitrepo import (
+        PATH_NOT_MOUNTED,
+        PathNotMounted,
         auth_env,
         is_local_remote,
+        job_access,
         job_remote,
-        remote_access,
         upload_pack_args,
     )
     from server.code.app.index.sandbox import run_job
@@ -797,9 +807,9 @@ async def _ls_remote(
     local = is_local_remote(remote)
     # A path has no provider to name. Any other remote is parsed here for the provider
     # the sentences below name. `code.repo.add_branch` asked this parse of the same text
-    # before it called. `code.repo.add` and `code.repo.remote_branches` pass the URL
-    # their own parse built, which this one reads as the same entry: an IPv6 address
-    # keeps its brackets in the built URL.
+    # before it called. `code.repo.add` and `code.repo.remote_branches` pass the path
+    # they admitted, or the URL their own parse built, which this one reads as the same
+    # entry: an IPv6 address keeps its brackets in the built URL.
     provider = "git" if local else parse_remote(remote).provider
     try:
         done = await run_job(
@@ -807,17 +817,19 @@ async def _ls_remote(
             env=auth_env(token, remote),
             timeout_s=timeout_s,
             keep_stdout=True,
-            **remote_access(remote, proxy_identity),
+            **await job_access(remote, proxy_identity, by_path=by_path),
         )
     except TimeoutError:
         raise ValueError(f"{provider} remote did not answer in time; try again") from None
+    except PathNotMounted:
+        raise ValueError(PATH_NOT_MOUNTED) from None
     except GitProxyRefused as e:
         raise ValueError(e.reason) from None
     out, err = done.stdout, done.stderr
     if done.returncode != 0:
         said = err.decode(errors="replace")
         if local:
-            raise _path_unread(repo, remote, done.returncode, said)
+            raise _path_unread(repo, remote, done.returncode, said, by_path)
         # An add's first contact with the remote: the operator's git proxy is named when
         # it is what refused.
         if refused := refused_by_proxy(said):
@@ -837,13 +849,14 @@ async def remote_branches(
     repo: str,
     token: str,
     *,
+    by_path: bool,
     git_remote: str = "",
     proxy_identity: str = "",
     timeout_s: float = 25.0,
 ) -> dict[str, Any]:
     """Every branch of the remote with its head sha, and the default branch (chosen at
     add time). Raises ValueError with a sentence a person can act on; the token never
-    reaches argv."""
+    reaches argv. `by_path`: the read is of an entry added by path (`_ls_remote`)."""
     out = await _ls_remote(
         repo,
         token,
@@ -853,6 +866,7 @@ async def remote_branches(
         timeout_s=timeout_s,
         git_remote=git_remote,
         proxy_identity=proxy_identity,
+        by_path=by_path,
     )
     parsed = parse_ls_remote(out)
     if not parsed["branches"]:
@@ -865,12 +879,14 @@ async def remote_has_branch(
     branch: str,
     token: str,
     *,
+    by_path: bool,
     git_remote: str = "",
     proxy_identity: str = "",
     timeout_s: float = 25.0,
 ) -> str:
     """Return the branch's remote sha, or raise ValueError with a sentence a person can
-    act on. Authenticates through the environment: the token never reaches argv."""
+    act on. Authenticates through the environment: the token never reaches argv.
+    `by_path`: the read is of an entry added by path (`_ls_remote`)."""
     out = await _ls_remote(
         repo,
         token,
@@ -879,6 +895,7 @@ async def remote_has_branch(
         timeout_s=timeout_s,
         git_remote=git_remote,
         proxy_identity=proxy_identity,
+        by_path=by_path,
     )
     line = out.strip().splitlines()
     if not line:

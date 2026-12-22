@@ -1818,6 +1818,11 @@
           "type": "string",
           "description": "The code-link `revise` judge: does a memory's claim still hold for its code's new text."
         },
+        "code_local_roots": {
+          "default": "",
+          "type": "string",
+          "description": "Directories a path given to code.repo.add may sit under on a single-user server: comma-separated, absolute or `~/`, the outer of nested ones kept; empty refuses all."
+        },
         "code_map_render_attempts": {
           "default": 3,
           "minimum": 1,
@@ -3186,6 +3191,13 @@
           "default": null,
           "description": "Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out."
         },
+        "credential_max_age_days": {
+          "default": 0,
+          "maximum": 3650,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Days a stored credential may go unrotated before credentials.list and Users -> Credentials mark it overdue and LoomCredentialRotationDue fires; the age counts from the owning scope's last rotation, which a reseal keeps. 0 = no mark and no alert."
+        },
         "curator_cadence_seconds": {
           "default": 86400,
           "minimum": 3600,
@@ -4165,6 +4177,13 @@
           "type": "integer",
           "description": "Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent."
         },
+        "knowledge_fetch_max_items": {
+          "default": 20,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more is refused with 422 `limit_exceeded`, which names this setting."
+        },
         "knowledge_gaps_enabled": {
           "default": false,
           "type": "boolean",
@@ -4608,7 +4627,7 @@
           "default": 40,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents one pass fetches, writes and retires for the mirrored sources, apart from the namespace sources' per-pass bound, so a mirror's size never takes their share."
+          "description": "Documents one pass fetches, writes and retires for the mirrored sources, apart from the namespace sources' per-turn bound, so a mirror's size never takes their share."
         },
         "knowledge_source_pending_notice_incident_days": {
           "default": 3,
@@ -4698,11 +4717,18 @@
           "type": "number",
           "description": "The share of a namespace's daily LLM cost cap the sync may spend mining changed documents for decisions, counted over its own calls; the rest stays for requests."
         },
-        "knowledge_source_sync_documents_per_pass": {
-          "default": 40,
+        "knowledge_source_sync_concurrency": {
+          "default": 4,
+          "maximum": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents one pass fetches, writes, retires or mines for decisions across the namespace sources; the rest wait for the next pass. Also the documents the turns a sync request starts may fetch, write or retire in one sync interval, all of them together."
+          "description": "Sync turns one process runs at once. The sync worker runs on every workers pod under the Postgres authority, and on the leader alone otherwise; a source never runs two."
+        },
+        "knowledge_source_sync_documents_per_turn": {
+          "default": 500,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Documents one sync turn fetches, writes or retires, at most (unchanged listed documents do not count); the turn then ends with cut_reason `documents` and its next turn goes on. Every turn has its own, and so has a pass's retirement of removed sources and its decision mining. Also the documents the turns sync requests start may handle in one sync interval, all of them together."
         },
         "knowledge_source_sync_enabled": {
           "default": false,
