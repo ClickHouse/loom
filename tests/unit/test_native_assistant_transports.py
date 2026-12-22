@@ -544,7 +544,11 @@ def test_required_cost_delivery_precedes_done(monkeypatch, fail):
             raise request_tail.RequiredTailError()
 
     monkeypatch.setattr(request_tail, "publish_current", settle)
-    held = SimpleNamespace(close=lambda error: order.append("ledger"), finished=False)
+
+    async def close(error):
+        order.append("ledger")
+
+    held = SimpleNamespace(close=close, finished=False)
 
     async def scenario():
         received = []

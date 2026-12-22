@@ -711,6 +711,12 @@ def test_a_refusal_made_without_readable_grants_is_the_server_s(monkeypatch) -> 
         def code_entry(self, org: str, namespace: str) -> None:
             return None
 
+        async def trunk_of(self, org: str, namespace: str) -> str:
+            return ""  # no branch takes a trunk's readers
+
+        def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+            return {}
+
     client, directory = _Client(), _Directory()
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     monkeypatch.setattr(authz, "directory", lambda: directory)

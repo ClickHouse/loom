@@ -1521,9 +1521,10 @@ protected document, and its **Protected only** filter sends this
 ### What protection does not stop
 
 Loom tells a person from an agent by the token alone: signing in, `loom login` and
-`--user-token` tokens are people; Standard and My coding agent tokens are agents. An
-agent that can run commands as you, in a shell holding your `loom login` session, acts
-as you, and neither protection nor Agent drafts stops it. Give agents their own tokens.
+`--user-token` tokens are people; Standard and My coding agent tokens are agents, and so
+is the token of a bot that reads as a person. An agent that can run commands as you, in a
+shell holding your `loom login` session, acts as you, and neither protection nor Agent
+drafts stops it. Give agents their own tokens.
 `namespace.get` says so in `document_rules_note` when the caller's token writes as a
 person in a namespace with a protected prefix or document, or with Agent drafts on.
 `loom call` sends a protection change, a change of Agent drafts, a draft decision, a

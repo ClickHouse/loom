@@ -35,6 +35,7 @@ from typing import Any
 
 from server.auth import aliases, authz, machines
 from server.auth.jwt import AuthInfo
+from server.auth.org_view import admits_org_wide, org_wide_view
 from server.code.app import person_rows
 from server.core import leases, pg
 from server.core.background import bounded_gather
@@ -49,7 +50,7 @@ from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import hold_waits, speaker_entries
-from server.erasure.app.speaker_authz import across_namespaces, admits_org_wide, org_wide_view
+from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.keep_out import KEEP_OUT_UIDS_MIGRATION
 from server.erasure.domain.person_hash import (

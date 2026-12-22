@@ -449,6 +449,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_collections:_CollectionEntry.parent": "id",
     "server.identity.api.models_collections:_CollectionEntry.title": "own_name",
     "server.identity.api.models_delegation:DelegationGrantOutput.ns_roles": "id",
+    "server.identity.api.models_delegation:DelegationRow.bot": "own_name",
+    "server.identity.api.models_delegation:DelegationRow.person": "id",
     "server.identity.api.models_findings:FindingContract.exceptions": "server_text",
     "server.identity.api.models_findings:FindingContract.source_op": "enum",
     "server.identity.api.models_findings:FindingContract.uncertainty": "server_text",

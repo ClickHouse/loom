@@ -1264,8 +1264,8 @@ def _register_worker_gauges(meter: Any) -> None:
     meter.create_observable_gauge(
         name="loom.catalog.cards_probe_failing",
         callbacks=[_cards_probe_failing_sources],
-        description="Active sources whose card's examples last found nothing or rely on a "
-        "field their last complete listing lacked, as the knowledge_source_governance pass "
+        description="Active sources whose card's examples last failed or rely on a field "
+        "their last complete listing lacked, as the knowledge_source_governance pass "
         "last counted them. Reported for an hour after that pass, by its process.",
         unit="{source}",
     )
@@ -1677,6 +1677,32 @@ def _register_health_gauges(meter: Any) -> None:
         ),
         unit="1",
     )
+
+    def _limiter_errors(outcome: str) -> Callable[[Any], Any]:
+        def observe(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.core.limiter_errors import totals
+
+            return [
+                Observation(n, attributes={"op": op})
+                for (op, met), n in totals().items()
+                if met == outcome
+            ]
+
+        return observe
+
+    # Rate limiter errors by op (a closed set) and outcome under ratelimit_on_error, one at
+    # each gate a call meets one at: an admitted call ran unmetered there, a refused one
+    # answered 503.
+    for outcome in ("admitted", "refused"):
+        meter.create_observable_counter(
+            name=f"loom.ratelimit.{outcome}_on_error",
+            callbacks=[_limiter_errors(outcome)],
+            description=f"Rate limiter errors at which the call was {outcome}, one per gate "
+            "it met, since start, by op",
+            unit="1",
+        )
 
     def _retention(name: str) -> Callable[[Any], Any]:
         def observe(_options: Any) -> Any:

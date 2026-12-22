@@ -905,8 +905,8 @@ def render_journalled_fields() -> str:
         FieldRule,
     )
 
-    def stored(v: str) -> str:
-        return v or "''"  # the empty string, a column's default
+    def stored(v: str | int) -> str:
+        return "''" if v == "" else str(v)  # the empty string, a column's default
 
     def rule_text(rule: FieldRule) -> str:
         notes = []

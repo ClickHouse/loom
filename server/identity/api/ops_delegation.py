@@ -1,5 +1,6 @@
 """The `delegation.*` operations: a bot asks for a person's consent link, and the person
-approves it. Wire models are in models_delegation.py."""
+approves it; the person lists and revokes their consents, and an org admin every person's.
+Wire models are in models_delegation.py."""
 
 from __future__ import annotations
 
@@ -8,6 +9,10 @@ from server.identity.api.models_delegation import (
     DelegationConsentLinkOutput,
     DelegationGrantInput,
     DelegationGrantOutput,
+    DelegationListInput,
+    DelegationListOutput,
+    DelegationRevokeInput,
+    DelegationRevokeOutput,
 )
 from server.identity.app import delegation as h
 from server.operations.base import Operation, Role
@@ -47,5 +52,35 @@ OPERATIONS: list[Operation] = [
         audit=True,
         audit_subject=h.grant_audit_subject,
         replays=False,
+    ),
+    # The listing names no namespace, as audit.list does: the handler scopes the statement
+    # to the caller (the person, or an org admin's org) and cuts every row to the caller's
+    # view. A token scoped to namespaces passes the gate on its best role in the org.
+    Operation(
+        name="delegation.list",
+        input_model=DelegationListInput,
+        output_model=DelegationListOutput,
+        handler=h.handle_delegation_list,
+        required_role=Role.VIEWER,
+        skip_namespace_authz=True,
+        row_scoped=True,
+        maturity="experimental",
+        idempotent=True,
+    ),
+    # The handler decides who may revoke: the consent's person, an org admin whose view
+    # reaches it, or an admin of a namespace it names; anyone else is told it is missing.
+    Operation(
+        name="delegation.revoke",
+        input_model=DelegationRevokeInput,
+        output_model=DelegationRevokeOutput,
+        handler=h.handle_delegation_revoke,
+        required_role=Role.VIEWER,
+        skip_namespace_authz=True,
+        row_scoped=True,
+        maturity="experimental",
+        idempotent=True,
+        audit=True,
+        destructive=True,
+        audit_subject=h.revoke_audit_subject,
     ),
 ]

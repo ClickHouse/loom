@@ -18,7 +18,7 @@ from server.memory.api.models_common import IdentityName
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
 class ProcedureAddInput(BaseModel):
@@ -166,7 +166,7 @@ class ProcedureMatchOutput(BaseModel):
     score: float = 0.0
 
 
-class ProcedureListInput(ReplyChars, PerItemInput):
+class ProcedureListInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     agent: str = "*"
@@ -410,7 +410,7 @@ class ProcedureForkOutput(BaseModel):
     forked_from: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
 
 
-class ProcedureLocateInput(ReplyChars, PerItemInput):
+class ProcedureLocateInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     agent: str = "*"

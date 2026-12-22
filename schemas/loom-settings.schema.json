@@ -214,6 +214,13 @@
           "type": "string",
           "description": "Native streaming provider. Vertex uses Google Application Default Credentials. Empty disables native model admission."
         },
+        "assistant_turn_key_window_s": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds a completed answer's turn key keeps refusing a repeat of its question, at most the idempotency store's 24 h row lifetime, so its marker expires with the row."
+        },
         "audit_checkpoint_grace_seconds": {
           "default": 600,
           "type": "integer",
@@ -278,7 +285,7 @@
         "auth_delegation_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Lets bots registered with delegation consented ask people for consent to read as them, and records each approval. No endpoint exchanges an approval's code for a token, so a bot reads with its own roles. Off: no consent link is issued and no approval is recorded."
+          "description": "Lets bots registered with delegation consented ask people for consent to read as them, records each approval and issues the tokens it allows. Off: no consent link is issued, no approval is recorded, no delegation token is issued and every one already issued is refused. Turn it on once every replica runs a build that serves the authorization page."
         },
         "auth_delegation_link_ttl_s": {
           "default": 600,
@@ -293,6 +300,20 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days a consent lasts from its approval."
+        },
+        "auth_delegation_renew_notice_days": {
+          "default": 7,
+          "maximum": 30,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Days before a consent expires that the token exchange and whoami carry a renewal link, which the bot shows the person, at most half of auth_delegation_max_days; 0 sends none."
+        },
+        "auth_delegation_token_ttl_s": {
+          "default": 300,
+          "maximum": 900,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds a delegation access token lives; the bot exchanges again for the next one."
         },
         "auth_machine_discovery_ttl_s": {
           "default": 3600,
@@ -310,6 +331,20 @@
           "default": true,
           "type": "boolean",
           "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. Under the single-user identity provider, which auth off infers, an op call without one takes the install's org and acts as the single user where only this machine reaches the server (`server.auth.single_user`); under another, it names its org. Under either, a code call that names no org takes code_org, or over MCP, when it names no namespace either, its connection's code scope (X-Loom-Code-Scope); never the install's org. identity_provider=single-user forces auth off regardless."
+        },
+        "auth_security_event_transmitters_json": {
+          "default": "",
+          "type": "string",
+          "description": "Transmitters whose session-revoked events end a person's earlier tokens: JSON or base64 {issuer: {\"jwks_url\", \"audience\", \"orgs\"}}. Empty: /v1/auth/security-events answers 404."
+        },
+        "auth_sender_constrained_tokens": {
+          "default": "off",
+          "enum": [
+            "off",
+            "on"
+          ],
+          "type": "string",
+          "description": "`on`: a bot that sends a DPoP proof to /oauth/token gets a token bound to its key (RFC 9449); `off` binds no new token (a bound one still needs its proof)."
         },
         "background_workers": {
           "default": "auto",
@@ -374,7 +409,7 @@
           "maximum": 3600,
           "minimum": 0,
           "type": "number",
-          "description": "Seconds the last read still answers a check that goes ahead uncapped when its read fails (a request's paid call) while the next reads fail; at least budget_spend_cache_seconds."
+          "description": "Seconds the last read still answers a check that goes ahead uncapped when its read fails (a request's paid call), and a bot's daily cost quota, while the next reads run or fail; at least budget_spend_cache_seconds."
         },
         "budget_violation_audit_burst": {
           "default": 5,
@@ -7937,7 +7972,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user page those of the namespaces it removes rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a migration's ALTER waits. A memory with more revisions is a page of its own, and a user page also scans the consolidated heads of those namespaces."
+          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user page those of the namespaces it removes rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a migration's ALTER waits. A memory with more revisions is a page of its own, and a user page also scans the consolidated heads of those namespaces. It also bounds a page of a user erasure's verifier rewrite (`pg_verified_by.scrub`): the heads of any writer, and as many commits, that one transaction rewrites while holding those heads' locks, so a commit of one of them waits for that page, and each page is followed by a wait for the publishers that may still send a row it rewrote."
         },
         "pg_lease_margin_seconds": {
           "default": 1.0,
@@ -8164,6 +8199,16 @@
           "default": "{\"bench\": 0.5}",
           "type": "string",
           "description": "JSON {class: fraction}: a traffic class carved into its own bucket of the base cap × fraction, so a bench sweep never spends production's budget. Class = token `traffic_class` claim, else namespace row (for a call with a token), else request hint, else interactive. Absent class = 1.0 (base bucket)."
+        },
+        "ratelimit_on_error": {
+          "default": "refuse",
+          "enum": [
+            "refuse",
+            "admit_interactive",
+            "admit"
+          ],
+          "type": "string",
+          "description": "On a rate limiter error: refuse (503 rate_limiter_unavailable), admit_interactive (a person's own interactive reads) or admit (every call)."
         },
         "ratelimit_shared": {
           "default": "auto",
@@ -8532,6 +8577,13 @@
           "minimum": 0.0,
           "type": "number",
           "description": "The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived source's or namespace's hit score by; a namespace's archived_down_rank_factor overrides it for its hits."
+        },
+        "search_catalog_usage_prior_weight": {
+          "default": 0.0,
+          "maximum": 0.06,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "The most a caller's own catalogue card reads of the last 30 days lift a card, as a share of the best score, among the 20 after the exact names, which stay first. 0 = off."
         },
         "search_exclude_max": {
           "default": 200,
@@ -9876,7 +9928,7 @@
           "default": 50000,
           "minimum": 1,
           "type": "integer",
-          "description": "Workload-token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide; past it /oauth/token answers 429 until older ones age out."
+          "description": "Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a workload's, and a delegating bot's for every person it reads as; past it /oauth/token answers 429 until older ones age out."
         }
       }
     }
