@@ -1626,7 +1626,7 @@ async def _hold(
     the service's return: the job waits for as long as its route stays down, and holds no
     other route's work meanwhile (`dependency_holds.service_held`). The workers pass over
     a queued job whose route is held with no lease, read or write
-    (`ingest_jobs.passed_over`), so of a held route's jobs only a run that called its
+    (`ingest_jobs.pass_over`), so of a held route's jobs only a run that called its
     service comes here, about one a hold, and a run that read its job before the hold
     began (`_route_held` in `run`): that one took the job's lease and read it, its publish
     and its cancel, and writes it back here once."""
@@ -1715,7 +1715,7 @@ async def run(job: dict[str, Any], lease: Any) -> str:
     count its failure. An audio or video job waiting for its transcript runs its
     transcribe stage (`_transcribe`). A job whose extractor service a run of this process
     found down since the worker read it (the worker passes over one held before,
-    `ingest_jobs.passed_over`) waits out that hold with no call and no attempt counted
+    `ingest_jobs.pass_over`) waits out that hold with no call and no attempt counted
     (`_route_held`)."""
     if media.in_transcribe_lane(job):
         return await _transcribe(job)
@@ -2043,7 +2043,7 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
     `too_large`) and waits on the route, unless its namespace's quota or cost share holds it
     (`app_media.held`); one whose route's transcriber a run of this process found down
     since the worker read it (the worker passes over one held before,
-    `ingest_jobs.passed_over`) waits out that hold with no call. A wait goes back to
+    `ingest_jobs.pass_over`) waits out that hold with no call. A wait goes back to
     pending, the attempt refunded; a transient failure is retried (`_retry_or_fail`), or
     held when it is a dependency's (`_after_failure`); anything else ends it. Answers the
     job's state, the end `_transcribe` counts and the backend of the route the run read; a

@@ -341,10 +341,20 @@ format no extractor takes is.
   jobs while an extractor service is held, and a job routed to it waits for that hold
   with no call and no attempt counted. A worker passes over a job the queue offers with
   no lease, read or write, so it stays `pending` as it was, and the queue offers it no
-  more until the hold ends (`ingest_jobs.passed_over`): its namespace offers its next
-  job instead and the queue reads one more candidate, so namespaces whose jobs wait for
-  a held route take no turn of another's. Once the hold ends, the next such job runs and
-  asks the service again. A run that read its job before the hold began puts it back
+  more until the hold ends (`ingest_jobs.offered`): its namespace offers its next job
+  instead, and each namespace holding such a job adds one candidate to the read. A read
+  that offers only jobs passed over is followed at once by another, and one that offered
+  as many new namespaces as it asked for doubles the next one's fresh candidates, so the
+  pass reaches a job of another route however many namespaces wait for a held one, in a
+  number of reads that grows with the logarithm of theirs. The reads end at a job to
+  run, at an empty queue, or at a read that offers no namespace the earlier ones did
+  not; under Postgres, whose queue reads one org a statement, they go on through the
+  orgs' turns until the turn comes round to an org that offered none, with no read since
+  that did. The pass's outcome counts the jobs passed over (`passed_over`) and names the
+  held routes' hosts (`held_route`). The process keeps the ids it passed over while the
+  hold runs, at most the candidates each pass read, and forgets them at the lane's first
+  queue read after the hold ends. Once the hold ends, the next such job runs and asks
+  the service again. A run that read its job before the hold began puts it back
   (`dependency_hold` for a document job, `extractor_unavailable` for a transcription).
 - **A sync turn** sets a dependency failure aside uncharged. A later item that writes
   shows that the store and the upstream answered, so the failures set aside for those

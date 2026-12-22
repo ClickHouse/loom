@@ -6,10 +6,12 @@ A pass reads the transcribe lane's due jobs (`ingest_jobs.due`), takes a free sl
 deployment's `knowledge_stt_jobs_in_flight` for each (`app_media.take_slots`) and runs them
 at once, each under its own lease, filling a freed slot from the queue again. A job whose
 transcriber this process found down is passed over with no slot, lease or statement until
-that hold ends (`ingest_jobs.passed_over`). Nothing runs until every live replica
-transcribes (`media.MEDIA_MIGRATION`), which each fill reads first, so jobs wait rather
-than run once a replica that does not transcribe appears. A deployment that routes no
-audio or video starts nothing: no such job is queued there.
+that hold ends, and a read that offers only such jobs is followed by another at once
+(`ingest_jobs.offered`); the pass's outcome counts them and names the held routes' hosts.
+Nothing runs until every live replica transcribes (`media.MEDIA_MIGRATION`), which each
+fill reads first, so jobs wait rather than run once a replica that does not transcribe
+appears. A deployment that routes no audio or video starts nothing: no such job is queued
+there.
 
 At most once an AGE_EVERY_S, at its next turn, gated or unrouted too, a pass reads for
 audio and video each the age of the lane's oldest open job of the format that a run could
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,8 +43,9 @@ from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
 
-# Due jobs one fill reads, past one more a namespace that holds a job passed over for its
-# held route (`ingest_jobs.due`).
+# Due jobs one fill's first read takes, past one more a namespace that holds a job passed
+# over for its held route; a read that offers only such jobs is followed by one of twice as
+# many (`ingest_jobs.offered`).
 _CANDIDATES = 8  # not a setting: the only other job skipped is another process's
 AGE_EVERY_S = 60.0  # not a setting: the cadence of the queue-age reading
 # How long the gauge reports a reading: two of the longest gaps between two readings (the
@@ -132,13 +136,13 @@ async def _run_one(slot: leases.Lease, job: dict[str, Any]) -> str | None:
         return await ingest_run.take_and_run(job, lane=Lane.TRANSCRIBE)
 
 
-async def _fill(running: dict[asyncio.Task[str | None], str]) -> int | None:
+async def _fill(running: dict[asyncio.Task[str | None], str], passed: Counter[str]) -> int | None:
     """Start a run for each due job of the lane a free slot takes; how many started, None
     while a replica that does not transcribe is live (nothing is read past the gate). The
     gate is read first, then the queue, then a slot for at most each job found: an idle
     deployment takes no slot lease. A job whose transcriber is held takes no slot and no
-    lease (`ingest_jobs.passed_over`). A store that cannot answer starts nothing: the calls
-    running go on, and the next fill asks again."""
+    lease, and is counted in `passed` by its route (`ingest_jobs.offered`). A store that
+    cannot answer starts nothing: the calls running go on, and the next fill asks again."""
     if not await machines.fleet_at(get_client(), media.MEDIA_MIGRATION):
         return None
     refused = await org_registry.work_refused()
@@ -147,18 +151,18 @@ async def _fill(running: dict[asyncio.Task[str | None], str]) -> int | None:
     free = settings.knowledge_stt_jobs_in_flight - len(running)
     taken = set(running.values())
     try:
-        due = await ingest_jobs.due(
+        offer = await ingest_jobs.offered(
             _CANDIDATES,
             stale_after_s=ingest_run.JOB_LEASE_S,
             refused=refused,
             lane=Lane.TRANSCRIBE,
+            route_of=ingest_run.route_of,
         )
+        passed.update(offer.passed)
         jobs = [
             j
-            for j in due
-            if j["ingestion_id"] not in taken
-            and org_registry.takes_work(j["org"], refused)
-            and not ingest_jobs.passed_over(j, ingest_run.route_of(j), Lane.TRANSCRIBE)
+            for j in offer.jobs
+            if j["ingestion_id"] not in taken and org_registry.takes_work(j["org"], refused)
         ][:free]
         if not jobs:
             return 0
@@ -179,6 +183,7 @@ async def run_pass() -> TranscribeResult:
             pass_context.mark_idle()
             return TranscribeResult(started=0, ended=0, gated=False)
         running: dict[asyncio.Task[str | None], str] = {}
+        passed: Counter[str] = Counter()
         started = ended = 0
         began = time.monotonic()
         filled: int | None = 0  # what the last fill started; None behind the gate
@@ -186,7 +191,7 @@ async def run_pass() -> TranscribeResult:
             while True:
                 await _read_queue_age()  # behind the gate too: the alert reads it then
                 if _may_fill(len(running), began):
-                    filled = await _fill(running)
+                    filled = await _fill(running, passed)
                     started += filled or 0
                 if not running:
                     break
@@ -212,7 +217,11 @@ async def run_pass() -> TranscribeResult:
                 task.cancel()  # the job stays processing: due offers it after JOB_LEASE_S
             await asyncio.gather(*running, return_exceptions=True)
         gated = filled is None and started == 0
-        rec.outcome = {"gated": 1} if gated else {"started": started, "ended": ended}
+        rec.outcome = (
+            {"gated": 1}
+            if gated
+            else {"started": started, "ended": ended, **ingest_jobs.held_outcome(passed)}
+        )
     if started == 0:
         pass_context.mark_idle()
     return TranscribeResult(started=started, ended=ended, gated=gated)

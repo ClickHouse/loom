@@ -1641,26 +1641,28 @@ def _queued(namespace: str, filename: str) -> dict[str, Any]:
 def test_jobs_waiting_for_a_held_route_take_no_lease_and_no_turn_of_another_namespace(
     monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
-    """Nine namespaces hold many Word files, routed to the held service, and are offered
-    ahead of a tenth's PDF, routed to another. No pass leases, reads or writes a Word job:
-    each is passed over in memory, and the queue offers it no more while the hold runs,
-    reading one more candidate for each namespace that holds one, so the PDF runs at the
-    second pass. Once the service answered, the queue offers the Word jobs again in their
-    order, and the first one runs."""
+    """Forty namespaces hold several Word files each, routed to the held service, and are
+    offered ahead of another's PDF, routed to another. No pass leases, reads or writes a
+    Word job: each is passed over in memory, and a read that offers only such jobs is
+    followed at once by another, which leaves them out, its fresh candidates doubled, so
+    the PDF runs at the first pass's third read. The pass's outcome counts the jobs passed
+    over and names the held route's host. Once the service answered, the queue offers the
+    Word jobs again in their order, and the first one runs."""
     from server.core import org_registry
     from server.knowledge.app import ingest_run
     from server.knowledge.store import ingestions
 
     settings_override(
-        document_extractor_url="http://word", document_extractors_json='{"pdf": "http://pdf"}'
+        document_extractor_url="http://word:9000",
+        document_extractors_json='{"pdf": "http://pdf"}',
     )
-    queue = {f"ns{n}": [_queued(f"ns{n}", f"f{i}.docx") for i in range(20)] for n in range(9)}
+    queue = {f"ns{n}": [_queued(f"ns{n}", f"f{i}.docx") for i in range(4)] for n in range(40)}
     queue["late"] = [_queued("late", "deck.pdf")]
-    reads: list[tuple[int, set[str]]] = []
+    reads: list[tuple[int, int]] = []
 
     async def due(limit: int, *, skip: Any = (), **_: Any) -> list[dict[str, Any]]:
         """Each namespace's first job not skipped, in the order the statement sorts them."""
-        reads.append((limit, set(skip)))
+        reads.append((limit, len(skip)))
         firsts = [
             next((j for j in jobs if j["ingestion_id"] not in skip), None)
             for jobs in queue.values()
@@ -1680,24 +1682,30 @@ def test_jobs_waiting_for_a_held_route_take_no_lease_and_no_turn_of_another_name
     monkeypatch.setattr(ingestions, "due", due)
     monkeypatch.setattr(ingest_run, "take_and_run", take_and_run)
     monkeypatch.setattr(org_registry, "work_refused", refused)
-    dependency_holds.hold_service("http://word")
+    dependency_holds.hold_service("http://word:9000")
 
-    def passes(n: int) -> None:
-        pass_context.begin("knowledge_ingest")
+    def one_pass() -> dict[str, Any]:
+        ctx = pass_context.begin("knowledge_ingest")
         try:
-            for _ in range(n):
-                asyncio.run(ingest_worker.run_pass())
+            asyncio.run(ingest_worker.run_pass())
         finally:
             pass_context.clear()
+        return ctx.outcome
 
-    passes(2)
+    outcome = one_pass()
     assert taken == ["late/deck.pdf"], "no Word job is leased or read"
-    passed = {f"ns{n}/f0.docx" for n in range(8)}
-    assert reads == [(8, set()), (8 + 8, passed)]
+    # Each read takes one more for each namespace passed over: 8, then 8 + 16, then 24 + 32.
+    assert reads == [(8, 0), (8 + 16, 8), (24 + 32, 8 + 24)]
+    assert outcome == {
+        "ran": 1,
+        "state": "ready",
+        "passed_over": 8 + 24 + 40,
+        "held_route": "word:9000",
+    }
 
-    dependency_holds.service_answered("http://word")
-    passes(1)
-    assert taken[-1] == "ns0/f0.docx" and reads[-1] == (8, set())
+    dependency_holds.service_answered("http://word:9000")
+    assert one_pass() == {"ran": 1, "state": "ready", "passed_over": 0, "held_route": ""}
+    assert taken[-1] == "ns0/f0.docx" and reads[-1] == (8, 0)
 
 
 def test_an_extractor_service_s_outage_holds_the_jobs_routed_to_it_alone(

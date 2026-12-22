@@ -15,7 +15,7 @@ import asyncio
 import contextlib
 import dataclasses
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Any
 
 import pytest
@@ -26,7 +26,7 @@ from server.core.errors import BackendUnavailableError
 from server.knowledge.app import extractors, ingest_jobs, ingest_run
 from server.knowledge.app import media as app_media
 from server.knowledge.domain.media import MediaCapabilities
-from server.knowledge.store import transcribed_audio
+from server.knowledge.store import ingestions, transcribed_audio
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.workers import transcribe
 from server.observability import budget, events, metrics, metrics_gauges
@@ -96,14 +96,16 @@ class Fleet:
             self.read["gate"].set()
             return self.ready
 
-        async def due(limit: int, *, lane: Lane, **_: Any) -> list[dict[str, Any]]:
+        async def due(
+            limit: int, *, lane: Lane, skip: Sequence[str] = (), **_: Any
+        ) -> list[dict[str, Any]]:
             assert lane is Lane.TRANSCRIBE
             self.reads.append("due")
             self.read["due"].set()
             if self.due_fails:
                 self.due_fails -= 1
                 raise BackendUnavailableError("the queue read failed", operation="query")
-            return list(self.due)
+            return [j for j in self.due if j["ingestion_id"] not in skip][:limit]
 
         async def take(name: str, **_: Any) -> Any:
             self.reads.append(name)
@@ -130,7 +132,7 @@ class Fleet:
 
         monkeypatch.setattr(extractors, "transcribes", lambda: self.routed)
         monkeypatch.setattr(machines, "fleet_at", fleet_at)
-        monkeypatch.setattr(ingest_jobs, "due", due)
+        monkeypatch.setattr(ingestions, "due", due)
         monkeypatch.setattr(leases, "take", take)
         monkeypatch.setattr(ingest_run, "take_and_run", take_and_run)
         monkeypatch.setattr(org_registry, "work_refused", work_refused)
@@ -290,6 +292,61 @@ def test_a_job_whose_transcriber_is_held_takes_no_slot_and_no_lease(
     assert fleet.ran == [("job-2", Lane.TRANSCRIBE)]
     assert fleet.reads == ["gate", "due", app_media.SLOT.format(0), "gate", "due"]
     assert result == transcribe.TranscribeResult(started=1, ended=1, gated=False)
+
+
+def test_a_fill_reaches_a_job_whose_transcriber_answers_past_forty_namespaces_held(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """Forty namespaces hold audio jobs, routed to the held transcriber, offered ahead of
+    another namespace's video job, routed to one that answers. The first fill reads again
+    at once while a read passes over every job, its fresh candidates doubled, and the
+    video job takes the free slot in that fill. The next fill passes over the rest, and the
+    pass's outcome counts each job passed over and names the held route's host."""
+    from server.knowledge.app import dependency_holds
+
+    settings_override(
+        knowledge_stt_jobs_in_flight=1,
+        document_extractors_json=(
+            '{"audio": "http://stt-audio:8080", "video": "http://stt-video"}'
+        ),
+    )
+    dependency_holds.hold_service("http://stt-audio:8080")
+    queue = {
+        f"ns{n}": [{**_job(3 * n + i), "namespace": f"ns{n}"} for i in range(3)] for n in range(40)
+    }
+    video = {**_job(999), "namespace": "calls", "format": "video", "content_type": "video/mp4"}
+    queue["calls"] = [video]
+    limits: list[int] = []
+
+    async def due(limit: int, *, skip: Sequence[str] = (), **_: Any) -> list[dict[str, Any]]:
+        """Each namespace's first job not skipped nor run, in the order the statement
+        sorts them."""
+        limits.append(limit)
+        ran = {i for i, _ in fleet.ran}
+        firsts = [
+            next((j for j in jobs if j["ingestion_id"] not in {*skip, *ran}), None)
+            for jobs in queue.values()
+        ]
+        return [j for j in firsts if j is not None][:limit]
+
+    monkeypatch.setattr(ingestions, "due", due)
+    fleet.release.set()  # a run ends as it starts
+    ctx = pass_context.begin("knowledge_transcribe")
+    try:
+        result = asyncio.run(transcribe.run_pass())
+    finally:
+        pass_context.clear()
+    assert fleet.ran == [("job-999", Lane.TRANSCRIBE)]
+    # Each read takes one more for each namespace passed over: the first fill's three, the
+    # second's two, which find no namespace new to it after its first.
+    assert limits == [8, 8 + 16, 24 + 32, 8 + 40, 16 + 40]
+    assert result == transcribe.TranscribeResult(started=1, ended=1, gated=False)
+    assert ctx.outcome == {
+        "started": 1,
+        "ended": 1,
+        "passed_over": 40 * 3,
+        "held_route": "stt-audio:8080",
+    }
 
 
 def test_a_fill_while_the_refused_orgs_are_unknown_reads_no_queue_and_takes_no_slot(

@@ -14,9 +14,12 @@ deleted, which ClickHouse's TTL drops at a later merge.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from server.core import leases, org_registry, pg
 from server.core.ch import sequential_reads
@@ -25,13 +28,14 @@ from server.knowledge.app import dependency_holds
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import ingestions, pg_documents, pg_jobs
 from server.knowledge.store.ingestions import Lane
+from server.workers import pass_context
 
 # The open jobs, and the newest-saved non-pending ones, `unprojected` compares at most, each.
 UNPROJECTED_PAGE = 1_000  # not a setting: a report's bound, said when reached
 # The org whose jobs Postgres's queue of each lane last offered this process: the lane's
 # next pass reads the first org past it (`pg_jobs.due`), so the orgs take turns.
 _last_org: dict[Lane, str] = {}
-# The jobs of each lane this process passed over for their held route (`passed_over`), by
+# The jobs of each lane this process passed over for their held route (`pass_over`), by
 # id, with their org, namespace and the URL of the service they wait for.
 _passed: dict[Lane, dict[str, tuple[str, str, str]]] = {lane: {} for lane in Lane}
 
@@ -156,9 +160,10 @@ async def due(
     """The `lane`'s queue (`ingestions.due`); under Postgres, Postgres's queue for the org
     in turn (`pg_jobs.due`). Neither offers a job of the `refused` orgs
     (`org_registry.work_refused`), nor one this process passed over while its route's hold
-    runs (`passed_over`): its namespace offers its next job in its place, and each
-    namespace holding such a job widens `limit` by one, so namespaces whose jobs wait for a
-    held route never fill the candidates ahead of the others."""
+    runs (`pass_over`): its namespace offers its next job in its place, and each namespace
+    holding such a job widens `limit` by one, so a namespace already passed over takes no
+    place of another's. A namespace whose held jobs no read offered yet still takes one:
+    `offered` reads again at once while a read offers no other job."""
     passed = _still_passed(lane)
     skip = list(passed)
     limit += len({(org, namespace) for org, namespace, _ in passed.values()})
@@ -179,15 +184,74 @@ async def due(
     return held
 
 
-def passed_over(job: dict[str, Any], route: str, lane: Lane) -> bool:
-    """Whether a worker passes over `job`, a candidate `due` offered: the extractor service
-    at `route`, the one its next run calls, is held (`dependency_holds.service_held`). Such
-    a job is neither leased, read nor written: it stays as it is, and `due` offers it no
-    more until the hold ends, when its next run asks the service again."""
+@dataclass(frozen=True)
+class Offered:
+    jobs: list[dict[str, Any]]  # the candidates whose route is not held, in the queue's order
+    passed: Counter[str]  # the jobs passed over for their held route, by the route's URL
+
+
+async def offered(
+    limit: int,
+    *,
+    stale_after_s: float,
+    refused: Sequence[str],
+    lane: Lane,
+    route_of: Callable[[dict[str, Any]], str],
+) -> Offered:
+    """`due`'s candidates whose route, `route_of` a job, is not held; the others are passed
+    over (`pass_over`). A read that offers only jobs passed over is followed at once by
+    another, which leaves them out; one that offered as many namespaces new to the call as
+    it asked for doubles the next one's. So however many namespaces hold jobs waiting for
+    a held route, the pass reaches another namespace's job, after a number of reads that
+    grows with the logarithm of theirs. The reads end at a job not passed over, at an empty
+    queue, or at a read that offers no namespace new to the call. Under Postgres, whose
+    queue reads one org a statement, they go on through the orgs' turns until the turn
+    comes round to an org that offered none, with no read since that did."""
+    seen: set[tuple[str, str]] = set()
+    quiet: set[str] = set()  # the orgs read since the last read that offered a new namespace
+    passed: Counter[str] = Counter()
+    fresh = limit
+    while True:
+        pass_context.check_stop()
+        jobs = await due(fresh, stale_after_s=stale_after_s, refused=refused, lane=lane)
+        new = {(str(j["org"]), str(j["namespace"])) for j in jobs} - seen
+        seen |= new
+        kept = []
+        for job in jobs:
+            route = route_of(job)
+            if pass_over(job, route, lane):
+                passed[route] += 1
+            else:
+                kept.append(job)
+        if kept or not jobs:
+            return Offered(kept, passed)
+        if new:
+            quiet.clear()
+            if len(new) >= fresh:
+                fresh *= 2
+            continue
+        if not pg.enabled() or jobs[0]["org"] in quiet:
+            return Offered(kept, passed)
+        quiet.add(str(jobs[0]["org"]))
+
+
+def pass_over(job: dict[str, Any], route: str, lane: Lane) -> bool:
+    """Pass over `job`, a candidate `due` offered, when the extractor service at `route`,
+    the one its next run calls, is held (`dependency_holds.service_held`), and say whether
+    it did. A job passed over is neither leased, read nor written: it stays as it is, and
+    `due` offers it no more until the hold ends, when its next run asks the service
+    again."""
     if not route or dependency_holds.service_held(route) is None:
         return False
     _passed[lane][str(job["ingestion_id"])] = (str(job["org"]), str(job["namespace"]), route)
     return True
+
+
+def held_outcome(passed: Counter[str]) -> dict[str, int | str]:
+    """What a pass's outcome says of the jobs it passed over: how many, and the host of
+    each held route they wait for (its URL's credentials left out)."""
+    hosts = sorted({urlsplit(url).netloc.rpartition("@")[2] for url in passed})
+    return {"passed_over": sum(passed.values()), "held_route": ",".join(hosts)}
 
 
 def _still_passed(lane: Lane) -> dict[str, tuple[str, str, str]]:

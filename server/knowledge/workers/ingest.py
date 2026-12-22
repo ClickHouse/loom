@@ -12,15 +12,18 @@ content-addressed, vectors are reused, and a publish its own earlier run made is
 found and not repeated); each such run counts toward its attempts. While an embedder or
 store outage holds this process's passes (`dependency_holds`), a pass takes no job. A
 candidate whose extractor service is held is passed over with no lease, read or write
-(`ingest_jobs.passed_over`), and the pass takes the next one: the queue offers it no more
-until the hold ends, and its namespace's next job, another route's, takes its place.
+(`ingest_jobs.offered`), and the pass takes the next one: the queue offers it no more
+until the hold ends, and its namespace's next job, another route's, takes its place. A
+read that offers only such jobs is followed by another at once, so the pass reaches
+another namespace's job however many wait for a held route; its outcome counts the jobs
+passed over and names the held routes' hosts.
 """
 
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import dataclass
-from typing import Any
 
 from server.core import org_registry
 from server.knowledge.app import dependency_holds, ingest_jobs, ingest_run
@@ -30,8 +33,9 @@ from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
 
-# Due jobs one pass reads to find one it can take, past one more a namespace that holds a
-# job passed over for its held route (`ingest_jobs.due`).
+# Due jobs one pass's first read takes to find one it can take, past one more a namespace
+# that holds a job passed over for its held route; a read that offers only such jobs is
+# followed by one of twice as many (`ingest_jobs.offered`).
 _CANDIDATES = 8  # not a setting: the only other job skipped is another process's
 
 
@@ -48,24 +52,28 @@ async def run_pass() -> IngestResult:
             pass_context.mark_idle()
             return IngestResult(state=None)
         refused = await org_registry.work_refused()
-        jobs = []
+        passed: Counter[str] = Counter()
         if refused is not None:
-            jobs = await ingest_jobs.due(
-                _CANDIDATES, stale_after_s=ingest_run.JOB_LEASE_S, refused=refused
+            offer = await ingest_jobs.offered(
+                _CANDIDATES,
+                stale_after_s=ingest_run.JOB_LEASE_S,
+                refused=refused,
+                lane=Lane.INGEST,
+                route_of=ingest_run.route_of,
             )
-        for job in [j for j in jobs if not _route_held(j)]:
-            pass_context.check_stop()
-            if not org_registry.takes_work(job["org"], refused):
-                continue
-            state = await ingest_run.take_and_run(job)
-            if state is not None:
-                break
-        rec.outcome = {"ran": int(state is not None), "state": state or ""}
+            passed = offer.passed
+            for job in offer.jobs:
+                pass_context.check_stop()
+                if not org_registry.takes_work(job["org"], refused):
+                    continue
+                state = await ingest_run.take_and_run(job)
+                if state is not None:
+                    break
+        rec.outcome = {
+            "ran": int(state is not None),
+            "state": state or "",
+            **ingest_jobs.held_outcome(passed),
+        }
     if state is None:
         pass_context.mark_idle()
     return IngestResult(state=state)
-
-
-def _route_held(job: dict[str, Any]) -> bool:
-    """Whether the pass passes `job` over, for its held extractor service."""
-    return ingest_jobs.passed_over(job, ingest_run.route_of(job), Lane.INGEST)

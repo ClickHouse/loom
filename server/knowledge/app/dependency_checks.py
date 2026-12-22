@@ -39,9 +39,9 @@ async def down(dep: Dependency, *, src: KnowledgeSource | None = None) -> bool:
     (`Outage.probe`). A store: ClickHouse, Postgres when it is the authority, or the
     document bucket when one is configured does not answer a trivial request within
     `_STORE_CHECK_S`, so a statement that fails on its own input (a write past its
-    deadline) is the item's. The upstream: the kind's probe of
-    `src` with its stored credential gets no answer (`SourceUnreachable.unanswered`); a
-    source with no stored credential or no probe of its kind is not confirmed down.
+    deadline) is the item's. The upstream: the kind's probe of `src` with its stored
+    credential gets no answer (`SourceUnreachable.unanswered`); a source with no stored
+    credential or no probe of its kind is not confirmed down.
 
     A check of the embedder or a store that raises counts as down, its type logged,
     except an embedder probe refused for one org (`_ORG_REFUSED`): that is the org's

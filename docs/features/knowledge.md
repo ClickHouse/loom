@@ -7280,10 +7280,12 @@ ends, and the transcribe worker goes on. An extractor service that does not answ
 document extractor or a transcriber, holds only the jobs and sync files routed to it:
 every other job and sync goes on. The job whose call found it down waits with
 `dependency_hold`. The workers pass over the other jobs routed to it with no call and
-nothing written, so they stay `pending` as they were queued and take no other
-namespace's turn; once the hold ends, the next one asks the service again. A job held
-after its call reached the service keeps its attempt, since that call may be what
-knocked the service out, and a transcription's may be paid for whatever became of it, so
+nothing written, so they stay `pending` as they were queued. A queue read that offers
+only such jobs is followed at once by another that leaves them out, so however many
+namespaces wait for the service, a due job routed elsewhere runs in the same pass. Once
+the hold ends, the next one asks the service again. A job held after its call reached
+the service keeps its attempt, since that call may be what knocked the service out, and
+a transcription's may be paid for whatever became of it, so
 `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` bounds such jobs; one whose service could not be
 reached sent nothing and gets its attempt back. A dependency that answers the check
 charges the attempt as any failure does, so a job that only fails on a working
