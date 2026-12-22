@@ -53,8 +53,9 @@ def _run_roots(job: dict, repo: Path) -> list[Path]:
         for token in step.get("run", "").split():
             token = token.strip("\"'")
             if token.startswith("tests."):
-                module = repo.joinpath(*token.split(".")).with_suffix(".py")
-                roots.append(_source(token, repo) or module)
+                roots.append(
+                    _source(token, repo) or repo.joinpath(*token.split(".")).with_suffix(".py")
+                )
             elif token.startswith("tests/"):
                 path = repo / token
                 roots.extend(sorted(path.rglob("test_*.py")) if path.is_dir() else [path])
@@ -74,7 +75,7 @@ def _with_conftests(roots: list[Path], repo: Path) -> list[Path]:
 def _job_roots(job: dict, repo: Path, run_elsewhere: list[Path]) -> list[Path]:
     """The files a job runs, with the conftests pytest loads for them: those its run steps
     name, and `run_elsewhere`, the files run by a script that one of its steps starts. A job
-    that runs none, or names a file that does not exist, fails the check."""
+    that runs none, or runs a file that does not exist, fails the check."""
     roots = _run_roots(job, repo) + run_elsewhere
     assert roots, "no run step of the sparse checkout's job names a tests/ file"
     absent = [path.relative_to(repo).as_posix() for path in roots if not path.is_file()]
