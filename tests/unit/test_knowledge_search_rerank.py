@@ -11,6 +11,7 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchH
 from server.knowledge.app import knowledge_search as ks
 from server.memory.app import rerank as rerank_mod
 from server.settings import settings
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 
 def _input(**kw: Any) -> KnowledgeSearchInput:
@@ -339,6 +340,7 @@ async def test_a_marked_search_reranks_under_the_org_it_addresses(monkeypatch) -
         skipped=[],
         marked=True,
         document_fields=False,
+        fusion=DEFAULT_FUSION,
     )
     out = await renderer.render([("n", hits)], 0)
     assert calls == [("o", True)]

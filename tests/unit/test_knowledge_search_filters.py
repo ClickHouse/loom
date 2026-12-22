@@ -39,6 +39,7 @@ from server.knowledge.domain.date_range import DateRange, date_range
 from server.knowledge.store import source_candidates
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -465,7 +466,13 @@ async def test_the_search_and_a_search_at_a_past_time_pass_the_excluded_tags_to_
     monkeypatch.setattr(search_legs, "collect", collect)
     embedder: Any = SimpleNamespace(model_name=MODEL)
     run = knowledge_search._namespaces_search(
-        asked, embedder, [0.1] * 3, 0, knowledge_search._Dropped()
+        asked,
+        embedder,
+        [0.1] * 3,
+        0,
+        knowledge_search._Dropped(),
+        rewrite_vec=[],
+        fusion=DEFAULT_FUSION,
     )
     with pytest.raises(_Seen):
         await run(["ns"])

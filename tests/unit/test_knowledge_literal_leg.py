@@ -5,6 +5,7 @@ coverage leg."""
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 import pytest
@@ -19,10 +20,11 @@ from server.knowledge.app.knowledge_search import (
     literal_first,
     literal_terms_for,
 )
-from server.knowledge.app.search import ChunkHit, HybridSearchQuery, fuse_rrf, fused_order
+from server.knowledge.app.search import ChunkHit, HybridSearchQuery, fused_order
 from server.knowledge.store import source_candidates
 from server.observability import degradations
 from tests.fixtures.read_surface import WHOLE_ID_NEEDLE
+from tests.unit.fusion_fake import DEFAULT_FUSION, fuse
 
 
 def _hit(uri: str, *, distance: float = 0.3, lexical: float = 0.0) -> ChunkHit:
@@ -181,15 +183,15 @@ async def test_its_pool_is_there_only_when_terms_ran(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(knowledge_bm25, "lexical_stats", stats)
     monkeypatch.setattr(search_legs.ch, "get_client", lambda: None)
     worded = _query(tokens=["fail"])
-    plain = await search_legs.collect(worded, "hybrid", lexical_weight=1.0)
+    plain = await search_legs.collect(worded, "hybrid", fusion=DEFAULT_FUSION)
     assert set(plain.pools) == {"semantic", "lexical", "keys"}
     with_terms = await search_legs.collect(
-        replace(worded, literals=("parseconfig",)), "hybrid", lexical_weight=1.0
+        replace(worded, literals=("parseconfig",)), "hybrid", fusion=DEFAULT_FUSION
     )
     assert set(with_terms.pools) == {"semantic", "lexical", "keys", "literal"}
     # A query that is the identifier alone holds no word the lexical leg ranks by.
     alone = await search_legs.collect(
-        _query(literals=("parseconfig",)), "hybrid", lexical_weight=1.0
+        _query(literals=("parseconfig",)), "hybrid", fusion=DEFAULT_FUSION
     )
     assert set(alone.pools) == {"semantic", "literal"}
 
@@ -197,11 +199,14 @@ async def test_its_pool_is_there_only_when_terms_ran(monkeypatch: pytest.MonkeyP
 # ---------------------------------------------------------------- how it ranks
 
 
+_fuse = partial(fuse, top_k=20)
+
+
 def test_a_literal_match_ranks_first_whatever_its_fused_score() -> None:
     """Fails when a chunk only the literal leg found ranks below a chunk two legs found,
     or loses what matched it."""
-    fused = fuse_rrf(
-        [_hit("a"), _hit("b")], [_hit("a", lexical=2.0)], literal=[_hit("lit")], top_k=5
+    fused = _fuse(
+        semantic=[_hit("a"), _hit("b")], lexical=[_hit("a", lexical=2.0)], literal=[_hit("lit")]
     )
     assert [h.source_uri for h in fused] == ["lit", "a", "b"]
     assert {h.source_uri: h.matched for h in fused} == {
@@ -209,7 +214,7 @@ def test_a_literal_match_ranks_first_whatever_its_fused_score() -> None:
         "a": ("meaning", "words"),
         "b": ("meaning",),
     }
-    both = fuse_rrf([_hit("a"), _hit("b")], [], literal=[_hit("b")], top_k=5)
+    both = _fuse(semantic=[_hit("a"), _hit("b")], literal=[_hit("b")])
     assert [(h.source_uri, h.matched) for h in both] == [
         ("b", ("literal", "meaning")),
         ("a", ("meaning",)),
@@ -222,7 +227,7 @@ def test_without_a_literal_pool_the_fused_order_is_unchanged() -> None:
     semantic = [_hit(f"s{i}", distance=0.1 * i) for i in range(6)]
     lexical = [_hit(f"s{i}", lexical=1.0) for i in (5, 3, 1)] + [_hit("w", lexical=1.0)]
     keyed = [_hit("s4"), _hit("k")]
-    fused = fuse_rrf(semantic, lexical, keyed=keyed, top_k=20)
+    fused = _fuse(semantic=semantic, lexical=lexical, keys=keyed)
     oracle = sorted(fused, key=lambda h: (-h.score, h.distance, *search.key_of(h)))
     assert [h.source_uri for h in fused] == [h.source_uri for h in oracle]
     assert all(fused_order(h)[0] for h in fused)  # no hit sorts in the literal group

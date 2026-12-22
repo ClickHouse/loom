@@ -122,7 +122,7 @@ class Report:
     """The pages the lexical legs of one request returned, by the namespaces each
     ranked. A later leg over the same namespaces replaces the earlier one: a search
     that fetches a deeper page serves that page alone. It is the request's one report
-    of its legs, so the literal leg records its failure here too."""
+    of its legs, so the literal and rewrite legs record their failures here too."""
 
     pages: dict[tuple[str, ...], LexicalPage] = field(default_factory=dict)
     # The pages the exact-key legs returned, kept the same way.
@@ -130,6 +130,9 @@ class Report:
     # A literal leg failed and its search went on without it (`search.literal_dropped`),
     # over the ordinary scan or the mirrored copies.
     literal_dropped: bool = False
+    # A rewrite leg's statement failed and its search went on without it, as the literal
+    # leg's (`search.rewrite_dropped`).
+    rewrite_dropped: bool = False
 
     def lexical_methods(self) -> list[str]:
         return sorted({method for page in self.pages.values() for method in page.methods})
@@ -169,6 +172,13 @@ def note_literal_dropped() -> None:
     report = _report.get()
     if report is not None:
         report.literal_dropped = True
+
+
+def note_rewrite_dropped() -> None:
+    """Record in the open report that a rewrite leg failed; outside a report, nothing."""
+    report = _report.get()
+    if report is not None:
+        report.rewrite_dropped = True
 
 
 def _key(row: dict[str, Any]) -> source_candidates.VersionKey:

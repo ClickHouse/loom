@@ -242,14 +242,16 @@ async def _whole_page(
         return None  # a partition was dropped since the builds counted `rows`
     nearest, more = nearest_unretired(candidates, limit + CANDIDATE_SPARE_KEYS)
     where, params = await search._where(dataclasses.replace(q, namespaces=namespaces), ch)
-    # The keyed read ranks nothing: it takes no query vector and no limit of the leg.
+    # The keyed read ranks nothing: it takes no query vector and no limit of the leg. The
+    # rewrite leg's measures each chunk from the query.
+    measured, bound = source_candidates.query_distance_column(q.measured_from)
     params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
+    params.update(bound)
+    fields = source_candidates.HIT_FIELDS + measured
     keys = list(nearest)
     batches = await asyncio.gather(
         *(
-            source_candidates.chunks_at(
-                keys[at : at + 64], source_candidates.HIT_FIELDS, where, params, ch=ch
-            )
+            source_candidates.chunks_at(keys[at : at + 64], fields, where, params, ch=ch)
             for at in range(0, len(keys), 64)
         )
     )
