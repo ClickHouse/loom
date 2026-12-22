@@ -14,6 +14,7 @@ that runs again after a lost response changes nothing a second time, and a table
 that is empty and already declared for the new width gets no statement at all.
 """
 
+from server.core import governance_journal
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import vector_index_ddl
 from server.memory.domain.vector_index import INDEX_SPECS
@@ -31,7 +32,8 @@ async def _empty(table: str, client: _CHClient) -> None:
     if count is None or type(count.get("rows")) is not int:
         raise ValueError(f"Cannot establish the row count of loom.{table}")
     if count["rows"]:
-        await client.execute(truncate(table))
+        with governance_journal.not_journalled("provider.index_reset"):
+            await client.execute(truncate(table))
 
 
 async def reset_derived_index(dimensions: int, *, ch: _CHClient | None = None) -> None:

@@ -141,8 +141,9 @@ async def test_an_empty_index_table_at_the_new_width_gets_no_statement():
 
 
 @pytest.mark.asyncio
-async def test_a_same_width_model_change_empties_the_tables_and_keeps_the_index():
+async def test_a_same_width_model_change_empties_the_tables_and_keeps_the_index(census_guard):
     ch = _IndexCH(rows=2, declared=vector_index_ddl.index_type(3072))
+    census_guard(ch)
     await reset_derived_index(3072, ch=ch)
     assert ch.executed == [truncate(table) for table in (*TABLES, "knowledge_catalog_index")]
 
