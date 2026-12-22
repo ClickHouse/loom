@@ -27,6 +27,7 @@ from loom.scip.scip_to_delta import (
 
 if TYPE_CHECKING:
     from loom.agent import Agent
+    from loom.ops import CodeScipIngestBody, CodeScipStatusBody
 
 __all__ = [
     "MAX_PART_BYTES",
@@ -131,30 +132,31 @@ async def upload_delta(
     parts of at most `part_bytes` under one batch id, then ask `code.scip_status` every
     `poll_s` seconds until the batch is applied or failed, for at most `wait_s` seconds
     (0: return once the parts are in, as `pending`). The apply runs on the server's
-    `code_scip_apply` worker. A refused part raises the server's error; sending the same
-    batch again is idempotent."""
+    `code_scip_apply` worker. `org` names another org than the agent's; "" sends the agent's.
+    A refused part raises the server's error; sending the same batch again is idempotent."""
     parts = split_parts(await asyncio.to_thread(Path(delta).read_bytes), part_bytes)
     batch_id = uuid.uuid4().hex
+    asked: CodeScipStatusBody = {"namespace": namespace, "batch_id": batch_id}
+    if org:  # an empty org in the body would replace the agent's
+        asked["org"] = org
     for seq, payload in enumerate(parts):
-        await agent.client.code.scip_ingest(
-            {
-                "org": org,
-                "namespace": namespace,
-                "batch_id": batch_id,
-                "seq": seq,
-                "total_parts": len(parts),
-                "commit_sha": commit,
-                "base_sha": base,
-                "producer": producer,
-                "payload": payload,
-            }
-        )
+        part: CodeScipIngestBody = {
+            "namespace": namespace,
+            "batch_id": batch_id,
+            "seq": seq,
+            "total_parts": len(parts),
+            "commit_sha": commit,
+            "base_sha": base,
+            "producer": producer,
+            "payload": payload,
+        }
+        if org:
+            part["org"] = org
+        await agent.client.code.scip_ingest(part)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         await asyncio.sleep(min(poll_s, max(deadline - time.monotonic(), 0.0)))
-        status = await agent.client.code.scip_status(
-            {"org": org, "namespace": namespace, "batch_id": batch_id}
-        )
+        status = await agent.client.code.scip_status(asked)
         if status["status"] in ("applied", "failed"):
             return Upload(batch_id, len(parts), status["status"], status.get("error", ""))
     return Upload(batch_id, len(parts), "pending")

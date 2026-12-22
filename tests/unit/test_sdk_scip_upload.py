@@ -126,6 +126,17 @@ def test_the_parts_go_under_one_batch_and_the_apply_is_awaited(
     assert [a["batch_id"] for a in server.asked] == [done.batch_id] * 2
 
 
+@pytest.mark.parametrize(("named", "sent"), [("", "acme"), ("other", "other")])
+def test_the_agents_org_is_sent_unless_the_caller_names_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, named: str, sent: str
+) -> None:
+    delta = tmp_path / "delta.json"
+    delta.write_text("{}")
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    asyncio.run(_upload(server, delta, org=named))
+    assert {p["org"] for p in server.parts} == {a["org"] for a in server.asked} == {sent}
+
+
 def test_a_failed_apply_and_one_not_waited_for(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
