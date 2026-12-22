@@ -4,22 +4,22 @@ A row written from reads of other namespaces is a row a reader of its own namesp
 not be entitled to. A label says what a reader must hold to read such a row: the
 namespaces it was derived from, each under the incarnation it was read in, and the people
 whose own reads it holds. This page describes the storage, the names and the read-side
-guards that exist so far. No op writes a label yet, so every stored row carries the
-unlabelled defaults, and a namespace whose settings name a default label reads as one
-that does not exist (`server/core/label_scope.py`, `server/auth/namespace_labels.py`).
+guards. No op writes a label yet, so every stored row carries the unlabelled defaults,
+and a namespace whose settings name a default label reads as one that does not exist
+(`server/core/label_scope.py`, `server/auth/namespace_labels.py`).
 
 ## Derived namespaces
 
 A labelled row is stored in its target's derived shadow, `<namespace>~derived`
 (`naming.shadow_of`, `is_shadow`, `target_of` in `server/core/naming.py`). Every name that
 ends in `~derived` after at least one character is reserved, so the shadow of an older name
-that holds a `~` is reserved too, as mirror (`acl-<24 hex>`) and code store
-(`crs-<24 hex>`) names are: no
-request, token, grant or registration may name one (`naming.RESERVED_REFUSED`), and the
-default namespace setting refuses one. The gate refuses a request that names one with
-that refusal before any grant is read, and an org-wide read or export leaves shadows out
-(`naming.reserved_name_sql`). A model endpoint treats a shadow as restricted, whatever the
-directory says (`server/llm/endpoint_posture.py`).
+that holds a `~` is reserved too, as mirror (`acl-<24 hex>`) and code store (`crs-<24 hex>`)
+names are: no request, token, grant or registration may name one
+(`naming.RESERVED_REFUSED`), and the default namespace setting refuses one. The gate
+refuses a request that names one with that refusal before any grant is read, and an
+org-wide read or export leaves shadows out (`naming.reserved_name_sql`). A model endpoint
+treats a shadow as restricted, whatever the directory says
+(`server/llm/endpoint_posture.py`).
 
 A shadow sorts apart from its target by its namespace, so no label column joins a sort key
 and an org-wide or namespace-wide scan never meets a shadow row by accident.
@@ -38,9 +38,9 @@ The head tables carry all four (`label_scope.LABELLED_TABLES`): `documents`, `me
 `working_memory`. A table whose rows a read takes without their head carries
 `label_set_id` and `reach_removed` (`label_scope.DEPENDENT_TABLES`): `chunks`,
 `memory_embeddings`, `memory_chunks`, `conversation_embeddings` and
-`memory_record_fields`. The version histories `memory_versions` and
-`memory_record_versions` carry the head columns their views copy
-(`label_scope.LABELLED_HISTORY`).
+`memory_record_fields`. The version histories `memory_versions`,
+`memory_record_versions` and `session_brief_revisions` carry the head columns their views
+copy (`label_scope.LABELLED_HISTORY`).
 
 Every other table the erasure census knows as holding content is listed in
 `label_scope.UNLABELLED_TABLES` with the reason it needs no label: promoted copies, the
@@ -70,7 +70,9 @@ keeps a label a later build wrote through its own appends, replacements and dele
 The memory snapshot carries no label. `namespace.snapshot` of a namespace that holds a
 memory with a label or a removal refuses with 409 `PRECONDITION_FAILED`
 (`reason: "labels_not_in_release"`) and exports nothing, so no restore writes such a row
-back without its label. The head-state hash leaves the columns out, so it reads the same
+back without its label. An instance export refuses the same way for a memory or a document
+that carries one (`instance_export.refuse_labelled`), and removes what it wrote: the bundle
+carries no label either. The head-state hash leaves the columns out, so it reads the same
 on builds with and without them.
 
 ## Label state
@@ -101,22 +103,28 @@ served as if no namespace had a setting. Both writes are quorum inserts
 ## A namespace with a default label
 
 This build applies no label, so a namespace whose settings name a default label is
-answered as missing everywhere:
+answered as missing to every read:
 
 - The gate's last step, `namespace_labels.filter_reach` at the end of
   `authz._check_authorized_claims`, refuses it in the words of a namespace that does not
-  exist, for every caller and with auth off. Every request form passes through it:
-  `check_authorized`, `row_reach`, `row_in_scope` and the cached gate. With auth off the
-  op gate checks no claim or grant, so it takes the label step alone
-  (`gates.authorize`).
+  exist (`LabelHidden`), for every caller and with auth off. Every request form passes
+  through it: `check_authorized`, `row_reach`, `row_in_scope` and the cached gate. With
+  auth off the op gate checks no claim or grant, so it takes the label step alone
+  (`gates.authorize`). The op gate's fallbacks, an agent's own namespace, an owner
+  completing a registration and a repository member's write, never admit a call the
+  label step refused (`member_writes.authorize_op`).
 - An org-wide read leaves it out of its namespaces (`context.every_namespace_scope`, and
-  the org scope with auth off), and `namespace.list_mine` leaves it out of the caller's
-  namespaces (`namespace_labels.hidden_names`).
+  the org scope with auth off), and so does the caller's fan-out over its own namespaces,
+  `all_mine` searches and `namespace.list_mine` included (`context.resolve_my_namespaces`,
+  collections and auth off too).
+- `namespace.list`, `admin.users`, the audit log's org rows and the unread sources an
+  erasure's status names leave it out by name (`context.listing_hidden_from`).
 - A copy rule from it stands as restricted, before any grant is read
   (`copy_rule_standing`).
 
 `authz.claims_reach`, which decides an authority Loom keeps for an owner rather than a
-read, does not take the label step.
+read, does not take the label step. Neither does an erasure's own check: an org admin may
+erase the namespace.
 
 ## Erasure
 

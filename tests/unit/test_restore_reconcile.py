@@ -370,6 +370,52 @@ def test_the_working_memory_step_deletes_in_pages_and_marks_its_last(
     assert events == []
 
 
+def test_the_label_state_step_marks_once_its_label_sets_are_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The removal entries go first and mark nothing: a copy restored between the two
+    tables holds no mark, so its replay deletes the label sets too."""
+    from server.core import pg
+    from server.erasure.store import consent, steps_pg
+
+    events: list[tuple[Any, ...]] = []
+
+    class _Conn:
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> Any:
+            yield
+            events.append(("commit",))
+
+        async def fetchval(self, sql: str, org: str, namespace: str, limit: int) -> int:
+            table = "removals" if "DELETE FROM loom.label_removals" in sql else "sets"
+            events.append(("delete", table, namespace))
+            return 1
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        yield _Conn()
+
+    async def lock(*args: Any) -> None:
+        return None
+
+    async def mark(conn: Any, org: str) -> None:
+        events.append(("mark",))
+
+    policy = type("Policy", (), {"lock_erasure": lock, "lock_namespaces": lock})
+    monkeypatch.setattr(consent, "current_policy", lambda: policy)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_mark_step", mark)
+    monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
+
+    assert asyncio.run(steps_pg.delete_pg_label_state_by_namespace("o", ["n~derived", "n"])) == 4
+    assert events == [
+        ("delete", "removals", "n"), ("commit",),
+        ("delete", "removals", "n~derived"), ("commit",),
+        ("delete", "sets", "n"), ("commit",),
+        ("delete", "sets", "n~derived"), ("mark",), ("commit",),
+    ]  # fmt: skip
+
+
 def test_each_restore_replays_its_own_half_of_the_allowlist_erasure() -> None:
     """The allowlist's Postgres rows go by a Postgres step of the namespace scope before
     every ClickHouse step: a Postgres restore runs it alone, and a ClickHouse restore runs

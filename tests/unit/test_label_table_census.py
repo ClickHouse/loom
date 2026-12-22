@@ -106,4 +106,3 @@ def test_the_defaults_are_fresh_lists() -> None:
         "derived_from_run": "",
     }
     assert first["input_namespaces"] is not second["input_namespaces"]
-    assert label_scope.dependent_defaults() == {"label_set_id": 0, "reach_removed": []}

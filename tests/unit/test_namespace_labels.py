@@ -439,3 +439,140 @@ async def test_the_callers_namespace_list_names_the_namespace_nowhere(
     )
     assert [r.namespace for r in out.rows] == [OPEN]
     assert HIDDEN not in {e.namespace for e in out.completes_registration}
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_an_all_mine_fanout_leaves_the_namespace_out_with_auth_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import fanout
+    from server.core import pg
+
+    async def spellings(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    async def granted(org: str, subjects: list[str]) -> set[str]:
+        return {HIDDEN, OPEN}
+
+    class _Kinds:
+        async def fanout_namespaces(self, org: str, names: list[str], kinds: Any) -> list[str]:
+            return list(names)
+
+    # A single-user server: its one user's grants are the fan-out.
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(context, "_grant_spellings", spellings)
+    monkeypatch.setattr(context, "_granted_namespaces", granted)
+    monkeypatch.setattr(fanout, "directory", lambda: _Kinds())
+    assert (await fanout.resolve_fanout(ORG)).namespaces == (OPEN,)
+
+
+async def test_a_readable_collection_with_a_default_label_stays_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import sharing
+    from server.core import pg
+
+    hidden_col, open_col = "col-payroll", "col-team"
+    monkeypatch.setattr(
+        namespace_labels, "_load", _state(**{hidden_col: {"default_label": ["hr"]}})
+    )
+
+    async def collections(auth: Any, org: str) -> list[str]:
+        return [hidden_col, open_col]
+
+    async def no_grants(org: str, subject: str, gate: Any) -> set[str]:
+        return set()
+
+    async def as_given(auth: Any, org: str, names: list[str], gate: Any = None) -> list[str]:
+        return names
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(sharing, "readable", collections)
+    monkeypatch.setattr(context, "_mapped_grants", no_grants)
+    monkeypatch.setattr(context, "_gate_readable", as_given)
+    monkeypatch.setattr(context, "_with_branches", as_given)
+    set_current_auth(_admin())
+    assert await context.resolve_my_namespaces(ORG) == [open_col]
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_a_listing_leaves_the_namespace_out_beside_the_restricted_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    restricted = ["vault"]
+
+    async def hidden_from(org: str) -> list[str]:
+        return list(restricted)
+
+    monkeypatch.setattr(context, "restricted_namespaces_hidden_from", hidden_from)
+    assert await context.listing_hidden_from(ORG) == [HIDDEN, "vault"]
+    restricted[:] = ["*"]
+    assert await context.listing_hidden_from(ORG) == ["*"]
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_namespace_list_leaves_the_namespace_out_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.identity.api.models import NamespaceListInput
+    from server.identity.app import namespace as registry
+
+    left_out: list[list[str]] = []
+
+    async def listed(input: Any, readable: Any, hidden: list[str], after: Any) -> list[Any]:
+        left_out.append(hidden)
+        return []
+
+    async def every_collection(org: str) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(registry, "_listed_in_clickhouse", listed)
+    monkeypatch.setattr(context, "readable_collections", every_collection)
+    await registry.handle_namespace_list(NamespaceListInput(org=ORG))
+    assert left_out == [[HIDDEN]]
+
+
+@pytest.mark.parametrize(
+    ("fallback", "op_name"),
+    [("agent", "memory.set"), ("owner", "namespace.get"), ("member", "memory.set")],
+)
+async def test_no_fallback_of_the_op_gate_admits_a_label_refusal(
+    fallback: str, op_name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import agents, delegation
+    from server.code.app import member_writes
+    from server.identity.app import namespace as registry
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    asked: list[str] = []
+
+    def answers(name: str) -> Any:
+        async def answer(*args: Any) -> bool:
+            asked.append(name)
+            return name == fallback
+
+        return answer
+
+    refusal: list[PermissionError] = []
+
+    async def refuse(*args: Any, **kw: Any) -> None:
+        raise refusal[0]
+
+    monkeypatch.setattr(authz, "check_authorized", refuse)
+    monkeypatch.setattr(agents, "owns", answers("agent"))
+    monkeypatch.setattr(registry, "owner_reads", answers("owner"))
+    monkeypatch.setattr(member_writes, "is_member", answers("member"))
+    monkeypatch.setattr(delegation, "write_ceiling", lambda *args: Role.WRITER)
+    op, auth = OPERATIONS_BY_NAME[op_name], _admin()
+    # Any other refusal is the fallback's to settle.
+    refusal[:] = [PermissionError("cannot access")]
+    await member_writes.authorize_op(auth, op, org=ORG, namespace=HIDDEN)
+    assert asked[-1] == fallback
+    asked.clear()
+    refusal[:] = [namespace_labels.LabelHidden("cannot access")]
+    with pytest.raises(namespace_labels.LabelHidden):
+        await member_writes.authorize_op(auth, op, org=ORG, namespace=HIDDEN)
+    assert asked == []

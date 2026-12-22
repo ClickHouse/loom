@@ -100,6 +100,19 @@ SELECT
     derived_from_run
 FROM loom.memory_records;
 
+ALTER TABLE loom.session_brief_revisions
+    ADD COLUMN IF NOT EXISTS `input_namespaces` Array(String) DEFAULT [],
+    ADD COLUMN IF NOT EXISTS `label_set_id` UInt64 DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS `reach_removed` Array(String) DEFAULT [],
+    ADD COLUMN IF NOT EXISTS `derived_from_run` String DEFAULT '';
+ALTER TABLE loom.session_brief_revisions_mv MODIFY QUERY
+SELECT
+    org, namespace, brief_key, revision, agent, user_id, session_id, head_sha, trigger,
+    author, sections, rendered, events_total, source_chars, brief_chars, actor, updated_at,
+    tombstoned_at, version, repo, branch, input_namespaces, label_set_id, reach_removed,
+    derived_from_run
+FROM loom.session_briefs;
+
 -- A shadow's label sets: which label entries each set id stands for. One read per shadow
 -- answers which sets a request may read.
 CREATE TABLE IF NOT EXISTS loom.label_sets

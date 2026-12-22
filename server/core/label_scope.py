@@ -53,6 +53,7 @@ LABELLED_HISTORY: Final[Mapping[str, str]] = MappingProxyType(
     {
         "loom.memory_versions": "loom.memory",
         "loom.memory_record_versions": "loom.memory_records",
+        "loom.session_brief_revisions": "loom.session_briefs",
     }
 )
 
@@ -74,11 +75,6 @@ DEPENDENT_COLUMNS_DDL: Final = (
 def head_defaults() -> dict[str, Any]:
     """`HEAD_COLUMNS` as a new row stores them: fresh lists, never shared."""
     return {c: list(v) if isinstance(v, tuple) else v for c, v in HEAD_COLUMNS.items()}
-
-
-def dependent_defaults() -> dict[str, Any]:
-    """`DEPENDENT_COLUMNS` as a new row stores them: fresh lists, never shared."""
-    return {c: list(v) if isinstance(v, tuple) else v for c, v in DEPENDENT_COLUMNS.items()}
 
 
 def as_bigint(label_set_id: int) -> int:
@@ -139,7 +135,6 @@ _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, drafts, held "
     "values, tables), written with the document and read through it"
 )
-_HISTORY = "the version history of a head table, under the head's namespace and key"
 _SOURCE_STATE = (
     "a source's sync state (listings, statistics, members, uploads, pushes), written by its "
     "sync from the upstream"
@@ -352,7 +347,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             ),
             _DOCUMENT_PART,
         ),
-        "loom.session_brief_revisions": _HISTORY,
         **dict.fromkeys(
             (
                 "loom.knowledge_group_members",

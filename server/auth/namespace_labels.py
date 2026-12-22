@@ -77,6 +77,11 @@ class LabelStateUnavailable(BackendUnavailableError):
         )
 
 
+class LabelHidden(PermissionError):
+    """The gate's label step refused a namespace whose settings carry a default label. Final:
+    no fallback of the op gate admits the call after it (`member_writes.authorize_op`)."""
+
+
 @dataclass(frozen=True, slots=True)
 class _OrgState:
     # Each namespace's stored settings, at incarnation 0.
@@ -109,15 +114,15 @@ async def filter_reach(
 ) -> None:
     """The label step of the gate (the last of `authz._check_authorized_claims`): refuse a
     namespace whose settings carry a default label in the words of a namespace that does
-    not exist, for every caller and with auth off. One cached value per org; never a read
-    per namespace."""
+    not exist (`LabelHidden`), for every caller and with auth off. One cached value per org;
+    never a read per namespace."""
     if not org or not namespace:
         return
     if namespace not in (await _state(org)).hidden:
         return
     from server.auth import authz  # authz calls this function
 
-    raise PermissionError(authz._missing_words(auth, required_role, org, namespace))
+    raise LabelHidden(authz._missing_words(auth, required_role, org, namespace))
 
 
 async def capability() -> Literal["pending", "enforced"]:

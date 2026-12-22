@@ -7220,7 +7220,11 @@ CREATE TABLE IF NOT EXISTS loom.session_brief_revisions
     `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
     `version` UInt64 DEFAULT 0,
     `repo` String DEFAULT '',
-    `branch` String DEFAULT ''
+    `branch` String DEFAULT '',
+    `input_namespaces` Array(String) DEFAULT [],
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `derived_from_run` String DEFAULT ''
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, brief_key, revision, version)
@@ -10214,7 +10218,11 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.session_brief_revisions_mv TO loom.s
     `tombstoned_at` Nullable(DateTime64(3)),
     `version` UInt64,
     `repo` String,
-    `branch` String
+    `branch` String,
+    `input_namespaces` Array(String),
+    `label_set_id` UInt64,
+    `reach_removed` Array(String),
+    `derived_from_run` String
 )
 AS SELECT
     org,
@@ -10237,7 +10245,11 @@ AS SELECT
     tombstoned_at,
     version,
     repo,
-    branch
+    branch,
+    input_namespaces,
+    label_set_id,
+    reach_removed,
+    derived_from_run
 FROM loom.session_briefs;
 
 -- loom.shared_versions_mv

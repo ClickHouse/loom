@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -30,6 +31,7 @@ LABEL = {
     "derived_from_run": "run-1",
 }
 DEPENDENT = {"label_set_id": LABEL["label_set_id"], "reach_removed": LABEL["reach_removed"]}
+UNLABELLED = {"label_set_id": 0, "reach_removed": []}
 NOW = datetime(2031, 5, 7, 12, 0, 0)
 
 
@@ -68,7 +70,7 @@ def _version_row(**over: Any) -> dict[str, Any]:
 def test_a_search_document_takes_its_memory_rows_dependent_columns(labelled: bool) -> None:
     # memory.set's, a copy's and every revision a Postgres lane publishes.
     row = _version_row(**({} if labelled else label_scope.head_defaults()))
-    want = DEPENDENT if labelled else label_scope.dependent_defaults()
+    want = DEPENDENT if labelled else UNLABELLED
     document = mr.search_document_row(
         row,
         embedding_model="m",
@@ -147,7 +149,7 @@ async def test_set_chunks_of_a_new_key_take_the_defaults(monkeypatch: pytest.Mon
         harness._input(harness._NOTE_5KB), ch=ch, embedder=harness._BatchEmbedder()
     )
     chunks = ch.rows_for("loom.memory_chunks")
-    assert chunks and all(_dependent(c) == label_scope.dependent_defaults() for c in chunks)
+    assert chunks and all(_dependent(c) == UNLABELLED for c in chunks)
 
 
 def test_a_postgres_head_keeps_the_label_and_a_row_without_one_reads_the_defaults() -> None:
@@ -179,6 +181,37 @@ def test_a_snapshot_refuses_a_row_it_cannot_carry_the_label_of(column: str) -> N
     with pytest.raises(PreconditionFailedError) as refused:
         snapshot_rows.snapshot_fields({**plain, column: LABEL[column]}, keep)
     assert refused.value.extra.get("reason") == "labels_not_in_release"
+
+
+@pytest.mark.parametrize("labelled", ["memory", "document"])
+async def test_an_instance_export_refuses_a_labelled_row_and_keeps_no_bundle(
+    labelled: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A bundle carries no label, and an import writes each row without one.
+    from server.cli import instance_export as exp
+    from server.cli.instance_bundle import BundleWriter, TransferRefused
+
+    def row(kind: str, **fields: Any) -> dict[str, Any]:
+        return {**fields, **(LABEL if kind == labelled else label_scope.head_defaults())}
+
+    async def heads(ch: Any, org: str, ns: str) -> Any:
+        yield row("memory", **_version_row())
+
+    async def documents(ch: Any, sql: str, params: Any, **_: Any) -> Any:
+        yield row("document", org="o", namespace="n", source_uri="doc-a", content="body")
+
+    async def no_tags(orgs: list[str]) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(exp, "memory_heads", heads)
+    monkeypatch.setattr(exp, "stream_rows", documents)
+    monkeypatch.setattr(exp, "_resynced_tags", no_tags)
+    out = tmp_path / "bundle"
+    with pytest.raises(TransferRefused, match=f"^o/n holds a {labelled} with a label"):
+        async with BundleWriter(out) as w:
+            await exp._memories(w, None, {"o": ["n"]}, {})
+            await exp._documents(w, None, {"o": ["n"]}, {})
+    assert list(out.iterdir()) == []
 
 
 # --- documents and chunks ------------------------------------------------------------
@@ -242,7 +275,7 @@ def test_a_chunk_takes_the_dependent_columns_of_the_document_it_is_cut_from() ->
     (row,) = _chunks(_doc())
     assert {c: row[c] for c in DEPENDENT} == DEPENDENT
     (plain,) = _chunks(None)
-    assert {c: plain[c] for c in DEPENDENT} == label_scope.dependent_defaults()
+    assert {c: plain[c] for c in DEPENDENT} == UNLABELLED
 
 
 # --- records, briefs and reports ------------------------------------------------------

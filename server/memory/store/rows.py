@@ -538,9 +538,15 @@ def build_memory_version_row(
             val = 1 if val else 0
         elif col == "requires_review":
             val = int(bool(val) or getattr(existing, "status", "") in {"proposed"})
-        elif col in ("tags", "entities", "conflict_with", "files", "concepts"):
-            val = list(val or [])
-        elif col in ("input_namespaces", "reach_removed"):
+        elif col in (
+            "tags",
+            "entities",
+            "conflict_with",
+            "files",
+            "concepts",
+            "input_namespaces",
+            "reach_removed",
+        ):
             val = list(val or [])
         elif col == "label_set_id":
             val = int(val or 0)

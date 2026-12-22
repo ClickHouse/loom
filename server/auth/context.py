@@ -264,10 +264,17 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 
     candidates = jwt_namespaces | grant_namespaces
     if auth is None:
-        # No gate runs to refuse a reserved name here, so it is left out by hand.
-        return sorted(ns for ns in candidates if not is_reserved_name(ns))
+        # No gate runs here, so what it refuses is left out by hand: a reserved name and a
+        # namespace with a default label.
+        hidden = set(await namespace_labels.hidden_names(org))
+        return sorted(ns for ns in candidates if not is_reserved_name(ns) and ns not in hidden)
     others = sorted(ns for ns in candidates if not sharing.is_collection(ns))
     readable = await _gate_readable(auth, org, others, gate)
+    if shared:
+        # The collections' resolver takes no label step: one with a default label is left
+        # out here, as the gate leaves out the other namespaces.
+        hidden = set(await namespace_labels.hidden_names(org))
+        shared = [ns for ns in shared if ns not in hidden]
     return [*sorted(await _with_branches(auth, org, readable, gate)), *shared]
 
 
@@ -420,6 +427,20 @@ async def restricted_namespaces_hidden_from(org: str) -> list[str]:
     return (await restricted_hidden(org))[0]
 
 
+async def listing_hidden_from(org: str) -> list[str]:
+    """What a listing of `org`'s namespaces leaves out by name for the current caller: the
+    restricted namespaces hidden from it (`restricted_namespaces_hidden_from`) and the
+    namespaces the gate reads as missing for their label settings
+    (`namespace_labels.hidden_names`), sorted; `["*"]` when the restricted set cannot be
+    told. An erasure's own check takes the restricted set alone: an org admin may erase a
+    namespace with a default label."""
+    hidden = await restricted_namespaces_hidden_from(org)
+    if hidden == ["*"]:
+        return hidden
+    labelled = await namespace_labels.hidden_names(org)
+    return sorted({*hidden, *labelled}) if labelled else hidden
+
+
 async def restricted_hidden(org: str) -> tuple[list[str], bool]:
     """(`restricted_namespaces_hidden_from`'s list, whether a grant among them could not
     be read), for a caller that answers differently when it could not tell."""
@@ -477,6 +498,17 @@ def _audience_sql(column: str, allowed: Sequence[str]) -> tuple[str, dict[str, l
 def _hidden_sql(column: str, hidden: Sequence[str]) -> tuple[str, dict[str, list[str]]]:
     term, bound = none_of(column, hidden, "ns_hidden")
     return f" AND {term}", bound
+
+
+def _scope_hiding(
+    column: str, where: str, params: dict[str, Any], hidden: Sequence[str]
+) -> OrgScopeFilter:
+    """The accessible scope `where` (with `params`) that also leaves out `hidden` by name."""
+    if hidden:
+        term, bound = _hidden_sql(column, hidden)
+        where += term
+        params = {**params, **bound}
+    return OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
 
 
 async def readable_collections(org: str) -> list[str] | None:
@@ -694,12 +726,7 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
     if labelled := await namespace_labels.hidden_names(org):
         hidden = sorted(set(hidden) | set(labelled))
     where, params = await collection_clause(org, column)
-    where += _not_reserved_sql(column)
-    if hidden:
-        term, bound = _hidden_sql(column, hidden)
-        where += term
-        params.update(bound)
-    scope = OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
+    scope = _scope_hiding(column, where + _not_reserved_sql(column), params, hidden)
     return await _for_audience(org, scope, column)
 
 
@@ -772,12 +799,7 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
     # scope leaves it out by name, as `every_namespace_scope` leaves out its own.
     if auth is None:
         hidden = await namespace_labels.hidden_names(org)
-        where, params = _not_reserved_sql(column), {}
-        if hidden:
-            term, bound = _hidden_sql(column, hidden)
-            where += term
-            params.update(bound)
-        unscoped = OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
+        unscoped = _scope_hiding(column, _not_reserved_sql(column), {}, hidden)
         return await _for_audience(org, unscoped, column)
     if reads_every_namespace(auth, org):
         return await every_namespace_scope(org, column=column)
@@ -841,6 +863,7 @@ __all__ = [
     "delegated_candidates",
     "every_namespace_scope",
     "flat_star_claim",
+    "listing_hidden_from",
     "named_claims",
     "org_wide_read_hidden",
     "org_wide_read_shows",

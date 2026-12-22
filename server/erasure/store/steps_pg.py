@@ -1491,7 +1491,13 @@ SELECT count(*) FROM gone
 
 
 async def _erase_in_pages(
-    org: str, delete: str, pred: str, values: Sequence[str], user_id: str | None
+    org: str,
+    delete: str,
+    pred: str,
+    values: Sequence[str],
+    user_id: str | None,
+    *,
+    marks: bool = True,
 ) -> int:
     """The scope's rows matching `pred` ($2) for each of `values` out of Postgres by the
     statement `delete` (`_DELETE_BLOCKS`, `_DELETE_PAIRS`), in pages of at most
@@ -1499,7 +1505,8 @@ async def _erase_in_pages(
     `lock_erasure`, and with no `user_id` (a namespace scope, `values` its namespaces) each
     namespace's own lock. So a write of the scope answers `RefusalLocked` while a page runs
     and none commits beside it. A page that deleted fewer than it asked for ends its value,
-    and only the last value's marks the step."""
+    and only the last value's marks the step; none with `marks` False, for a step that
+    erases another table after this one."""
     from server.erasure.store.consent import current_policy
 
     refusals = current_policy()
@@ -1516,7 +1523,7 @@ async def _erase_in_pages(
                     if user_id is None:
                         await refusals.lock_namespaces(conn, org, [value])
                     deleted = int(await conn.fetchval(sql, org, value, limit))
-                    if deleted < limit and n == len(values) - 1:
+                    if marks and deleted < limit and n == len(values) - 1:
                         await _mark_step(conn, org)
                 removed += deleted
     return removed
@@ -1573,11 +1580,14 @@ _LABEL_SET_OF_USER = "('user:' || $2) = ANY(input_namespaces)"
 
 
 async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
-    """The namespaces' removal entries, then their label sets."""
+    """The namespaces' removal entries, then their label sets. Only the last page of the
+    sets marks the step, so a copy restored between the two never skips the sets."""
     names = sorted(set(_storable(namespace)))
     if pg.unstorable(org) or not names:
         return 0
-    removed = await _erase_in_pages(org, _DELETE_LABEL_REMOVALS, "namespace = $2", names, None)
+    removed = await _erase_in_pages(
+        org, _DELETE_LABEL_REMOVALS, "namespace = $2", names, None, marks=False
+    )
     return removed + await _erase_in_pages(org, _DELETE_LABEL_SETS, "namespace = $2", names, None)
 
 

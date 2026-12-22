@@ -21,7 +21,7 @@ from typing import Any
 from server.auth import pg_machines, pg_revocation, pg_scim, pg_service_accounts, pg_sso_links
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
-from server.core import pg, pg_code_repos, pg_grants, pg_namespace_types, pg_registry
+from server.core import label_scope, pg, pg_code_repos, pg_grants, pg_namespace_types, pg_registry
 from server.core.ch import sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
@@ -513,6 +513,16 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
     per[section] = per.get(section, 0) + 1
 
 
+def refuse_labelled(row: Mapping[str, Any], org: str, ns: str, kind: str) -> None:
+    """A memory or document that carries a label or a removal refuses the export: the bundle
+    carries neither, so the target would serve the row to readers the source refuses it."""
+    if label_scope.carried(row) != label_scope.head_defaults():
+        raise TransferRefused(
+            f"{org}/{ns} holds a {kind} with a label or a removal, which a bundle of this "
+            "release does not carry: export on a later release."
+        )
+
+
 async def _memories(
     w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
 ) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
@@ -530,6 +540,7 @@ async def _memories(
         for org, names in selected.items():
             for ns in names:
                 async for r in memory_heads(ch, org, ns):
+                    refuse_labelled(r, org, ns, "memory")
                     sink.write({"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)})
                     _count(counts, org, ns, "memories")
                     if not is_anonymous_user(user := str(r.get("user_id") or "")):
@@ -593,6 +604,7 @@ async def _documents(
                     f"AND NOT ({synced})",
                     {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR, "orgs": [org], **resynced},
                 ):
+                    refuse_labelled(d, org, ns, "document")
                     if d.get("blob_path") and not d.get("blob_erased_at"):
                         originals.append((org, ns, str(d["blob_path"]), str(d["source_uri"])))
                     sink.write(d)
