@@ -1013,13 +1013,15 @@ async def _document_people_left(
     `held_by_address`, a document held only through a head committed in Postgres and not
     yet published among them. The Postgres count and rewrite leave out, by address, the
     held documents this saga waits on and those a version ClickHouse stores still names
-    the user on with a name set before the census (`held_by_address`). The holds are
-    read at two times: once before the first count, for that count, and with `resume`,
-    when it finds a document, once before the rewrites (`steps_held.held_scope`, under
-    the command's spellings), for the filter of the Postgres rewrite, the scope
-    ClickHouse's rewrite runs beside and the recount. So a held document both stores
-    name the user on at that read keeps the name in both, and a run after its hold is
-    released counts and rewrites it.
+    the user on with a name set before the census (`held_by_address`). The held scope
+    is read at two times: once before the first count, for that count's filter, and
+    with `resume`, when it finds a document, once before the rewrites
+    (`steps_held.held_scope`, under the command's spellings), for the filter of the
+    Postgres rewrite, the scope ClickHouse's rewrite runs beside and the filter of the
+    recount. ClickHouse's count also reads the held namespaces itself, at each count
+    (`count_document_people_before`). So a held document both stores name the user on
+    at the read before the rewrites keeps the name in both, and a run after its hold
+    is released counts and rewrites it.
     The line's `rewrote` adds ClickHouse's versions and the values rewritten in
     Postgres, one per person column of a head or owed row, so it can be larger than the
     count. How many are left; 0 for a namespace, whose documents are erased whole."""
