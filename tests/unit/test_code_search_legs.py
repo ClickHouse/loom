@@ -292,7 +292,7 @@ async def _leg(
     model's, a second model's or the twin's."""
     served = _LegEmbedder("served", _SERVED_VEC, served_error)
     vec_embedder: Any = served
-    if arm == "model":
+    if arm == "second":
         vec_embedder = _LegEmbedder("second", [0.9, 0.8])
     elif arm == "twin":
         vec_embedder = PrefixEmbedder(base=served, spec="prefix:2:served")
@@ -322,12 +322,12 @@ async def _leg(
 @pytest.mark.parametrize(
     ("arm", "shortlist_n", "repo", "served_error", "returned"),
     [
-        pytest.param("model", 100, _LegRepo("shortlist"), None, None, id="shortlist-read-raises"),
+        pytest.param("second", 100, _LegRepo("shortlist"), None, None, id="shortlist-read-raises"),
         pytest.param(
             "twin", 100, _LegRepo("shortlist"), None, None, id="twin-shortlist-read-raises"
         ),
         pytest.param(
-            "model",
+            "second",
             100,
             _LegRepo(),
             ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0),
@@ -335,13 +335,15 @@ async def _leg(
             id="served-embed-held",
         ),
         pytest.param(
-            "model", 100, _LegRepo(), RuntimeError("embedder down"), None, id="served-embed-fails"
+            "second", 100, _LegRepo(), RuntimeError("embedder down"), None, id="served-embed-fails"
         ),
-        pytest.param("model", 0, _LegRepo("scan"), None, None, id="second-model-scan-raises"),
+        pytest.param("second", 0, _LegRepo("scan"), None, None, id="second-model-scan-raises"),
         pytest.param("twin", 0, _LegRepo("scan"), None, None, id="twin-scan-raises"),
-        pytest.param("model", 100, _LegRepo("exact"), None, _SERVED_VEC, id="exact-rescore-raises"),
         pytest.param(
-            "model",
+            "second", 100, _LegRepo("exact"), None, _SERVED_VEC, id="exact-rescore-raises"
+        ),
+        pytest.param(
+            "second",
             100,
             _LegRepo("scan", shortlist=False),
             None,
@@ -371,10 +373,10 @@ async def test_a_failed_leg_returns_only_the_served_models_query_vector(
 @pytest.mark.parametrize(
     ("arm", "shortlist_n", "shortlist", "returned"),
     [
-        pytest.param("model", 0, True, None, id="second-model-scan"),
+        pytest.param("second", 0, True, None, id="second-model-scan"),
         pytest.param("twin", 0, True, None, id="twin-scan"),
-        pytest.param("model", 100, True, _SERVED_VEC, id="shortlist-rescored"),
-        pytest.param("model", 100, False, _SERVED_VEC, id="empty-shortlist-scanned"),
+        pytest.param("second", 100, True, _SERVED_VEC, id="shortlist-rescored"),
+        pytest.param("second", 100, False, _SERVED_VEC, id="empty-shortlist-scanned"),
         pytest.param("twin", 100, True, _SERVED_VEC, id="twin-shortlist-rescored"),
         pytest.param("served", 0, True, _SERVED_VEC, id="served-scan"),
     ],
