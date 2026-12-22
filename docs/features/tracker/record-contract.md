@@ -117,8 +117,8 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
 
 4. **Loom creates the namespaces' directory rows**: `kind = tracker`, private,
    `classification = restricted` for a restricted namespace, `join_policy` `open` (or
-   `approval`) for a standard one and `approval` for a restricted one, or `closed` for one
-   taken back with that rule.
+   `approval`) for a standard one and `approval` for a restricted one, or `closed` when
+   its name is taken back from a closed restricted namespace.
 
 5. **Readers join.** `namespace.join` with `role: "viewer"` on an open tracker namespace
    admits at once, service accounts included. A restricted one takes no join from a reader

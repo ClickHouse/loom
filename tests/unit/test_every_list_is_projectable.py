@@ -2,8 +2,8 @@
 
 Six list operations the dashboard reads gain `fields`, resolved once and
 stamped on rows that extend `ProjectedRow`; unset, a page is byte-identical.
-The ratchet: every list-shaped input that takes `limit` either takes
-`fields` or is named below with a reason."""
+The ratchet: every list-shaped input the census finds (`_list_inputs`) that
+takes `limit` either takes `fields` or is named below with a reason."""
 
 from __future__ import annotations
 
@@ -58,6 +58,13 @@ UNPROJECTED: dict[str, str] = {
     "CodeSymbolHistoryInput": "a per-symbol history read whole",
     "ConflictsAllowlistListInput": "a short admin list",
     "ConversationListInput": "messages carry content; a caller reads them whole",
+    "CredentialsListInput": (
+        "an operator read kept off MCP (the dashboard and `loom call`); the dashboard's"
+        " credential rows show nearly every field of each entry"
+    ),
+    "DelegationListInput": (
+        "at most 200 consents a page, eight short fields each, none of them text"
+    ),
     "ErasureListInput": "an admin history list read whole",
     "ErasureSuppressionsListInput": (
         "an admin list of short count entries, one per erased person, read whole"
@@ -92,11 +99,14 @@ PROJECTED = {
 
 
 def _list_inputs() -> dict[str, str]:
-    """{class name: body} for every list-shaped input model on the wire."""
+    """{class name: body} for each list-shaped input model on the wire whose first base is a
+    plain model, the code identity or one of the reply and per-item mixins."""
     out: dict[str, str] = {}
+    # An input led by another base (`_Caller`, `_Identity`, `CellActionInput`) is outside
+    # the census, and several of those take `limit` without `fields` or a reason named here.
     pat = re.compile(
         r"^class (\w*(?:List|Threads|Repos|History|Search)\w*Input)"
-        r"\((?:BaseModel|ReplyChars|_CodeIdentity(?:, ReplyChars)?)\):\n"
+        r"\((?:BaseModel|_CodeIdentity|ReplyChars|ReplyResume|PerItemInput)(?:, \w+)*\):\n"
         r"((?:    .*\n|\n)*?)(?=^class |^[a-z_]+ = |\Z)",
         re.M,
     )

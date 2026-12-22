@@ -85507,6 +85507,8 @@ pub struct MemoryForFileHit {
     pub matched_files: Vec<String>,
     #[serde(default = "default_memory_for_file_hit_source_resource_id")]
     pub source_resource_id: String,
+    #[serde(default = "default_memory_for_file_hit_source_class")]
+    pub source_class: String,
     #[serde(default = "default_memory_for_file_hit_verification")]
     pub verification: MemoryForFileHitVerification,
     #[serde(default = "default_memory_for_file_hit_code_state")]
@@ -147011,6 +147013,9 @@ fn default_memory_for_file_hit_matched_files() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_for_file_hit_source_resource_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_for_file_hit_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_for_file_hit_verification() -> MemoryForFileHitVerification {

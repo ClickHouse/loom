@@ -14,11 +14,17 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
-from server.memory.domain.prompt_fence import UNTRUSTED_TEXT_FIELDS
+from server.memory.domain.prompt_fence import UNTRUSTED_ANY_CLASS_FIELDS, UNTRUSTED_TEXT_FIELDS
 from server.transport.arg_check import asks_namespace
 
 if TYPE_CHECKING:
     from server.operations.base import Operation
+
+# The fields an MCP answer fences under any key: on a record copied from outside Loom, or
+# on any. A field fenced only on a record under one key (`UNTRUSTED_FIELDS_UNDER`,
+# `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) shares its name with fields that are not, so it
+# keeps its schema here and sets no length bound (`tests/unit/test_untrusted_fence.py`).
+_FENCED_NAMES = frozenset({*UNTRUSTED_TEXT_FIELDS, *UNTRUSTED_ANY_CLASS_FIELDS})
 
 
 @functools.cache
@@ -585,8 +591,8 @@ def standard_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
 
 
 def _fenced_fields(node: Any) -> Iterator[Any]:
-    """The schema of each field the MCP answer fences (`prompt_fence.UNTRUSTED_TEXT_FIELDS`)
-    in `node`, at any depth."""
+    """The schema of each field the MCP answer fences (`_FENCED_NAMES`) in `node`, at any
+    depth."""
     if isinstance(node, list):
         for value in node:
             yield from _fenced_fields(value)
@@ -594,7 +600,7 @@ def _fenced_fields(node: Any) -> Iterator[Any]:
         for key, value in node.items():
             if key == "properties" and isinstance(value, dict):
                 for name, sub in value.items():
-                    if name in UNTRUSTED_TEXT_FIELDS:
+                    if name in _FENCED_NAMES:
                         yield sub
                     else:
                         yield from _fenced_fields(sub)
@@ -604,9 +610,9 @@ def _fenced_fields(node: Any) -> Iterator[Any]:
 
 def _fence_lengths(schema: Any, fenced_defs: set[str], *, fenced: bool = False) -> Any:
     """`schema` with no `maxLength` on a field the MCP answer fences, at any depth
-    (`prompt_fence.UNTRUSTED_TEXT_FIELDS`), nor on anything under one, the `$defs` it
-    points at (`fenced_defs`) included, whose every string is fenced too: a fenced string
-    runs longer than the text it holds. `fenced` is true inside such a field."""
+    (`_FENCED_NAMES`), nor on anything under one, the `$defs` it points at (`fenced_defs`)
+    included, whose every string is fenced too: a fenced string runs longer than the text
+    it holds. `fenced` is true inside such a field."""
     if isinstance(schema, list):
         return [_fence_lengths(v, fenced_defs, fenced=fenced) for v in schema]
     if not isinstance(schema, dict):
@@ -614,7 +620,7 @@ def _fence_lengths(schema: Any, fenced_defs: set[str], *, fenced: bool = False) 
     out: dict[str, Any] = {}
     for key, value in schema.items():
         if key in ("properties", "$defs") and isinstance(value, dict):
-            names = UNTRUSTED_TEXT_FIELDS if key == "properties" else fenced_defs
+            names = _FENCED_NAMES if key == "properties" else fenced_defs
             out[key] = {
                 name: _fence_lengths(sub, fenced_defs, fenced=fenced or name in names)
                 for name, sub in value.items()
