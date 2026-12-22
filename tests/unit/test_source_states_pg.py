@@ -329,18 +329,20 @@ _FRESH = {
 # Writers that write the state their caller read: each of their callers must read it.
 _HANDED = {
     ("app.source_sync", "_write_mirrored_state"),
-    ("app.sources", "_update_state"),
+    ("app.sources", "_write_detail"),
     # A slack source's own state, which each caller reads through `state_of`.
     ("app.slack_sources", "write_own"),
     # A revision turn's commit, on the state `_commit` read through `current`.
     ("app.source_worker_turns", "_revision_commit"),
 }
+# Helpers that hand the state their caller read on to a writer of `_HANDED`: each of their
+# callers must read it too.
+_HANDING = {("app.sources", "_update_state")}
 _READ_MODIFY_WRITE = {
     ("app.assigned_sources", "_approve"),
     ("app.rolling_sweep", "_write_state"),
     ("app.source_sync", "_write_state"),
     ("app.source_sync", "_write_mined"),
-    ("app.sources", "request_full_turn"),
     ("app.source_worker_turns", "_commit"),
     ("app.source_worker_turns", "_qualify_noted"),
     ("app.source_worker_turns", "_record"),
@@ -452,8 +454,9 @@ def test_every_read_a_write_starts_from_reads_the_maps() -> None:
     """Each read-modify-write, each caller of a writer handed its state, each helper they
     read through and each read that mines by the maps reads the state with its maps."""
     calls = _calls()
-    handed = {name for _, name in _HANDED}
+    handed = {name for _, name in _HANDED | _HANDING}
     callers = {where for where, found in calls.items() if _calls_named(found, handed)}
+    callers -= _HANDING
     for where in (_READ_MODIFY_WRITE - _HANDED) | callers | _MAPS_HELPERS | _MAPS_READERS:
         assert _reads_maps(calls[where]), where
 

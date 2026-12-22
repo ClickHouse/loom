@@ -64,7 +64,7 @@ ui:
 `ui.help_pointer` says where a person gets help: a channel, a link or a team, on one
 line of at most 200 characters, with no end mark of its own. A note the person cannot
 act on alone, such as the one for a person the platform has no verified email for, ends
-with "For help: <pointer>.". Empty, the default, leaves the sentence out.
+with "For help: `<pointer>`.". Empty, the default, leaves the sentence out.
 
 A person is answered only when the platform has confirmed their email. Everyone else is
 told privately that the app cannot tell who they are, and Loom is not asked.

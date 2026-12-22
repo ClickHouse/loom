@@ -14425,7 +14425,46 @@ in ClickHouse as before.
      `tests/integration/test_knowledge_job_leases_pg.py` check N's side; the
      mixed-version gate does not check this rule.
 
-643. **An accepted invitation keeps no stored answer** (no migration; wire change:
+643. **An upstream that turned its API off** (`343_upstream_disabled_gate.sql`, no
+     statement; `sources.UPSTREAM_DISABLED_MIGRATION`; the sync status
+     `upstream_disabled` and the sync-state keys `disabled`, `probe` and `last_ok_at`;
+     `upstream_disabled` in the `server_features` of `knowledge.source.worker.claim`
+     answers). N-1 reads the status `upstream_disabled` as one it does not know: its
+     health reads `unknown`, its sync pass does not skip the source and its claims offer
+     a worker source again, so while N-1 leads the pass a disabled source turns once a
+     pass and ends as N-1 reads the 403, a refused credential on the listing or an item's
+     own refusal, until N's next turn records `upstream_disabled` again. A source a
+     passing check released has the status `""` and a request, which N-1 reads as a
+     requested source not synced since, and turns. N-1's native turn and its worker
+     commit carry `last_ok_at`, `disabled` and `probe` through their merge without
+     moving them, and N shows `disabled` only beside the status `upstream_disabled`. An
+     ok state N-1 wrote holds no `last_ok_at` or an older one: N dates its success by
+     its `last_synced_at`, and N's turn over it that does not end ok, a rate-limited one
+     say, records that time as `last_ok_at`, so the source keeps its last success. A
+     state N-1 left failing is dated by its `last_complete_at`, which N-1 stamps on each
+     ok turn that handled every file, and from its registration only without one, so a
+     source failing since before the upgrade may raise `LoomSourceSyncBehind` at once.
+     N-1's turn of a mirrored source writes the source's namespace row with its request
+     and codes alone and drops the three keys; after an ok one N reads its
+     `last_synced_at` as above, and after a failed one, until N's next ok turn of it,
+     the source is dated from its registration and may raise `LoomSourceSyncBehind`.
+     A worker commits `error: upstream_disabled` only after a claim answer that lists
+     the word, and N-1 refuses an error code it does not know with a 422, so N lists
+     the word only once `machines.fleet_at_cached` says every live replica runs the
+     migration: no commit an N claim led to carries the code to N-1.
+     `disabled_action` alone N-1 names in `ignored_args`. On a rollback an N replica
+     reads the fleet up to `FLEET_CACHE_S` (30 s) late, so for that long a worker may
+     send the code to an N-1 replica, which refuses the commit: the turn's ending is
+     lost until its claim lapses and the source is offered again. An N-1 replica answers
+     Health → Sources rows without `status`, `disabled` and `dependency_hold`, and the
+     dashboard's State cell then shows the row's error. A rollback leaves the three keys
+     and some statuses `upstream_disabled`: N-1 carries the keys and turns such a source
+     at its next pass. `tests/unit/test_source_worker_ops.py` checks the gate,
+     `tests/unit/test_source_state_round_trip.py` the writers that carry the keys and
+     `tests/unit/test_source_freshness.py` the dating of a state N-1 wrote; the
+     mixed-version gate does not check this rule.
+
+644. **An accepted invitation keeps no stored answer** (no migration; wire change:
      `replays` of `grants.accept_invite` in `GET /v1/operations` and
      `ops.capabilities`). N declares `grants.accept_invite` `replays=False`: it neither
      stores the answer of a keyed call nor reads one, so a repeat of the key runs the
@@ -14437,7 +14476,10 @@ in ClickHouse as before.
      in-progress claim for the op, so a duplicate that reaches N while the first call
      runs is answered by the handler, as used until the first call's grant has landed,
      where N-1 answers 503 `IDEMPOTENT_IN_PROGRESS`; a key reused with another body runs
-     on N and is 409 `IDEMPOTENT_CONFLICT` on N-1. By default no SDK resends the op
+     on N and is 409 `IDEMPOTENT_CONFLICT` on N-1. Those answers of N-1 are for a key
+     whose first call reached N-1: a first call on N leaves no claim and no answer, so a
+     duplicate or a repeat of it that reaches N-1 runs the handler there, and N-1 stores
+     that call's answer for 24 hours. By default no SDK resends the op
      after a timeout, as it is not idempotent. Under a policy that resends after every
      timeout, the Python SDK's resend carries the call's key: N-1 answers it 503
      `IDEMPOTENT_IN_PROGRESS` or the stored answer, and N runs the handler. An answer

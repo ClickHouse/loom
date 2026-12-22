@@ -1877,7 +1877,7 @@ memories, oldest first, and suggests keeping, dropping or rewriting each. A memo
 decided says `undecided` in its note, `undecided, said=assistant` when the assistant
 alone said it, and one legend line under the list explains them. Nothing is applied
 until you answer: "ok" applies the suggestion, "ok, but keep 4" changes one,
-"2: <new text>" rewrites one, and "later" applies nothing. Keeping a memory that updates
+"2: `<new text>`" rewrites one, and "later" applies nothing. Keeping a memory that updates
 an older one replaces the older one. The agent relays one line of what was kept, edited
 and dropped, which quotes each kept memory that the assistant alone said or nobody
 decided as now recorded as your decision; say "undo" to bring the dropped ones back. Ask

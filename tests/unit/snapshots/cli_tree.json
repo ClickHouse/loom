@@ -49654,7 +49654,7 @@
             "check": {
              "prog": "loom knowledge source check",
              "usage": null,
-             "description": "Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). Exit 0 only when the source was reached: 1 when it was not, or when the server refused or did not answer; 2 when the command line is wrong.",
+             "description": "Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written but the release of a source whose upstream API was turned off (knowledge.source.check). Exit 0 only when the source was reached: 1 when it was not, or when the server refused or did not answer; 2 when the command line is wrong.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -55827,7 +55827,7 @@
             },
             {
              "dest": "check",
-             "help": "Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). Exit 0 only when the source was reached: 1 when it was not, or when the server refused or did not answer; 2 when the command line is wrong.",
+             "help": "Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written but the release of a source whose upstream API was turned off (knowledge.source.check). Exit 0 only when the source was reached: 1 when it was not, or when the server refused or did not answer; 2 when the command line is wrong.",
              "metavar": "check"
             },
             {

@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -293,17 +294,18 @@ def test_a_leftover_argument_is_refused_unless_it_is_another_fields_token() -> N
     says it may be the credential and names where the options and fields are listed."""
     fields = ["host", "limits", "required_filters", "credential"]
     tokens = ["host=ch.example.com", "limits.max_execution_s:=20", "required_filters.a.b=ts"]
+    listing = "loom call live.source.add --help --server https://loom.example.com"
 
     def refused(*given: str) -> str | None:
-        return cli_secrets.leftover_refusal("add", ADD, given, ["credential"], fields)
+        return cli_secrets.leftover_refusal("add", ADD, given, ["credential"], fields, listing)
 
     assert refused(*tokens) is None
     for token in ("credential=x", "credential:=1", "credential.x=1"):
         assert refused(token) == cli_secrets.refusal("add", "credential"), token
-    stray = cli_secrets.stray_refusal("add", ADD, "credential")
+    stray = cli_secrets.stray_refusal("add", ADD, "credential", listing)
     for token in ("x", "--x", "=x", "-c", "1a=b", PADDED, "hots=ch.example.com", "--jsn"):
         assert refused(*tokens, token) == stray, token
-    assert "no field of live.source.add" in stray and "loom call live.source.add --help" in stray
+    assert "no field of live.source.add" in stray and f"the fields ({listing})," in stray
 
 
 @pytest.mark.parametrize(
@@ -317,8 +319,29 @@ def test_a_misspelt_field_or_option_exits_2_saying_it_may_be_the_credential(
     code, out, err = _live(capsys, verb, "--credential-env", "LIVE_PW", given)
     assert code == 2 and out == ""
     op = ADD if verb == "add" else ROTATE
-    assert err == cli_secrets.stray_refusal(f"loom live source {verb}", op, "credential") + "\n"
+    command, listing = f"loom live source {verb}", f"loom call {op} --help"
+    assert err == cli_secrets.stray_refusal(command, op, "credential", listing) + "\n"
     assert given not in err
+    assert server.bodies == {}
+
+
+@pytest.mark.parametrize("verb", ["add", "rotate"])
+def test_a_refused_leftover_lists_the_fields_at_the_server_the_run_named(
+    wired: Wire, capsys: pytest.CaptureFixture[str], verb: str
+) -> None:
+    """`loom call <op> --help` reads the op's reference from the server the run names, so
+    the line that lists the fields repeats the run's `--server` and `--profile`, and no
+    `--org`, which that form of `loom call` does not send. An argument argparse itself
+    refuses ends the parse with no parsed option to repeat: its refusal names the op alone."""
+    server = wired(_server(_row()))
+    op = ADD if verb == "add" else ROTATE
+    session = ["--server", "https://loom.example.com", "--profile", "work"]
+    code, out, err = _live(capsys, verb, *session, "--credential-env", "LIVE_PW", "hots=x")
+    assert code == 2 and out == ""
+    assert f"the fields ({shlex.join(['loom', 'call', op, '--help', *session])})," in err
+    code, out, err = _live(capsys, verb, *session, f"--json={CANARY}")
+    assert code == 2 and out == ""
+    assert f"the fields of {op}," in err and "loom call" not in err
     assert server.bodies == {}
 
 
