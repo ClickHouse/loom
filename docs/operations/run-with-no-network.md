@@ -5,8 +5,9 @@ network off, a laptop under a policy that asks for proof. Set up as this page de
 it embeds with a local model on the CPU, and its LLM is the fake client, which sends
 nothing. This page gives what to put on the disk while the machine still has a network,
 the settings that refuse the server's outbound calls to hosts you did not list, the
-embedder each install starts with, how to confirm the setup, and the senders those
-settings do not cover.
+embedder each install starts with, how to confirm the setup, how to index a checkout
+that is on the same disk, the senders those settings do not cover, and what CI checks of
+all this.
 
 ## What it gives
 
@@ -220,6 +221,18 @@ from source or the image logs it when it first loads the model, which its boot d
 once for each model and kind of error. With the outbound settings off and the network
 down, the cause in the brackets is the failed request (`URLError`).
 
+## Indexing a checkout on the same disk
+
+A repository that is already on the machine's disk needs no remote. On a single-user
+server that only this machine reaches, Loom Lite included, list the directory that holds
+the checkout in `LOOM_CODE_LOCAL_ROOTS`, a startup setting, and add the repository by
+its path with `code.repo.add`:
+[a checkout on a single-user server](../features/code-index/repositories.md#a-checkout-on-a-single-user-server)
+gives the paths that are taken, the entry's name and its branch. Loom reads the checkout
+inside the [repository-job sandbox](code-index-operations.md#repository-job-sandbox),
+with no network, and a host without the sandbox answers `SANDBOX_UNAVAILABLE`. The
+index holds what the branch has committed.
+
 ## Senders outside the check
 
 The check covers the outbound calls of a server process.
@@ -255,8 +268,63 @@ The settings history (`loom settings history outbound_hosts_mode`, or
 which process made it: with sign-in off every caller is recorded under one subject
 ([runtime settings](runtime-settings.md#see-and-undo-past-changes)).
 
+## What CI checks
+
+Three checks run Loom under these settings where it cannot reach the network.
+
+**The `no-network` job** of the `ci` workflow runs a server from source on a Linux
+runner, with the local embedder and its ClickHouse on loopback. The server and the
+script that asks it run in one group, and the runner's firewall rejects and counts every
+packet of that group that does not stay on loopback, and every DNS packet, on loopback
+too (`scripts/gates/no_network_fence.sh`). The job asserts, in this order:
+
+1. A name lookup and two connects to a public address, made in that group, fail, and
+   each rule of the fence counts one of them.
+2. With no token, `scripts/gates/no_network_smoke.py` writes three memories and three
+   documents. A question that shares no content word with one memory finds it first, and
+   so does one for a document: the local model's vectors find them, not the words.
+3. A checkout added by its path gets its first index, and `code.search`, `code.symbol`
+   and `code.callers` answer from it.
+4. A webhook to `api.openai.com`, the default host of an endpoint setting, answers 422
+   with the allowlist's refusal. Health then counts one unlisted host, and the rows the
+   outbound host check records name that host and no other.
+5. The script and the server run in the fenced group, and after the run no rule of the
+   fence has counted a packet: no process of the group sent a DNS packet or one that
+   leaves loopback.
+
+**The offline phase of the standalone stack's smoke**
+(`scripts/gates/docker_quickstart_smoke.py`, in the `docker-smoke` workflow) starts the
+stack again on a container network with no route out, with `extractor` on the allowlist.
+A connect from the server's container to a public address fails, the server embeds with
+the model its image carries, a question finds a memory that shares no content word with
+it, a webhook to the host an endpoint setting names is refused, Health counts a refused
+host, and the server still reaches the extractor service.
+
+**A step of Loom Lite's smoke**, in the `lite` workflow on Linux x86-64, runs the
+`no-network` job's script inside the same fence against the installed
+`clickhouse-loom-lite --ephemeral`, with the model an earlier start fetched. It asserts
+what the job asserts, except the read of the recorded rows.
+
+What these checks leave unproven:
+
+- **Processes outside the fence.** The fence holds the server, the processes it starts
+  and the script. ClickHouse runs outside it, and every installer ran before it went up.
+- **The reranker.** No check searches with a `builtin:local` reranker.
+- **The compiler tiers.** They are off in the job, as they are on Loom Lite: the index
+  the script reads is the parser tier's.
+- **A sender on a timer longer than the run.** The job's server lives a few minutes, and
+  a worker whose first send comes later is not seen.
+- **What the checks do not call.** A sender behind an op, a worker or a dashboard page
+  that no check reaches is not exercised.
+- **Loom Lite, until its engine is published.** The `lite` workflow's smoke runs once
+  the engine release Lite pins is on PyPI. Until then the job from source is the
+  evidence.
+- **macOS and Windows.** The fence is a Linux firewall.
+
 ## Related
 
+- [A checkout on a single-user server](../features/code-index/repositories.md#a-checkout-on-a-single-user-server):
+  adding a repository by its path
 - [Outbound hosts](../architecture/security.md#outbound-hosts): what the check covers,
   the modes and the record of a refused call
 - [Outbound host enforcement](upgrades.md#outbound-host-enforcement): the settings
