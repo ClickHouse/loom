@@ -147,14 +147,19 @@ def _expand_pattern(
 ) -> list[tuple[str, str]]:
     """Every concrete (subpath, target) a `*` export names: the star is the
     name of each entry that exists under the source form of the target's
-    directory (`dist/src/features/*/index.js` → the dirs of `src/features/`)."""
+    directory (`dist/src/features/*/index.js` → the dirs of `src/features/`),
+    the first of them that lists one: for a target directly below a build
+    directory, the package's own directory last (`dist/*` → `dist/`, `src/`,
+    then the package's own entries)."""
     head, _, tail = target.partition("*")
     rel = head[2:] if head.startswith("./") else head.lstrip("/")
     segs = rel.rstrip("/").split("/") if rel.strip("/") else []
     roots = [rel]
     if segs and segs[0] in _BUILD_DIRS:
-        roots.append("/".join(["src", *segs[1:]]) + ("/" if rel.endswith("/") else ""))
-        roots.append("/".join(segs[1:]) + ("/" if rel.endswith("/") else ""))
+        slash = "/" if rel.endswith("/") else ""
+        roots.append("/".join(["src", *segs[1:]]) + slash)
+        # the package itself, as "", where no directory is left after the build one
+        roots.append("/".join(segs[1:]) + slash if segs[1:] else "")
     out: list[tuple[str, str]] = []
     for root in roots:
         base = pkg_dir / root if root else pkg_dir

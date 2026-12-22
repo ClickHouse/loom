@@ -1088,7 +1088,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   retarget, a link added or deleted, a file turned into one or back) that a read of those
   sources passes (of every member, under an umbrella root): it takes the first file it finds of the forms the export's target can
   have, `src/index.ts` before `src/index/index.ts` for `./dist/index.js`, and expands a
-  pattern export over the entries of its target's source root, so moving `src/index.ts`
+  pattern export over the entries of its target's source root (`dist/`, else `src/`, else
+  the package's own directory, for `./dist/*.js`), so moving `src/index.ts`
   to `src/index/index.ts` moves each other package's imports of that package. Only a
   package whose aliases the rewrite writes into another package's or member's config
   counts for an alias, so the one package of a checkout counts for none. A package's own

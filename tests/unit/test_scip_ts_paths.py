@@ -426,3 +426,43 @@ def test_an_alias_in_effect_takes_each_specifier_its_key_matches(tmp_path: Path)
         options = rewrite.in_effect(tmp_path / config)
         assert options.takes("@x/lib") and not options.takes("@y/lib")
     assert not rewrite.in_effect(tmp_path / "absent.json").takes("@x/lib")
+
+
+class _Recorded:
+    """The checkout as it is (`scip_ts_paths.Files`), each path a read asks about kept."""
+
+    def __init__(self) -> None:
+        self.asked: list[Path] = []
+
+    def is_file(self, path: Path) -> bool:
+        self.asked.append(path)
+        return path.is_file()
+
+    def is_dir(self, path: Path) -> bool:
+        self.asked.append(path)
+        return path.is_dir()
+
+    def entries(self, directory: Path) -> list[tuple[str, bool]]:
+        self.asked.append(directory)
+        return [(entry.name, entry.is_file()) for entry in sorted(directory.iterdir())]
+
+
+def test_a_pattern_export_of_a_build_directory_expands_over_the_package_s_own_entries(
+    tmp_path: Path,
+) -> None:
+    """`./*` exports `./dist/*.js`, and the package holds neither `dist` nor `src`: the last
+    source form of `dist/` is the package's own directory, as `src/a.ts` and then `a.ts`
+    are for `./dist/a.js`, so the pattern expands over the package's entries, `a.ts` and
+    `lib.ts`, and reads nothing outside the package, such as the host's `/lib`."""
+    rewrite = _load("scip_ts_paths")
+    lib = tmp_path / "packages" / "lib"
+    lib.mkdir(parents=True)
+    data = {"name": "@x/lib", "exports": {"./*": "./dist/*.js"}}
+    (lib / "package.json").write_text(json.dumps(data))
+    (lib / "a.ts").write_text("export const a = 1;\n")
+    (lib / "lib.ts").write_text("export const l = 1;\n")
+    read = _Recorded()
+    sources = rewrite.package_sources("@x/lib", lib, data, read)
+    assert sources == {"@x/lib/a": lib / "a.ts", "@x/lib/lib": lib / "lib.ts"}
+    assert sources == rewrite.package_sources("@x/lib", lib, data)
+    assert [path for path in read.asked if path != lib and lib not in path.parents] == []

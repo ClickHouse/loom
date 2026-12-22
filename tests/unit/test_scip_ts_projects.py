@@ -3325,6 +3325,31 @@ def test_sources_moved_reads_the_entries_a_pattern_export_expands_over(tmp_path:
     assert _MOD.sources_moved(tmp_path, base, [], deleted) is True
 
 
+def test_sources_moved_reads_a_pattern_export_of_a_missing_build_directory_in_the_package(
+    tmp_path: Path,
+) -> None:
+    """`./*` exports `./dist/*.js` from a package with neither `dist` nor `src`, so the
+    rewrite expands it over the package's own entries at either end of the window: one
+    that adds a file elsewhere moves no alias, and one that adds `b.ts` to the package,
+    or deletes `a.ts`, moves one, as the config check counts it."""
+    lib = tmp_path / "packages/lib"
+    _consumer(tmp_path)
+    data = {"name": "@x/lib", "exports": {"./*": "./dist/*.js"}}
+    _write(lib, "package.json", json.dumps(data))
+    _write(lib, "a.ts", "export const a = 1;\n")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "docs/notes.md", "notes\n")
+    head = _commit(tmp_path, "notes")
+    assert _MOD.sources_moved(tmp_path, base, ["docs/notes.md"], []) is False
+    _write(lib, "b.ts", "export const b = 1;\n")
+    _commit(tmp_path, "b")
+    added = "packages/lib/b.ts"
+    assert _MOD.sources_moved(tmp_path, head, [added], []) is True
+    assert _run("has-config", tmp_path, added, "--workspace-paths", "--base", head).returncode == 0
+    (lib / "a.ts").unlink()
+    assert _MOD.sources_moved(tmp_path, head, [], ["packages/lib/a.ts"]) is True
+
+
 def test_sources_moved_reads_a_linked_source_as_the_file_it_leads_to(tmp_path: Path) -> None:
     """`src/index.ts` may be a link to `shared/index.ts`: a window that deletes only
     `shared/index.ts` leaves the link leading nowhere, so `./dist/index.js` takes
