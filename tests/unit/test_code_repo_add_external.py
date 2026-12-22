@@ -220,7 +220,13 @@ async def test_a_name_in_use_in_the_org_is_refused(receiving: Any) -> None:
     receiving.ch.taken.add("widgets-main")
     with pytest.raises(ValidationError) as refused:
         await admin.handle_code_repo_add(_external())
-    assert refused.value.to_detail()["code"] == "REPO_EXISTS"
+    detail = refused.value.to_detail()
+    assert detail["code"] == "REPO_EXISTS"
+    # The sentence ends with the way through: either field names another namespace.
+    assert detail["message"] == (
+        "the namespace 'widgets-main' is taken in this org; give the index another name or "
+        "index_namespace"
+    )
     assert _registered(receiving) == []
 
 

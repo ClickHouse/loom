@@ -494,9 +494,11 @@ async def _register(
         # Checked again under the account claim sign-up and register hold: the probe took time.
         async with account_change(org, namespace):
             if await _namespace_taken(org, namespace):
+                # A branch added from an entry takes that entry's stem: no name is its to give.
+                other = "" if base_namespace else ", or give the index another name"
                 raise ValidationError(
                     f"{repo} @ {branch} is {namespace}, already in use here "
-                    "(join it if it is indexed)",
+                    f"(join it if it is indexed{other})",
                     code="REPO_EXISTS",
                 )
             await _require_branch_claim_fleet(name_stem)
@@ -922,7 +924,9 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_unindexed(input.org, repo, git_remote, branch)
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
-            f"the namespace {quoted_name(namespace)} is taken in this org", code="REPO_EXISTS"
+            f"the namespace {quoted_name(namespace)} is taken in this org; give the index "
+            "another name or index_namespace",
+            code="REPO_EXISTS",
         )
     classification = input.classification
     return await _register(
@@ -1004,7 +1008,8 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_unindexed(input.org, repo, git_remote, branch, by_path=by_path)
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
-            f"the namespace {namespace} that {repo} @ {branch} would get is taken in this org",
+            f"the namespace {namespace} that {repo} @ {branch} would get is taken in this org; "
+            "give the index another name",
             code="REPO_EXISTS",
         )
     # Again after the remote calls, the last step before the register: another add of
