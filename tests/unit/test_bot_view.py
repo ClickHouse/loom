@@ -1,7 +1,8 @@
 """The one cut of a bot's per-namespace fields (`server/identity/app/bot_view.py`): a
 platform admin reads a bot's registered roles as the registry holds them, anyone else the
 roles its org-wide view reaches; with auth off nothing is cut, and a view that cannot be
-told refuses the page rather than answering part of it."""
+told refuses the page rather than answering part of it. The statements that keep to a
+view take it in one form, its lists in order."""
 
 from __future__ import annotations
 
@@ -48,6 +49,16 @@ def test_a_view_admits_what_the_org_wide_view_admits() -> None:
     assert bot_view.in_view("triage", VIEW)
     assert not bot_view.in_view("vault", VIEW)
     assert not bot_view.in_view(f"{COLLECTION_PREFIX}research", VIEW)
+
+
+def test_the_statements_take_the_view_in_one_form() -> None:
+    view = OrgWideView(hidden=frozenset({"vault", "archive"}), readable=frozenset({"c:b", "c:a"}))
+    hidden, scope, scope_params = bot_view.cut_of(view)
+    assert hidden == ["archive", "vault"]
+    assert "startsWith(namespace, {col_prefix:String})" in scope
+    assert scope_params == {"col_prefix": COLLECTION_PREFIX, "col_readable": ["c:a", "c:b"]}
+    every = OrgWideView(hidden=frozenset(), readable=None)
+    assert bot_view.cut_of(every) == bot_view.cut_of(None) == ([], "", {})
 
 
 async def test_the_view_is_the_org_wide_view_of_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:

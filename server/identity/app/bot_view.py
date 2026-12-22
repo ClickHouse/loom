@@ -8,8 +8,10 @@ the one exception: the registry as it is saved."""
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Any, NamedTuple
 
 from server.auth import authz
+from server.auth.context import collections_where
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view
 from server.core.errors import BackendUnavailableError
@@ -26,6 +28,24 @@ async def view_for(info: AuthInfo | None, org: str) -> OrgWideView | None:
     if view is None:
         raise BackendUnavailableError("the restricted namespaces of an org cannot be read yet")
     return view
+
+
+class Cut(NamedTuple):
+    """A view as a statement keeps to it: the namespaces it hides by name, and the WHERE
+    fragment on `namespace` that leaves out the collections it may not read, with its
+    parameters (`collections_where`; "" for every collection)."""
+
+    hidden: list[str]
+    scope: str
+    scope_params: dict[str, Any]
+
+
+def cut_of(view: OrgWideView | None) -> Cut:
+    """The statements' form of `view`, each list in order; with no view, nothing is cut."""
+    if view is None:
+        return Cut([], "", {})
+    readable = None if view.readable is None else sorted(view.readable)
+    return Cut(sorted(view.hidden), *collections_where(readable))
 
 
 def in_view(ns: str, view: OrgWideView | None) -> bool:

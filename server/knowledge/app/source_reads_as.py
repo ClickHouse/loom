@@ -8,7 +8,6 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from server.auth.org_view import OrgWideView
 from server.core.ch import set_query_tag
 from server.knowledge.store import sources as sources_store
 
@@ -37,20 +36,27 @@ NO_MAPPINGS: Final = MappedSources({}, complete=True)
 
 
 async def mapped_sources(
-    org: str, labels: Sequence[str], *, view: OrgWideView | None
+    org: str,
+    labels: Sequence[str],
+    *,
+    hidden: Sequence[str],
+    scope: str,
+    scope_params: dict[str, Any],
 ) -> MappedSources:
     """The org's active sources mapping any of `labels`, at most READS_AS_SOURCES_MAX,
-    each under the labels it maps. The view cuts the read itself (None: nothing is cut), so
-    a source the reader cannot see is never named and never decides `complete`. No label
-    reads nothing."""
+    each under the labels it maps. The reader's view cuts the read itself: the namespaces
+    it hides (`hidden`) and the collections `scope` leaves out (`collection_clause`'s
+    fragment and its `scope_params`), so a source the reader cannot see is never named and
+    never decides `complete`. No label reads nothing."""
     if not labels:
         return NO_MAPPINGS
     set_query_tag("knowledge.source.reads_as")
     rows = await sources_store.reads_as_rows(
         org,
         labels,
-        hidden=sorted(view.hidden) if view is not None else [],
-        readable=None if view is None or view.readable is None else sorted(view.readable),
+        hidden=hidden,
+        scope=scope,
+        scope_params=scope_params,
         limit=READS_AS_SOURCES_MAX + 1,
     )
     wanted = set(labels)

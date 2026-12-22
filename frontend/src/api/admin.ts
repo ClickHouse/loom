@@ -868,12 +868,7 @@ export const BY_EMAIL_NOT_READY = "Not every Loom replica can find erasures by e
  *  namespace-scoped erasures on their accessible namespaces. */
 export async function listErasures(
   id: Pick<Identity, "org">,
-  opts: {
-    limit?: number;
-    status?: ErasureListRow["status"];
-    personEmail?: string;
-    cursor?: string;
-  } & RequestOpts = {},
+  opts: { limit?: number; status?: ErasureListRow["status"]; personEmail?: string; cursor?: string } & RequestOpts = {},
 ): Promise<{ rows: ErasureListRow[]; next_cursor?: string | null }> {
   const body: Record<string, unknown> = {
     org: id.org,
@@ -884,11 +879,11 @@ export async function listErasures(
   if (opts.cursor) body["cursor"] = opts.cursor;
   // The speaker erasures of the person with this email (admins; the server matches its hash).
   if (opts.personEmail) body["person_email"] = opts.personEmail;
-  const out = await post<{
-    rows: ErasureListRow[];
-    next_cursor?: string | null;
-    ignored_args?: string[];
-  }>("/v1/erasure.list", body, opts.signal);
+  const out = await post<{ rows: ErasureListRow[]; next_cursor?: string | null; ignored_args?: string[] }>(
+    "/v1/erasure.list",
+    body,
+    opts.signal,
+  );
   if (opts.personEmail && out.ignored_args?.includes("person_email")) throw new Error(BY_EMAIL_NOT_READY);
   return out;
 }
@@ -1069,14 +1064,7 @@ export interface ExposureRow {
 export interface OwnerReport {
   user_id: string;
   live_rows: number;
-  reads: {
-    namespace: string;
-    agent: string;
-    actor: string;
-    calls: number;
-    distinct_keys: number;
-    last_read: string;
-  }[];
+  reads: { namespace: string; agent: string; actor: string; calls: number; distinct_keys: number; last_read: string }[];
 }
 
 /** The readers an owner report lists, the most frequent first. */
@@ -1092,13 +1080,7 @@ export async function getOwnerReport(
 ): Promise<OwnerReport> {
   return post(
     "/v1/memory.owner_report",
-    {
-      org: id.org,
-      namespace: id.namespace,
-      user_id: userId,
-      since_hours: OWNER_REPORT_HOURS,
-      limit: OWNER_READS,
-    },
+    { org: id.org, namespace: id.namespace, user_id: userId, since_hours: OWNER_REPORT_HOURS, limit: OWNER_READS },
     opts.signal,
   );
 }
@@ -1606,11 +1588,10 @@ export async function memoryHistory(
   period: { since?: string; until?: string; cursor?: string } = {},
 ): Promise<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null }> {
   const sent = Object.fromEntries(Object.entries(period).filter(([, value]) => value));
-  const out = await post<{
-    rows: MemoryHistoryEntry[];
-    next_cursor?: string | null;
-    ignored_args?: string[];
-  }>("/v1/memory.history", { ...id, memory_key: memoryKey, limit, ...sent });
+  const out = await post<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null; ignored_args?: string[] }>(
+    "/v1/memory.history",
+    { ...id, memory_key: memoryKey, limit, ...sent },
+  );
   const ignored = (out.ignored_args ?? []).filter((name) => name in sent);
   if (ignored.length) throw new Error(`This server does not read ${ignored.join(", ")} on memory.history.`);
   return out;
@@ -1747,11 +1728,7 @@ export async function adminSettingSet(name: string, value: unknown, expected: un
 
 /** POST /v1/admin/settings.set with `clear` — back to the environment's value or the default. */
 export async function adminSettingReset(name: string, expected: unknown): Promise<SettingChanged> {
-  const out = await post<SettingSetAnswer>("/v1/admin/settings.set", {
-    name,
-    clear: true,
-    expected,
-  });
+  const out = await post<SettingSetAnswer>("/v1/admin/settings.set", { name, clear: true, expected });
   return { setting: out.setting, warnings: out.warnings ?? [] };
 }
 

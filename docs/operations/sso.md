@@ -626,8 +626,9 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   `"generate_key": true` the answer carries the private key, once, and a
   `warning` to send the request again if saving it may not have finished),
   `/v1/admin/bots.list`, which lists the bots of the orgs that admit the caller
-  (an org admin reads it too, below), and `/v1/admin/bots.disable`; `/v1/admin/sso.adopt`,
-  `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. A route that
+  (an org admin reads it too, below), and `/v1/admin/bots.disable`;
+  `/v1/admin/sso.adopt`, `sso.link`, `sso.unlink` and `sso.password_link` mirror
+  `loom sso`. A route that
   finds its row by a name, and the org from the row, answers a row in an org that
   refuses the admin as it answers a name nobody holds: `bots.disable` answers
   `disabled: false`, `bots.provision_agent` the 422 of an unknown bot, and
@@ -671,11 +672,11 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   `loom bot disable` and `loom sso unlink` still revoke.
 - An org admin lists its own org's bots on the dashboard's Users → Bots, or with
   `loom call /v1/admin/bots.list`, which names another org only to answer 403. Each
-  bot's roles, the sources that map its identity labels, its use over the last 24
-  hours and its delegations keep to the org admin's view: a restricted namespace it
-  cannot read shows none of them, and nothing marks what was left out. A platform
-  admin's listing shows every role a bot is registered with, and cuts the rest to its
-  view as well. A platform admin disables a bot there (**Disable**), with
+  bot's roles, the sources that map its identity labels and its use over the last 24
+  hours keep to the org admin's view, as do the delegations the tab reads from
+  `delegation.list` (scope `org`): a restricted namespace it cannot read shows none of
+  them, and nothing marks what was left out. A platform admin's listing shows every
+  role a bot is registered with, and cuts the rest to its view as well. A platform admin disables a bot there (**Disable**), with
   `loom call /v1/admin/bots.disable --data '{"name": "…"}'`, or on the host with
   `loom bot disable --name …`; an org admin disables none.
 - Replacing or disabling a bot revokes its tokens up to the next second plus

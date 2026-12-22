@@ -21,7 +21,6 @@ from server.core import pg
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.naming import NOT_RESERVED_PG
-from server.core.principals import COLLECTION_PREFIX
 from server.knowledge.domain.assigned_source import ASSIGNMENT
 from server.knowledge.domain.source_bindings import (
     MERGED_KIND,
@@ -326,27 +325,28 @@ async def reads_as_rows(
     labels: Sequence[str],
     *,
     hidden: Sequence[str],
-    readable: Sequence[str] | None,
+    readable: Mapping[str, Any] | None,
     limit: int,
 ) -> list[tuple[str, str, tuple[str, ...]]]:
     """`sources.reads_as_rows` on the Postgres registry: the same rows, cut in the
-    statement. Options that do not parse map nothing; CASE, not AND, guards the cast."""
+    statement; `readable` leaves out the collections the caller cannot read (`_readable`).
+    Options that do not parse map nothing; CASE, not AND, guards the cast."""
     if not _held(org):
         return []
-    args: list[Any] = [org, _names(labels), _names(hidden), limit]
-    collections = ""
-    if readable is not None:
-        collections = " AND (NOT starts_with(namespace, $5) OR namespace = ANY($6::text[]))"
-        args += [COLLECTION_PREFIX, _names(readable)]
+    scope, extra = _readable(readable)
     found = await pg.fetch(
         f"SELECT namespace, name, options_json FROM {TABLE} "
         "WHERE org = $1 AND active AND NOT pending_delete "
         "AND COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
         f"THEN jsonb_typeof(options_json::jsonb -> '{READS_AS}') = 'object' "
         f"AND (options_json::jsonb -> '{READS_AS}') ?| $2::text[] END, false) "
-        f"AND NOT (namespace = ANY($3::text[])){collections} "
+        f"AND NOT (namespace = ANY($3::text[])){scope} "
         "ORDER BY namespace, name LIMIT $4",
-        *args,
+        org,
+        _names(labels),
+        _names(hidden),
+        limit,
+        *extra,
     )
     return [(str(r["namespace"]), str(r["name"]), _mapped_labels(r["options_json"])) for r in found]
 

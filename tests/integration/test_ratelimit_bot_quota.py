@@ -4,7 +4,12 @@ admin sets a daily request quota, and the bot's call past it answers 429
 of another org answers 404 and keeps no quota of its own; a clear binds a second process
 within one override refresh; and ledger rows naming the bot past its daily cost refuse its
 next call with `bot_daily_cost`. The tokens are signed with the secret this process and
-the servers both read."""
+the servers both read.
+
+A delegation token that reads as a person for the bot, and the bot acting strictly for the
+person, spend the same daily cap through the real routes in this process, where the
+consent that issues a delegation token runs: the call past it answers 429 with a
+`Retry-After` header, and another bot of the org is admitted."""
 
 from __future__ import annotations
 
@@ -18,9 +23,18 @@ import httpx
 import pytest
 
 from server.auth.jwt import mint_token
+from server.core import ratelimit
+from server.core import runtime_overrides as ro
+from server.core.ratelimit import Limiter
+from server.settings import settings
 from tests.integration._eventually import budget_read_bound_s, overrides_adopted_sync
 from tests.integration._resources import unique_org
 from tests.integration._spawn import loom_server
+from tests.integration.test_delegation_consent import World, _op
+from tests.integration.test_delegation_consent import _bot as _world_bot
+from tests.integration.test_delegation_consent import world as world
+from tests.integration.test_delegation_tokens import _grant_ada, _keyed_bot, _search, _tokens
+from tests.integration.test_delegation_tokens import served as served
 
 pytestmark = pytest.mark.slow
 
@@ -250,3 +264,54 @@ def test_ledger_rows_naming_the_bot_past_its_daily_cost_refuse_its_next_call(
     detail = r.json()["detail"]
     assert (detail["reason"], detail["bot"], detail["limit_usd"]) == ("bot_daily_cost", name, 0.02)
     assert detail["spent_usd"] == pytest.approx(0.03)
+
+
+async def _token_for_ada(w: World, bot: str, shape: str) -> str:
+    """A token of `bot` that reads as ada: a delegation token she consented to, or the
+    bot's own token, flagged to act strictly for a person, which the server trusts to
+    name her."""
+    if shape == "delegation":
+        token, _ = await _tokens(w, bot, await _keyed_bot(w, bot))
+        return token
+    await _world_bot(w, bot, delegation="")
+    return mint_token(
+        subject=f"sa:{bot}",
+        org=w.org,
+        namespaces=[w.ordinary, w.restricted],
+        roles=["viewer"],
+        ttl_seconds=600,
+        bot_flags={"acting_for": "strict"},
+    )
+
+
+async def _search_as_ada(w: World, token: str, shape: str) -> httpx.Response:
+    if shape == "delegation":
+        return await _search(w, token, w.ordinary)
+    body = {"org": w.org, "namespace": w.ordinary, "query": "refund"}
+    return await _op(w, token, "memory.search", body, **{"X-Loom-On-Behalf-Of": w.ada})
+
+
+@pytest.mark.parametrize("shape", ["delegation", "strict"])
+async def test_a_delegation_and_a_strict_call_spend_the_bots_daily_cap(
+    world: World, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    w = world
+    bot, other = (f"q{uuid.uuid4().hex[:6]}x" for _ in range(2))
+    monkeypatch.setattr(settings, "trusted_callers", f"sa:{bot},sa:{other}")
+    await _grant_ada(w, w.ordinary)
+    tokens = {name: await _token_for_ada(w, name, shape) for name in (bot, other)}
+    # The caps bind once the tokens are made: the consent link a delegation starts from is
+    # a call of the bot too.
+    limiter = Limiter()
+    limiter.adopt({ro.RATELIMIT_SUBJECT: {(w.org, n): {"daily_requests": 3} for n in tokens}})
+    monkeypatch.setattr(ratelimit, "get_limiter", lambda: limiter)
+
+    answered = [(await _search_as_ada(w, tokens[bot], shape)).status_code for _ in range(3)]
+    assert answered == [200, 200, 200]
+    refused = await _search_as_ada(w, tokens[bot], shape)
+    assert refused.status_code == 429, refused.text[:400]
+    assert int(refused.headers["Retry-After"]) >= 1
+    detail = refused.json()["detail"]
+    assert (detail["reason"], detail["bot"]) == ("bot_daily_requests", bot)
+    admitted = await _search_as_ada(w, tokens[other], shape)
+    assert admitted.status_code == 200, admitted.text[:400]

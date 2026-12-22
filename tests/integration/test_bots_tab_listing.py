@@ -4,9 +4,10 @@ grant on R; the bot holds a role on both, declares the identity label `support`,
 source in each namespace maps, and has made requests in both; ada consented for it on both.
 
 The org admin's `bots.list` and `delegation.list` show the bot as an org in which it holds
-nothing in R would: its role, mapping, use and consent in N alone, and the same answers,
-field by field, after the bot works more in R, a second source there maps its label and bob
-consents for it on R alone. A platform admin reads both roles and every org's bots; only a
+nothing in R would: its role, mapping, use and consent in N alone, and the same listing,
+field by field, after the bot works more in R and a second source there maps its label; a
+consent bob gives on both namespaces lists N alone. A platform admin reads both roles and
+every org's bots; only a
 platform admin disables a bot; a namespace viewer lists nothing; and a consent an org admin
 listed and revoked ends the bot's token for it."""
 
@@ -32,6 +33,7 @@ from tests.integration.test_delegation_consent import (
     _now,
     _op,
     _query,
+    _rows,
     _signed_in,
 )
 from tests.integration.test_delegation_consent import world as world
@@ -205,15 +207,22 @@ async def test_an_org_admin_reads_the_bot_as_if_it_held_nothing_in_the_restricte
     assert row["use"] == {"requests": 2, "cost_usd": 0.5}
     [consented] = await _consent_rows(w, admin, bot)
     assert (consented["consent_id"], consented["namespaces"]) == (cid, [w.ordinary])
+    # As stored, ada's consent names R too: the listing cuts it.
+    assert [set(stored["namespaces"]) for stored in await _rows(w, bot)] == [
+        {w.ordinary, w.restricted}
+    ]
 
-    # The bot works more in R, a second source there maps its label, and bob consents for
-    # it on R alone: none of it reaches the org admin's answers.
+    # The bot works more in R and a second source there maps its label: none of it
+    # reaches the org admin's listing.
     await _requests(w, bot, w.restricted, 10)
     await _mapped_source(w, w.restricted, "contracts")
+    assert await _bot_row(w, admin, bot) == row
+    # bob, who holds a grant on R, consents on both namespaces: his consent lists N alone.
     await _grant(w, w.restricted, w.bob)
     await _consents(w, w.bob, bot, key)
-    assert await _bot_row(w, admin, bot) == row
-    assert await _consent_rows(w, admin, bot) == [consented]
+    listed = {c["person"]: c for c in await _consent_rows(w, admin, bot)}
+    assert listed.keys() == {w.ada, w.bob} and listed[w.ada] == consented
+    assert listed[w.bob]["namespaces"] == [w.ordinary]
 
     operator = await _bot_row(w, _operator(w), bot, org=w.org)
     assert operator["namespace_roles"] == [f"{w.ordinary}=viewer", f"{w.restricted}=viewer"]
@@ -229,8 +238,14 @@ async def test_an_org_admin_lists_only_its_own_org_and_a_platform_admin_every_or
     other, ns = unique_org("bots-tab"), f"desk-{uuid.uuid4().hex[:6]}"
     await _namespace(w.ch, other, ns, classification="standard")
     theirs = f"other{uuid.uuid4().hex[:6]}x"
-    body = {"name": theirs, "org": other, "namespace_roles": [f"{ns}=viewer"]}
-    assert (await _admin_post(w, _operator(w), "bots.create", body)).status_code == 200
+    body = {
+        "name": theirs,
+        "org": other,
+        "namespace_roles": [f"{ns}=viewer"],
+        "generate_key": True,
+    }
+    made = await _admin_post(w, _operator(w), "bots.create", body)
+    assert made.status_code == 200, made.text[:400]
     admin = _org_admin(w)
 
     listed = await _admin_post(w, admin, "bots.list", {})

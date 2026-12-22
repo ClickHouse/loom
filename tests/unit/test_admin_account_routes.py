@@ -674,7 +674,7 @@ def _registered_bot(name: str, org: str, ns_roles: list[tuple[str, str]]) -> dic
 def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Auth on, the `_LISTING` registry and every reader's view hiding `r`. `state` holds
     the orgs the acted-for decision is asked in (`asked`) and refuses (`refused`), and
-    each use read (`use`: org, bots, hidden, readable)."""
+    each use read (`use`: org, bots, hidden, readable collections)."""
     from server.auth import scim
     from server.auth.org_view import OrgWideView
     from server.insights.app import admin_routes
@@ -692,7 +692,9 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return OrgWideView(hidden=frozenset({"r"}), readable=None)
 
     async def use_in_view(org: str, bots: Any, **cut: Any) -> dict[str, Any]:
-        state["use"].append((org, list(bots), cut["hidden"], cut["readable"]))
+        state["use"].append(
+            (org, list(bots), cut["hidden"], cut["scope_params"].get("col_readable"))
+        )
         return {bots[0]: {"requests": 2, "cost_usd": 0.5}}
 
     async def fleet_at_cached(migration: int) -> bool:
@@ -760,7 +762,7 @@ def test_a_viewer_a_namespace_admin_and_a_scoped_token_are_refused(
     assert listing["use"] == []
 
 
-def test_an_org_admin_refused_in_its_own_org_lists_nothing(listing) -> None:
+def test_an_org_admin_refused_in_its_own_org_is_refused(listing) -> None:
     listing["refused"].add("o1")
     answer = _list_bots("org_admin")
     assert answer.status_code == 403, answer.text
@@ -842,12 +844,12 @@ async def test_at_most_eight_orgs_are_read_at_once_each_with_its_own_view(
         await asyncio.sleep(0.001)
         return OrgWideView(hidden=frozenset({f"hidden-{org}"}), readable=None)
 
-    async def mapped_sources(org: str, labels: Any, *, view: OrgWideView) -> Any:
-        seen.append(("mapped", org, view.hidden))
+    async def mapped_sources(org: str, labels: Any, **cut: Any) -> Any:
+        seen.append(("mapped", org, cut))
         return source_reads_as.NO_MAPPINGS
 
-    async def use_in_view(org: str, bots: Any, *, hidden: Any, readable: Any) -> dict[str, Any]:
-        seen.append(("use", org, frozenset(hidden)))
+    async def use_in_view(org: str, bots: Any, **cut: Any) -> dict[str, Any]:
+        seen.append(("use", org, cut))
         await asyncio.sleep(0.001)
         flying["now"] -= 1
         return {bots[0]: {"requests": int(org[-2:]), "cost_usd": 0.0}}
@@ -875,7 +877,11 @@ async def test_at_most_eight_orgs_are_read_at_once_each_with_its_own_view(
     assert {(kind, org) for kind, org, _ in seen} == {
         (kind, f"org-{i:02d}") for kind in ("mapped", "use") for i in range(20)
     }
-    assert all(hidden == {f"hidden-{org}"} for _, org, hidden in seen)
+    # Both reads of an org keep to its one view, in the same words.
+    assert all(
+        cut == {"hidden": [f"hidden-{org}"], "scope": "", "scope_params": {}}
+        for _, org, cut in seen
+    )
     monkeypatch.setattr(admin_account_routes, "_ORG_READS_AT_ONCE", 1)
     flying["most"] = 0
     assert await admin_account_routes.bots_list(body, None) == answer
@@ -889,3 +895,5 @@ async def test_at_most_eight_orgs_are_read_at_once_each_with_its_own_view(
     monkeypatch.setattr(bot_view, "view_for", unreadable)
     with pytest.raises(BackendUnavailableError):
         await admin_account_routes.bots_list(body, None)
+    # The reads still running when the view failed have stopped: none outlives the request.
+    assert asyncio.all_tasks() == {asyncio.current_task()}

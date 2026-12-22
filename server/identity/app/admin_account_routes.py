@@ -4,9 +4,8 @@ listing also answers an org admin, for its own org."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Coroutine, Iterable
 from datetime import datetime
 from typing import Annotated, Any, NamedTuple
 
@@ -18,6 +17,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView
 from server.core import bot_quota
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import set_query_tag
 from server.core.input_bounds import ClosedModel
 from server.core.listed_names import quoted_name
@@ -424,10 +424,11 @@ async def bots_list(
     on its token's own subject, so listing it opens nothing. The quota is bot-wide, as
     set. `use` is null, and `use_unread` true, when the ledger cannot be read.
 
-    An org in which the subject the token acts for is refused lists no bot, as if it
-    held none. A decision or a view that cannot be read in one org answers 503, never a
-    partial list. Each org's view is read first, then its mappings and its use together,
-    for eight orgs at a time."""
+    A platform admin's listing naming no org leaves out an org in which the subject the
+    token acts for is refused, as if it held no bot; a named org that refuses it answers
+    403. A decision or a view that cannot be read in one org answers 503, never a partial
+    list. Each org's view is read first, then its mappings and its use together, for
+    eight orgs at a time."""
     set_query_tag("admin.bots_list")  # this route is not under the transports
     org = input.org
     if info is not None and not info.has_role(Role.PLATFORM_ADMIN):
@@ -469,32 +470,26 @@ _ORG_READS_AT_ONCE = 8
 async def _org_reads(
     info: AuthInfo | None, names: dict[str, list[str]], flags: dict[str, bot_flags.BotFlags]
 ) -> dict[str, _OrgRead]:
-    """Each org's view and what it cuts. The first view that cannot be read raises its 503
-    and ends the reads still running, so no partial list is answered."""
-    slots = asyncio.Semaphore(_ORG_READS_AT_ONCE)
+    """Each org's view and what it cuts. The first read that fails raises (a view that
+    cannot be read: 503) once the reads still running have stopped, so no partial list is
+    answered and no read outlives the request."""
 
     async def read(org: str, bots: list[str]) -> _OrgRead:
-        async with slots:
-            view = await bot_view.view_for(info, org)
-            labels = sorted({label for name in bots for label in flags[name].reads_as})
-            readable = None if view is None or view.readable is None else sorted(view.readable)
-            mapped, use = await asyncio.gather(
-                source_reads_as.mapped_sources(org, labels, view=view),
-                bot_use.use_in_view(
-                    org,
-                    bots,
-                    hidden=sorted(view.hidden) if view is not None else [],
-                    readable=readable,
-                ),
-            )
-            return _OrgRead(view, mapped, use)
+        view = await bot_view.view_for(info, org)
+        hidden, scope, scope_params = bot_view.cut_of(view)
+        labels = sorted({label for name in bots for label in flags[name].reads_as})
+        reads: tuple[Coroutine[Any, Any, Any], ...] = (  # `_OrgRead`'s fields after the view
+            source_reads_as.mapped_sources(
+                org, labels, hidden=hidden, scope=scope, scope_params=scope_params
+            ),
+            bot_use.use_in_view(org, bots, hidden=hidden, scope=scope, scope_params=scope_params),
+        )
+        return _OrgRead(view, *await gather_or_cancel(*reads))
 
-    tasks = [asyncio.create_task(read(org, bots)) for org, bots in names.items()]
-    try:
-        return dict(zip(names, await asyncio.gather(*tasks), strict=True))
-    finally:
-        for task in tasks:  # a done task ignores it
-            task.cancel()
+    done = await bounded_gather(
+        _ORG_READS_AT_ONCE, [read(org, bots) for org, bots in names.items()]
+    )
+    return dict(zip(names, done, strict=True))
 
 
 def _listed(
