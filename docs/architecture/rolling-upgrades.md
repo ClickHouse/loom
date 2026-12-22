@@ -13434,7 +13434,7 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_source_gdrive_gate.py` checks the gate; the mixed-version
      gate does not check this rule.
 
-608. **Qualification turns on request and nightly, and the leak probe** (no migration;
+611. **Qualification turns on request and nightly, and the leak probe** (no migration;
      `features` on `knowledge.source.worker.claim`, `qualify.canary` and the reasons
      `request` and `nightly` in its answer, `canary_put` on
      `knowledge.source.worker.commit`, `qualify` on `knowledge.source.sync_now`; the
