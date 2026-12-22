@@ -438,8 +438,8 @@ def test_a_search_query_arm_sets_only_the_knobs_that_op_takes() -> None:
 
 def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> None:
     """Fails when an arm through `search.query` asks for other sections, sends a field
-    that op does not take, scores anything but the knowledge section's hits, or holds
-    the deployment's reranker against it."""
+    that op does not take or a reranker it does not name, scores anything but the
+    knowledge section's hits, or holds the deployment's reranker against it."""
     queries = [
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]

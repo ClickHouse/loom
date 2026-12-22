@@ -278,7 +278,7 @@ def test_a_search_query_arm_scores_its_knowledge_section_at_the_op_defaults() ->
     literal = "dropped"
     with pytest.raises(SystemExit, match="literal passes failed"):
         bk.search(post, "o", "beir-x", {"q1": "x"}, {"q1": {"d1": 1}}, params, "search.query")
-    with pytest.raises(SystemExit, match="the harness holds it at its own default"):
+    with pytest.raises(SystemExit, match="the harness holds it at search.query's default"):
         bk.arm_params(["collapse_sections=true"], "search.query")
 
 
