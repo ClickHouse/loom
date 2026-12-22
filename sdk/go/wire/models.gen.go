@@ -9722,6 +9722,23 @@ type IdentityEntry struct {
 	Decision     Optional[IdentityDecisionRef] `json:"decision,omitempty"`
 }
 
+// IdentityMembersInInput is the request to identity.members_in.
+type IdentityMembersInInput struct {
+	Org     *string  `json:"org,omitempty"`
+	Group   string   `json:"group"`
+	Persons []string `json:"persons"`
+}
+
+// IdentityMembersInOutput is the response from identity.members_in.
+type IdentityMembersInOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	AllMembers  bool               `json:"all_members"`
+	Unresolved  int64              `json:"unresolved"`
+}
+
 // InboxCount is a model used by Loom operations.
 type InboxCount struct {
 	Inbox     string           `json:"inbox"`

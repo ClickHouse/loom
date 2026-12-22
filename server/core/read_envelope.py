@@ -147,7 +147,7 @@ REASON_WORDS: Final = {
     "credential": "its stored key could not be read",
     "upstream_error": "the source answered with an error",
     "mapping_changed": "its tool changed and needs approval",
-    "owner": "another person's connected account",
+    "owner": "a connected account read only in its owner's own session",
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
 }

@@ -8,7 +8,7 @@ export type {
   TokenRevoked,
   TokenRow,
 } from "./account.js";
-export type { Body, Scope } from "./agent.js";
+export type { AgentOptions, Body, Scope } from "./agent.js";
 export { Agent, Datapack, SENTINEL } from "./agent.js";
 export type {
   AskInput,
@@ -26,6 +26,14 @@ export type {
   AssistantUsage,
 } from "./assistant.js";
 export { ASSISTANT_ROUTE } from "./assistant.js";
+export {
+  askerNote,
+  chooseAudience,
+  DEFAULT_MEMBERSHIP_CACHE_S,
+  MAX_MEMBERSHIP_CACHE_S,
+  MembershipCheck,
+  WITHHELD_FOR_AUDIENCE,
+} from "./audience.js";
 export { auditReads, auditReadsPage } from "./audit-reads.js";
 export type { ProbeResult } from "./capabilities.js";
 export { Capabilities, capabilities, probe } from "./capabilities.js";

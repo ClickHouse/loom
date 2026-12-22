@@ -7731,6 +7731,22 @@ export interface HypothesisRecordOutput {
   next?: string;
 }
 
+export interface IdentityMembersInInput {
+  /** The bot's org; defaults to the token's. */
+  org?: string;
+  /** The group, as `group:<id>`: one of the bot's registered audience groups. */
+  group: string;
+  /** The conversation's members, each an email, a Loom subject, a provisioned `user:<id>` or a person's verified alias. */
+  persons: string[];
+}
+
+export interface IdentityMembersInOutput {
+  /** True only when every person resolved to a Loom identity in the group. */
+  all_members: boolean;
+  /** How many persons named no Loom identity, or more than one (an address two accounts verified); spellings that differ only in case count once. */
+  unresolved: number;
+}
+
 export interface InboxListInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -26176,6 +26192,7 @@ export type OpName =
   | "help.get"
   | "help.search"
   | "hypothesis.record"
+  | "identity.members_in"
   | "inbox.list"
   | "inbox.policy_list"
   | "inbox.policy_set"
@@ -26760,6 +26777,7 @@ export interface OpMap {
   "help.get": { input: HelpGetInput; output: HelpGetOutput };
   "help.search": { input: HelpSearchInput; output: HelpSearchOutput };
   "hypothesis.record": { input: HypothesisRecordInput; output: HypothesisRecordOutput };
+  "identity.members_in": { input: IdentityMembersInInput; output: IdentityMembersInOutput };
   "inbox.list": { input: InboxListInput; output: InboxListOutput };
   "inbox.policy_list": { input: InboxPolicyListInput; output: InboxPolicyListOutput };
   "inbox.policy_set": { input: InboxPolicySetInput; output: InboxPolicySetOutput };
@@ -27344,6 +27362,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "help.get", group: "help", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "help.search", group: "help", method: "search", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "hypothesis.record", group: "hypothesis", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "identity.members_in", group: "identity", method: "membersIn", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "inbox.list", group: "inbox", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "inbox.policy_list", group: "inbox", method: "policyList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "inbox.policy_set", group: "inbox", method: "policySet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },

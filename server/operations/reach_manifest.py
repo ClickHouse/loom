@@ -583,6 +583,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "help.get": ("sdk_method",),
     "help.search": ("sdk_method",),
     "hypothesis.record": ("sdk_method",),
+    "identity.members_in": ("sdk_method",),
     "inbox.list": (
         "sdk_method",
         "dashboard",

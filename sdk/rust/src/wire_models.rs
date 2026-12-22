@@ -1775,6 +1775,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("delegation.grant", false, false, &[], &[]),
     ("delegation.list", true, true, &["org"], &[]),
     ("delegation.revoke", true, false, &["org"], &[]),
+    ("identity.members_in", true, true, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -50352,6 +50353,49 @@ impl HypothesisRecordInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<HypothesisRecordOutput>, crate::CallFailure> {
         client.call("hypothesis.record", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct IdentityMembersInOutput {
+    pub all_members: bool,
+    pub unresolved: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct IdentityMembersInInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub group: String,
+    pub persons: Vec<String>,
+}
+impl IdentityMembersInInput {
+    pub fn new(
+        group: impl Into<String>,
+        persons: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            org: None,
+            group: group.into(),
+            persons: persons.into_iter().map(Into::into).collect(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<IdentityMembersInOutput>, crate::CallFailure> {
+        client.call("identity.members_in", &self, options).await
     }
 }
 

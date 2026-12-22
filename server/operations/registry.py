@@ -28,6 +28,7 @@ from server.identity.api import ops_credentials as credentials
 from server.identity.api import ops_delegation as delegation
 from server.identity.api import ops_grants as grants
 from server.identity.api import ops_instance as instance
+from server.identity.api import ops_members_in as members_in
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
 from server.identity.api import ops_ontology as ontology
@@ -175,6 +176,7 @@ _OPERATION_MODULES = (
     credentials,
     person_aliases,
     delegation,
+    members_in,
     facts,
     profile,
     working_memory,
