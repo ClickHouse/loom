@@ -140,6 +140,9 @@ type AssistantCompletion = wire.AssistantCompletion
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage = wire.AssistantMessage
 
+// AssistantNotChecked is a model used by Loom operations.
+type AssistantNotChecked = wire.AssistantNotChecked
+
 // WireAssistantUsage is a model used by Loom operations.
 type WireAssistantUsage = wire.AssistantUsage
 

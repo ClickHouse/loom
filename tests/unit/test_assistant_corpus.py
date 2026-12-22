@@ -461,9 +461,13 @@ def test_the_offered_search_names_the_identifier_filters_and_no_budget() -> None
     ],
 )
 def test_a_withheld_argument_is_refused(offline: Seam, tool: str, args: dict[str, Any]) -> None:
+    """The model reads which arguments the tool takes, and the call is never sent."""
     answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
-    with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
-        asyncio.run(answer.call(tool, args, origin="model_tool"))
+    refused = asyncio.run(answer.call(tool, args, origin="model_tool"))
+    assert (refused.outcome, refused.code) == ("recoverable", "VALIDATION_FAILED")
+    message = refused.result["error"]["message"]
+    assert message.startswith("This tool takes only these arguments: ")
+    assert not set(args) - {"query", "source_uri"} & set(message.replace(",", " ").split())
     assert offline.calls == []
 
 

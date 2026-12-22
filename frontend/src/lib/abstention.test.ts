@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AnswerScope } from "../api/assistantChat";
 import { repositoryText } from "../test/opNames";
-import { abstentionLines, isNotSearched } from "./abstention";
+import { abstentionLines, isNotSearched, wrapUpLine } from "./abstention";
 
 // The abstention rule, case by case from the shared fixture every client that shows an
 // abstention is tested against. null in a frontend-only checkout, which has no tests tree.
@@ -21,6 +21,8 @@ describe("abstentionLines", () => {
         { leg: "tracker", state: "refused", reason: "" },
         { leg: "memory", state: "not_found", reason: "" },
       ],
+      wrappedUp: false,
+      notChecked: [],
     };
     expect(abstentionLines(scope).notSearched).toEqual([
       "Not searched: issues and releases (refused)",
@@ -33,5 +35,28 @@ describe("isNotSearched", () => {
   it("lists a narrowing reason on a leg that was not skipped", () => {
     expect(isNotSearched({ leg: "knowledge", state: "cut_off", reason: "identity" })).toBe(true);
     expect(isNotSearched({ leg: "knowledge", state: "skipped", reason: "identity" })).toBe(false);
+  });
+});
+
+describe("wrapUpLine", () => {
+  const scope = (wrappedUp: boolean, ...labels: string[]): AnswerScope => ({
+    searched: [],
+    coverage: [],
+    wrappedUp,
+    notChecked: labels.map((label) => ({ op: "knowledge.search", label })),
+  });
+
+  it("names each distinct call it did not check, in order", () => {
+    expect(wrapUpLine(scope(true, "Searching Wiki", "Searching memories", "Searching Wiki"))).toBe(
+      "I stopped early; not checked: Searching Wiki; Searching memories.",
+    );
+  });
+
+  it("says only that it stopped early when no call was refused", () => {
+    expect(wrapUpLine(scope(true))).toBe("I stopped early.");
+  });
+
+  it("gives no line for an answer that did not wrap up", () => {
+    expect(wrapUpLine(scope(false, "Searching Wiki"))).toBeNull();
   });
 });

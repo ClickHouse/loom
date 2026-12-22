@@ -1,7 +1,8 @@
-"""The assistant asks every read for a reply within its tool result bound, and reads a
-reply past its budget, which names how to narrow the call, and an expired page, which names
-the fresh search to run, as answers the model acts on. Any other refused call still ends
-the answer."""
+"""The assistant asks every read for a reply within its tool result bound, and shows the
+model a reply past its budget, which names how to narrow the call, and an expired page,
+which names the fresh search to run, as refusals it can correct. A call that repeats one
+already sent is answered with that call's id. A refusal the model cannot correct ends the
+answer."""
 
 from __future__ import annotations
 
@@ -16,7 +17,6 @@ from server.assistant.app import tools
 from server.core.errors import AssistantUpstreamError
 from server.settings import settings
 from server.transport.mcp_outcome import PAGE_EXPIRED_TEXT, page_expired_result
-
 
 def _reply_chars() -> int:
     """The reply budget every read is sent: the result bound less the transport's headroom."""
@@ -99,9 +99,9 @@ def _answering(monkeypatch: pytest.MonkeyPatch, *results: dict[str, Any]) -> Non
     monkeypatch.setattr(tools, "new_client", client)
 
 
-def _request(arguments: dict[str, Any], name: str = "loom_knowledge_get") -> dict[str, Any]:
+def _called(arguments: dict[str, Any], name: str = "loom_fetch") -> tools.CallRecord:
     tool = tools.Tools("acme", "team", "token", "run")
-    return asyncio.run(tool._request(name, arguments))
+    return asyncio.run(tool.call(name, arguments, origin="model_tool"))
 
 
 def test_a_reply_past_its_budget_is_the_tools_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -115,13 +115,13 @@ def test_a_reply_past_its_budget_is_the_tools_answer(monkeypatch: pytest.MonkeyP
                 "code": "VALIDATION_FAILED",
                 "reason": "reply_budget_too_small",
                 "min_reply_chars": 9_100,
+                "category": "input",
             },
         },
     )
-    assert _request({"source_uri": "doc/a"}) == {
-        "tool_error": text,
-        "reason": "reply_budget_too_small",
-    }
+    record = _called({"source_uri": "doc/a"})
+    assert (record.outcome, record.receipt) == ("recoverable", None)
+    assert record.result == {"error": {"code": "VALIDATION_FAILED", "message": text}}
 
 
 def test_an_expired_page_is_the_tools_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -129,9 +129,8 @@ def test_an_expired_page_is_the_tools_answer(monkeypatch: pytest.MonkeyPatch) ->
     answer instead of telling the model to run the search again."""
     _answering(monkeypatch, page_expired_result())
     page = {"page": "page/x@3", "query": "deploy runbook"}
-    assert _request(page, "loom_knowledge_search") == {
-        "tool_error": PAGE_EXPIRED_TEXT,
-        "reason": "page_expired",
+    assert _called(page, "loom_knowledge_search").result == {
+        "error": {"code": "PAGE_EXPIRED", "message": PAGE_EXPIRED_TEXT}
     }
 
 
@@ -143,8 +142,8 @@ def test_after_an_expired_page_the_search_runs_again_and_its_page_is_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the search an expired page names, or the page that search parks under the
-    same handle while its hits have not changed, is refused as a repeated request, or when
-    the expiry also frees another search of the answer."""
+    same handle while its hits have not changed, is answered as a repeat, or when the
+    expiry also frees another search of the answer."""
     follow = {
         "page": "page/0123456789abcdef0123@0",
         "org": "acme",
@@ -165,21 +164,21 @@ def test_after_an_expired_page_the_search_runs_again_and_its_page_is_read(
     )
     tool = tools.Tools("acme", "team", "token", "run")
 
-    def call(arguments: dict[str, Any]) -> dict[str, Any]:
-        receipt = asyncio.run(tool.call("loom_knowledge_search", arguments, origin="model"))
-        return receipt.result
+    def call(arguments: dict[str, Any], call_id: str) -> dict[str, Any]:
+        record = asyncio.run(
+            tool.call("loom_knowledge_search", arguments, origin="model", call_id=call_id)
+        )
+        return record.result
 
-    assert call({"query": "deploy runbook"}) == cut
-    assert call({"query": "rollback plan"}) == other
-    assert call(follow)["reason"] == "page_expired"
+    assert call({"query": "deploy runbook"}, "c1") == cut
+    assert call({"query": "rollback plan"}, "c2") == other
+    assert call(follow, "c3")["error"]["code"] == "PAGE_EXPIRED"
     # The expiry frees only the search it continues.
-    with pytest.raises(AssistantUpstreamError, match="repeated"):
-        call({"query": "rollback plan"})
-    assert call({"query": "Deploy  runbook"}) == cut
-    assert call(follow) == rest
+    assert call({"query": "rollback plan"}, "c4") == {"repeat_of": "c2"}
+    assert call({"query": "Deploy  runbook"}, "c5") == cut
+    assert call(follow, "c6") == rest
     # A page that was read is a completed request again.
-    with pytest.raises(AssistantUpstreamError, match="repeated"):
-        call(follow)
+    assert call(follow, "c7") == {"repeat_of": "c6"}
 
 
 def test_each_cursor_of_a_search_is_another_request(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -188,15 +187,15 @@ def test_each_cursor_of_a_search_is_another_request(monkeypatch: pytest.MonkeyPa
     sent = _sent(monkeypatch)
     tool = tools.Tools("acme", "team", "token", "run")
 
-    def call(arguments: dict[str, Any]) -> None:
-        asyncio.run(tool.call("loom_code_search", arguments, origin="model"))
+    def call(arguments: dict[str, Any]) -> tools.CallRecord:
+        return asyncio.run(tool.call("loom_code_search", arguments, origin="model"))
 
     call({"query": "token refresh"})
-    call({"query": "token refresh", "cursor": "c1"})
+    first = call({"query": "token refresh", "cursor": "c1"})
     call({"query": "token refresh", "cursor": "c2"})
     assert [a.get("cursor") for a in sent] == [None, "c1", "c2"]
-    with pytest.raises(AssistantUpstreamError, match="repeated"):
-        call({"query": "Token  refresh", "cursor": "c1"})
+    again = call({"query": "Token  refresh", "cursor": "c1"})
+    assert again.result == {"repeat_of": first.call_id}
     assert len(sent) == 3
 
 
@@ -208,8 +207,8 @@ def test_a_page_is_refused_on_a_tool_that_takes_none(
     would also run the same search again under another repeat key."""
     sent = _sent(monkeypatch)
     tool = tools.Tools("acme", "team", "token", "run")
-    with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
-        asyncio.run(tool.call(name, {"query": "x", "page": "page/x@0"}, origin="model"))
+    record = asyncio.run(tool.call(name, {"query": "x", "page": "page/x@0"}, origin="model"))
+    assert (record.outcome, record.code) == ("recoverable", "VALIDATION_FAILED")
     assert sent == []
 
 
@@ -229,9 +228,14 @@ def test_the_rows_after_a_cut_document_list_are_read_by_its_cut_next(
 
 @pytest.mark.parametrize(
     "structured",
-    [{"code": "ACCESS_DENIED"}, {"code": "VALIDATION_FAILED", "reason": "other"}, None],
+    [
+        {"code": "INTERNAL_ERROR"},
+        {"code": "BACKEND_UNAVAILABLE", "status": 503, "category": "dependency"},
+        {"message": "no code"},
+        None,
+    ],
 )
-def test_any_other_refusal_ends_the_answer(
+def test_a_refusal_the_model_cannot_correct_ends_the_answer(
     monkeypatch: pytest.MonkeyPatch, structured: dict[str, Any] | None
 ) -> None:
     _answering(
@@ -242,5 +246,6 @@ def test_any_other_refusal_ends_the_answer(
             "structuredContent": structured,
         },
     )
-    with pytest.raises(AssistantUpstreamError, match="failed or was refused"):
-        _request({"source_uri": "doc/a"})
+    with pytest.raises(AssistantUpstreamError, match="failed or was refused") as ended:
+        _called({"source_uri": "doc/a"})
+    assert ended.value.extra["reason"] == "tool_failed"

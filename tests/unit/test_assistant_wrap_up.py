@@ -1,0 +1,259 @@
+"""An answer near its hard budgets wraps up: it is asked once to answer from what it
+holds, calls it asks for after that are refused unsent, and the hard budgets still end
+an answer that does not fit (docs/architecture/assistant.md#wrap-up)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncGenerator, Sequence
+from typing import Any
+
+import pytest
+
+from server.assistant.api.models import AssistantNotChecked
+from server.assistant.app import ledger_facts
+from server.assistant.domain.budgets import WRAP_UP_MESSAGE, WRAPPED_UP_CODE
+from server.llm import agent as model
+from server.observability import metrics
+from tests.unit import _assistant_script
+from tests.unit._assistant_script import ScriptedModel, Turn, run_answer
+from tests.unit.clock_fake import ManualClock
+
+SEARCH = "loom_knowledge_search"
+CITED = "[doc:handbook/deploys.md § Deploys > Freeze]"
+HIT = {
+    "source_uri": "handbook/deploys.md",
+    "chunk_idx": 2,
+    "content": "Deploys freeze from Friday noon until Monday morning.",
+    "section": "Deploys > Freeze",
+    "title": "Deploy handbook",
+}
+ANSWER = f"Deploys freeze from Friday noon {CITED}."
+
+
+class _Recording(ScriptedModel):
+    """A scripted model that keeps the messages, the tools and the tool switch each turn
+    was sent, as they were when it was sent."""
+
+    def __init__(self, turns: Sequence[Turn | str]) -> None:
+        super().__init__(turns)
+        self.sent: list[list[dict[str, Any]]] = []
+        self.tools: list[str] = []
+        self.tools_off: list[bool] = []
+
+    async def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int,
+        turn: model.Turn,
+    ) -> AsyncGenerator[str]:
+        self.sent.append(json.loads(json.dumps(messages)))
+        self.tools.append(json.dumps(tools, sort_keys=True))
+        self.tools_off.append(turn.tools_off)
+        async for text in super().stream(messages, tools, max_tokens, turn):
+            yield text
+
+
+def _recorded(monkeypatch: pytest.MonkeyPatch) -> list[_Recording]:
+    made: list[_Recording] = []
+
+    def recording(turns: Sequence[Turn | str]) -> _Recording:
+        made.append(_Recording(turns))
+        return made[-1]
+
+    monkeypatch.setattr(_assistant_script, "ScriptedModel", recording)
+    return made
+
+
+def _sent(into: list[tuple[str, dict[str, Any]]]) -> Any:
+    def answer(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        into.append((name, args))
+        return {"results": [HIT] if name == SEARCH else []}
+
+    return answer
+
+
+def _wrap_ups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_assistant_wrap_up", ticks.append)
+    return ticks
+
+
+def _of(events: list[Any], kind: str) -> list[dict[str, Any]]:
+    return [e for e in events if isinstance(e, dict) and e.get("object") == kind]
+
+
+def _completion(events: list[Any]) -> dict[str, Any]:
+    return next(e["completion"] for e in events if isinstance(e, dict) and "completion" in e)
+
+
+def _searches(*queries: str) -> Turn:
+    return Turn(calls=[(SEARCH, {"query": q}) for q in queries])
+
+
+def test_a_call_past_the_tool_share_is_refused_and_the_answer_wraps_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Eight calls at the default share: the host's two and the model's first four are
+    sent, the seventh is refused unsent, and the model is asked once to finish."""
+    made, ticks = _recorded(monkeypatch), _wrap_ups(monkeypatch)
+    sent: list[tuple[str, dict[str, Any]]] = []
+    refused = {"query": "rollback", "sources": ["text-the-model-wrote"]}
+    answer, events = run_answer(
+        monkeypatch,
+        "When do deploys freeze?",
+        turns=[
+            Turn(calls=[*_searches("a", "b", "c", "d").calls, (SEARCH, refused)]),
+            ANSWER,
+        ],
+        tools_answer=_sent(sent),
+        live=True,
+        assistant_max_tool_calls=8,
+    )
+    assert len(sent) == 6 and refused not in [args for _, args in sent]
+    second = made[0].sent[1]
+    assert [m["content"] for m in second if m["role"] == "user"].count(WRAP_UP_MESSAGE) == 1
+    assert WRAPPED_UP_CODE in json.dumps(second)
+    # The same tools in the same order on every turn.
+    assert len(set(made[0].tools)) == 1
+    assert [e["trigger"] for e in _of(events, "loom.wrap_up")] == ["tool_calls"] == ticks
+    assert [e["outcome"] for e in _of(events, "loom.tool")] == ["ok"] * 4 + ["wrapped_up"]
+    # The refused call is named without the source names the model made up.
+    label = AssistantNotChecked(op="knowledge.search", label="Searching documents")
+    assert answer.wrapped_up and answer.not_checked == [label]
+    citations = _of(events, "loom.citations")[0]
+    assert citations["wrapped_up"] is True
+    assert citations["not_checked"] == [label.model_dump()]
+    phases = [s["phase"] for s in citations["steps"]]
+    assert phases[-2:] == ["wrapping_up", "answering"]
+    completion = _completion(events)
+    assert (completion["outcome"], completion["tool_calls"]) == ("ok_partial", 6)
+    facts = ledger_facts.facts(answer.state)
+    assert (facts["wrapped_up"], facts["wrap_up_trigger"]) == ("true", "tool_calls")
+
+
+def test_tools_switch_off_after_two_refused_turns_and_the_tool_list_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    made = _recorded(monkeypatch)
+    sent: list[tuple[str, dict[str, Any]]] = []
+    answer, events = run_answer(
+        monkeypatch,
+        "When do deploys freeze?",
+        turns=[
+            _searches("a", "b", "c", "d", "e"),
+            _searches("f"),
+            _searches("g"),
+            ANSWER,
+        ],
+        tools_answer=_sent(sent),
+        assistant_max_tool_calls=8,
+    )
+    assert made[0].tools_off == [False, False, False, True]
+    assert len(set(made[0].tools)) == 1
+    assert len(sent) == 6
+    assert _completion(events)["outcome"] == "ok_partial"
+    assert [n.label for n in answer.not_checked] == ["Searching documents"] * 3
+
+
+def test_a_turn_past_the_step_share_wraps_up_before_it_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Four steps at 0.8: the fourth turn crosses, so the request it sends asks the model
+    to finish."""
+    made, ticks = _recorded(monkeypatch), _wrap_ups(monkeypatch)
+    answer, events = run_answer(
+        monkeypatch,
+        "When do deploys freeze?",
+        turns=[_searches("a"), _searches("b"), _searches("c"), ANSWER],
+        tools_answer=_sent([]),
+        live=True,
+        assistant_max_steps=4,
+    )
+    assert ticks == ["steps"]
+    assert [WRAP_UP_MESSAGE in json.dumps(r) for r in made[0].sent] == [False] * 3 + [True]
+    assert answer.wrapped_up and answer.not_checked == []
+    assert _completion(events)["outcome"] == "ok_partial"
+    assert ledger_facts.facts(answer.state)["wrap_up_trigger"] == "steps"
+
+
+def test_tokens_past_their_share_wrap_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    ticks = _wrap_ups(monkeypatch)
+    heavy = Turn(calls=[(SEARCH, {"query": "a"})], usage=model.Usage(790_000, 10))
+    answer, _ = run_answer(
+        monkeypatch,
+        "When do deploys freeze?",
+        turns=[heavy, ANSWER],
+        tools_answer=_sent([]),
+        assistant_max_tokens=1_000_000,
+    )
+    assert ticks == ["tokens"]
+    assert answer.wrapped_up
+
+
+def test_time_past_its_share_wraps_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A first turn of 50 seconds of a 100-second answer: the next, taken to last as long,
+    would end past 80, so it is asked to finish."""
+    ticks = _wrap_ups(monkeypatch)
+    slow = Turn(calls=[(SEARCH, {"query": "a"})], stall=50)
+    answer, events = run_answer(
+        monkeypatch,
+        "When do deploys freeze?",
+        turns=[slow, ANSWER],
+        tools_answer=_sent([]),
+        clock=ManualClock(t=1000.0),
+        assistant_answer_ttl_s=100,
+    )
+    assert ticks == ["time"]
+    assert answer.wrapped_up and _completion(events)["outcome"] == "ok_partial"
+
+
+def test_an_answer_that_fits_its_budgets_never_wraps_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    ticks = _wrap_ups(monkeypatch)
+    answer, events = run_answer(
+        monkeypatch,
+        "When do deploys freeze?",
+        turns=[_searches("a"), ANSWER],
+        tools_answer=_sent([]),
+        live=True,
+    )
+    assert ticks == [] and _of(events, "loom.wrap_up") == []
+    assert not answer.wrapped_up and answer.not_checked == []
+    assert _completion(events)["outcome"] == "ok"
+    facts = ledger_facts.facts(answer.state)
+    assert (facts["wrapped_up"], facts["wrap_up_trigger"]) == ("false", "")
+
+
+@pytest.mark.parametrize(
+    ("overrides", "turns", "reason"),
+    [
+        ({"assistant_max_steps": 1}, [_searches("a")], "step_budget"),
+        ({"assistant_max_tool_calls": 1}, [ANSWER], "tool_budget"),
+        ({"assistant_answer_ceiling_usd": 0.0}, [ANSWER], "cost_ceiling"),
+        ({"assistant_max_context_bytes": 4096}, [ANSWER], "context_bound"),
+        (
+            {"assistant_max_tokens": 1_000_000},
+            [Turn(calls=[(SEARCH, {"query": "a"})], usage=model.Usage(2_000_000, 10))],
+            "token_budget",
+        ),
+        ({}, [Turn(text=ANSWER, usage=model.Usage(100, 5000))], "output_token_cap"),
+        (
+            {"assistant_answer_ttl_s": 0.05, "clock": ManualClock(t=1000.0)},
+            [Turn(text="ok", stall=30)],
+            "deadline",
+        ),
+    ],
+)
+def test_the_hard_budgets_still_end_an_answer_that_does_not_fit(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, Any], turns: list[Any], reason: str
+) -> None:
+    _, events = run_answer(
+        monkeypatch,
+        "When do deploys freeze?",
+        turns=turns,
+        tools_answer=_sent([]),
+        live=True,
+        **overrides,
+    )
+    assert events[-1]["error"]["reason"] == reason

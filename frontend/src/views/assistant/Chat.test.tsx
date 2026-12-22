@@ -757,7 +757,29 @@ describe("AssistantChat", () => {
         { leg: "memory", state: "searched", reason: "" },
         { leg: "conversations", state: "cut_off", reason: "deadline" },
       ],
+      wrappedUp: false,
+      notChecked: [],
     });
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("says an answer that wrapped up stopped early, and keeps that with the conversation", async () => {
+    const s = sse();
+    answers.push(() => s);
+    const { container } = render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("Who approved the refund?");
+    const notChecked = [{ op: "memory.search", label: "Searching memories" }];
+    await act(async () => {
+      s.text("Finance approved it.");
+      s.raw(
+        `data: ${JSON.stringify({ object: "loom.citations", id: "msg-1", choices: [], citations: [], support: "unsupported", wrapped_up: true, not_checked: notChecked })}\n\n`,
+      );
+      s.done();
+    });
+    expect(await screen.findByTestId("assistant-wrapped-up")).toHaveTextContent(
+      "I stopped early; not checked: Searching memories.",
+    );
+    expect(useChat.getState().turns.at(-1)?.scope).toMatchObject({ wrappedUp: true, notChecked });
     expect(await axeViolations(container)).toEqual([]);
   });
 

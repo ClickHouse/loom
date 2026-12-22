@@ -294,6 +294,13 @@ export interface ValidBasis {
   first_write?: number;
 }
 
+export interface AssistantNotChecked {
+  /** The op it would have called. */
+  op: string;
+  /** Its step's one-line label, from catalogue names and fixed words, such as 'Searching Wiki'. */
+  label: string;
+}
+
 export interface AssistantCompletion {
   /** What the answer cost in USD: its model turns as priced, its tool calls as they reported, and every estimate; null when not known, never 0 for unknown. */
   cost_usd: number | null;
@@ -346,6 +353,10 @@ export interface AssistantAskOutput {
   searched?: string[];
   /** The union of the coverage blocks of the answer's searches; null when it made no search that reports one. */
   coverage?: Coverage | null;
+  /** True when the answer was asked to finish from the evidence it held before a hard budget ended it; false by default. */
+  wrapped_up?: boolean;
+  /** The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default. */
+  not_checked?: AssistantNotChecked[];
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
 }

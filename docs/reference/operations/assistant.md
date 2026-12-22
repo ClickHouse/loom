@@ -35,6 +35,8 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `unknown_names` | `list[str]` | Op names the answer writes in backticks, and LOOM_* names anywhere in it, that this build neither serves nor documents: names it may have invented. |
 | `searched` | `list[str]` | What the answer's searches covered, one entry per distinct set of filters: the sources named, else 'all sources', then the other filters in parentheses. |
 | `coverage` | `Coverage \| None` | The union of the coverage blocks of the answer's searches; null when it made no search that reports one. |
+| `wrapped_up` | `bool` | True when the answer was asked to finish from the evidence it held before a hard budget ended it; false by default. |
+| `not_checked` | `list[AssistantNotChecked]` | The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default. |
 | `completion` | `AssistantCompletion \| None` | How the answer ran: its cost, time, usage, ids and outcome. |
 
 <!-- prettier-ignore-end -->

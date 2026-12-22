@@ -14,7 +14,12 @@ import pytest
 
 from server.assistant.app import routes, tools
 from server.core import request_tail
-from server.core.errors import AssistantUpstreamError, classified
+from server.core.errors import (
+    AssistantUpstreamError,
+    AuthInsufficientError,
+    RateLimitedError,
+    classified,
+)
 from server.llm import agent_http
 from server.llm.agent import Turn
 from server.llm.customer import Customer
@@ -502,7 +507,7 @@ def test_a_local_server_is_sent_no_authorization_header(monkeypatch):
     monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
     model = agent_http.HTTPAgentModel("local", "qwen3:8b")
     url, headers, _body, _results = asyncio.run(
-        model._request([{"role": "user", "content": "q"}], [], 10)
+        model._request([{"role": "user", "content": "q"}], [], 10, Turn())
     )
     assert url == "http://localhost:11434/v1/chat/completions"
     # h11 refuses to send an empty bearer: "Illegal header value b'Bearer '".
@@ -685,7 +690,7 @@ def test_an_admitted_answers_tool_call_scans_over_a_full_share(monkeypatch):
             await native.call("loom_memory_get", {"memory_key": "one"}, origin="model_tool")
         assert scanned == [2]
         with tenant_slots.hold("acme"):  # not admitted: its tool call's first scan refuses
-            with pytest.raises(AssistantUpstreamError):
+            with pytest.raises(RateLimitedError):
                 await native.call("loom_memory_get", {"memory_key": "two"}, origin="model_tool")
         assert scanned == [2] and len(entered) == 2  # served, and refused at its scan
 
@@ -1040,17 +1045,17 @@ def test_tool_cost_ceiling_survives_authenticated_mcp_context(
         native = tools.Tools("acme", "n", "alice", state.run_id)
         if affordable:
             receipt = await agent._call(
-                native, "loom_memory_search", {"query": "policy"}, origin=origin, state=state
+                native, state, "c1", "loom_memory_search", {"query": "policy"}, origin=origin
             )
             assert receipt.result == {"ok": True} and receipt.origin == origin
-            assert len(sent) == 1 and native.receipts == [receipt]
+            assert len(sent) == 1 and native.receipts == [receipt.receipt]
             charge = cost_accumulator.embed_cost_usd("text-embedding-3-small", 1000)
             assert receipt.cost_usd == children[0].cost_usd == charge
             assert state.spent >= initial_spent + charge
         else:
             with pytest.raises(AssistantUpstreamError):
                 await agent._call(
-                    native, "loom_memory_search", {"query": "policy"}, origin=origin, state=state
+                    native, state, "c1", "loom_memory_search", {"query": "policy"}, origin=origin
                 )
             assert sent == [] and native.receipts == []
             assert state.spent == initial_spent and children[0].cost_usd == 0
@@ -1183,21 +1188,23 @@ def test_native_row_selectors_keep_token_and_answer_ceilings(native_row_reader):
                 await native.call("loom_memory_get", {**arguments, **changed}, origin="model_tool")
         with pytest.raises(AssistantUpstreamError, match="this answer"):
             await native.call("loom_memory_set", arguments, origin="model_tool")
-        with pytest.raises(AssistantUpstreamError):
+        # An access refusal ends the answer as one, under fixed text.
+        with pytest.raises(AuthInsufficientError, match="this answer's access"):
             await native.call(
                 "loom_memory_get", {**arguments, "user_id": "other-user"}, origin="model_tool"
             )
         for org, namespace in (("acme", "outside"), ("other", "n")):
             outside = tools.Tools(org, namespace, "alice", "answer-outside")
-            with pytest.raises(AssistantUpstreamError):
+            with pytest.raises(AuthInsufficientError):
                 await outside.call("loom_memory_get", arguments, origin="model_tool")
         state.grant = None
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AuthInsufficientError):
             await tools.Tools("acme", "n", "alice", "answer-grant-lost").call(
                 "loom_memory_get", arguments, origin="model_tool"
             )
+        # A revoked token is a transport error, never a refusal the model sees.
         state.grant, state.revoked = Role.ADMIN, True
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AssistantUpstreamError, match="was refused"):
             await tools.Tools("acme", "n", "alice", "answer-revoked").call(
                 "loom_memory_get", arguments, origin="model_tool"
             )
@@ -1281,23 +1288,28 @@ def test_history_read_keeps_authenticated_scope_and_live_delegation(native_histo
                 )
         with pytest.raises(AssistantUpstreamError, match="this answer"):
             await native.call("loom_memory_set", arguments, origin="model_tool")
-        for changed in ({"user_id": "other-user"}, {"limit": 0}, {"limit": 501}):
-            with pytest.raises(AssistantUpstreamError):
-                await tools.Tools("acme", "n", "alice", "history-invalid").call(
-                    "loom_memory_history", {**arguments, **changed}, origin="model_tool"
-                )
+        with pytest.raises(AuthInsufficientError):
+            await tools.Tools("acme", "n", "alice", "history-invalid").call(
+                "loom_memory_history", {**arguments, "user_id": "other-user"}, origin="model_tool"
+            )
+        # A limit the op refuses comes back to the model to correct, and runs nothing.
+        for changed in ({"limit": 0}, {"limit": 501}):
+            refused = await tools.Tools("acme", "n", "alice", "history-invalid").call(
+                "loom_memory_history", {**arguments, **changed}, origin="model_tool"
+            )
+            assert (refused.outcome, refused.code) == ("recoverable", "VALIDATION_FAILED")
         for org, namespace in (("other", "n"), ("acme", "outside")):
-            with pytest.raises(AssistantUpstreamError):
+            with pytest.raises(AuthInsufficientError):
                 await tools.Tools(org, namespace, "alice", "history-outside").call(
                     "loom_memory_history", arguments, origin="model_tool"
                 )
         state.grant = None
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AuthInsufficientError):
             await tools.Tools("acme", "n", "alice", "history-grant-lost").call(
                 "loom_memory_history", arguments, origin="model_tool"
             )
         state.grant, state.revoked = Role.ADMIN, True
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AssistantUpstreamError, match="was refused"):
             await tools.Tools("acme", "n", "alice", "history-revoked").call(
                 "loom_memory_history", arguments, origin="model_tool"
             )
@@ -1394,20 +1406,21 @@ def test_inventory_read_preserves_token_scope_and_private_members(native_row_rea
         for changed in ({"org": "other"}, {"namespace": "outside"}):
             with pytest.raises(AssistantUpstreamError, match="this answer"):
                 await native.call("loom_namespace_inventory", changed, origin="model_tool")
+        # An input the tool does not offer is refused before any request.
         for changed in (
             {"read_scope": "namespace"},
             {"roles": ["admin"]},
             {"population_limit": 200},
         ):
-            with pytest.raises(AssistantUpstreamError):
-                await native.call("loom_namespace_inventory", changed, origin="model_tool")
+            refused = await native.call("loom_namespace_inventory", changed, origin="model_tool")
+            assert (refused.outcome, refused.code) == ("recoverable", "VALIDATION_FAILED")
         state.grant = None
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AuthInsufficientError):
             await tools.Tools("acme", "n", "alice", "inventory-grant-lost").call(
                 "loom_namespace_inventory", {}, origin="model_tool"
             )
         state.grant, state.revoked = Role.ADMIN, True
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AssistantUpstreamError, match="was refused"):
             await tools.Tools("acme", "n", "alice", "inventory-revoked").call(
                 "loom_namespace_inventory", {}, origin="model_tool"
             )
@@ -1469,24 +1482,24 @@ def test_code_reads_resolve_plane_default_under_live_delegated_grants(
                 await call({**raw, **identity})
         assert len(seen) == 2
         state.grant = None
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AuthInsufficientError):
             await call()
         state.grant = Role.ADMIN
         state.revoked = True
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AssistantUpstreamError, match="was refused"):
             await call()
         state.revoked = False
         # Restricted code still requires an explicit token claim: the answer's
         # memory-only claim and a creator grant cannot admit this read.
         monkeypatch.setattr(authz, "may_be_restricted", AsyncMock(return_value=True))
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AuthInsufficientError):
             await call()
         monkeypatch.setattr(authz, "may_be_restricted", AsyncMock(return_value=False))
         state.principal = replace(
             state.principal, creator="", roles=(), ns_roles=(("n", "viewer"),)
         )
         monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AuthInsufficientError):
             await call()
         assert len(seen) == 2
 

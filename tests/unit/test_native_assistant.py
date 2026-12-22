@@ -648,15 +648,22 @@ def test_an_assistant_worklist_call_that_names_one_kind_keeps_it(offline: list) 
 def test_an_assistant_worklist_call_that_names_two_kinds_is_refused(offline: list) -> None:
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
-        with pytest.raises(AssistantUpstreamError, match="outside its bounded schema") as refused:
-            await tool.call(
-                "loom_namespace_worklist",
-                {"kinds": ["conflict", "proposal"]},
-                origin="model_tool",
-            )
-        # More values than the schema offers: outside the plan, as copied text may ask.
-        assert refused.value.extra["reason"] == "tool_outside_plan"
-        assert tool.receipts == []
+        record = await tool.call(
+            "loom_namespace_worklist",
+            {"kinds": ["conflict", "proposal"]},
+            origin="model_tool",
+        )
+        # Refused before any request, as the model can correct: counted, with no receipt.
+        assert (record.outcome, record.result) == (
+            "recoverable",
+            {
+                "error": {
+                    "code": "VALIDATION_FAILED",
+                    "message": "`kinds` takes at most 1 value in an answer.",
+                }
+            },
+        )
+        assert tool.receipts == [] and tool.calls_used == 1
 
     asyncio.run(scenario())
     assert offline == []
@@ -687,10 +694,13 @@ def test_only_the_sql_tool_offers_and_accepts_document_sets(
             {"sql": "SELECT count() FROM docs_a", "doc_sets": {"a": {"contains": "oom"}}},
             origin="model_tool",
         )
-        with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
-            await tool.call(
-                "loom_knowledge_search", {"query": "oom", "doc_sets": sets}, origin="model_tool"
-            )
+        refused = await tool.call(
+            "loom_knowledge_search", {"query": "oom", "doc_sets": sets}, origin="model_tool"
+        )
+        assert refused.outcome == "recoverable" and refused.code == "VALIDATION_FAILED"
+        message = refused.result["error"]["message"]
+        assert message.startswith("This tool takes only these arguments: query, ")
+        assert "doc_sets" not in message
 
     asyncio.run(scenario())
     assert [name for name, _ in offline] == [query, query]
@@ -1022,7 +1032,9 @@ def test_model_cannot_expand_the_tool_roster(
     assert len(offline) == 2
 
 
-def test_scope_and_duplicate_queries_refuse_before_dispatch(offline: list) -> None:
+def test_a_scope_change_refuses_and_a_duplicate_query_repeats_before_dispatch(
+    offline: list,
+) -> None:
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
         # A write is on no assistant roster: outside the plan, as a tool never offered.
@@ -1036,12 +1048,18 @@ def test_scope_and_duplicate_queries_refuse_before_dispatch(offline: list) -> No
         # The model asked for another scope: outside the plan, never the caller's grant.
         assert refused.value.extra["reason"] == "tool_outside_plan"
         await tool.call(
-            "loom_memory_search", {"query": "  Policy  ", "top_k": 3}, origin="host_context"
+            "loom_memory_search",
+            {"query": "  Policy  ", "top_k": 3},
+            origin="host_context",
+            call_id="host-context-0",
         )
-        with pytest.raises(AssistantUpstreamError, match="repeated"):
-            await tool.call(
-                "loom_memory_search", {"query": "policy", "top_k": 10}, origin="model_tool"
-            )
+        # The same request, its query in another case and spacing: nothing is sent or
+        # counted, and the model is pointed at the call that ran.
+        repeat = await tool.call(
+            "loom_memory_search", {"query": "policy", "top_k": 3}, origin="model_tool"
+        )
+        assert (repeat.outcome, repeat.result) == ("repeat", {"repeat_of": "host-context-0"})
+        assert tool.calls_used == 1 and len(tool.receipts) == 1
 
     asyncio.run(scenario())
     assert len(offline) == 1
@@ -1580,12 +1598,13 @@ def test_export_refuses_unbounded_or_nontext_state(change):
 def test_model_cannot_select_a_tool_model_or_price(offline):
     async def scenario():
         native = tools.Tools("org", "ns", "t", "r")
-        with pytest.raises(AssistantUpstreamError, match="bounded schema"):
-            await native.call(
-                "loom_memory_search",
-                {"query": "policy", "rerank_model": "other-model"},
-                origin="model_tool",
-            )
+        record = await native.call(
+            "loom_memory_search",
+            {"query": "policy", "rerank_model": "other-model"},
+            origin="model_tool",
+        )
+        assert (record.outcome, record.code) == ("recoverable", "VALIDATION_FAILED")
+        assert "rerank_model" not in record.result["error"]["message"]
 
     asyncio.run(scenario())
     assert offline == []

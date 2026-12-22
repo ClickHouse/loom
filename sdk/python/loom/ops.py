@@ -8904,6 +8904,8 @@ class AssistantAskOutput(TypedDict, total=False):
     unknown_names: NotRequired[list[str]]
     searched: NotRequired[list[str]]
     coverage: NotRequired[Optional["Coverage"]]
+    wrapped_up: NotRequired[bool]
+    not_checked: NotRequired[list["AssistantNotChecked"]]
     completion: NotRequired[Optional["AssistantCompletion"]]
 
 
@@ -9139,6 +9141,13 @@ class ValidBasis(TypedDict, total=False):
     stated: NotRequired[int]
     anchor: NotRequired[int]
     first_write: NotRequired[int]
+
+
+class AssistantNotChecked(TypedDict, total=False):
+    "A call an answer asked for after it began wrapping up, which was not sent."
+
+    op: Required[str]
+    label: Required[str]
 
 
 class AssistantCompletion(TypedDict, total=False):
