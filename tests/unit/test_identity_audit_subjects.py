@@ -402,6 +402,13 @@ CASES = [
     ),
     pytest.param(
         "org.scim.revoke",
+        _revoking(TOKEN_ID, held=False),
+        OrgScimRevokeOutput(revoked=1),
+        {"org": "acme", "token_id": TOKEN_ID, "revoked": 1},
+        id="a token revoked whose row committed after the read before the revoke",
+    ),
+    pytest.param(
+        "org.scim.revoke",
         _revoking(TOKEN_BODY, held=False),
         OrgScimRevokeOutput(revoked=0),
         {"org": "acme", "token_id": None, "revoked": 0},

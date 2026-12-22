@@ -192,8 +192,11 @@ async def test_a_token_is_taken_on_its_orgs_host_alone_and_refused_once_revoked(
     assert await _on_host("", token) is None
     assert await org_scim_tokens.holding_orgs() == frozenset({acme})
 
+    assert await org_scim_tokens.holds_id(acme, token_id)
+    assert not await org_scim_tokens.holds_id(beta, token_id)
     assert await org_scim_tokens.revoke(beta, token_id) == 0
     assert await org_scim_tokens.revoke(acme, token_id) == 1
+    assert await org_scim_tokens.holds_id(acme, token_id)  # held as revoked
     assert await _on_host(acme, token) is None
     assert await org_scim_tokens.holding_orgs() == frozenset()
     (row,) = await admin.fetch("SELECT revoked_at FROM loom.org_scim_tokens")

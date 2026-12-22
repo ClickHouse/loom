@@ -188,6 +188,31 @@ async def test_an_org_whose_name_is_reserved_takes_no_token(
     assert not tokens.rows
 
 
+async def test_a_revoke_whose_read_of_the_token_fails_revokes_nothing(
+    tokens: _Tokens, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit row's read comes before the revoke: a revoke that ran with the read
+    failed after it would have no row to name the token."""
+    issued = await org_scim.handle_issue(OrgScimIssueInput(org="acme"))
+
+    class Down(Exception):
+        pass
+
+    async def down(sql: str, *args: Any) -> bool:
+        assert sql == org_scim_tokens._HELD
+        raise Down
+
+    monkeypatch.setattr(pg, "fetchval", down)
+    for token_id in (issued.token_id, "f" * 64):
+        with pytest.raises(Down):
+            await org_scim.handle_revoke(OrgScimRevokeInput(org="acme", token_id=token_id))
+    assert tokens.rows == {("acme", issued.token_id): True}
+    # A revoke of every token names no id, so it reads none.
+    every = OrgScimRevokeInput(org="acme")
+    assert (await org_scim.handle_revoke(every)).revoked == 1
+    assert tokens.rows == {("acme", issued.token_id): False}
+
+
 async def test_a_token_is_taken_on_its_orgs_host_alone_and_stops_once_revoked(
     tokens: _Tokens,
 ) -> None:

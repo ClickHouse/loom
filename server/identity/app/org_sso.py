@@ -146,15 +146,13 @@ async def handle_delete(input: OrgSsoDeleteInput) -> OrgSsoDeleteOutput:
     )
 
 
-def _domains(stored: list[Any]) -> list[Any]:
+def _domains(stored: list[str]) -> list[Any]:
     """A connection's email domains for its audit row: an entry that is a domain name
     (`mail_domains.normalized`) in clear as stored, the text a sign-in's address is matched
     against, and any other entry (an address typed there, text past `audit.NAMED_CHARS`)
     as a digest: `loom.audit_log` outlives an erasure."""
     return [
-        d
-        if isinstance(d, str) and len(d) <= audit.NAMED_CHARS and mail_domains.normalized(d)
-        else audit.digest(d)
+        d if len(d) <= audit.NAMED_CHARS and mail_domains.normalized(d) else audit.digest(d)
         for d in stored
     ]
 

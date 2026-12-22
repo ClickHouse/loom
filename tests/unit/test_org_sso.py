@@ -35,6 +35,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import _common as common
 from server.transport import http as http_mod
+from server.transport import mcp_call, mcp_op, mcp_outcome
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.principals import acting_as, principal
 
@@ -629,6 +630,29 @@ async def test_a_delete_over_http_stores_the_row_of_the_connection_it_removed(
             **instance.stamps(),
         }
     assert len(ch.inserted("loom.audit_log")) == 2
+
+
+async def test_mcp_serves_no_op_whose_row_reads_what_its_handler_kept(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subject that reads a private attribute of the input needs the input its handler
+    ran on, which the HTTP transport hands it (the case above). MCP serves none of these
+    ops: a call is refused before a handler runs and writes no audit row."""
+    for name in ("org.issuers.set", "org.sso.set", "org.sso.delete", "org.scim.revoke"):
+        assert mcp_op.is_hidden(name), name
+    (c,) = (await org_sso.handle_set(_set())).connections
+    ch = RecordingCH(strict=False).install(monkeypatch, "server.observability.audit")
+    for mod in (mcp_call, mcp_outcome):
+        monkeypatch.setattr(mod, "_emit_mcp_event", lambda *a, **k: None)
+    params = {
+        "name": "loom_org_sso_delete",
+        "arguments": {"org": "acme", "connection_id": c.connection_id},
+    }
+    out = await mcp_call._call_tool(1, params, auth=None)
+    assert out["result"]["isError"] is True
+    assert out["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
+    assert ch.inserted("loom.audit_log") == []
+    assert (await org_sso.handle_get(OrgSsoGetInput(org="acme"))).connections == [c]
 
 
 async def test_the_audit_row_names_a_domain_and_digests_any_other_entry(table: _Table) -> None:

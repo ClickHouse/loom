@@ -77,9 +77,12 @@ def revoke_audit_subject(input: OrgScimRevokeInput, output: Any) -> dict[str, An
     records it, when the org holds a token under it, live or revoked, so a revoke sent
     again names the token the first send revoked; '' for every token of the org; else
     null (`audit.named_if`). A token's secret body reads as an id, so an id the org
-    holds no token under can be one pasted there."""
+    holds no token under can be one pasted there. A call that revoked a token names it
+    whatever the read before it saw: the token's row can commit between the two."""
+    revoked = output.get("revoked")
+    held = not input.token_id or input._held or bool(revoked)
     return {
         "org": input.org,
-        "token_id": audit.named_if(input.token_id, not input.token_id or input._held),
-        "revoked": output.get("revoked"),
+        "token_id": audit.named_if(input.token_id, held),
+        "revoked": revoked,
     }
