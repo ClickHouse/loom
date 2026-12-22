@@ -31,6 +31,7 @@ _LIVE = (
     "WHERE org = $1 AND token_hash = $2 AND revoked_at IS NULL)"
 )
 _LIVE_ORGS = "SELECT DISTINCT org FROM loom.org_scim_tokens WHERE revoked_at IS NULL"
+_HELD = "SELECT EXISTS (SELECT 1 FROM loom.org_scim_tokens WHERE org = $1 AND token_hash = $2)"
 _REVOKE_ONE = (
     "UPDATE loom.org_scim_tokens SET revoked_at = clock_timestamp() "
     "WHERE org = $1 AND token_hash = $2 AND revoked_at IS NULL"
@@ -100,6 +101,11 @@ async def issue(org: str) -> tuple[str, str]:
         finally:
             _INDEX.note_change()
     return token, token_id
+
+
+async def holds_id(org: str, token_id: str) -> bool:
+    """Whether `org` holds a token under `token_id`, live or revoked."""
+    return bool(await pg.fetchval(_HELD, org, token_id))
 
 
 async def revoke(org: str, token_id: str) -> int:

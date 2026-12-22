@@ -514,6 +514,10 @@ async def test_the_audit_row_records_the_connection_as_written_never_its_secret(
         asked = OrgSsoDeleteInput(org="acme", connection_id=_respelled(c["connection_id"]))
         answer = (await org_sso.handle_delete(asked)).model_dump(mode="json")
         assert delete(asked, answer) == row
+        # What the delete keeps for its subject is on no wire: not in the input's dump,
+        # nor in what a log line prints of the input.
+        sent = OrgSsoDeleteInput(org="acme", connection_id=asked.connection_id)
+        assert asked.model_dump() == sent.model_dump() and repr(asked) == repr(sent)
     for name in ("org.sso.set", "org.sso.get", "org.sso.delete"):
         assert "org" in OPERATIONS_BY_NAME[name].input_model.model_fields
 

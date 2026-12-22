@@ -7,7 +7,7 @@ answered once and stored only as its id.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 _ORG = "The org whose SCIM tokens these are: the caller's own."
 
@@ -38,6 +38,9 @@ class OrgScimRevokeInput(BaseModel):
         pattern="^([0-9a-f]{64})?$",
         description="The token to revoke, as org.scim.issue answered it; empty revokes all.",
     )
+    # Not on the wire: whether the org holds a token under `token_id`, live or revoked, for
+    # the revoke's audit row. Unset until the handler read it: a subject read before raises.
+    _held: bool = PrivateAttr()
 
 
 class OrgScimRevokeOutput(BaseModel):

@@ -166,11 +166,8 @@ def set_audit_subject(input: OrgSsoSetInput, _response: Any) -> dict[str, Any]:
     landed. So the id a create made and each field's value, set, kept or defaulted, with
     the issuer, the client id and the email domains in clear and bounded; `secret_changed`;
     `created`, false for a change of a stored connection; never the secret, which the
-    connection kept does not hold. The org alone on an input no handler ran on, which no
-    transport builds a row from: nothing says what the call wrote."""
+    connection kept does not hold."""
     written = input._written
-    if written is None:
-        return {"org": input.org}
     return {
         **written.model_dump(mode="json"),
         "issuer": audit.named_url(written.issuer),
@@ -181,14 +178,14 @@ def set_audit_subject(input: OrgSsoSetInput, _response: Any) -> dict[str, Any]:
     }
 
 
-def delete_audit_subject(input: OrgSsoDeleteInput, output: Any) -> dict[str, Any]:
+def delete_audit_subject(input: OrgSsoDeleteInput, response: Any) -> dict[str, Any]:
     """What org.sso.delete's audit row records: whether the org had the connection the call
     named, and the id, the issuer and the client id of the one removed, in clear, the last
     two of which the answer does not hold. The id is in its canonical spelling, as the
     set's row holds it: the store reads an upper-case or dashless spelling as the same id.
     An id that named no connection is null, as every name that matched nothing is
     (`audit.named_if`): it is text the caller typed (the input admits any 64 characters)."""
-    subject = {"org": input.org, "deleted": output.get("deleted")}
+    subject = {"org": input.org, "deleted": response.get("deleted")}
     if input._removed is None:
         return subject | {"connection_id": None}
     issuer, client_id = input._removed

@@ -74,7 +74,8 @@ class OrgIssuersSetInput(BaseModel):
         ),
     )
     # Not on the wire: the issuer as the set's own statement wrote it, for its audit row.
-    _written: OrgIssuer | None = PrivateAttr(default=None)
+    # Unset until the handler wrote one: a subject read before that raises.
+    _written: OrgIssuer = PrivateAttr()
 
     @field_validator("required_claims")
     @classmethod

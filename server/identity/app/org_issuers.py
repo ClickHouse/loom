@@ -81,11 +81,8 @@ def set_audit_subject(input: OrgIssuersSetInput, _response: Any) -> dict[str, An
     kept, in clear (`audit.named`: they are configuration, no secret), the key URL without
     the userinfo and the query that can hold a credential (`audit.named_url`); `created`,
     false for a change of a stored issuer; and the names of the required claims the call
-    sent, never their values. The org alone on an input no handler ran on, which no
-    transport builds a row from: nothing says what the call wrote."""
+    sent, never their values."""
     written = input._written
-    if written is None:
-        return {"org": input.org}
     return {
         "org": input.org,
         "required_claims": None if input.required_claims is None else sorted(input.required_claims),

@@ -117,6 +117,12 @@ def add_audit_subject(input: AliasAddInput, response: Any) -> dict[str, Any]:
 
 
 def remove_audit_subject(input: AliasRemoveInput, response: Any) -> dict[str, Any]:
-    """What person.alias_remove's audit row records: the person and the address as digests,
-    as the add's row does, and `removed`, false when the person held no such alias."""
-    return _alias_subject(input, response, "removed")
+    """What person.alias_remove's audit row records: `removed`, false when the person held
+    no such alias, and the person and the address: as digests, as the add's row holds
+    them, when the call removed the alias, else null. Together they named no alias, so
+    each is text the caller typed, as every name that matched nothing is
+    (`audit.named_if`)."""
+    subject = _alias_subject(input, response, "removed")
+    if subject["removed"] is not True:
+        subject |= {"person": None, "address": None}
+    return subject

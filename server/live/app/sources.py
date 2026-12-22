@@ -89,7 +89,7 @@ from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
 from server.live.store.specs import ActiveOp
 from server.memory.app.provenance import acting_actor, writer_actor
 from server.memory.domain.provenance import source_class_for
-from server.observability import audit, degradations, metrics
+from server.observability import degradations, metrics
 from server.operations import read_projection
 from server.operations.base import Role
 from server.settings import settings
@@ -135,17 +135,10 @@ def remove_audit_subject(
     whether the call only said what it would remove (`dry_run`), how many approved
     operations the source held, and how many schema cards under its name the call retired
     from search and kept (`cards_retired`, `cards_kept`): an applied remove of a name no
-    source holds retires them too. A name that held no source and no card is null, as
-    every name that matched nothing is (`audit.named_if`). `response` is the answer as the
-    transport dumped it."""
-    held = response.get("removed") is True or bool(
-        response.get("cards_retired") or response.get("cards_kept")
-    )
-    out: dict[str, Any] = {
-        "org": input.org,
-        "namespace": input.namespace,
-        "name": audit.named_if(input.name, held),
-    }
+    source holds retires them too. The name is an identifier the input bounds to a
+    name's shape, which the ledger row of the call holds as written, so the row names it
+    whatever the call found. `response` is the answer as the transport dumped it."""
+    out: dict[str, Any] = {"org": input.org, "namespace": input.namespace, "name": input.name}
     for f in ("removed", "dry_run", "operations", "cards_retired", "cards_kept"):
         out[f] = response.get(f)
     return out

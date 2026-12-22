@@ -1192,12 +1192,11 @@ async def test_a_card_a_released_hold_kept_goes_with_the_next_remove(
     last = await handlers.handle_remove(_remove(apply=True))
     assert last.summary == "No live source named events in team; nothing was removed."
     # The audit row of the remove that retired the card tells it from the one that found
-    # nothing, and a dry run from an applied remove. A name that held no source and no card
-    # is not kept.
+    # nothing, and a dry run from an applied remove.
     found_nothing = {
         "org": "acme",
         "namespace": "team",
-        "name": None,
+        "name": "events",
         "removed": False,
         "dry_run": False,
         "operations": 0,
@@ -1206,8 +1205,8 @@ async def test_a_card_a_released_hold_kept_goes_with_the_next_remove(
     }
     for answer, row in (
         (last, found_nothing),
-        (again, found_nothing | {"name": "events", "cards_retired": 1}),
-        (dry, found_nothing | {"name": "events", "cards_retired": 1, "dry_run": True}),
+        (again, found_nothing | {"cards_retired": 1}),
+        (dry, found_nothing | {"cards_retired": 1, "dry_run": True}),
     ):
         asked = _remove(apply=not answer.dry_run)
         assert handlers.remove_audit_subject(asked, answer.model_dump(mode="json")) == row

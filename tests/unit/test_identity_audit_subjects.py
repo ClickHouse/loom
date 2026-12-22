@@ -19,7 +19,11 @@ from server.identity.api.models_org_issuers import (
     OrgIssuersOutput,
     OrgIssuersSetInput,
 )
-from server.identity.api.models_org_scim import OrgScimIssueOutput, OrgScimRevokeOutput
+from server.identity.api.models_org_scim import (
+    OrgScimIssueOutput,
+    OrgScimRevokeInput,
+    OrgScimRevokeOutput,
+)
 from server.identity.api.models_org_sso import (
     OrgSsoConnection,
     OrgSsoDeleteInput,
@@ -94,6 +98,14 @@ def _deleting(issuer: str, client_id: str, typed: str = CONNECTION) -> OrgSsoDel
     whose id the call `typed`."""
     asked = OrgSsoDeleteInput(org="acme", connection_id=typed)
     asked._removed = (issuer, client_id)
+    return asked
+
+
+def _revoking(token_id: str, held: bool) -> OrgScimRevokeInput:
+    """A revoke's input as its handler leaves it: whether the org holds a token under the
+    id the call named, live or revoked."""
+    asked = OrgScimRevokeInput(org="acme", token_id=token_id)
+    asked._held = held
     return asked
 
 
@@ -343,7 +355,7 @@ CASES = [
         "person.alias_remove",
         _ALIAS,
         AliasRemoveOutput(removed=False),
-        _PERSON_ROW | {"removed": False},
+        {"org": "acme", "person": None, "address": None, "removed": False},
         id="no alias to remove",
     ),
     pytest.param(
@@ -357,15 +369,8 @@ CASES = [
         "live.source.remove",
         _SOURCE | {"apply": True},
         _removal(**_NOTHING),
-        _SOURCE | _NOTHING | {"name": None},
+        _SOURCE | _NOTHING,
         id="no source to remove",
-    ),
-    pytest.param(
-        "live.source.remove",
-        _SOURCE | {"apply": True},
-        _removal(**_NOTHING | {"cards_kept": 1}),
-        _SOURCE | _NOTHING | {"cards_kept": 1},
-        id="the one card under a name no source holds, kept",
     ),
     pytest.param(
         "live.source.remove",
@@ -383,28 +388,35 @@ CASES = [
     ),
     pytest.param(
         "org.scim.revoke",
-        {"org": "acme", "token_id": TOKEN_ID},
+        _revoking(TOKEN_ID, held=True),
         OrgScimRevokeOutput(revoked=1),
         {"org": "acme", "token_id": TOKEN_ID, "revoked": 1},
         id="a token revoked",
     ),
     pytest.param(
         "org.scim.revoke",
-        {"org": "acme", "token_id": TOKEN_BODY},
+        _revoking(TOKEN_ID, held=True),
+        OrgScimRevokeOutput(revoked=0),
+        {"org": "acme", "token_id": TOKEN_ID, "revoked": 0},
+        id="a token the org holds as revoked, named by a revoke sent again",
+    ),
+    pytest.param(
+        "org.scim.revoke",
+        _revoking(TOKEN_BODY, held=False),
         OrgScimRevokeOutput(revoked=0),
         {"org": "acme", "token_id": None, "revoked": 0},
         id="no token to revoke, under a token's body pasted as its id",
     ),
     pytest.param(
         "org.scim.revoke",
-        {"org": "acme", "token_id": ""},
+        _revoking("", held=False),
         OrgScimRevokeOutput(revoked=2),
         {"org": "acme", "token_id": "", "revoked": 2},
         id="every token of the org revoked",
     ),
     pytest.param(
         "org.scim.revoke",
-        {"org": "acme", "token_id": ""},
+        _revoking("", held=False),
         OrgScimRevokeOutput(revoked=0),
         {"org": "acme", "token_id": "", "revoked": 0},
         id="every token of an org that holds none",
@@ -427,15 +439,15 @@ def test_no_row_holds_a_secret_a_person_or_an_address_in_clear(
     assert not [held for held in (SECRET, PERSON, ADDRESS, TOKEN_BODY) if held.lower() in text]
 
 
-def test_the_row_of_a_set_no_handler_ran_on_holds_the_org_alone() -> None:
-    # Nothing says what the call wrote: the row names nothing the call sent and nothing
-    # the answer lists.
+def test_a_call_no_handler_ran_on_gives_its_row_no_subject() -> None:
+    # Nothing says what the call wrote or whether the org holds what it named: the subject
+    # cannot be built, and the row holds nothing the call sent and nothing the answer lists.
     sent = {"org": "acme", "issuer": ISSUER, "jwks_url": KEYED_JWKS, "audiences": ["loom"]}
     sent |= {"required_claims": {"azp": SECRET}}
-    stored = _subject("org.issuers.set", sent, _issuers(_issuer(jwks_url=KEYED_JWKS)))
-    assert stored == {"org": "acme"}
-    stored = _subject("org.sso.set", {"org": "acme"} | _CONNECT, _connections(_connection()))
-    assert stored == {"org": "acme"}
+    assert _subject("org.issuers.set", sent, _issuers(_issuer(jwks_url=KEYED_JWKS))) == {}
+    assert _subject("org.sso.set", {"org": "acme"} | _CONNECT, _connections(_connection())) == {}
+    revoked = OrgScimRevokeOutput(revoked=0)
+    assert _subject("org.scim.revoke", {"org": "acme", "token_id": TOKEN_BODY}, revoked) == {}
 
 
 def test_a_row_holds_no_token_and_no_source_credential() -> None:
