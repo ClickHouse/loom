@@ -4954,6 +4954,34 @@ def test_a_scoped_add_waits_for_the_fleet_before_any_probe(
     assert (ORG, NS, "weekly") in fake.rows
 
 
+def test_a_recording_option_sent_in_kind_options_is_refused_by_the_transport(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recording source's options live in `config`: one sent in `kind_options` is a field
+    the closed model does not take, refused by name before the handler runs."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import server.transport.http as http
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(http, "emit_agent_event", lambda **kw: None)
+    served = FastAPI()
+    http.attach(served)
+    body = _add_calls().model_dump(mode="json", exclude_none=True)
+    body["kind_options"] = {"scope": "users"}
+    answer = TestClient(served, raise_server_exceptions=False).post(
+        "/v1/knowledge.source.add", json=body
+    )
+    assert answer.status_code == 422, answer.text
+    detail = answer.json()["detail"]
+    assert detail["code"] == "VALIDATION_FAILED"
+    assert [(e["type"], e["loc"]) for e in detail["errors"]] == [
+        ("extra_forbidden", ["kind_options", "scope"])
+    ]
+    assert fake.rows == {} and fake.probes == []
+
+
 @pytest.mark.parametrize("field", [{"backfill_days": 30}, {"members_notified": True}])
 def test_a_recording_add_takes_its_window_and_statement_in_config(
     fake: _Store, scoped: dict[str, Any], field: dict[str, Any]
@@ -4988,6 +5016,26 @@ def test_a_widening_update_needs_the_statement_and_a_narrowing_one_does_not(
     reordered = stored | {"users": stored["users"][::-1]}
     out = asyncio.run(app.handle_knowledge_source_update(_update_calls(config=reordered)))
     assert out.config == stored and fake.rows[(ORG, NS, "calls")].config == stored
+
+
+def test_an_update_from_meeting_ids_to_people_reseals_the_credential_a_turn_reads(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    from server.knowledge.domain import recording_scope
+
+    ids = {"provider": "zoom", "ids": ["84512345678"]}
+    asyncio.run(app.handle_knowledge_source_add(_add_calls(ids)))
+    before = fake.rows[(ORG, NS, "calls")]
+    assert before.credential_enc and not before.secret_enc
+    attested = BY_SCOPE | {"participants_notified": True}
+    out = asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
+    after = fake.rows[(ORG, NS, "calls")]
+    assert out.notice == _scope_notice() and after.source_id == before.source_id
+    # Out of an older build's reach, its credential moved with it: a sync turn reads the
+    # scope and opens the credential.
+    assert domain.id_list_config(after) is None and after.config == BY_SCOPE
+    assert after.secret_enc and not after.credential_enc and app.credential_of(after) == SECRET
+    assert recording_scope.stored_or_none(after.config) is not None
 
 
 def test_an_update_replaces_only_a_recording_source_s_config(fake: _Store) -> None:

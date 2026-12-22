@@ -332,10 +332,11 @@ async def _probe_recording(
         # A stored provider this build no longer reads is refused by name before any request.
         session = await source_sync_recording.open_session(str(config.get("provider")), credential)
         rs = recording_scope.parse(config)[0]
+        read = recording_scope.first_named(config, rs)
         if rs.scope == "ids":
             found, lost = await source_sync_recording.list_recordings(session, list(rs.ids))
         else:
-            found, lost = await _probe_users(session.token, config, rs), []
+            found, lost = await _probe_users(session.token, read, rs.backfill_days), []
     except recording.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except recording.VendorError as e:
@@ -346,7 +347,6 @@ async def _probe_recording(
     titles = [r["name"] for r in found[:SAMPLE_TITLES]]
     # From the token's scopes: no request reads a participant.
     people = source_sync_recording.participants_state(session)
-    read = [u for u in rs.users if u not in rs.exclude_users]
     return Probe(
         documents=min(len(found), PROBE_DOCUMENTS),
         sample=titles,
@@ -358,13 +358,14 @@ async def _probe_recording(
 
 
 async def _probe_users(
-    token: str, config: dict[str, Any], rs: recording_scope.RecordingScope
+    token: str, read: list[tuple[int, str]], backfill_days: int
 ) -> list[dict[str, Any]]:
-    """A users scope's probe: the store looks up each of the first PROBE_USERS users the
-    source reads, in the order `config` names them, _PROBE_AT_ONCE at a time, and lists the
-    newest window of the first. A user the store does not know refuses BAD_CONFIG
-    `unknown_user` with its index in `config.users`, never its value: an add's and an
-    update's probe read the config as sent, a check's the stored one."""
+    """A users scope's probe over the users the source reads, each with its index in
+    `config.users` (`recording_scope.first_named`): the store looks up each of the first
+    PROBE_USERS, _PROBE_AT_ONCE at a time, and lists the newest window of the first. A user
+    the store does not know refuses BAD_CONFIG `unknown_user` with that index, never its
+    value: an add's and an update's probe read the config as sent, a check's the stored
+    one."""
     from server.clients import recording
     from server.knowledge.app.recording_discovery import listing_entry
 
@@ -374,7 +375,6 @@ async def _probe_users(
         async with gate:
             return await recording.get_user(token, user) is not None
 
-    read = recording_scope.first_named(config, rs)
     looked = read[:PROBE_USERS]
     try:
         with upstream_draw.step(batch=len(looked)):
@@ -391,14 +391,14 @@ async def _probe_users(
         )
     if not read:
         return []
-    window = recording_scope.plan_windows(datetime.now(UTC), rs.backfill_days)[0]
+    window = recording_scope.plan_windows(datetime.now(UTC), backfill_days)[0]
     pages = -(-PROBE_DOCUMENTS // recording_scope.LISTING_PAGE) + 1
     try:
         listing = await recording.user_recordings(
             token, read[0][1], start=window[0], end=window[1], max_pages=pages
         )
     except recording.UserGone:
-        return []  # a user past the ones looked up: each sync pass counts it
+        return []  # removed since the lookup: each sync pass counts it
     except recording.PageTokenExpired:
         raise SourceUnreachable("the store refused a page token; retry") from None
     return [f for e in listing.meetings if (f := listing_entry(e, user_key="")) is not None]

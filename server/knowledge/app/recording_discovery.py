@@ -10,7 +10,8 @@ its first page and never writes a meeting twice; after PAGE_RESTARTS restarts th
 before the start of the last complete one to the day it starts, however many turns it
 takes; it lists every user before it writes, so it reads the stored copies at what it
 listed once. A full listing starts again when one is asked for after the last full walk
-began, or is due, when the source was paused past a window, and when its config changed.
+began, or is due a full interval after it ended, when the source was paused past a window,
+and when its config changed.
 
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
@@ -27,6 +28,7 @@ topic, an email, a user as configured, a page token or a transcript.
 
 from __future__ import annotations
 
+import bisect
 import functools
 import logging
 import time
@@ -53,7 +55,7 @@ from server.knowledge.domain.recording_scope import (
     walk_order,
     window_days,
 )
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource, source_key
 from server.knowledge.domain.transcripts import parse_time
 from server.workers import pass_context
 
@@ -127,47 +129,63 @@ class _Walk:
         self.cursor = cursor
         self.windows = [window] if window else plan_windows(cursor.started_at, rs.backfill_days)
         self.order = walk_order(src.source_id, rs.users, rs.exclude_users)
-        result.full = cursor.phase == "full"
+        self.keys = [k for k, _ in self.order]
+        # A full listing may take many turns. Only a turn that walks it from its start sees
+        # every meeting it lists, so only that turn is a full one to the pass, which drops
+        # its held and kept-out records of the meetings a full turn did not see.
+        self.full = cursor.phase == "full"
+        result.full = self.full and not (cursor.window or cursor.user_key)
         result.kind_state |= {
             "config_sha256": self.digest,
             "days_total": sum(map(window_days, self.windows)),
             "users_total": len(self.order),
             "page_token_expired": 0,
             "window_advanced_at": str(detail.get("window_advanced_at") or "") or _iso(now),
-        }
-        self.advance()
-
-    def advance(self) -> None:
-        """The position as the state records it, and the progress figures it gives."""
-        key = self.cursor.user_key
-        self.result.kind_state |= {
-            "window_cursor": self.cursor.encoded(),
-            "days_listed": sum(map(window_days, self.windows[: self.cursor.window])),
-            "users_walked": sum(k <= key for k, _ in self.order) if key else 0,
             "users_gone": sorted(self.gone),
             "users_not_found": len(self.gone),
         }
+        self.advance(window=True)
+
+    def advance(self, *, window: bool = False) -> None:
+        """The position as the state records it, and the users walked of its window; with
+        `window`, the window changed, and with it the days listed."""
+        key = self.cursor.user_key
+        state = self.result.kind_state
+        state["window_cursor"] = self.cursor.encoded()
+        state["users_walked"] = bisect.bisect_right(self.keys, key) if key else 0
+        if window:
+            state["days_listed"] = sum(map(window_days, self.windows[: self.cursor.window]))
 
     def user_done(self, key: str) -> None:
         self.cursor = replace(self.cursor, user_key=key)
         self.result.kind_state["window_advanced_at"] = _iso(_now())
         self.advance()
 
+    def user_gone(self, key: str) -> None:
+        """A user the store no longer knows, counted once a full listing."""
+        self.gone.add(key)
+        self.result.kind_state |= {
+            "users_gone": sorted(self.gone),
+            "users_not_found": len(self.gone),
+        }
+
     def window_done(self, w: int) -> None:
         self.cursor = replace(self.cursor, window=w + 1, user_key="")
-        self.advance()
+        self.advance(window=True)
 
     def walked(self) -> None:
-        """The whole listing is walked. A full one records when it began: the next full
-        listing is due from then, and a full request made before it is served. It hands
-        over to incremental listings from there, and an incremental one's start is where
-        the next one reaches back from."""
+        """The whole listing is walked. A full one records when it ended, from which the
+        next full listing is due, and when it began, so a full request made before then is
+        served. It hands over to incremental listings from its start, and an incremental
+        one's start is where the next one reaches back from."""
         start = self.cursor.started_at
         if self.cursor.phase == "full":
             # The walk's own record: its last turn may end short of complete (a meeting
-            # that failed, a cut listing), and such a turn records no full listing.
+            # that failed, a cut listing) or not be a full one to the pass, and such a turn
+            # records no full listing. A walk of many turns may take longer than the full
+            # interval, so the next is due from its end, never from its start.
             self.result.kind_state |= {
-                "full_listed_at": _iso(start),
+                "full_listed_at": _iso(_now()),
                 "full_walked_from": start.isoformat(),
             }
             self.cursor = WindowCursor("incremental", self.now, 0, "", start)
@@ -177,7 +195,7 @@ class _Walk:
             }
         else:
             self.cursor = replace(self.cursor, listed_to=start, window=0, user_key="")
-        self.advance()
+        self.advance(window=True)
 
     async def checkpoint(self) -> None:
         """Save the position now, every other key of the state kept: insurance against a
@@ -196,7 +214,7 @@ class _Walk:
         if not await source_ops.save_sync_detail(
             self.src, {k: self.result.kind_state[k] for k in keys}
         ):
-            raise sync.SourceGone(sync._cursor_of(self.src))
+            raise sync.SourceGone(source_key(self.src.org, self.src.namespace, self.src.name))
 
 
 def _full_asked(detail: dict[str, Any]) -> bool:
@@ -240,16 +258,16 @@ async def _turn(
 ) -> None:
     walk = _Walk(src, rs, detail, result, _now(), source.session.token)
     sync.start_waits(result, detail)
-    stored = await sync.stored_copies_with_room(src, result) if result.full else {}
+    stored = await sync.stored_copies_with_room(src, result) if walk.full else {}
     saved = _monotonic()
     for w in range(walk.cursor.window, len(walk.windows)):
-        users = [(k, u) for k, u in walk.order if k > walk.cursor.user_key]
+        users = walk.order[bisect.bisect_right(walk.keys, walk.cursor.user_key) :]
         # A full listing writes each user's window once it is listed, against the copies
         # it read at its start. An incremental one, a few days long, lists every user
         # first, then reads the copies at the addresses listed, once.
-        for batch in [[one] for one in users] if result.full else [users]:
+        for batch in [[one] for one in users] if walk.full else [users]:
             listed = await _list(src, walk, run, batch, w)
-            if not result.full and (uris := [f["uri"] for _, fs in listed for f in fs]):
+            if not walk.full and (uris := [f["uri"] for _, fs in listed for f in fs]):
                 stored = await sync.stored_copies_with_room(src, result, listed=uris)
             for key, entries in listed:
                 if not await _write(src, walk, run, source, entries, stored):
@@ -336,8 +354,7 @@ async def _listed(
         return None
     except recording.UserGone:
         log.info("recording discovery %s: user %s is not known to the store", src.source_id, key)
-        walk.gone.add(key)
-        walk.advance()
+        walk.user_gone(key)
         return []
     except recording.CredentialRefused as e:
         result.fail("credential_invalid", sync.client_error(e))

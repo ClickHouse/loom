@@ -3802,12 +3802,14 @@ person before the next older one, so the newest meetings of everyone come first.
 records where it is after each person's window, at most every 30 seconds and at each
 window's end, and the next turn goes on from there after a rate limit or a pass that ran
 out of time. Once the first full listing is done, each listing reaches from two days
-before the start of the last one that finished to the day it starts, and the periodic
-full listing walks every window again. A person the store answers as unknown is counted in `users_not_found`;
-their stored copies stay, and they are asked about again at the next full listing. A
-page token the store answers as expired starts that person's window again, up to three
-times, after which the turn ends `page_token_expired`. Every recording source on the
-same store account and app shares one [upstream budget](../architecture/upstream-budgets.md).
+before the start of the last one that finished to the day it starts. A full listing walks
+every window again once `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` has passed since
+the last one ended, however many turns that one took. A person the store answers as
+unknown is counted in `users_not_found`; their stored copies stay, and they are asked about
+again at the next full listing. A page token the store answers as expired starts that
+person's window again, up to three times, after which the turn ends `page_token_expired`.
+Every recording source on the same store account and app shares one
+[upstream budget](../architecture/upstream-budgets.md).
 
 `knowledge.source.list` and `inspect` answer the progress in the sync block:
 `window_phase` (`backfill` until the first full listing is done, then `full` or

@@ -20,11 +20,13 @@ from server.core.secrets_at_rest import seal
 from server.knowledge.app import recording_discovery, source_sync
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.sources import KnowledgeSource
+from server.settings import settings
 from tests.fixtures.recording_store import RecordingStore
 from tests.unit.test_knowledge_source_sync import (  # noqa: F401
     NS,
     ORG,
     _detail,
+    _suite_holds,
     _World,
     world,
 )
@@ -363,6 +365,53 @@ def test_a_full_walk_whose_last_turn_ends_short_is_not_walked_again(
     store.requests.clear()
     asyncio.run(source_sync.run_sync())
     assert len(store.listings()) == 3 * len(USERS)
+
+
+def test_a_walk_longer_than_the_full_interval_whose_last_turn_ends_short_is_not_walked_again(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """A walk that began more than a full interval ago records its full listing when it
+    ends, also when its last turn ends short, so the next turn lists incrementally."""
+    world.sources = [_scoped()]
+    asyncio.run(source_sync.run_sync())
+    interval = timedelta(seconds=int(settings.knowledge_source_sync_full_interval_seconds))
+    began = datetime.now(UTC) - interval - timedelta(hours=1)
+    # The walk has its oldest window left, where a meeting's transcript does not read.
+    _with_detail(
+        world, window_cursor=recording_scope.WindowCursor("full", began, 2, "", None).encoded()
+    )
+    store.add_meeting(ORDER[0], store.meeting("m-broken", _days_ago(70)))
+    store.broken.add("m-broken")
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(store.listings()) == len(USERS)
+    assert (_detail(world, NAME)["status"], _cursor(world).phase) == ("failed", "incremental")
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(store.listings()) == len(USERS)  # one incremental window, not a new walk
+
+
+def test_a_walk_completed_in_a_later_turn_keeps_what_its_earlier_turns_held(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A meeting a required regression suite held in the walk's first turn stays recorded
+    when a later turn completes the walk: that turn saw only the windows left, so the pass
+    does not read it as a full listing that no longer lists the meeting."""
+    uri = f"https://api.zoom.us/v2/meetings/{recording.uuid_path('m-held')}/recordings"
+    _suite_holds(world, monkeypatch, uri)
+    world.sources = [_scoped()]
+    store.add_meeting(ORDER[0], store.meeting("m-held", _days_ago(3)))
+    uncut = source_sync.Pass.cut_by
+    _cut_after(monkeypatch, 4, store)  # the first window, then the first user of the second
+    asyncio.run(source_sync.run_sync())
+    assert "m-held" in _detail(world, NAME)["checks_held"]
+    monkeypatch.setattr(source_sync.Pass, "cut_by", uncut)
+    asyncio.run(source_sync.run_sync())
+    assert _cursor(world).phase == "incremental"
+    assert "m-held" in _detail(world, NAME)["checks_held"]
 
 
 def test_an_incremental_listing_resumed_days_later_lists_to_the_day_it_started(

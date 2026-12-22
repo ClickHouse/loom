@@ -329,7 +329,9 @@ at once.
   transcript gets one try a lap, so none reads `section` before about four laps (121
   passes with 30 waiting). A rate limit or a 401 stops the source before the transcript
   and counts nothing. The map holds the recording link only once the source's sync
-  state says links may be stored.
+  state says links may be stored. The render and its map date the transcript at its
+  meeting's start: the copy's creation time, else, for a copy an older build wrote, its
+  source date.
 - A Drive Meet export is mapped from its stored text, at most 200 a source a pass:
   `marker` when Loom recognizes the export, `section` otherwise.
 - The pending transcripts are read with sequential consistency, so a map the sync just

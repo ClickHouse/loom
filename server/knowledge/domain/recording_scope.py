@@ -342,8 +342,8 @@ def settled(start: datetime, now: datetime) -> bool:
 def window_shown(raw: object) -> dict[str, str]:
     """What a reader sees of a stored cursor: `window_phase` (`backfill` for a full phase
     before any full listing completed) and `window_end`, the newest day of the window
-    being walked; {} for an absent or unreadable cursor. The windows are planned with the
-    days the state's `days_total` says."""
+    being walked; {} for an absent or unreadable cursor. The cursor alone gives that day:
+    every window of a full listing but its oldest spans WINDOW_DAYS days (`plan_windows`)."""
     cursor = decoded(raw)
     if cursor is None:
         return {}
