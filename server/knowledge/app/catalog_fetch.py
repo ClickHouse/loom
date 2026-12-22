@@ -37,18 +37,35 @@ from server.knowledge.domain.catalog_card import (
     rung_text,
 )
 from server.knowledge.domain.hidden_text import Served
-from server.memory.app.read_receipts import note_card
+from server.memory.app.read_receipts import card_item, note_card
 
 CARD_FIELDS_REFUSED = (
     "catalog:// addresses a current catalogue card: include_superseded, known_as_of, "
     "revision, draft, draft_id, include_turns, turns_cursor and include_hidden do not apply. "
-    "Send the address alone."
+    "Send the address without them."
 )
 
 
 def check(input: KnowledgeGetInput) -> None:
     """Refuse the fields of a read of a document's past, drafts, turns or hidden text."""
-    if (
+    if _refused(input):
+        raise ValidationError(CARD_FIELDS_REFUSED)
+
+
+async def check_shown(input: KnowledgeGetInput) -> None:
+    """`check` before the read, for an item of a read of several: the fields are refused
+    when the address names a card the reader is shown, which is looked up only when one
+    of them is sent. Any other address is a document's, which takes them."""
+    address = card_of(input)
+    if address is None or not _refused(input):
+        return
+    card = await catalog.full_card(input.org, input.namespace, address.card, address.card_type)
+    if card is not None:
+        raise ValidationError(CARD_FIELDS_REFUSED)
+
+
+def _refused(input: KnowledgeGetInput) -> bool:
+    return bool(
         input.include_superseded
         or input.known_as_of is not None
         or input.revision is not None
@@ -57,8 +74,7 @@ def check(input: KnowledgeGetInput) -> None:
         or input.include_turns
         or input.turns_cursor is not None
         or input.include_hidden
-    ):
-        raise ValidationError(CARD_FIELDS_REFUSED)
+    )
 
 
 def card_of(input: KnowledgeGetInput) -> CardAddress | None:
@@ -94,6 +110,7 @@ async def get(input: KnowledgeGetInput, address: CardAddress) -> KnowledgeGetOut
         line_count=doc_lines.line_count(content),
     )
     output._served = Served(text=content, omitted=0, passages=(), stale=False)
+    output._card = card_item(card.namespace, card.type, card.name)
     return output
 
 

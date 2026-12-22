@@ -2223,7 +2223,9 @@ only with `LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview
 
 - **Repositories.** The namespace's own repository, the document repository of its anchor
   rules and the repositories its terms' refs point at, those the caller can read, at most
-  8; `code_repos` (at most 8, each as `--repo` takes it) names others instead.
+  8; `code_repos` names others instead: at most 8, each the id, `owner/name`,
+  `host/owner/name`, a code namespace or a remote URL of a repository,
+  [read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference).
 - **Names.** A name the namespace holds at any status, of any kind, as a name or an alias,
   is never drafted, and neither is a name a draft from memories holds in the same answer:
   the two share their ids. An Accept of a pending name would replace the description and
@@ -2248,9 +2250,10 @@ only with `LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview
 Each cause of drafting nothing, or less, is a `skipped` line starting `code:` and a
 `code_skipped` entry: `rollout_incomplete` (a replica cannot store code refs yet),
 `no_repository`, `repository_unknown` (a `code_repos` entry names no repository you can
-read), `not_indexed`, `all_taken` (every name the code suggests is registered) and
-`none_qualify`. A repository whose read fails is named in `skipped` as `code.<repo>` and
-the others still draft. A server a release behind names `sources` in `ignored_args`.
+read; its `skipped` line and `code_skipped` entry quote it as read), `not_indexed`,
+`all_taken` (every name the code suggests is registered) and `none_qualify`. A repository
+whose read fails is named in `skipped` as `code.<repo>` and the others still draft. A
+server a release behind names `sources` in `ignored_args`.
 
 ### Document drafts
 

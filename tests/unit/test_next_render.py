@@ -85,7 +85,8 @@ def test_an_unknown_op_renders_nothing() -> None:
 def test_continuations_sit_where_the_output_models_declare_them() -> None:
     """Fails when an op whose output model types a field as a `NextCall` (a document hit's
     `next`, a cut's `next` and `next_live`, a document page's cut, a catalogue page's
-    `next`, the memory section's cut, a live call's cut, a source page's `next`) is not
+    `next`, the memory section's cut, a live call's cut, a source page's `next`, each
+    item's cut of a read of several documents) is not
     rendered there, when `loom_search`'s knowledge section, whose answer is a
     `knowledge.search` answer, is not, when its memory hits' typed dict is not walked to a
     decision quote's `next`, when a catalogue hit's `next` is not, or when an answer that
@@ -93,7 +94,7 @@ def test_continuations_sit_where_the_output_models_declare_them() -> None:
     hit = {"results": {"next": {}}}
     cut = {"cut": {"next": {}, "next_live": {}}}
     assert continuation_places("knowledge.search") == hit
-    assert continuation_places("knowledge.get") == cut
+    assert continuation_places("knowledge.get") == {**cut, "items": cut}
     assert continuation_places("knowledge.catalog") == {**cut, "next": {}}
     assert continuation_places("live.query") == {**cut, "calls": cut}
     assert continuation_places("knowledge.source.list_org") == {**cut, "next": {}}
