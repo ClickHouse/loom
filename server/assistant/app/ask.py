@@ -26,6 +26,8 @@ async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
         unknown_names=answer.unknown_names,
         searched=answer.searched,
         coverage=answer.coverage,
+        wrapped_up=answer.wrapped_up,
+        not_checked=answer.not_checked,
         # The model the answer ran on, as its completion names it, not the one the
         # settings name now.
         model=done.model,

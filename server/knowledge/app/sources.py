@@ -352,31 +352,18 @@ async def credential_for(src: KnowledgeSource, *, deadline: float) -> Credential
     return credential_of(src)
 
 
-def _sealed(purpose: str, credential: str) -> str:
-    """`credential` sealed for `purpose`; NO_ROOT_SECRET when the deployment cannot."""
-    try:
-        return seal(purpose, credential)
-    except RuntimeError:
-        raise ValidationError(
-            "this deployment has no LOOM_JWT_SECRET, so a credential cannot be stored",
-            code="NO_ROOT_SECRET",
-        ) from None
-
-
 def _require_sealable(credential: str) -> None:
     """NO_ROOT_SECRET before a probe when this deployment cannot store a credential."""
-    _sealed(_CREDENTIAL_PURPOSE, credential)
+    seal(_CREDENTIAL_PURPOSE, credential)
 
 
 def _with_credential(src: KnowledgeSource, credential: str) -> KnowledgeSource:
     """`src` with `credential` sealed where its storage rule puts it."""
     if domain.id_list_config(src) is not None:
         return dataclasses.replace(
-            src, credential_enc=_sealed(_CREDENTIAL_PURPOSE, credential), secret_enc=""
+            src, credential_enc=seal(_CREDENTIAL_PURPOSE, credential), secret_enc=""
         )
-    return dataclasses.replace(
-        src, credential_enc="", secret_enc=_sealed(_SECRET_PURPOSE, credential)
-    )
+    return dataclasses.replace(src, credential_enc="", secret_enc=seal(_SECRET_PURPOSE, credential))
 
 
 def _stored_options(kind: str, items: list[dict[str, Any]], include: list[str]) -> dict[str, Any]:

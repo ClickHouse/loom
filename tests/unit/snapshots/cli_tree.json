@@ -59509,7 +59509,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Apply only the analyst user, after live policy, writer and private-event checks. Run it in a server's environment, whose insights.query caps it writes and whose LOOM_JWT_SECRET opens and seals the secrets, with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user with access management. Does not prepare the reader.",
+       "help": "Apply only the analyst user, after live policy, writer and private-event checks. Run it in a server's environment, whose insights.query caps it writes and whose LOOM_SEALING_SECRET opens and seals the secrets, with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user with access management. Does not prepare the reader.",
        "metavar": null
       }
      ]
@@ -60355,7 +60355,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Refuse unless the target is the sealing root (exit 2)",
+           "help": "Refuse unless the target is the sealing root (exit 2); every reseal's is",
            "metavar": null
           },
           {
@@ -60385,7 +60385,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Write nothing; exit 1 while a value, or a sign-in in flight, opens only with a root other than the current seal root",
+           "help": "Write nothing; exit 1 while a value, or a sign-in in flight, opens only with LOOM_SEALING_SECRET_PREVIOUS, or a value opens under no root",
            "metavar": null
           },
           {
@@ -60400,7 +60400,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Write nothing; exit 1 while a stored value opens under neither LOOM_SEALING_SECRET nor LOOM_SEALING_SECRET_PREVIOUS",
+           "help": "Write nothing; exit 1 while a stored value opens under neither LOOM_SEALING_SECRET nor LOOM_SEALING_SECRET_PREVIOUS, 2 when the check cannot run",
            "metavar": null
           }
          ]
@@ -60474,7 +60474,7 @@
        "choices_help": [
         {
          "dest": "reseal",
-         "help": "Seal again under the current seal root (the sealing root once one is configured, else LOOM_JWT_SECRET) what another root opens.",
+         "help": "Seal again under the sealing root what LOOM_SEALING_SECRET_PREVIOUS opens.",
          "metavar": "reseal"
         },
         {

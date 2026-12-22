@@ -31,7 +31,7 @@ from server.core import lease_writes, leases
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms
 from server.core.errors import OverloadedError
-from server.core.hosts import vet_host
+from server.core.hosts import vet_host_addresses
 from server.core.ttl_cache import MISS, TtlCache
 from server.live.domain.model import (
     LegFailure,
@@ -50,11 +50,17 @@ from server.settings import settings
 @dataclass(frozen=True, slots=True)
 class Pinned:
     """A registration host vetted for one connection: the address to connect to, or the
-    refusal ("" when vetted)."""
+    refusal ("" when vetted), and every address the host resolved to, `address` first."""
 
     host: str
     address: str
     refusal: str
+    addresses: tuple[str, ...] = ()
+
+    def admits(self, address: str) -> bool:
+        """Whether a connection to `address` may stay: the host resolves to it now. A
+        rotated answer moves `address` alone."""
+        return address == self.address or address in self.addresses
 
 
 # not a setting: how long another process's write may take to reach this one's reads
@@ -176,11 +182,12 @@ async def limits_for(org: str, namespace: str, name: str) -> Limits:
     return found.limits if found is not None else Limits()
 
 
-async def vet(org: str, host: str) -> tuple[str, str]:
-    """(refusal, address) of a registration host of `org`, the refusal naming no
-    address. `host` is spelled as `ascii_host` spells it, as the add input stores every
-    host and as `live_private_hosts` lists them."""
-    return await vet_host(
+async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+    """(refusal, every vetted address, the one to pin first; none when refused) of a
+    registration host of `org`, the refusal naming no address. `host` is spelled as
+    `ascii_host` spells it, as the add input stores every host and as
+    `live_private_hosts` lists them."""
+    return await vet_host_addresses(
         host,
         private_listed=host in settings.live_private_host_set(),
         name_address=False,
@@ -196,8 +203,8 @@ async def pin(source: SourceRow, host: str | None = None) -> Pinned:
     if (hit := _PINS.get(key)) is not None:
         return hit
     started = time.monotonic()
-    refusal, address = await vet(source.org, h)
-    out = Pinned(h, address, refusal)
+    refusal, addresses = await vet(source.org, h)
+    out = Pinned(h, addresses[0] if addresses else "", refusal, addresses)
     _PINS.put(key, out, started=started)
     return out
 

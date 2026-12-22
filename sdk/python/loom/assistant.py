@@ -81,6 +81,15 @@ class AssistantCitation:
 
 
 @dataclass(frozen=True)
+class AssistantNotChecked:
+    """A call the answer asked for after it wrapped up, which was not sent: its `op` and
+    the `label` its step would have had, such as "Searching memories"."""
+
+    op: str
+    label: str
+
+
+@dataclass(frozen=True)
 class AssistantStep:
     """One step of the answer: the op it called ("" for a step the server took itself,
     such as starting the answer's text), whether it succeeded, who started it (`origin`:
@@ -183,7 +192,12 @@ class AssistantAnswer:
     `completion`: how it ran (`AssistantCompletion`), None from an older server.
     `ignored_args`: the options sent that the server did not read, such as `loom.colour`;
     the answer stands without them. A server that predates options sends no completion,
-    so with `completion` None the options sent may not have been read."""
+    so with `completion` None the options sent may not have been read.
+
+    `wrapped_up`: the answer was asked to finish from what it held before a budget ran
+    out, so its reading stopped early; `not_checked` lists the calls it asked for after
+    that, which were not sent (`AssistantNotChecked`). False and empty from an older
+    server."""
 
     text: str
     run_id: str
@@ -199,6 +213,8 @@ class AssistantAnswer:
     coverage: dict[str, Any] | None = field(default=None, hash=False)
     completion: AssistantCompletion | None = None
     ignored_args: tuple[str, ...] = ()
+    wrapped_up: bool = False
+    not_checked: tuple[AssistantNotChecked, ...] = ()
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -222,6 +238,8 @@ class _Reading:
     coverage: dict[str, Any] | None = None
     completion: AssistantCompletion | None = None
     ignored_args: tuple[str, ...] = ()
+    wrapped_up: bool = False
+    not_checked: tuple[AssistantNotChecked, ...] = ()
 
     def answer(self) -> AssistantAnswer:
         return AssistantAnswer(
@@ -239,6 +257,8 @@ class _Reading:
             self.coverage,
             self.completion,
             self.ignored_args,
+            self.wrapped_up,
+            self.not_checked,
         )
 
 
@@ -295,6 +315,14 @@ def _steps(raw: Any) -> tuple[AssistantStep, ...]:
         )
         for s in (raw if isinstance(raw, list) else [])
         if isinstance(s, dict) and isinstance(s.get("label"), str)
+    )
+
+
+def _not_checked(raw: Any) -> tuple[AssistantNotChecked, ...]:
+    return tuple(
+        AssistantNotChecked(str(n.get("op", "")), n["label"])
+        for n in (raw if isinstance(raw, list) else [])
+        if isinstance(n, dict) and isinstance(n.get("label"), str)
     )
 
 
@@ -502,6 +530,8 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
             tuple(s for s in searched if isinstance(s, str)) if isinstance(searched, list) else ()
         )
         reading.coverage = coverage if isinstance(coverage, dict) else None
+        reading.wrapped_up = event.get("wrapped_up") is True
+        reading.not_checked = _not_checked(event.get("not_checked"))
         return ""
     if kind == "loom.text_retry":
         # The corrected text follows: no earlier piece is part of the answer.

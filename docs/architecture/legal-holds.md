@@ -588,6 +588,8 @@ then holds what the user wrote after the erasure, so the step erases no original
 and stamps no document. Under the filter by address the replay of a user erasure keeps
 the user's upload records of the originals the held documents name, as the erasure's own
 run does, and the catalog rows of a held namespace.
+A replay after a ClickHouse restore deletes no original's object, so a held document's
+original stays as the bucket holds it.
 
 The step and the census read the kept originals with one statement
 (`originals_sql(held=True, stored=True)`). Under the Postgres authority each statement

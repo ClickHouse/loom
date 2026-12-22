@@ -13481,6 +13481,13 @@ pub struct AssistantCitation {
     pub doc_sets: Vec<CitationDocSet>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantNotChecked {
+    pub op: String,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum AssistantCompletionCostStatus {
@@ -13558,6 +13565,10 @@ pub struct AssistantAskOutput {
     pub searched: Vec<String>,
     #[serde(default = "default_assistant_ask_output_coverage")]
     pub coverage: Option<Coverage>,
+    #[serde(default = "default_assistant_ask_output_wrapped_up")]
+    pub wrapped_up: bool,
+    #[serde(default = "default_assistant_ask_output_not_checked")]
+    pub not_checked: Vec<AssistantNotChecked>,
     #[serde(default = "default_assistant_ask_output_completion")]
     pub completion: Option<AssistantCompletion>,
 }
@@ -75263,6 +75274,8 @@ pub struct LiveSourceRow {
 pub enum LiveSourceAddInputEngine {
     #[serde(rename = "clickhouse")]
     Clickhouse,
+    #[serde(rename = "postgres")]
+    Postgres,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136003,6 +136016,12 @@ fn default_assistant_ask_output_searched() -> Vec<String> {
 }
 fn default_assistant_ask_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_ask_output_wrapped_up() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_assistant_ask_output_not_checked() -> Vec<AssistantNotChecked> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_assistant_usage_reasoning() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")

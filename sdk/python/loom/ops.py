@@ -8904,6 +8904,8 @@ class AssistantAskOutput(TypedDict, total=False):
     unknown_names: NotRequired[list[str]]
     searched: NotRequired[list[str]]
     coverage: NotRequired[Optional["Coverage"]]
+    wrapped_up: NotRequired[bool]
+    not_checked: NotRequired[list["AssistantNotChecked"]]
     completion: NotRequired[Optional["AssistantCompletion"]]
 
 
@@ -9139,6 +9141,13 @@ class ValidBasis(TypedDict, total=False):
     stated: NotRequired[int]
     anchor: NotRequired[int]
     first_write: NotRequired[int]
+
+
+class AssistantNotChecked(TypedDict, total=False):
+    "A call an answer asked for after it began wrapping up, which was not sent."
+
+    op: Required[str]
+    label: Required[str]
 
 
 class AssistantCompletion(TypedDict, total=False):
@@ -27769,12 +27778,12 @@ class LiveReceipt(TypedDict, total=False):
 
 
 class LiveSourceAddInput(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
+    "Register a ClickHouse or Postgres database for live reads, or re-add one to change"
 
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
-    engine: NotRequired[Literal["clickhouse"]]
+    engine: NotRequired[Literal["clickhouse", "postgres"]]
     credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     host: NotRequired[Optional[str]]
     port: NotRequired[Optional[int]]
@@ -27807,12 +27816,12 @@ class LiveLimits(TypedDict, total=False):
 
 
 class LiveSourceAddBody(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
+    "Register a ClickHouse or Postgres database for live reads, or re-add one to change"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
-    engine: NotRequired[Literal["clickhouse"]]
+    engine: NotRequired[Literal["clickhouse", "postgres"]]
     credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     host: NotRequired[Optional[str]]
     port: NotRequired[Optional[int]]
