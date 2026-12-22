@@ -13517,7 +13517,110 @@ in ClickHouse as before.
      the mixed-version gate checks that N-1 answers `search.query` without a `catalog`
      section and a `catalog://` address as `found: false` (`catalog_section_across`).
 
-613. **A Go module the tier moved past without building** (no migration): N's
+613. **Who wrote a passage and how its writer knows it** (`331_provenance_columns.sql`;
+     `ifc.PROVENANCE_MIGRATION`): the migration adds `author_kind` to `loom.documents`,
+     `loom.chunks`, `loom.knowledge_ingestions` and `loom.document_drafts`,
+     `evidence_class` to `loom.documents`, `loom.document_drafts`, `loom.memory` and
+     `loom.memory_versions` (with the insert trigger's query), and `exclude_authors` to
+     `loom.knowledge_source_controls`, every one with a default N-1 reads past. N
+     decides a kind or a class only once `machines.fleet_at_cached` says every live
+     replica runs the migration: N-1 rewrites a Postgres head, a memory row or a queued
+     job without the keys it does not know, so a value written before the gate would be
+     lost. A write reads the gate once. Until it holds, new text stores '', and a write
+     that keeps a document's text, an update and a restated memory keep what the row
+     holds. Under the Postgres authority N's document heads carry both keys, '' before
+     the gate: N-1 reads a head's keys by name and passes over the two, its rewrite of a
+     head drops them, which loses nothing then, and a head without them reads as ''. N
+     writes the keys rather than leaving them out: a row without them would carry the
+     replaced version's kind and class to new text (`server/core/rmt_carry.py`). An
+     ingestion takes the kind decided when its job was queued, '' for a job N-1 queued
+     or saved. A draft keeps its writer's kind and declared class, and its publication
+     stores them; a draft saved before the gate, by either build, holds '', and its
+     publication past the gate stores its writer's kind and no class. An admin's
+     `exclude_authors` on `knowledge.source.update` waits for the same gate and answers
+     503 `OVERLOADED` (`reason: "rollout_incomplete"`) until it holds. Every source
+     reads the column default, `['answer_app']`, and N applies a source's list only from
+     the same gate, so before it N copies the posts marked `loom_answer` as N-1 does:
+     two builds taking turns on a source never rewrite each other's copies of a thread.
+     A copy the list empties is removed with the cause `excluded_author`, which only a
+     build past the gate writes, so no N-1 meets it in a removal record or a
+     `knowledge.restore` answer. N-1 serves no `author_kind` on a hit, no provenance on
+     `knowledge.get` and no `evidence_class` on `memory.get`, which clients read as '';
+     it answers `machine_authored`, `author_kind` and `evidence_class` on a request in
+     `ignored_args`, ranking as `include` does. N fences the MCP text of an imported or
+     external item, and the structured result for a client whose model reads it, on
+     every schema profile, and N-1 does neither. A rollback leaves the columns.
+     Under the ClickHouse authority N-1 carries them, as every column it does not know,
+     from the newest stored version onto each version of a document or a memory it writes
+     (`rmt_carry`), new text included: after the roll forward, a person's edit N-1 stored
+     of a document an agent wrote still reads `author_kind = 'agent'` with the old
+     `evidence_class`, so `knowledge.get` cuts it whole under `exclude` and the dashboard
+     shows it as agent text, until a write past the gate changes its text; the chunks N-1
+     wrote hold '' and rank as a person's. A memory N-1 rewrote keeps the class of the
+     value it replaced. Under the Postgres authority N-1's rewrite of a document head or
+     a memory row drops both keys, which then read as ''. N-1 carries no column of
+     `loom.knowledge_source_controls`, which no build registers for `rmt_carry`: each
+     controls row N-1 writes (an update of a source's controls, or a retention or store
+     check change applied) resets `exclude_authors` to `['answer_app']`, as rule 573
+     resets the secret policy. After the roll forward N applies that list until an admin
+     sets the source's list again: the copies it writes hold the messages of the member
+     and bot ids the list named, and a source whose list an admin had cleared leaves the
+     posts marked `loom_answer` out again, removing a copy only such posts wrote with the
+     cause `excluded_author`. Registering the table in N would not change this: the carry
+     runs in the build that writes the row.
+     `tests/unit/test_provenance_author_kind.py`,
+     `tests/unit/test_memory_evidence_class.py` and
+     `tests/integration/test_provenance.py` check the gate; the mixed-version gate
+     checks that N stores no kind and no class while N-1 serves, that each build reads
+     and writes over the other's text, and that N stores both once N-1 stops
+     (`provenance_waits_for_the_fleet`).
+
+614. **Link patterns and revisions of a spec** (no migration; `link_patterns` in the
+     `server_features` of every `knowledge.source.worker.claim` answer, `qualify_revision`
+     in a claim's `features` and `revision` in a turn's `qualify`; `link_pattern`,
+     `link_pattern_check` and `revision_contract` on a done
+     `knowledge.source.worker.commit` and `stored_revision` in its answer;
+     `profile_digest` on `knowledge.source.sync_now`; the sync-state keys
+     `declared_link_pattern`, `qualify_revision`, `qualify_revision_turn` and
+     `qualification_revision`, and `link_pattern_check` inside a stored report; the
+     refusals `revision_unqualified` and `link_pattern_failed` of
+     `knowledge.source.worker_assign` and its preview). A worker sends `link_pattern` and
+     `link_pattern_check` only to a server whose claim answer lists `link_patterns`. A done
+     commit N-1 serves names both in `ignored_args`, neither a close match of a field N-1
+     declares, and stores its report without the check, so N serves no link through the
+     pattern until the next report N stores; N-1 reads a stored report ignoring the key.
+     N-1 ignores the word `qualify_revision` and answers no turn bound to a revision, so a
+     revision waits for a claim N answers. The last commit of a revision turn that N-1
+     serves is refused with 422 `UNKNOWN_ARGUMENT` when it carries `revision_contract`, a
+     close match of `contract`, and writes nothing: the worker ends the turn and its lease
+     runs out at the turn's bound. One with no `revision_contract` N-1 serves as a turn
+     of the assigned spec that listed nothing: the report, of another digest, is not
+     stored and its access probe is not judged, as N-1 probes only a report of the
+     assigned digest; the probe is retired as on N-1's own turns, since a claim records
+     the revision in `qualify_revision_turn`, apart from `qualify_turn`, which N-1 reads
+     as naming a probe. N-1 also records that commit as the assigned digest's last try in
+     `qualify_tried`, with a new `at` and its count of timed-out runs reset, so the
+     assigned spec's next `first`, `retry` or `nightly` run waits up to a day, and it
+     drops a request for the assigned spec made before the turn's claim. Either way N
+     recorded the claim as the revision's try, so the revision is bound again a day after
+     it, or at the next claim N answers once a namespace admin asks again. A
+     `sync_now` with `qualify` and `profile_digest` that N-1 serves records a
+     qualification of the assigned spec and names `profile_digest` in `ignored_args`;
+     `APPLIED_FIELDS` lists the field, so each SDK raises its not-applied error. N-1's
+     `worker_assign` accepts a new digest at once, as before, so an approval it serves
+     takes effect with no report of the new digest, which proves nothing until a turn
+     qualifies it; N's refusals hold once every replica runs N. Every N-1 writer of a
+     source's sync state carries the keys it does not know, as rule 575 says. A rollback
+     leaves the keys, which N-1 never reads: a revision that waits is not qualified, and
+     N-1 serves no link through a pattern. `tests/unit/test_source_revision.py`,
+     `tests/unit/test_revision_assign.py`, `tests/unit/test_source_state_round_trip.py`
+     and `tests/integration/test_source_revision.py` check N's side; the mixed-version
+     gate checks that N-1 names both link fields in `ignored_args` and stores the report
+     without them, binds a claim listing `qualify_revision` to the assigned spec, refuses
+     a revision turn's last commit carrying `revision_contract` and serves one without it
+     as `other_digest`, after which N binds the revision again once it is asked again.
+
+615. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -13525,7 +13628,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 614), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 616), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -13554,7 +13657,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 614) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 616) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -13646,7 +13749,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-614. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+616. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -13661,7 +13764,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     613), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     615), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
@@ -13956,6 +14059,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   (`person_sources_wait_for_the_fleet`, rule 607; skipped where the base build has the
   gate; the listing noted, not judged, where the base build runs no keep-out of upstream
   ids);
+- while a base build without the provenance columns serves, a document and a memory this
+  build writes with an evidence class store no author kind and no class; the base build
+  reads both and writes over them, and this build reads that text with neither; once the
+  base build stops, this build stores its writer's kind and the class, and the base
+  build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 613;
+  skipped where the base build has the migration);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

@@ -678,7 +678,7 @@ def test_a_body_that_fails_to_close_still_frees_the_org_slot_and_writes_its_row(
 
     async def run() -> None:
         ticket = await runtime.open_answer(_caller(), ORG, NS)
-        held = routes._Held(ticket, routes._Row(_caller(), ORG, NS, "rid-1"), _org_slot(ORG))
+        held = routes._Held(ticket, routes._Row(_caller(), ORG, NS, "rid-1"), _org_slot(ORG), [])
         response = routes._AnswerStream(body(), held)
 
         async def send(message: dict[str, Any]) -> None:
@@ -1237,7 +1237,7 @@ def test_marked_stream_commits_real_ledger_delivery_before_done(
         with request_work.http_owner(scope):
             row = routes._Row(_caller(), ORG, NS, "rid-1")
             ticket = await runtime.open_answer(_caller(), ORG, NS)
-            held = routes._Held(ticket, row, _org_slot(ORG))
+            held = routes._Held(ticket, row, _org_slot(ORG), [])
             response = routes._AnswerStream(
                 routes._streamed(runtime.stream(ticket, QUESTION, held.answer), held), held
             )
@@ -1325,7 +1325,7 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
         with request_work.http_owner(scope):
             row = routes._Row(_caller(), ORG, NS, "rid-1")
             ticket = await runtime.open_answer(_caller(), ORG, NS)
-            held = routes._Held(ticket, row, _org_slot(ORG))
+            held = routes._Held(ticket, row, _org_slot(ORG), [])
             response = routes._AnswerStream(
                 routes._streamed(runtime.stream(ticket, QUESTION, held.answer), held), held
             )

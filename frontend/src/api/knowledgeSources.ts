@@ -109,6 +109,10 @@ export interface KnowledgeSourceUpdateChanges {
   /** RE2 patterns of identifiers that look like credentials and are kept as written;
    *  [] clears them. Sent with no other change but `secret_policy`. */
   secret_allow_patterns?: string[];
+  /** A chat source: the authors its copies leave out, member and bot ids and `answer_app`
+   *  for posts whose metadata event type is `loom_answer`; [] keeps everyone. Replaces the
+   *  stored list. */
+  exclude_authors?: string[];
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the

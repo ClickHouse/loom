@@ -12,10 +12,27 @@ import pytest
 from fastapi import FastAPI
 from starlette.responses import JSONResponse
 
+from server.assistant.api.models import AssistantCompletion, AssistantUsage
 from server.assistant.app import routes, runtime, tools
 from server.core import request_tail
 from server.operations.base import Role
 from server.settings import settings
+
+# What the runtime's stream sets before `[DONE]` (`completion.build`), which the whole
+# response carries and names its model from.
+_COMPLETION = AssistantCompletion(
+    cost_usd=0.0,
+    cost_status="reported",
+    duration_ms=0,
+    queue_ms=0,
+    usage=AssistantUsage(input=0, output=0, cache_read=0, cache_write=0),
+    steps=1,
+    tool_calls=1,
+    run_id="answer",
+    model="fake-echo-1",
+    request_id="r",
+    outcome="ok",
+)
 
 
 @pytest.fixture
@@ -79,6 +96,7 @@ def publication(monkeypatch):
         if state.stage == "model":
             state.current = False
         answer.text.append("private answer")
+        answer.completion = _COMPLETION
         yield b"data: [DONE]\n\n"
 
     monkeypatch.setattr(runtime, "authorize", authorize)

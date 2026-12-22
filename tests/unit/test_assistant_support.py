@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from server.assistant.domain import support as rule
-from server.assistant.domain.steps import Step, steps_of
+from server.assistant.domain.steps import step_of
 from server.operations import toolsets
 
 CITABLE = toolsets.ASSISTANT_CITABLE_OPS
@@ -354,11 +354,13 @@ def test_derive_reads_a_row_as_found_unless_it_says_it_found_nothing() -> None:
 
 @pytest.mark.parametrize(
     ("operation", "label"),
-    [("knowledge.search", "Searched documents"), ("knowledge.get", "Read a document")],
+    [("knowledge.search", "Searching documents"), ("knowledge.get", "Reading a document")],
 )
 def test_empty_read_receipts_keep_their_step_and_support(operation: str, label: str) -> None:
     rows = [rule.CallRow(operation, out_found="false", out_hits="0")]
-    assert steps_of([operation]) == [Step(operation, label, True)]
+    empty = {"found": False, "results": []}
+    step = step_of(operation, {}, empty, ok=True, origin="model_tool", duration_ms=0)
+    assert (step.ok, step.label) == (True, label)
     assert (
         rule.support_of(
             [], text="An answer", calls=rule.derive(rows), citable=CITABLE, no_data=NO_DATA

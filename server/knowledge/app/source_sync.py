@@ -3166,6 +3166,7 @@ async def write_document(
             turn_map=turn_map,
             embed_path="discussion" if turn_map is not None else "sync",
             screen_policy=screening.turn_policy(),
+            author_kind="",  # an item states no kind; a chat's or meeting's turns state theirs
             # A stored vector is a copy derived earlier: a rolling source embeds again.
             reuse_vectors=window is None,
         )

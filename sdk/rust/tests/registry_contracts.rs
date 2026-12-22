@@ -4894,6 +4894,21 @@ fn knowledge_get() {
         "knowledge.get:revision"
     );
     assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:source_class"
+    );
+    assert_eq!(
+        encoded["author_kind"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:author_kind"
+    );
+    assert_eq!(
+        encoded["evidence_class"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:evidence_class"
+    );
+    assert_eq!(
         encoded["format"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:format"
@@ -4927,6 +4942,21 @@ fn knowledge_get() {
         encoded["source_modified_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:source_modified_at"
+    );
+    assert_eq!(
+        encoded["created_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:created_at"
+    );
+    assert_eq!(
+        encoded["authority"],
+        serde_json::from_str::<serde_json::Value>("\"unrated\"").unwrap(),
+        "knowledge.get:authority"
+    );
+    assert_eq!(
+        encoded["synced_from"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:synced_from"
     );
     assert_eq!(
         encoded["properties"],
@@ -5072,6 +5102,11 @@ fn knowledge_get() {
         encoded["bidi_controls"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.get:bidi_controls"
+    );
+    assert_eq!(
+        encoded["machine_omitted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.get:machine_omitted"
     );
     assert_eq!(
         encoded["discussion"],
@@ -6117,6 +6152,11 @@ fn knowledge_source_inspect() {
         encoded["secret_allow_pattern_count"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.source.inspect:secret_allow_pattern_count"
+    );
+    assert_eq!(
+        encoded["exclude_authors"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:exclude_authors"
     );
     assert_eq!(
         encoded["participants"],
@@ -10046,6 +10086,11 @@ fn assistant_ask() {
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:coverage"
+    );
+    assert_eq!(
+        encoded["completion"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "assistant.ask:completion"
     );
 }
 #[test]

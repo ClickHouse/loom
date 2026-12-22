@@ -3,6 +3,7 @@
 // sends every earlier message. A refusal before the stream starts is the request's ApiError;
 // one after it starts is an error event, thrown here as an ApiError too.
 import { request } from "../api";
+import type { ReadCoverage } from "./knowledge";
 import { ApiError } from "../lib/errors";
 import { isRecord } from "../lib/guards";
 import { observe } from "../lib/sessionProtection";
@@ -87,23 +88,39 @@ export function scopeOf(searched: unknown, legs: unknown): AnswerScope {
   };
 }
 
-/** One tool call the answer made, as its ledger row shows it (server/assistant/domain/steps.py):
- *  its op, the words for it ("Read the audit", "Couldn't search memories") and whether it
- *  succeeded. */
+/** One step of the answer (server/assistant/domain/steps.py): the op it called ("" for the
+ *  server's own, such as starting the text), whether it succeeded, who started it, how long
+ *  it took, its phase and its one-line label ("Searching Issues, Wiki", "A read failed"). */
 export interface Step {
   op: string;
-  text: string;
   ok: boolean;
+  origin: string;
+  durationMs: number;
+  phase: string;
+  label: string;
 }
+
+/** A string field as it is, "" for any other value. */
+const textOf = (v: unknown) => (typeof v === "string" ? v : "");
 
 /** The steps of an event, whether the run held more than it lists, and whether the event
  *  carries a list at all (`listed`: an answer's last event leaves it out when its run could
- *  not be read, and a server that sends no steps never sends one). */
+ *  not be read, and a server that sends no steps never sends one). A step with no label, as
+ *  an older server sends, is left out. */
 export function stepsOf(chunk: Record<string, unknown>): { steps: Step[]; cut: boolean; listed: boolean } {
   const raw = Array.isArray(chunk.steps) ? chunk.steps : [];
   const steps = raw.flatMap((s) =>
-    isRecord(s) && typeof s.text === "string"
-      ? [{ op: typeof s.op === "string" ? s.op : "", text: s.text, ok: s.ok === true }]
+    isRecord(s) && typeof s.label === "string"
+      ? [
+          {
+            op: textOf(s.op),
+            ok: s.ok === true,
+            origin: textOf(s.origin),
+            durationMs: amountOf(s.duration_ms) ?? 0,
+            phase: textOf(s.phase),
+            label: s.label,
+          },
+        ]
       : [],
   );
   return { steps, cut: chunk.steps_cut === true, listed: Array.isArray(chunk.steps) };
@@ -120,41 +137,78 @@ export function supportOf(raw: unknown): Support {
   return typeof raw === "string" && SUPPORTS.includes(raw) ? (raw as Support) : "unchecked";
 }
 
+/** What the reads behind an answer covered, as an event carries it; null for none, or one
+ *  this dashboard cannot read. */
+export function coverageOf(raw: unknown): ReadCoverage | null {
+  return isRecord(raw) && typeof raw.complete === "boolean" && typeof raw.summary === "string"
+    ? { complete: raw.complete, summary: raw.summary }
+    : null;
+}
+
+/** How an answer ran, as the panel shows it (`loom.done`, server/assistant/app/completion.py):
+ *  its cost, null when unknown (never 0 for unknown), how sure that cost is, and how long
+ *  it took. */
+export interface Completion {
+  costUsd: number | null;
+  costStatus: "reported" | "estimated" | "unknown";
+  durationMs: number;
+}
+
+/** `v` when it is a finite number of zero or more, else null. */
+export const amountOf = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+
+/** The completion `loom.done` carried; null when it holds no time. A cost with a status this
+ *  dashboard does not know, or none, reads as unknown. */
+export function completionOf(raw: unknown): Completion | null {
+  if (!isRecord(raw)) return null;
+  const durationMs = amountOf(raw.duration_ms);
+  if (durationMs === null) return null;
+  const cost = amountOf(raw.cost_usd);
+  const status = raw.cost_status === "reported" || raw.cost_status === "estimated" ? raw.cost_status : null;
+  return cost !== null && status
+    ? { costUsd: cost, costStatus: status, durationMs }
+    : { costUsd: null, costStatus: "unknown", durationMs };
+}
+
 export interface ChatHandlers {
   /** Each piece of the answer's text, in order. */
   onText: (text: string) => void;
   /** The answer's citations, checked, its support, the op and setting names it wrote that
-   *  the server neither serves nor documents, what it read and what its searches covered,
-   *  once its text is complete. */
+   *  the server neither serves nor documents, what it read, what its searches covered, and
+   *  what its reads covered (null from a server that sends none), once its text is complete. */
   onCitations?: (
     citations: Citation[],
     support: Support,
     unknownNames: string[],
     read: { steps: Step[]; cut: boolean; listed: boolean },
     scope: AnswerScope,
+    coverage?: ReadCoverage | null,
   ) => void;
   /** What the answer has read so far, while it streams: the whole list each time. */
   onSteps?: (read: { steps: Step[]; cut: boolean; listed: boolean }) => void;
   /** The answer's text is complete and its citations are being checked (`loom.text_done`;
    *  a server that sends none goes straight to `onCitations`). */
   onTextDone?: () => void;
+  /** How the answer ran, once its checks passed (`loom.done`; a server that sends none
+   *  never calls it). */
+  onDone?: (completion: Completion) => void;
 }
 
 function citationOf(raw: unknown): Citation | null {
   if (!isRecord(raw) || typeof raw.text !== "string") return null;
-  const str = (v: unknown) => (typeof v === "string" ? v : "");
   return {
-    kind: str(raw.kind),
+    kind: textOf(raw.kind),
     text: raw.text,
     verified: raw.verified === true,
-    reason: str(raw.reason),
-    ref: str(raw.ref),
-    anchor: str(raw.anchor),
-    title: str(raw.title),
-    link: str(raw.link),
-    date: str(raw.date),
+    reason: textOf(raw.reason),
+    ref: textOf(raw.ref),
+    anchor: textOf(raw.anchor),
+    title: textOf(raw.title),
+    link: textOf(raw.link),
+    date: textOf(raw.date),
     dateKind: raw.date_kind === "created" || raw.date_kind === "modified" ? raw.date_kind : "",
-    namespace: str(raw.namespace),
+    namespace: textOf(raw.namespace),
   };
 }
 
@@ -191,6 +245,7 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
       Array.isArray(chunk.unknown_names) ? chunk.unknown_names.filter((n) => typeof n === "string") : [],
       stepsOf(chunk),
       scopeOf(chunk.searched, isRecord(chunk.coverage) ? chunk.coverage.legs : undefined),
+      coverageOf(chunk.coverage),
     );
     return false;
   }
@@ -200,6 +255,11 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
   }
   if (chunk.object === "loom.text_done") {
     on.onTextDone?.();
+    return false;
+  }
+  if (chunk.object === "loom.done") {
+    const completion = completionOf(chunk.completion);
+    if (completion) on.onDone?.(completion);
     return false;
   }
   const choices = Array.isArray(chunk.choices) ? chunk.choices : [];

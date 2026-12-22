@@ -122,6 +122,7 @@ class _Held:
     pinned: bool = False
     level: str = ""
     expires_at: datetime | None = None
+    evidence_class: str = ""
     step: _Step | None = None
 
 
@@ -208,6 +209,9 @@ class _BulkWriteState:
     # A byte-identical restatement of the SAME key is the frequency signal: it reinforces the
     # live row instead of vanishing. These are the rows to reinforce.
     restated_ids: list[str] = field(default_factory=list)
+    # Whether the rows store the evidence class each entry states (`evidence_stored`), read
+    # once a pass with the live rows (`bulk_set._bulk_existing_lookup`).
+    states_evidence: bool = False
     # One per entry that reaches the replay, in entry order, and each key's latest built step.
     steps: list[_Step] = field(default_factory=list)
     built: dict[str, _Step] = field(default_factory=dict)
@@ -531,6 +535,7 @@ def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
         pinned=bool(state.existing_pinned.get(memory_key)),
         level=str(getattr(live, "sensitivity", "") or ""),
         expires_at=getattr(live, "expires_at", None),
+        evidence_class=str(getattr(live, "evidence_class", "") or ""),
     )
 
 
@@ -542,6 +547,7 @@ def _held_by(step: _Step) -> _Held:
         pinned=bool(row["pinned"]),
         level=str(row.get("sensitivity") or ""),
         expires_at=row.get("expires_at"),
+        evidence_class=str(row.get("evidence_class") or ""),
         step=step,
     )
 
@@ -725,11 +731,22 @@ def _settle_repeat(step: _Step, src: _Step, held: _Held, rewritten: set[str]) ->
     return StepOutcome.COPY
 
 
+def _evidence_class(state: _BulkWriteState, entry: Any, entry_sha: str, held: _Held) -> str:
+    """The evidence class an entry's row stores, as memory.set's does (`write._evidence_class`):
+    the entry's, once the rows store it (`states_evidence`); else, for an entry that repeats
+    the bytes its key holds (`held`: a restatement, a relabel), the class they hold; else ''."""
+    stated = str(getattr(entry, "evidence_class", "") or "") if state.states_evidence else ""
+    return stated or (held.evidence_class if held.sha == entry_sha else "")
+
+
 def _relabel(state: _BulkWriteState, step: _Step, held: _Held) -> None:
-    """Give a built row the level and expiry it takes over what its key holds now. It was
-    built over the key's latest row in the batch, which may not have landed."""
+    """Give a built row the level, expiry and evidence class it takes over what its key
+    holds now. It was built over the key's latest row in the batch, which may not have
+    landed."""
     row = step.row
-    labels = _labels(state, step.entry, str(row["content_sha256"]), step.own_level, held)
+    sha = str(row["content_sha256"])
+    row["evidence_class"] = _evidence_class(state, step.entry, sha, held)
+    labels = _labels(state, step.entry, sha, step.own_level, held)
     if labels == (row.get("sensitivity", ""), row.get("expires_at"), row.get("on_expire", "")):
         return
     level, expires_at, on_expire = labels
@@ -935,6 +952,7 @@ async def _bulk_build_rows(
                 requested=getattr(entry, "source_class", None),
                 source_trace=entry.source_trace,
             ),
+            "evidence_class": _evidence_class(state, entry, entry_sha, held),
             # Denormalized content hash — omitting it lands the
             # FixedString DEFAULT '0' and silently kills the re-ingest skip-gate.
             "content_sha256": entry_sha,

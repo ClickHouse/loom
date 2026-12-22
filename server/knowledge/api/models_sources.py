@@ -53,6 +53,7 @@ from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RP
 from server.knowledge.domain.removal_request import MAX_REQUESTER
 from server.knowledge.domain.removals import Reason
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX
+from server.knowledge.domain.slack import EXCLUDE_AUTHOR_RE, EXCLUDE_AUTHORS_MAX
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
@@ -340,6 +341,10 @@ _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
     "blocked until its retention is saved again."
+)
+_EXCLUDE_AUTHORS_VIEW = (
+    "Namespace admins only, for a chat source: the authors its copies leave out, member "
+    "and bot ids and `answer_app` for posts marked `loom_answer`; null for others."
 )
 
 
@@ -1490,6 +1495,7 @@ class KnowledgeSourceEntry(BaseModel):
     optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
     secret_policy: str = Field(default="", description=_SECRET_POLICY)
     secret_allow_pattern_count: int = Field(default=0, description=_SECRET_ALLOW_PATTERNS)
+    exclude_authors: list[str] | None = Field(default=None, description=_EXCLUDE_AUTHORS_VIEW)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     rule_counts: dict[str, int] = Field(
@@ -2041,6 +2047,14 @@ class KnowledgeSourceUpdateInput(PerItemInput):
         "value a pattern matches whole is kept as written. [] clears them; null leaves them "
         "as stored.",
     )
+    exclude_authors: list[Annotated[str, Field(pattern=EXCLUDE_AUTHOR_RE.pattern)]] | None = Field(
+        None,
+        max_length=EXCLUDE_AUTHORS_MAX,
+        description="Namespace admins only, for a chat source, sent with no other change but "
+        "the secret policy fields: the member and bot ids whose messages the source leaves "
+        "out of its copies, and `answer_app` for posts marked `loom_answer` (the default). "
+        "[] keeps every message from the next pass; null leaves it as stored.",
+    )
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."
     )
@@ -2405,6 +2419,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
     optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
     secret_policy: str = Field(default="", description=_SECRET_POLICY)
     secret_allow_pattern_count: int = Field(default=0, description=_SECRET_ALLOW_PATTERNS)
+    exclude_authors: list[str] | None = Field(default=None, description=_EXCLUDE_AUTHORS_VIEW)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     time_precision_counts: dict[str, int] = Field(
@@ -2671,7 +2686,11 @@ class KnowledgeSourceSyncNowInput(BaseModel):
     (`contract.qualify_requested_at`) until that turn's report lands. It goes alone:
     BAD_CONFIG with `reason` `qualify_alone` beside `full` or `accept_absent`, and
     `qualify_not_applicable` for any other source, whose words its release proves or
-    which no qualification turn reaches."""
+    which no qualification turn reaches. With `profile_digest` it asks to qualify a
+    revision of the spec mounted beside the assigned one instead (`contract.revision`),
+    which `knowledge.source.worker_assign` approves once it qualifies; a later request
+    names the one revision that waits. `profile_digest` without `qualify` is BAD_CONFIG
+    `profile_digest_needs_qualify`."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -2693,6 +2712,14 @@ class KnowledgeSourceSyncNowInput(BaseModel):
         description="Ask the worker's next turn of a source assigned to a worker subject to "
         "qualify its spec, its access probe included; namespace admins only, and sent "
         "without `full` or `accept_absent`. Default false.",
+    )
+    profile_digest: str = Field(
+        "",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="With `qualify`: the SHA-256 of a revision of the source's spec, mounted "
+        "beside the assigned one on a worker that holds both, to qualify before "
+        "`knowledge.source.worker_assign` approves it; '' or the assigned digest qualifies "
+        "the assigned spec.",
     )
 
 
@@ -2865,7 +2892,7 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     contract: ContractView | None = Field(
         default=None,
         description="The source's contract after the call; null when the call set no "
-        "contract field.",
+        "contract field and approved no revision of the source's spec.",
     )
 
 

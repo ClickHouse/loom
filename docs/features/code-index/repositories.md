@@ -90,7 +90,7 @@ chunks carry a vector; until then `code.search` answers lexically
 | Op                          | Role   | Does                                                                                                                                                                                     |
 | --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                |
-| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                                                     |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`, `indexer`                                          |
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings |
 | `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                                                      |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                          |
@@ -296,6 +296,41 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
 
 The answer names each branch's namespace. Branches it could not add come back in
 `skipped` with the reason.
+
+### An index another Loom instance builds
+
+`code.repo.add` with `indexer: external` registers an entry whose index another Loom
+instance builds and ships here
+([shipped index uploads](../../operations/code-index-operations.md#shipped-index-uploads)).
+Nothing is cloned or fetched for it, so the add needs no sandbox and reads no remote. It
+needs `LOOM_CODE_PATHS_APPLY_ENABLED=true` (`SHIPMENTS_OFF` otherwise) and an explicit
+`branch`, and it takes no `access_token`, `git_proxy_identity` or `branches`: each other
+branch is an entry of its own, added the same way. It counts against the org's limit,
+follows `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`, and makes its caller the first
+maintainer, as any add does.
+
+A shipment is taken only when its entry's shape matches this one: the repository, the
+namespace, the branch, `path_prefixes`, `exclude`, `embed_exclude`, `include_contrib`,
+`include_contrib_paths`, `exclude_generated` and `ignore_file`. So the add takes each of
+them as the indexer's own entry has it, `index_namespace` included; a blank
+`index_namespace` is the one a local add would get. The name takes the rules of any new
+namespace ([what a new name may claim](../../architecture/security.md#what-a-new-name-may-claim)):
+lowercase letters, digits and hyphens, starting with a letter or digit, so the indexer's own
+entry needs a name of that form too. A collection's name, a name kept for mirrors, code
+stores or single sign-on, and a name already in use in the org are refused.
+`code.paths_status` shows the shape the entry holds a shipment to.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","repo":"acme/widgets","branch":"main","indexer":"external",
+       "index_namespace":"code-widgets","exclude_generated":false}'
+```
+
+Until its first shipment is applied the entry has no index, and `code.index_status` says
+so. `code.repo.add_branch` refuses it with `INDEXED_ELSEWHERE`. A registry row whose
+`indexer` is neither `local` nor `external`, which only a direct write to the table can
+store, reads as `external`, so nothing clones it, and the server logs it once.
 
 ## Markdown files as documents
 
@@ -819,7 +854,9 @@ former one:
 - A memory outside the entry's code namespaces that is tagged `repo:<former id>` is no
   longer linked to the code of the entry's trunk.
 
-An entry's `indexer` key says who builds its index: `local` (the default) or `external`. An
+An entry's `indexer` key says who builds its index: `local` (the default) or `external`, and
+a self-service entry takes it from `code.repo.add`
+([an index another Loom instance builds](#an-index-another-loom-instance-builds)). An
 `external` entry is not cloned, fetched or indexed by this deployment's workers, and no
 replica keeps a mirror of it: another Loom instance builds its index, ships it
 (`code.paths_ingest`), and the `code_paths_apply` worker applies it here. `code.repos` and

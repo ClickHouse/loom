@@ -75,6 +75,16 @@ def _cache_select(counted: str) -> str:
 
 CACHE_SELECT = _cache_select("mirror_marked = 0")
 
+# The prompt tokens a row's model calls read from, and wrote to, a provider's cache: the
+# sum over its `cost_by_model` entries, so a row of one op with several models counts each
+# entry once. A row without entries reads 0. Not the response cache's columns above. Read
+# as the two subcolumns `cost_by_model.cache_read` and `cost_by_model.cache_write`, so a
+# scan does not read every element of each entry.
+PROMPT_CACHE_SELECT: Final = (
+    "sum(arraySum(cost_by_model.cache_read)) AS cache_read_tokens, "
+    "sum(arraySum(cost_by_model.cache_write)) AS cache_write_tokens"
+)
+
 # One entry per model an op called: its own `cost_by_model`, or, for a row written without
 # one (no model call, or a build that does not write the column), the row's totals under
 # its `model`, the booking that row always had. The element types hold no LowCardinality,
@@ -311,7 +321,8 @@ async def summary_rows(
         "countIf(mirror_marked = 0 AND success = false) AS errors, "
         "quantilesIf(0.5, 0.95, 0.99)(latency_ms, mirror_marked = 0) AS lat_q, "
         "sum(toUInt64(response_tokens))                  AS response_tokens, "
-        "countIf(unpriced_calls > 0)                    AS unpriced_ops"
+        "countIf(unpriced_calls > 0)                    AS unpriced_ops, "
+        + PROMPT_CACHE_SELECT
         + (", " + CACHE_SELECT if include_cache else "")
     )
     sql = f"""
@@ -370,7 +381,8 @@ async def turn_rows(
                sumIf(greatest(toFloat64(latency_ms) - {wait}, 0), kind = 'request') AS loom_ms,
                quantilesIf(0.5, 0.95, 0.99)(latency_ms, mirror_marked = 0) AS lat_q,
                countIf(unpriced_calls > 0) AS unpriced_ops,
-               sumMap([toString(operation)], [toUInt64(1)]) AS op_counts
+               sumMap([toString(operation)], [toUInt64(1)]) AS op_counts,
+               {PROMPT_CACHE_SELECT}
                {", " + CACHE_SELECT if include_cache else ""}
         FROM {ALL_EVENTS}
         WHERE org = {{org:String}}
@@ -392,8 +404,8 @@ def _model_scan_sql(
     `ops`, `errors` and latency are of the ops that called it, so an op of two models
     counts in both rows; `unpriced_ops` are the ops whose calls of that model had no price.
     `primary_ops`, `primary_errors` and `primary_unpriced_ops` count each op once, under
-    its first entry, the costliest; `response_tokens` and the cache columns count each
-    op's there too."""
+    its first entry, the costliest; `response_tokens` and the response-cache columns count
+    each op's there too. The prompt-cache tokens are each entry's own."""
     inner_dims = select_dims([d for d in dims if d != "model"])
     outer_dims = ", ".join("tupleElement(e, 'model') AS model" if d == "model" else d for d in dims)
     selected = (
@@ -411,7 +423,10 @@ def _model_scan_sql(
         "countIf(idx = 1) AS primary_ops, "
         "countIf(idx = 1 AND mirror_marked = 0 AND success = false) AS primary_errors, "
         "sumIf(toUInt64(response_tokens), idx = 1) AS response_tokens, "
-        "countIf(idx = 1 AND unpriced_calls > 0) AS primary_unpriced_ops"
+        "countIf(idx = 1 AND unpriced_calls > 0) AS primary_unpriced_ops, "
+        # The entry's own: the rows are one per entry, so an op's figures split by model.
+        "sum(tupleElement(e, 'cache_read')) AS cache_read_tokens, "
+        "sum(tupleElement(e, 'cache_write')) AS cache_write_tokens"
         + (", " + _cache_select("mirror_marked = 0 AND idx = 1") if include_cache else "")
     )
     return f"""

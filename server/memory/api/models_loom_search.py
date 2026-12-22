@@ -264,6 +264,9 @@ class LiveSearchHit(BaseModel):
     provider: Literal["gdrive", "notion", "linear"]
     content: str = Field(default="", max_length=200)
     live: Literal[True] = True
+    # Read live from an upstream: its title and text are fenced wherever a model reads them
+    # (`prompt_fence.fence_untrusted`).
+    source_class: Literal["external"] = "external"
 
 
 class LiveSearchResults(BaseModel):

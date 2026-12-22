@@ -248,6 +248,7 @@ COMPARISON_COPY = (
     "docs/guides/software-factory-tools.md",
     "docs/guides/index.md",
     "docs/use-cases/multi-agent.md",
+    "docs/use-cases/self-hosted-clickhouse.md",
     "docs/faq.md",
 )
 
@@ -413,6 +414,7 @@ def test_comparison_pages_are_the_only_copy_that_may_name_products() -> None:
     assert _comparison_copy("docs/guides/compare-coding-agent-memory.md")
     assert _comparison_copy("docs/guides/best-memory-for-claude-code.md")
     assert _comparison_copy("docs/faq.md")
+    assert _comparison_copy("docs/use-cases/self-hosted-clickhouse.md")
     assert _comparison_copy("i18n/ja/docs/guides/loom-vs-mem0.md")
     assert not _comparison_copy("docs/index.md")
     assert not _comparison_copy("README.md")
