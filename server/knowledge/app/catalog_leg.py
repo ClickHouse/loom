@@ -488,10 +488,9 @@ async def index_lane(
     marker, of an org that takes work, and is due (`index_due`), refreshed
     CATALOG_CONCURRENCY at once, oldest refreshed first (`oldest_refreshed`); none starts
     past `stop_at`, a due one not started marks the pass behind, and one namespace's
-    failure stops no other. Each refresh that returned without raising counts in
-    `tally.indexed`; one the lease or the fleet gate turned away, or one that raised, does
-    not. An inactive namespace holds no active source here, and its index rows are
-    refreshed as retired: tombstones only."""
+    failure stops no other. Each refresh that took the namespace's lease and returned
+    without raising counts in `tally.indexed`. An inactive namespace holds no active
+    source here, and its index rows are refreshed as retired: tombstones only."""
     # The catalogue's document sets import the source sync, which imports this module.
     from server.knowledge.app import catalog_section
 

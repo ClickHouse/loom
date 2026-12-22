@@ -688,7 +688,7 @@ def lane(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Lane:
 
 async def test_a_pass_counts_each_namespace_it_refreshed(lane: _Lane) -> None:
     """Fails when the lane counts its refreshes nowhere: a pass whose only work was a
-    refresh would report none. A refresh that ran counts; a namespace not due and one whose
+    refresh would report none. A refresh that returned counts; a namespace not due and one whose
     lease another refresh holds do not."""
     assert await lane.run() == 1
     assert lane.tally.indexed == 1 and lane.tally.counts()["index_refreshed"] == 1
@@ -712,6 +712,7 @@ async def test_a_refresh_that_failed_or_stopped_at_its_bound_is_taken_again_next
     world.embedder.fails = True
     assert await lane.run() == 1
     assert world.ch.markers()[-1]["name"] == INDEX_INCOMPLETE and world.ch.rows() == []
+    assert lane.tally.indexed == 0  # it raised
     world.embedder.fails = False
     readable = catalog.index_lines
 
@@ -722,6 +723,7 @@ async def test_a_refresh_that_failed_or_stopped_at_its_bound_is_taken_again_next
     monkeypatch.setattr(catalog, "index_lines", slow)
     assert await lane.run(seconds=1) == 1
     assert world.ch.markers()[-1]["name"] == INDEX_INCOMPLETE and world.ch.rows() == []
+    assert lane.tally.indexed == 1  # it returned at its bound
     monkeypatch.setattr(catalog, "index_lines", readable)
     assert await lane.run() == 1
     assert world.ch.markers()[-1]["name"] == "" and len(world.ch.rows()) == 2
