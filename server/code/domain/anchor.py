@@ -92,7 +92,7 @@ class Definition:
     head_hash: str = ""
     # the print of its own statements as a vocabulary ref compares them
     # (`Prints.docless_own`): `own_hash` with a Python class's string statements (its
-    # docstring, an attribute docstring) left out
+    # docstring, an attribute docstring, a string after a method) left out
     docless_own_hash: str = ""
 
 

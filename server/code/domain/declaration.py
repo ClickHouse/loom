@@ -319,8 +319,8 @@ class Member(NamedTuple):
     vocabulary ref compares it: `signature`, but for a Go type the tokens before the
     fields or methods it lists, which its `signature` covers (a Go type has no body), and
     `docless_own` its own print as a vocabulary ref compares it: `own` with a Python
-    class's string statements (its docstring, an attribute docstring) left out, quotes
-    and all."""
+    class's string statements (its docstring, an attribute docstring, a string after a
+    method) left out, quotes and all."""
 
     hashed: str
     shape: Shape

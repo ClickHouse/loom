@@ -255,8 +255,8 @@ def test_a_string_statement_edit_leaves_the_refs_own_print_and_moves_the_stored_
 ) -> None:
     """Memory links and document anchors store `own_hash`, which keeps a class's string
     statements; a vocabulary ref compares `docless_own_hash`, which leaves them out, so
-    an edit of the docstring's text leaves it as it leaves `doc_blind_hash`, and so does
-    removing one (or, the other way round, adding it), whatever comes after it."""
+    editing, adding or removing one (the docstring, an attribute docstring, a string after
+    a method) leaves it, whatever comes after it."""
     was = _one("a.py", src, "a::Invoice")
     now = _one("a.py", src.replace(old, new), "a::Invoice")
     assert was.docless_own_hash == now.docless_own_hash
