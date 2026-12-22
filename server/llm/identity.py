@@ -243,6 +243,7 @@ async def _kept_read(
         _kept.put(key, (hit[0], hit[1], False))
         claimed = True
     next_warn_hidden = False
+    failed = False
     try:
         value = await read()
     except asyncio.CancelledError:
@@ -257,12 +258,14 @@ async def _kept_read(
         log.warning("identity headers: re-reading %s failed, its copy serves: %s", what, e)
         next_warn_hidden = not public_diagnostics()
         value = hit[1]
+        failed = True
     current = _kept.get(key)
-    if claimed and hit is not None:
-        if current is None:
+    if hit is not None:
+        if current is None and claimed:
             return value
-        if current[0] != hit[0] or current[1] != hit[1]:
-            return current[1]
+        if current is not None and (current[0] != hit[0] or current[1] != hit[1]):
+            if failed or claimed or current[0] > now:
+                return current[1]
     elif current is not None and current[0] > now:
         return current[1]
     _kept.put(key, (now, value, next_warn_hidden))

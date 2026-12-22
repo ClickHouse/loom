@@ -576,3 +576,120 @@ def test_a_deployment_call_inside_a_loom_command_is_never_refused(directory) -> 
     for org in ("", "acme"):
         dispatch._dispatch(argparse.Namespace(cmd="recalibrate", org=org, func=command))
     assert len(seen) == 2 and not any("X-Agent" in h for h in seen)
+
+
+def test_a_stale_failed_retry_never_overwrites_a_newer_owner(monkeypatch) -> None:
+    """Private failure at 100 s, paused public retry at 159 s, fresh read at 161 s, then the
+    paused retry fails: the newer owner stays in the cache."""
+    import time
+
+    from server.core.diagnostics import private_work
+
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    key = ("owner", "acme", "ns-1")
+    identity._kept.put(key, (0.0, "old", False))
+
+    paused, release = asyncio.Event(), asyncio.Event()
+
+    async def fail_now() -> str:
+        raise ConnectionError("ch down")
+
+    async def fail_later() -> str:
+        paused.set()
+        await release.wait()
+        raise ConnectionError("ch still down")
+
+    async def fresh() -> str:
+        return "new"
+
+    async def scenario() -> None:
+        with private_work():
+            assert await identity._kept_read(key, fail_now, "ns") == "old"
+        now[0] = 159.0
+        retry = asyncio.create_task(identity._kept_read(key, fail_later, "ns"))
+        await paused.wait()
+        now[0] = 161.0
+        assert await identity._kept_read(key, fresh, "ns") == "new"
+        release.set()
+        assert await retry == "new"
+        assert await identity._kept_read(key, fail_now, "ns") == "new"
+
+    asyncio.run(scenario())
+
+
+def test_a_cancelled_claimed_retry_restores_the_retry_flag(monkeypatch) -> None:
+    import time
+
+    from server.core.diagnostics import private_work
+
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    key = ("owner", "acme", "ns-cancel")
+    identity._kept.put(key, (0.0, "old", False))
+
+    entered = asyncio.Event()
+    calls = 0
+
+    async def fail_now() -> str:
+        raise ConnectionError("ch down")
+
+    async def hang() -> str:
+        nonlocal calls
+        calls += 1
+        entered.set()
+        await asyncio.Event().wait()
+        return "never"
+
+    async def fresh() -> str:
+        nonlocal calls
+        calls += 1
+        return "new"
+
+    async def scenario() -> None:
+        with private_work():
+            assert await identity._kept_read(key, fail_now, "ns") == "old"
+        now[0] = 110.0
+        task = asyncio.create_task(identity._kept_read(key, hang, "ns"))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await identity._kept_read(key, fresh, "ns") == "new"
+        assert calls == 2
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_public_reads_claim_one_retry_after_suppressed_warning(monkeypatch) -> None:
+    import time
+
+    from server.core.diagnostics import private_work
+
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    key = ("owner", "acme", "ns-once")
+    identity._kept.put(key, (0.0, "old", False))
+
+    calls = 0
+
+    async def fail_now() -> str:
+        raise ConnectionError("ch down")
+
+    async def fail_after_yield() -> str:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0)
+        raise ConnectionError("ch still down")
+
+    async def scenario() -> None:
+        with private_work():
+            assert await identity._kept_read(key, fail_now, "ns") == "old"
+        now[0] = 110.0
+        got = await asyncio.gather(
+            *(identity._kept_read(key, fail_after_yield, "ns") for _ in range(3))
+        )
+        assert got == ["old", "old", "old"]
+        assert calls == 1
+
+    asyncio.run(scenario())

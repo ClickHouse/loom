@@ -335,3 +335,55 @@ def test_the_bearer_mode_loads_and_requires_the_gateway(monkeypatch: pytest.Monk
         monkeypatch.setenv(name, value)
     s = Settings(_env_file=None)  # type: ignore[call-arg]
     assert s.inference_workload_token_mode == "bearer" and s.gateway_required()
+
+
+def test_a_suppressed_file_warning_retries_once_on_the_next_public_read(
+    token_file, monkeypatch
+) -> None:
+    from server.core.diagnostics import private_work
+
+    process_clock = ManualClock(t=0.0)
+    monkeypatch.setattr("time.monotonic", process_clock.monotonic)
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    token_file.unlink()
+    process_clock.advance(gateway._REREAD_S)
+    with private_work():
+        assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    assert gateway._file_warn_hidden
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    assert not gateway._file_warn_hidden
+    gateway._file_read_at = process_clock.monotonic()
+    token_file.write_text("sa-token-2")
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+
+
+def test_a_suppressed_exchange_warning_retries_once_on_the_next_public_read(monkeypatch) -> None:
+    from server.core.diagnostics import private_work
+
+    now = [1000.0]
+    monkeypatch.setattr("time.time", lambda: now[0])
+    monkeypatch.setattr(settings, "inference_workload_token_mode", "exchange")
+    monkeypatch.setattr(settings, "inference_token_url", "https://gateway.example/oauth/token")
+    monkeypatch.setattr(settings, "inference_client_id", "id")
+    monkeypatch.setattr(settings, "inference_client_secret", "secret")
+    gateway._token = "tok-1"
+    gateway._expires_at = now[0] + 600
+    gateway._renew_at = now[0]
+    calls = 0
+
+    async def fail_renew() -> None:
+        nonlocal calls
+        from server.core.diagnostics import public_diagnostics
+
+        calls += 1
+        gateway._token_warn_hidden = not public_diagnostics()
+        gateway._renew_at = now[0] + gateway._RETRY_S
+
+    monkeypatch.setattr(gateway, "_renew", fail_renew)
+    with private_work():
+        assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "tok-1"
+    assert calls == 1
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "tok-1"
+    assert calls == 2
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "tok-1"
+    assert calls == 2
