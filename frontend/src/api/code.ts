@@ -97,6 +97,15 @@ export interface CodeRepoSummary {
   inherits_trunk_access?: boolean | null;
   inheritance?: BranchInheritance;
   inheritance_blocked_by?: InheritanceBlockedBy;
+  /** Whether the caller may turn on this restricted branch's trunk readers (an org admin
+   *  with an admin grant of their own on it); false elsewhere, and absent from an older
+   *  server. A standard repository's branch admin turns it on from `my_role`. */
+  may_turn_on_inheritance?: boolean;
+  /** The repository's trunk, whose access change also reaches every branch that takes its
+   *  readers: the row's own namespace on the trunk, "" where the repository has none, on a
+   *  branch registered before its trunk, on another entry on `master` or `main`, and on a
+   *  row the caller may not read; absent from an older server. */
+  trunk_namespace?: string;
 }
 
 /** How a repository branch stands toward its trunk's readers. */
@@ -314,9 +323,11 @@ export async function removeCodeRepoAll(
   );
 }
 
-/** A maintainer sets a repository's access — classification and join policy. Opening a
- *  restricted index needs `confirm` = namespace (the page passes it after the person
- *  types it); this op never sets a restricted index `open`. */
+/** A maintainer sets a repository's access — classification and join policy — or whether a
+ *  branch takes its trunk's readers. A call on the trunk applies its access to every branch
+ *  that takes them (`applied_to`) and leaves the others (`left_unchanged`). Opening a
+ *  restricted index needs `confirm` = namespace (the page passes it after the person types
+ *  it); this op never sets a restricted index `open`. */
 export interface CodeRepoSetAccessResult {
   org: string;
   namespace: string;
@@ -327,21 +338,35 @@ export interface CodeRepoSetAccessResult {
   previous_join_policy: string;
   directory_updated: boolean;
   effective_within_s: number;
+  /** The answer fields below are absent from a server without branch inheritance. */
+  inherits_trunk_access?: boolean | null;
+  /** The change set the branch apart from its trunk, so it no longer takes its readers. */
+  inheritance_turned_off?: boolean;
+  applied_to?: string[];
+  left_unchanged?: string[];
+  /** A dry run's answer: who would read a restricted branch once it takes its trunk's readers. */
+  preview?: InheritancePreview | null;
+}
+export interface InheritancePreview {
+  trunk: string;
+  direct_grant_holders: number;
+  preview_sha256: string;
+}
+/** One access change: an omitted field keeps its value. Inheritance changes alone. */
+export interface CodeRepoAccessChange {
+  classification?: "standard" | "restricted";
+  join_policy?: "open" | "approval" | "closed";
+  confirm?: string;
+  inherits_trunk_access?: boolean;
+  dry_run?: boolean;
+  preview_sha256?: string;
 }
 export async function setCodeRepoAccess(
   org: string,
   namespace: string,
-  classification: "standard" | "restricted",
-  join_policy: "open" | "approval" | "closed",
-  confirm = "",
+  change: CodeRepoAccessChange,
 ): Promise<CodeRepoSetAccessResult> {
-  return post<CodeRepoSetAccessResult>("/v1/code.repo.set_access", {
-    org,
-    namespace,
-    classification,
-    join_policy,
-    confirm,
-  });
+  return post<CodeRepoSetAccessResult>("/v1/code.repo.set_access", { org, namespace, ...change });
 }
 
 /** A maintainer binds the tracker record (issues, PRs, tests, incidents) a repository's

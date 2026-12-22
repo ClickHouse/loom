@@ -87,7 +87,7 @@ async def test_the_earlier_question_runs_first(
     else:
         # A top-level question's own key is the thread its follow-ups carry.
         earlier = ask(platform, "m1")
-        later = ask(platform, "m2", thread_key="m1", kind="follow_up", posted_at=later_at)
+        later = ask(platform, "m2", thread_key="m1", posted_at=later_at)
     events = (later, earlier) if shape == "redelivered_earlier" else (earlier, later)
     await take(store, platform, scheduler, *events)
     await eventually(lambda: fake_loom.open_keys() == {tid(earlier)})

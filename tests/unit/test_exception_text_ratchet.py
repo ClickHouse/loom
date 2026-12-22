@@ -138,9 +138,8 @@ BASELINE = {
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
-    "server/knowledge/app/source_sync_notion.py": 2,
-    "server/knowledge/app/source_sync_recording.py": 4,
-    "server/knowledge/app/source_sync_slack.py": 1,
+    "server/knowledge/app/source_sync_notion.py": 1,
+    "server/knowledge/app/source_sync_recording.py": 3,
     "server/knowledge/app/sources.py": 5,
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,

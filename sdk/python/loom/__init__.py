@@ -22,8 +22,10 @@ from loom.assistant import (
     AssistantAnswer,
     AssistantCitation,
     AssistantCompletion,
+    AssistantProgress,
     AssistantStep,
     AssistantText,
+    AssistantTextRetry,
     AssistantUsage,
 )
 from loom.capabilities import Capabilities
@@ -73,8 +75,10 @@ __all__ = [
     "AssistantAnswer",
     "AssistantCitation",
     "AssistantCompletion",
+    "AssistantProgress",
     "AssistantStep",
     "AssistantText",
+    "AssistantTextRetry",
     "AssistantUsage",
     "AuthInsufficient",
     "AuthInvalid",

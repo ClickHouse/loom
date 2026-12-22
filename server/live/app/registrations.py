@@ -65,6 +65,7 @@ _HEADS: TtlCache[tuple[str, str, str], SourceRow | None] = TtlCache(
 _ROWS: TtlCache[tuple[str, tuple[str, ...]], tuple[SourceRow, ...]] = TtlCache(
     _HEAD_TTL_S, name="live.registration_rows", maxsize=1_000
 )
+_LEFT_OUT: Final = dict.fromkeys(sources.ROWS_LEFT_OUT, "")
 _PINS: TtlCache[tuple[str, int, str], Pinned] = TtlCache(
     _HEAD_TTL_S, name="live.registration_pins", maxsize=10_000
 )
@@ -114,12 +115,14 @@ async def leg_row(reg: Registration) -> SourceRow:
 
 
 async def rows(org: str, namespaces: Sequence[str]) -> list[SourceRow]:
-    """The live registrations of `namespaces`, in key order, in one statement."""
+    """The live registrations of `namespaces`, in key order, in one statement, read
+    without their credential and the description of their tables, which both read ''
+    (`sources.ROWS_LEFT_OUT`)."""
     key = (org, tuple(sorted(set(namespaces))))
     if (hit := _ROWS.get(key)) is not None:
         return list(hit)
     started = time.monotonic()
-    found = tuple(SourceRow.of(r) for r in await sources.rows_of(org, key[1]))
+    found = tuple(SourceRow.of(r | _LEFT_OUT) for r in await sources.rows_of(org, key[1]))
     _ROWS.put(key, found, started=started)
     return list(found)
 

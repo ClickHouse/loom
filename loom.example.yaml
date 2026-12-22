@@ -4056,14 +4056,16 @@ settings:
   # proxy's read timeout, which is also the wire bound of `live_deadline_ms`. [live]
   # knowledge_live_search_timeout_max_s: 30.0
 
-  # Connected registrations one live search runs, each as its own leg in parallel; a
-  # further one reads `skipped: source_limit`. An admin limit: raise it only after every
+  # Connected registrations one live search runs, each as its own leg in parallel, and
+  # apart from them as many live sources whose search operations it runs; a further one
+  # of either reads `skipped: source_limit`. An admin limit: raise it only after every
   # replica runs a build without the old bound of 3. [live]
   # knowledge_live_search_max_sources: 16
 
-  # Live hits across all registrations of one search, and the per-provider page bound.
-  # An admin limit: raise it only after every replica runs a build without the old bound
-  # of 10. [live]
+  # Live hits across all connected registrations of one search, and the per-provider
+  # page bound; the rows of the live sources' search operations have a budget of their
+  # own of this size. An admin limit: raise it only after every replica runs a build
+  # without the old bound of 10. [live]
   # knowledge_live_search_max_hits: 100
 
   # Bytes read from one live-search provider response; the document-source download
@@ -4151,6 +4153,11 @@ settings:
   # check answers reachable: false; on a crawl source each of them answers
   # BACKEND_UNAVAILABLE. [live]
   # knowledge_source_probe_timeout_s: 20.0
+
+  # Seconds between two golden-parameter probes of one approved operation of a ready
+  # live source; the live_registration_check worker passes every 60 s and probes the
+  # operations this spacing makes due. [live]
+  # source_probe_interval_seconds: 300
 
   # The knowledge_source_sync worker: pulls each registered document source's changed
   # files into its namespace's documents. Off by default: it needs each source's
@@ -4265,6 +4272,10 @@ settings:
   # Seconds between passes that found no source to sync; one idle sleep plus one pass
   # stays under three intervals, so the worker never reads as stalled. [restart]
   # knowledge_source_sync_idle_interval_seconds: 1800
+
+  # Seconds between passes while an embedder or store outage holds the sync: the next
+  # pass asks again soon after the hold's backoff (at most 300 s) ends. [restart]
+  # knowledge_source_sync_held_interval_seconds: 60
 
   # Seconds one sync pass may run before it is cancelled; it stops starting sources at
   # three quarters of it. At least 180: 90 for the sync, then 60 of read time for one
@@ -4492,8 +4503,8 @@ settings:
   # live_sql_approval_role: "admin"
 
   # Run the live_registration_check worker, which runs each live source's checklist
-  # again. Off, no source is checked again, so each stops serving at its check's maximum
-  # age. [restart]
+  # again and probes its approved operations. Off, no source is checked again, so each
+  # stops serving at its check's maximum age, and no operation is probed. [restart]
   # live_registration_check_enabled: true
 
   # Seconds between two checklist runs of one live source; the worker passes every 60 s
@@ -4504,6 +4515,10 @@ settings:
   # calls read unavailable: registration_refused and live.source.list shows it stale. At
   # least live_registration_recheck_s. [live]
   # live_registration_check_max_age_s: 7200
+
+  # Distinct values of one admin-selected column that join its table's schema card. A
+  # column with more is left out of the index. Zero turns the value index off. [live]
+  # live_value_index_max_values: 1000
 
   # The operator's settings profile a live ClickHouse registration's user must have
   # enabled, else its checklist refuses it. Empty = none. [restart]

@@ -4201,8 +4201,11 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   credentials (`loom.knowledge_sources.credential_enc` and `secret_enc`) and provider
   keys are encrypted at rest with a key derived from `LOOM_JWT_SECRET` and a
   per-purpose salt (`seal` and `unseal` in `server/core/secrets_at_rest.py`), as are
-  the signing keys in `loom.signing_keys`. Changing the secret makes them
-  undecryptable; re-enter the credentials and re-mint tokens. A removed repository's
+  the signing keys in `loom.signing_keys`. A rotation keeps them usable when the old
+  secret is set as `LOOM_JWT_SECRET_PREVIOUS` and `loom secrets reseal` is run; a changed
+  secret without that makes them undecryptable: re-enter each credential where an
+  operation takes one (a repository entry is removed and added again) and re-mint
+  tokens. A removed repository's
   `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
   tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
   writes it empty. A mapping or an audience change (`tracker.source.set_mapping`,

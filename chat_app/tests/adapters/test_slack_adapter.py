@@ -1,0 +1,419 @@
+"""The first platform's adapter against a mocked Web API and event connection."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+from loom_chat_app import intake, inventory
+from loom_chat_app.adapters.base import POST_TYPE, MessageRef, Posted, Target
+from loom_chat_app.adapters.slack import SlackAdapter, blocks, calls, events
+from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
+from loom_chat_app.renderer import ir
+
+Handler = Callable[[httpx.Request], httpx.Response]
+OWN_BOT = "B-own"
+METADATA = {"type": "loom_answer", "run_id": "run-1", "turn_id": "turn-1", "part": "answer"}
+
+
+class Api:
+    """A mocked Web API: each method's answers in order, and every request it took."""
+
+    def __init__(self, **answers: list[httpx.Response] | Handler) -> None:
+        self.answers = answers
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        method = request.url.path.rsplit("/", 1)[-1]
+        answer = self.answers[method]
+        return answer(request) if callable(answer) else answer.pop(0)
+
+    def sent(self, method: str) -> list[dict[str, Any]]:
+        """The arguments of each call of `method`."""
+        out: list[dict[str, Any]] = []
+        for r in self.requests:
+            if r.url.path.endswith("/" + method):
+                if r.method == "GET":
+                    out.append({k: v[0] for k, v in parse_qs(r.url.query.decode()).items()})
+                else:
+                    out.append(json.loads(r.content))
+        return out
+
+
+def ok(**body: Any) -> httpx.Response:
+    return httpx.Response(200, json={"ok": True, **body})
+
+
+def adapter(api: Api) -> SlackAdapter:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(api))
+    return SlackAdapter(WebApi("bot-token", "app-token", client=client))
+
+
+def answer(text: str) -> ir.Rendered:
+    vars = {"answer": text, "omitted": "", "sources": "[1] Deploy handbook (Mar 2026)"}
+    return inventory.render(adapter(Api()), "answer", vars)
+
+
+async def test_a_post_carries_the_payload_the_thread_and_the_app_s_metadata() -> None:
+    api = Api(**{"chat.postMessage": [ok(channel="D1", ts="171.2")]})
+    posted = await adapter(api).post(
+        Target("D1", "171.1"), answer("Ask <!channel> or <@U123> & co."), metadata=METADATA
+    )
+    assert posted == Posted("D1", "171.2")
+    [body] = api.sent("chat.postMessage")
+    assert body["channel"] == "D1" and body["thread_ts"] == "171.1"
+    assert (body["unfurl_links"], body["unfurl_media"]) == (False, False)
+    assert body["metadata"] == {
+        "event_type": "loom_answer",
+        "event_payload": {"run_id": "run-1", "turn_id": "turn-1", "part": "answer"},
+    }
+    assert body["blocks"][0] == {
+        "type": "markdown",
+        "text": "Ask &lt;!channel&gt; or &lt;@U123&gt; &amp; co.",
+    }
+    assert "<" not in json.dumps(body)
+    assert api.requests[0].headers["Authorization"] == "Bearer bot-token"
+
+
+def test_the_answer_post_the_chat_source_test_reads_carries_the_app_s_mark() -> None:
+    # Loom's own suite checks that its chat source leaves this post out of its copies.
+    posted = Path(__file__).parents[1] / "fixtures" / "posts" / "answer_as_returned.json"
+    post = json.loads(posted.read_text(encoding="utf-8"))
+    assert post["metadata"]["event_type"] == POST_TYPE
+
+
+async def test_a_post_of_anything_but_an_inventory_answer_is_refused() -> None:
+    api = Api()
+    platform = adapter(api)
+    payload = answer("Deploys freeze on Fridays.")
+    with pytest.raises(ValueError, match="loom_answer"):
+        await platform.post(Target("D1", ""), payload, metadata={**METADATA, "type": "other"})
+    unsealed = blocks.render(inventory.document("answer", inventory.load()["answer"].example))
+    with pytest.raises(TypeError):
+        await platform.post(Target("D1", ""), unsealed, metadata=METADATA)  # type: ignore[arg-type]
+    assert api.requests == []
+
+
+async def test_a_rate_limited_call_waits_and_is_sent_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waited: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waited.append(seconds)
+
+    monkeypatch.setattr(calls.asyncio, "sleep", sleep)
+    limited = httpx.Response(429, headers={"Retry-After": "1"})
+    api = Api(**{"chat.postMessage": [limited, ok(channel="D1", ts="171.2")]})
+    await adapter(api).post(Target("D1", "171.1"), answer("x"), metadata=METADATA)
+    assert waited == [1.0] and len(api.requests) == 2
+
+
+async def test_a_refused_call_raises_its_error_code_alone() -> None:
+    refused = httpx.Response(
+        200,
+        json={
+            "ok": False,
+            "error": "channel_not_found",
+            "warning": "the token sk-live-0000 is old",
+            "response_metadata": {"messages": ["/etc/loom/secret.pem"]},
+        },
+    )
+    api = Api(**{"chat.postMessage": [refused]})
+    with pytest.raises(PlatformError) as caught:
+        await adapter(api).post(Target("D1", ""), answer("x"), metadata=METADATA)
+    assert (str(caught.value), caught.value.code, caught.value.retryable) == (
+        "channel_not_found",
+        "channel_not_found",
+        False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "retryable"),
+    [
+        (httpx.Response(503), "http_503", True),
+        (httpx.Response(200, text="<html>"), "invalid_response", False),
+        (
+            httpx.Response(200, json={"ok": False, "error": "internal_error"}),
+            "internal_error",
+            True,
+        ),
+    ],
+)
+async def test_a_failed_call_says_whether_it_can_succeed_later(
+    response: httpx.Response, code: str, retryable: bool
+) -> None:
+    api = Api(**{"users.info": [response]})
+    with pytest.raises(PlatformError) as caught:
+        await adapter(api).person("U1")
+    assert (caught.value.code, caught.value.retryable) == (code, retryable)
+
+
+async def test_a_person_is_read_once_and_kept_for_ten_minutes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("loom_chat_app.adapters.slack.adapter._now", lambda: now[0])
+    user = {
+        "id": "U1",
+        "is_email_confirmed": True,
+        "is_restricted": True,
+        "is_bot": False,
+        "deleted": False,
+        "real_name": "Ada",
+        "profile": {"email": "Ada@Example.com", "display_name": "ada"},
+    }
+    api = Api(**{"users.info": [ok(user=user), ok(user={**user, "is_email_confirmed": False})]})
+    platform = adapter(api)
+    first = await platform.person("U1")
+    assert (first.email, first.email_verified, first.is_guest, first.display_name) == (
+        "Ada@Example.com",
+        True,
+        True,
+        "ada",
+    )
+    now[0] += 599
+    assert await platform.person("U1") == first
+    now[0] += 2
+    assert (await platform.person("U1")).email_verified is False
+    assert [s["user"] for s in api.sent("users.info")] == ["U1", "U1"]
+
+
+async def test_a_person_whose_entry_expired_is_forgotten_at_the_next_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("loom_chat_app.adapters.slack.adapter._now", lambda: now[0])
+    api = Api(**{"users.info": lambda r: ok(user={"id": r.url.params["user"]})})
+    platform = adapter(api)
+    await platform.person("U1")
+    now[0] += 300
+    await platform.person("U2")
+    now[0] += 300
+    await platform.person("U3")
+    assert list(platform._people) == ["U2", "U3"]
+
+
+async def test_message_picks_the_reply_by_its_key_not_its_place() -> None:
+    root = {"ts": "171.1", "user": "U1", "text": "the thread's first message"}
+    reply = {"ts": "171.5", "user": "U2", "text": "When are deploys frozen?"}
+    api = Api(
+        **{
+            "conversations.replies": [
+                ok(messages=[root, reply]),
+                httpx.Response(200, json={"ok": False, "error": "thread_not_found"}),
+            ]
+        }
+    )
+    platform = adapter(api)
+    found = await platform.message(MessageRef("D1", "171.5"))
+    assert found is not None and (found.author, found.text) == ("U2", "When are deploys frozen?")
+    [sent] = api.sent("conversations.replies")
+    assert (sent["ts"], sent["oldest"], sent["latest"], sent["inclusive"]) == (
+        "171.5",
+        "171.5",
+        "171.5",
+        "true",
+    )
+    assert await platform.message(MessageRef("D1", "171.5")) is None
+
+
+def _post(ts: str, bot_id: str, turn_id: str, part: str) -> dict[str, Any]:
+    payload = {"run_id": "run-1", "turn_id": turn_id, "part": part}
+    return {
+        "ts": ts,
+        "bot_id": bot_id,
+        "metadata": {"event_type": "loom_answer", "event_payload": payload},
+    }
+
+
+async def test_find_post_keeps_only_the_app_s_own_answer_post_for_the_turn() -> None:
+    first = [
+        {"ts": "171.1", "user": "U1", "text": "question"},
+        _post("171.2", OWN_BOT, "turn-1", "progress"),
+        _post("171.3", "B-other", "turn-1", "answer"),
+    ]
+    second = [
+        _post("171.4", OWN_BOT, "turn-1", "answer"),
+        _post("171.5", OWN_BOT, "turn-1", "note"),
+        _post("171.6", OWN_BOT, "turn-2", "answer"),
+    ]
+    api = Api(
+        **{
+            "auth.test": [ok(bot_id=OWN_BOT)],
+            "conversations.replies": [
+                ok(messages=first, response_metadata={"next_cursor": "page-2"}),
+                ok(messages=second, response_metadata={"next_cursor": ""}),
+            ],
+        }
+    )
+    [found] = await adapter(api).find_post(Target("D1", "171.1"), "turn-1")
+    assert found.posted == Posted("D1", "171.4")
+    pages = api.sent("conversations.replies")
+    assert [p.get("cursor") for p in pages] == [None, "page-2"]
+    assert all(p["include_all_metadata"] == "true" and p["ts"] == "171.1" for p in pages)
+
+
+async def test_find_post_at_the_top_of_a_conversation_asks_nothing() -> None:
+    api = Api()
+    assert await adapter(api).find_post(Target("D1", ""), "turn-1") == []
+    assert api.requests == []
+
+
+def test_a_long_answer_is_cut_at_a_line_break_and_counted() -> None:
+    line = "a" * 99 + "\n"
+    doc = inventory.document("answer", {"answer": line * 200, "omitted": "", "sources": ""})
+    payload = blocks.render(doc)
+    [markdown] = payload.body["blocks"]
+    assert len(markdown["text"]) <= blocks.MARKDOWN_MAX
+    assert markdown["text"].endswith("a") and payload.omitted == 20_000 - len(markdown["text"])
+
+
+def test_an_escaped_answer_is_measured_after_escaping() -> None:
+    # The cut falls inside an escaped character, which is dropped whole.
+    doc = inventory.document("answer", {"answer": "a" + "<" * 3000, "omitted": "", "sources": ""})
+    payload = blocks.render(doc)
+    text = payload.body["blocks"][0]["text"]
+    assert len(text) <= blocks.MARKDOWN_MAX and text.endswith("&lt;")
+    assert payload.omitted > 0
+
+
+DM = {
+    "team_id": "T1",
+    "event": {
+        "type": "message",
+        "channel_type": "im",
+        "channel": "D1",
+        "user": "U1",
+        "text": "When are deploys frozen?",
+        "ts": "1714813200.000100",
+    },
+}
+
+
+def test_a_direct_message_envelope_maps_to_an_event() -> None:
+    event = events.to_event(DM, "env-1")
+    assert event is not None
+    assert (event.kind, event.platform, event.workspace, event.conversation) == (
+        "direct",
+        "slack",
+        "T1",
+        "D1",
+    )
+    assert (event.key, event.thread_key, event.requester, event.delivery_tag) == (
+        "1714813200.000100",
+        "",
+        "U1",
+        "env-1",
+    )
+    assert not event.from_bot
+    reply = {**DM, "event": {**DM["event"], "thread_ts": "1714813100.000100"}}
+    assert events.to_event(reply, "env-2").thread_key == "1714813100.000100"  # type: ignore[union-attr]
+
+
+def test_an_edit_maps_as_an_edit_and_other_events_map_to_nothing() -> None:
+    edited = {
+        **DM,
+        "event": {
+            "type": "message",
+            "channel_type": "im",
+            "channel": "D1",
+            "subtype": "message_changed",
+            "message": {"user": "U1", "text": "edited", "ts": "1714813200.000100"},
+        },
+    }
+    event = events.to_event(edited, "env-3")
+    assert event is not None and (event.kind, event.subtype) == ("edit", "message_changed")
+    mention = {**DM, "event": {**DM["event"], "type": "app_mention"}}
+    channel = {**DM, "event": {**DM["event"], "channel_type": "channel"}}
+    assert events.to_event(mention, "env-4") is None
+    assert events.to_event(channel, "env-5") is None
+
+
+@pytest.mark.parametrize(
+    ("subtype", "neutral"),
+    [
+        ("", ""),
+        ("file_share", "file"),
+        ("thread_broadcast", "broadcast_reply"),
+        ("channel_join", "channel_join"),
+    ],
+)
+def test_a_message_subtype_maps_to_the_neutral_name_intake_keeps(
+    subtype: str, neutral: str
+) -> None:
+    event = events.to_event({**DM, "event": {**DM["event"], "subtype": subtype}}, "env-6")
+    assert event is not None
+    assert (event.subtype, intake.skipped(event)) == (neutral, subtype == "channel_join")
+
+
+class Socket:
+    """An event connection that sends `frames` and records what the app sends back."""
+
+    def __init__(self, frames: list[dict[str, Any]]) -> None:
+        self.frames = [json.dumps(f) for f in frames]
+        self.sent: list[dict[str, Any]] = []
+
+    async def __aenter__(self) -> Socket:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    def __aiter__(self) -> AsyncIterator[str]:
+        return self._frames()
+
+    async def _frames(self) -> AsyncIterator[str]:
+        for frame in self.frames:
+            yield frame
+
+    async def send(self, text: str) -> None:
+        self.sent.append(json.loads(text))
+
+
+async def test_the_connection_yields_direct_messages_and_acks_the_rest_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mention = {**DM, "event": {**DM["event"], "type": "app_mention"}}
+    socket = Socket(
+        [
+            {"type": "hello"},
+            {"type": "events_api", "envelope_id": "env-1", "payload": DM},
+            {"type": "events_api", "envelope_id": "env-2", "payload": mention},
+            {"type": "slash_commands", "envelope_id": "env-3", "payload": {}},
+            {"type": "disconnect", "reason": "refresh_requested"},
+            {"type": "events_api", "envelope_id": "env-4", "payload": DM},
+        ]
+    )
+    urls: list[str] = []
+
+    def connect(url: str, **kw: Any) -> Socket:
+        urls.append(url)
+        return socket
+
+    monkeypatch.setattr(events.websockets, "connect", connect)
+    api = Api(**{"apps.connections.open": [ok(url="wss://socket.example.com/1")]})
+    web = WebApi(
+        "bot-token", "app-token", client=httpx.AsyncClient(transport=httpx.MockTransport(api))
+    )
+    connection = events.SocketEvents(web)
+    seen = []
+    async for event in connection._connection():
+        seen.append(event)
+        await connection.ack(event.delivery_tag)
+    assert [e.delivery_tag for e in seen] == ["env-1"]
+    assert socket.sent == [
+        {"envelope_id": "env-1"},
+        {"envelope_id": "env-2"},
+        {"envelope_id": "env-3"},
+    ]
+    assert urls == ["wss://socket.example.com/1"]
+    assert api.requests[0].headers["Authorization"] == "Bearer app-token"
+    assert not connection.connected

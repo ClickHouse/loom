@@ -693,7 +693,7 @@ Raised in `server/tracker/app/sources.py`.
 
 #### `CREDENTIAL_REFUSED`
 
-Raised in `server/knowledge/app/connected_sources.py`, `server/knowledge/app/crawl_sources.py`, `server/knowledge/app/sources.py`.
+Raised in `server/code/app/index/repo_registry.py`, `server/knowledge/app/connected_sources.py`, `server/knowledge/app/crawl_sources.py`, `server/knowledge/app/sources.py`.
 
 #### `CROSS_SITE_REQUEST`
 
@@ -946,6 +946,10 @@ HTTP 422, raised as `server.core.errors.KnownAsOfInFutureError`. 422 — a read 
 #### `LEGAL_HOLD`
 
 HTTP 423, raised as `server.core.errors.LegalHoldError`. 423 — a legal hold preserves a document the call would delete, move or strip of its source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move, knowledge.source.exclude… Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
+
+#### `LIVE_CARD_LOCKED`
+
+Raised in `server/knowledge/domain/sources.py`.
 
 #### `LOCKED`
 

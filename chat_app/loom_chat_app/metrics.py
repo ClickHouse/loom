@@ -40,6 +40,13 @@ def histogram(name: str, labels: Sequence[str], buckets: Sequence[float]) -> His
 
 # Turns by event: stored, duplicate, posted, failed, requeued, lease_lost.
 TURNS = counter("loom.chat_app.turns", ("event",))
+# Settled turns by outcome and reason.
+ANSWERS = counter("loom.chat_app.answers", ("outcome", "reason"))
+# Questions Loom refused because an answer with the same turn key ran or completed.
+LOOM_DUPLICATES = counter("loom.chat_app.loom_duplicates", ("reason",))
+# Turns that ended on a note telling the asker the team has been told: this counter is
+# how the team is told.
+MISCONFIGURED_TURNS = counter("loom.chat_app.misconfigured_turns", ("reason",))
 OPEN_TURNS = gauge("loom.chat_app.open_turns", ("state",))
 # Turns in `dead`: each needs `chat-app replay` or a look at why it failed.
 DEAD_TURNS = gauge("loom.chat_app.dead_turns")

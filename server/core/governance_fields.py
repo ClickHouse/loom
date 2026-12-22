@@ -337,7 +337,7 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.code_repos", "inherits_trunk_access"): FieldRule(
         "per_value",
         "namespace",
-        no_redo="no op sets an existing branch's value yet",
+        "code.repo.set_access",
         values={0: "restrictive", 1: "widening", 2: None},
         default=2,
         since=_INHERITANCE_SINCE,

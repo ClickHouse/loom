@@ -47,6 +47,187 @@ is `now`, `now-1h` or `now+2d` (units `s`, `m`, `h`, `d`, `w`), or an ISO 8601 t
 `Z` or an offset. Values are sent to the source as bound query parameters, never in the
 statement's text, so a value that looks like SQL matches only itself.
 
+## Find an operation
+
+Each live source has a [catalogue](knowledge.md) card, and each of its approved
+operations has an index line of its own, so `search.query` (`loom_search`) finds an
+operation by what it does. An operation's hit has `type: "operation"`, its address as
+`name`, its `kind`, the first sentence of its description, the source's `state`, and
+`probe_state`, what its last golden-parameter probe found (`ok`, `failing` or `unknown`).
+Its `next` is a `live.query` call with the spec's golden parameters, which can be sent
+unchanged:
+
+```json
+{
+  "op": "live.query",
+  "arguments": {
+    "calls": [
+      { "op": "analytics/events/errors_by_service", "params": { "start": "now-1h", "end": "now" } }
+    ]
+  }
+}
+```
+
+`knowledge.get` of `catalog://<namespace>/registration/<live source>`, the `next` of the
+source's own hit, reads the source's card: its operations with their parameters and last
+probe, an example call of each, the addresses of its tables' schema cards, and whether it
+runs ad hoc SQL. A reader sees only the operations whose audience admits them, in hits
+and on the card. `knowledge.catalog` lists the card beside the document sources' (kind
+`live_clickhouse`), narrowed by `sources` and `kinds` as theirs are. The index lines hold
+no probe state, so a probe that changes state embeds nothing again. During an upgrade to
+the release that adds them, no live source or operation is a hit until every Loom server
+runs it; `knowledge.catalog` lists the cards before then.
+
+## Probes
+
+The `live_registration_check` worker probes each approved operation of a ready live source
+with its spec's golden parameters every `source_probe_interval_seconds` (300 s by default,
+60 to 86,400). A probe is Loom's own call of the operation, under the source's limits and
+its upstream budget, and the operation stores what it found: `probe_state` (`ok` or
+`failing`), `probed_at` and `probe_reason`, which `live.source.list`, the source's catalogue
+card and the operation's search hit show. A source that calls with each caller's own
+identity (`connected` or `obo`) is never probed, since a probe has no caller, and neither
+is one past `live_registration_check_max_age_s` since its last passing check, which serves
+no call until a check passes again.
+
+| `probe_reason`           | What the golden call met                                                                                                                                                                                               |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `upstream_error:<class>` | the source refused or failed it: `unknown_identifier` (a table, view or column renamed or dropped), `columns_mismatch` (columns or types other than the spec declares), `access_denied`, `limit`, `timeout` or `other` |
+| `estimate_over_budget`   | its estimate is over the operation's ceiling                                                                                                                                                                           |
+| `param_invalid`          | the golden parameters no longer bind to the operation's parameters                                                                                                                                                     |
+| `deadline`               | it ran past 60 seconds, or the source's `max_execution_s` when lower                                                                                                                                                   |
+
+A rate limit, an open breaker, a source that does not serve or a skipped call changes
+nothing: the next pass probes the operation again. Each operation counts its failing
+probes in a row, and a passing probe resets the count. A failing operation keeps serving,
+and so do the source's other operations. When an operation of a source turns failing in
+a pass, a `live.source.notice` audit row with `state` `probe_failing` names every
+operation that pass stored failing, each with its reason. When the namespace names a
+reminder inbox, each pass that stores operations of a source failing sends a
+`live.operation.probe_failing` event there naming them. The inbox keeps the first event of
+each source and UTC day, so the owners hear again each day the operations stay failing,
+and an operation that turns failing later in the day is named in the next day's event.
+Each change of state also writes a `live.probe` audit row. Restore what changed
+on the source, or set and approve a spec that matches it
+([`LoomLiveProbeFailing`](../operations/alerts.md#loomliveprobefailing)).
+
+A pass of the worker, every 60 s, starts at most 200 probes, the longest unprobed first. It
+probes at most four sources at once and one operation of a source at a time, and starts no
+probe after 45 s. With golden calls of about a second spread over four sources or more, a
+pass probes about 180 operations, so at the default interval the worker keeps up with about
+900 approved operations; fewer when the calls are slower or fall on fewer sources. The
+pass's outcome in `/v1/admin/workers.status` counts `probed`, `probe_failing` and
+`probes_left`, the due operations it did not start (at least that many when more than 200
+are due), which the next pass takes first.
+Choose golden parameters that answer well inside 60 seconds. Turning
+`live_registration_check_enabled` off stops the probes with the checks.
+
+## Search operations
+
+A live source's `search` operations also answer `search.query` (`loom_search`) with
+`live: true`. Each live source of the namespaces the search reads joins it as one leg,
+with one of its search operations: the one whose id the query names, else the one whose
+title, description and tags share the most words with the query, else the first by id.
+One operation per live source keeps one `live:<live source>` leg per source in
+`coverage`, listed after the connected sources' legs. An operation joins a search when
+the search's words alone can call it:
+
+- it answers the columns `id`, `title` and `url`, and may answer `content`;
+- it takes the words as a `string` parameter named `query`, whose `max_length` and
+  `pattern`, when set, the words must pass;
+- every other parameter is optional and not part of a time range;
+- its audience admits the caller.
+
+A live source in a namespace the caller does not read, or with no such operation, has no
+leg, and a search under `sources` or `kinds` runs no search operation. The legs run at
+once through the [live broker](../architecture/live-broker.md), the best ranked first, at
+most `knowledge_live_search_max_sources` of them, counted apart from the connected sources'
+legs; the others are not run and read `skipped: source_limit`. One window, the search's
+`live_deadline_ms` or `knowledge_live_search_timeout_s`, covers reading the live sources
+and running their legs. When a source answers a search's words with an error code, such as
+for a needle or a pattern its statement cannot take, the error is that search's own and
+never opens the source's breaker. The rows come back in the `live` section's `rows`, at
+most `top_k` and `knowledge_live_search_max_hits` across the live sources, a budget apart
+from the connected sources' hits, each source reading at most its share:
+
+```json
+{
+  "op": "analytics/events/search_events",
+  "namespace": "analytics",
+  "source": "events",
+  "id": "4211",
+  "title": "Gateway timeout on checkout",
+  "url": "https://errors.example.com/4211",
+  "content": "upstream timed out after 30 s",
+  "live": true,
+  "source_class": "external"
+}
+```
+
+`content` is the row's `content` column cut to 200 characters; under `bodies: "none"` the
+column is not read. A row is served only when its `url` is an `http` or `https` URL with a
+host, at most 4,096 characters and with no space or control character, and its `id` is
+not empty and at most 1,024 characters; any other row is dropped and counted in
+`coverage.withheld.unplaceable`, so no other link reaches a reader. A longer title is cut
+to 1,024 characters. The rows are upstream text: as `external` items, their title and
+content are fenced wherever a model reads them
+([provenance](./provenance.md#copied-text-reaching-a-model)), and they are returned to
+the caller and never stored; the leg's `live.leg` audit row holds counts only.
+
+## Schema cards
+
+Each table a live source may read has a schema card: a knowledge document at
+`live-card:<live source>:<db>.<table>` in the source's namespace, which `knowledge.get`
+reads and `knowledge.search` finds like any document, so a column's name finds its
+table's card. A card holds:
+
+- the table's description: the approved spec's card text for it, else the first sentence
+  of the table's comment, else "No description.";
+- its sort and partition keys, and how many of its columns carry a comment
+  (`Columns with a comment: 7 of 9.`);
+- for a table an admin attested, the band of its row count, never the count itself;
+- every column with its type and comment, a column's card text replacing its comment;
+- for an attested table, the values of the columns an admin chose: an Enum column's from
+  its type, any other column's from the first rows of the table, so that list is a sample
+  and a value missing from it may still exist. A column with more distinct values than
+  `live_value_index_max_values`, a value longer than 256 characters, or a read that did not
+  finish in 20 s, leaves the column out of the list with the reason.
+
+The cards are written as `worker:live-schema-cards`, with the class `derived`, right after
+an add, a rotate and an approval, and after a re-check that found the tables described
+differently or that passed for a refused source; a row count that moved within its band is
+no change, and a refused source's cards stay as they are until a check passes. No pass
+writes them on a schedule of its own: a source that has none, such as one registered on an
+earlier build, gets them at its next add, rotate, approval or schema change. A re-add that
+sends only the source's `name` keeps every stored field and the credential, and builds
+them now. A card changes only through the table's comments or the source's approved spec:
+any other writer's `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`,
+`knowledge.ingest`, `knowledge.update_metadata`, `knowledge.delete`,
+`knowledge.bulk_delete`, `knowledge.move`, `knowledge.restore` or
+`knowledge.dedup_resolve` at a card's address answers 422 `LIVE_CARD_LOCKED`. A write that
+leaves the card exactly as it is and sends no `derived_from`, `replaces` or `change_note`
+passes, so `loom rechunk` cuts a card again under new window settings or a new embedder,
+and the card stays the cards writer's. No other document replaces a card: a `replaces`
+entry naming one answers 422 `replaces_unknown`, and a frontmatter `replaces` or
+`supersedes` entry naming one is a `link_warning`.
+
+An applied `live.source.remove` retires every document under the source's card prefix,
+`live-card:<name>:`, whoever wrote it, and `cards_retired` counts them. One a legal hold
+keeps stays, and `cards_kept` counts it, as it counts one kept while the holds could not
+be read, which the `summary` names apart; a dry run counts those it would retire and keep.
+Once the hold is released, an applied `live.source.remove` of the name retires the card,
+though no source holds the name any more. A card in which the deployment's secret policy
+(`knowledge_secret_policy_default`, when set to `refuse`) finds a credential is left out
+and tried again at the next change, as is one whose text a required regression suite holds
+until an admin records passing results for it, and a new card while the org holds all the
+documents its limit allows; the source's other cards are still written. Under the default
+policy, `redact`, a card is written with the credential masked.
+
+A call the source refuses for a name it no longer knows answers a `rewrite` with
+`class: "unknown_identifier"`; when a table held that name at the last check, the rewrite's
+`card` names the table's schema card. The schema excerpt of a refused ad hoc statement
+names each table's card too.
+
 ## Answers
 
 An answered call reads `status: ok` with:
@@ -444,6 +625,8 @@ Every statement Loom sends to a source carries, in the source's `system.query_lo
 | `live_handle_max_bytes_per_org` | 1 GiB   | Unexpired handle bytes of one organization; past it a cut call gets no `next`.   |
 | `live_sql_enabled`              | off     | Whether any live source may run ad hoc SQL.                                      |
 | `live_sql_approval_role`        | `admin` | Who may turn on a live source's ad hoc SQL: `admin` or `org_admin`.              |
+| `live_value_index_max_values`   | 1000    | Distinct values of one chosen column a schema card lists; 0 lists none.          |
+| `source_probe_interval_seconds` | 300     | Seconds between two [probes](#probes) of one operation, 60 to 86,400.            |
 
 The Python and TypeScript SDKs wait 130 s for this op; a deadline above 125 s needs a
 longer client timeout.

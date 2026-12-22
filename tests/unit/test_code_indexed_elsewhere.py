@@ -208,6 +208,10 @@ class _State:
         self.values[(org, ns, key)] = value
         self.written.append((org, ns, key, value))
 
+    async def code_repo_row(self, org: str, ns: str) -> None:
+        """The registry row of the entry: an operator's entry here, with none."""
+        return None
+
 
 async def test_the_ingest_pass_registers_and_skips_an_externally_indexed_entry(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -428,7 +432,7 @@ async def test_refresh_reindex_and_add_branch_refuse_an_externally_indexed_entry
         return HEAD
 
     for module in (ingest, admin, store):
-        monkeypatch.setattr(module, "CodeRepo", lambda: state)
+        monkeypatch.setattr(module, "CodeRepo", lambda ch=None: state)
     monkeypatch.setattr(ingest_pass, "run_pass", a_pass)
     monkeypatch.setattr(repo_registry, "remote_has_branch", a_remote_job)
     monkeypatch.setattr(repo_registry, "refresh_db_repos", refreshed)

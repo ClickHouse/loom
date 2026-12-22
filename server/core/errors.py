@@ -130,6 +130,14 @@ class ValidationError(LoomServerError):
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
+    `code.repo.set_access` answers it with `reason` `nothing_to_change` for a call that
+    sets no classification, join policy or `inherits_trunk_access`, `inherit_alone` for
+    `inherits_trunk_access` sent beside an access change, `nothing_to_preview` for a
+    `dry_run` that does not turn a restricted branch's `inherits_trunk_access` on,
+    `inherit_not_allowed` with `why` `trunk` (the namespace is a trunk, or its repository
+    has none), `classification` (the branch is classified otherwise than its trunk) or
+    `join_policy` (its join policy is stricter than the trunk's), and `preview_too_large`
+    for a trunk or branch with more live grants than a preview counts; nothing was written.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -142,7 +150,9 @@ class ValidationError(LoomServerError):
     `credential_required` for a call that must send the credential. Nothing was stored, and
     a rotate keeps the stored credential. `live.source.set_spec` answers it with `reason`
     `spec_invalid` and `findings` (each finding's field, rule, detail, operation id and
-    sentence) for a spec that fails its checks, and `description_lint` with `findings` for
+    sentence) for a spec that fails its checks, `card_unknown` with `field` for card text
+    that names a table the source may not read or a column its table lacks, and
+    `description_lint` with `findings` for the source's description, a table's card text,
     an operation's title, description, tags or parameter description that instructs
     agents, names an operation or a `loom_` word, links anywhere or holds a hidden or
     control character; `live.source.approve` with `digest_mismatch` for a digest that is
@@ -841,6 +851,9 @@ class PreconditionFailedError(LoomServerError):
     `namespace`) answers it with `reason: "preview_required"` when sent without the
     `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
     no longer matches what the change does now: show the new dry run and confirm its hash.
+    `code.repo.set_access` turning a restricted branch's `inherits_trunk_access` on, sent
+    without a `preview_sha256`, answers its dry run instead, and with one that no longer
+    matches the trunk's grants answers it with `reason: "preview_changed"`.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -1469,6 +1482,7 @@ class HoldsUnreadableError(LoomServerError):
 
     code = "HOLDS_UNREADABLE"
     status_code = 503
+    failure_dependency = "store"  # a background pass holds on it, charging no item
 
     def __init__(self, message: str = "", *, retry_after_s: int = 5, **extra: Any) -> None:
         super().__init__(message, retry_after_s=retry_after_s, **extra)
@@ -1637,6 +1651,14 @@ class OverloadedError(LoomServerError):
 
     def __init__(self, message: str = "", *, retry_after_s: int = 1, **extra: Any) -> None:
         super().__init__(message, retry_after_s=retry_after_s, **extra)
+
+    @property
+    def failure_dependency(self) -> str | None:
+        """`store` for a busy pool, stream or memory, which a background pass holds on,
+        charging no item; None for a refusal with a `reason` (a contended claim, a rollout
+        not finished), which is the item's to retry: holding every job on it would stall
+        the pass for one item's contention."""
+        return None if self.extra.get("reason") else "store"
 
 
 class OverrideBusyError(OverloadedError):
@@ -1815,6 +1837,11 @@ class BackendUnavailableError(LoomServerError):
     model words differently are kept twice. Before the insert it answers without the
     field, and nothing was written.
 
+    A change that holds a claim of `server.auth.grant_claims` (operation `grant_change`)
+    answers it when it outruns the claim's bound, with `outcome_unknown: true` when the
+    bound cut a Postgres commit's wait: the change may be in force, and is read before it
+    is sent again.
+
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the
@@ -1840,6 +1867,7 @@ class BackendUnavailableError(LoomServerError):
 
     code = "BACKEND_UNAVAILABLE"
     status_code = 503
+    failure_dependency = "store"  # a background pass holds on it, charging no item
 
     def __init__(
         self,
@@ -1885,6 +1913,7 @@ class BackendTimeoutError(LoomServerError):
 
     code = "BACKEND_TIMEOUT"
     status_code = 504
+    failure_dependency = "store"  # a background pass holds on it, charging no item
 
     def __init__(
         self, message: str = "", *, statement_class: str = "", timeout_s: float = 0.0
@@ -1918,6 +1947,7 @@ class EmbedTimeoutError(LoomServerError):
 
     code = "EMBED_TIMEOUT"
     status_code = 503
+    failure_dependency = "embedder"  # a background pass holds on it, charging no item
 
 
 class ProviderUnavailableError(LoomServerError):
@@ -1934,6 +1964,7 @@ class ProviderUnavailableError(LoomServerError):
 
     code = "PROVIDER_UNAVAILABLE"
     status_code = 503
+    failure_dependency = "embedder"  # a background pass holds on it, charging no item
 
 
 class ProviderRefusedError(LoomServerError):

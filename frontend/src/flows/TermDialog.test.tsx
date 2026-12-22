@@ -1253,7 +1253,7 @@ describe("TermDialog", () => {
 
     // Fails if the line is asked of them: the wire refuses both with no reason, and the line
     // would show that failure until the attribute has a name or the type is written out.
-    it("leaves an attribute not named yet and an endpoint type being typed out of the line", async () => {
+    it("asks no line while an attribute has no name or an endpoint type is being typed", async () => {
       vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
         const types = [...(entry.from_types ?? []), ...(entry.to_types ?? [])];
         if ((entry.attributes ?? []).every((a) => a.name) && types.every((v) => v.length >= 4)) return line();
@@ -1264,12 +1264,53 @@ describe("TermDialog", () => {
       await userEvent.click(screen.getByRole("button", { name: "Add attribute" }));
       fireEvent.change(screen.getByLabelText("From types"), { target: { value: "item, ite" } });
       await pause(700);
-      expect(previewOntologyEntry).toHaveBeenCalledTimes(1);
       fireEvent.change(screen.getByLabelText("Attribute 1 name"), { target: { value: "role" } });
+      await pause(700);
+      expect(previewOntologyEntry).toHaveBeenCalledTimes(1);
+      expect(shown()).toBeInTheDocument();
+      expect(screen.queryByText("Updating…")).toBeNull();
+      fireEvent.change(screen.getByLabelText("From types"), { target: { value: "item, item:pr" } });
       await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(2), PAST_WAIT);
-      expect(asked()).toMatchObject({ attributes: [{ name: "role", type: "keyword" }] });
-      expect(asked()).not.toHaveProperty("from_types");
+      expect(asked()).toMatchObject({
+        from_types: ["item", "item:pr"],
+        attributes: [{ name: "role", type: "keyword" }],
+      });
       expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
+    });
+
+    // Fails if the line is asked of the endpoint types written out so far: `from_types: []`
+    // makes the relation follow the seed, so the line refused the seed's alias, which neither
+    // the stored term nor a save of the form serves.
+    it("shows no refusal for a partly typed endpoint type that a save would not give", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if (entry.from_types === undefined || entry.from_types.length > 0) return line();
+        throw refused({
+          reason: "alias_taken",
+          field: "aliases[0]",
+          alias: "related_to",
+          other: "RelatedTo",
+          other_kind: "entity_type",
+        });
+      });
+      const references = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        from_types: ["entity"],
+        origin: "namespace",
+      });
+      open(references, [term("entity_type", "RelatedTo")]);
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
+      const fromTypes = screen.getByLabelText("From types");
+      fireEvent.change(fromTypes, { target: { value: "i" } });
+      await pause(700);
+      expect(screen.getByLabelText("Aliases")).not.toHaveAccessibleDescription(expect.stringContaining("related_to"));
+      expect(previewOntologyEntry).toHaveBeenCalledTimes(1);
+      fireEvent.change(fromTypes, { target: { value: "item" } });
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(2), PAST_WAIT);
+      expect(asked().from_types).toEqual(["item"]);
+      fireEvent.change(fromTypes, { target: { value: "i" } });
+      await save();
+      await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
+      expect(sent()).toMatchObject({ from_types: ["i"] });
     });
 
     it("hides the line on a server without it, and says any other failure", async () => {

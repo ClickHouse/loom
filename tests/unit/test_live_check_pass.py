@@ -1,17 +1,19 @@
 # ruff: noqa: F811 — the `store` fixture is imported and named in signatures
 """The `live_registration_check` worker's pass: a slow target ends its own re-check, never
-the pass; no re-check starts without the time it needs before the pass deadline; a claim
-cut at its block's end ends one registration; a registration removed before its re-check
-and an engine this build does not serve are left alone; under `enforce` a pass checks
-nothing before the process reads the approved live hosts, unless the implicit listing is
-off, where it writes an approved source the allowlist omits as refused; and the unsafe
-gauge counts refused and stale registrations."""
+the pass; no re-check starts without the time it needs before the pass deadline; the
+probes run first, so slow re-checks never keep a pass from them; a claim cut at its
+block's end ends one registration; a registration removed before its re-check and an
+engine this build does not serve are left alone; under `enforce` a pass checks nothing
+before the process reads the approved live hosts, unless the implicit listing is off,
+where it writes an approved source the allowlist omits as refused; and the unsafe gauge
+counts refused and stale registrations."""
 
 from __future__ import annotations
 
 import asyncio
 import itertools
 import json
+import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -21,9 +23,13 @@ from typing import Any
 import pytest
 
 from server.core import hosts, leases, org_registry
+from server.core.datetimes import naive_utc_now_ms
+from server.live.app import cards as live_cards
 from server.live.app import checklist, egress_hosts, engines, registrations
 from server.live.app import sources as handlers
 from server.live.domain import checks
+from server.live.domain.model import LegResult, Operation
+from server.live.store.specs import DueOp
 from server.live.workers import checks as worker
 from server.settings import settings
 from server.workers import pass_context
@@ -34,6 +40,8 @@ from tests.unit.test_live_sources import _GOLDEN, Store, store  # noqa: F401 —
 _SHIPPED = engines.ENGINES["clickhouse"]
 _VET = registrations.vet
 _SLOW = "slow.example.com"
+# A pass's outcome with no operation due for a probe.
+_NO_PROBES = {"probed": 0, "probe_failing": 0, "probes_left": 0}
 _PASSING = [
     checks.result(code, True)
     for code in (
@@ -130,7 +138,7 @@ async def test_a_slow_registration_does_not_stop_the_pass(
     _due(store, "quick", "db.example.com", datetime(2026, 1, 2))
     before = _head(store, "slow")
     out = await worker.run_pass()
-    assert out == {"checked": 1, "refused": 0}
+    assert out == {"checked": 1, "refused": 0} | _NO_PROBES
     assert run["failures"] == ["ValidationError"] and run["timeouts"] == 1
     after = _head(store, "slow")
     assert after["checked_at"] > before["checked_at"]
@@ -145,7 +153,7 @@ async def test_under_enforce_a_pass_checks_nothing_before_the_approved_hosts_are
     _due(store, "quick", "db.example.com", datetime(2026, 1, 1))
     monkeypatch.setattr(egress_hosts, "_read", False)
     monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
-    assert await worker.run_pass() == {"checked": 0, "refused": 0}
+    assert await worker.run_pass() == {"checked": 0, "refused": 0} | _NO_PROBES
     assert run["checked"] == [] and run["failures"] == []
     assert _head(store, "quick")["checked_at"] == datetime(2026, 1, 1)
 
@@ -182,7 +190,7 @@ async def test_with_the_listing_off_a_recheck_refuses_an_approved_source_the_all
     monkeypatch.setattr(settings, "outbound_hosts_implicit", False)
     _due(store, "quick", "db.example.com", datetime(2026, 1, 1))
     before = _head(store, "quick")
-    assert await worker.run_pass() == {"checked": 1, "refused": 1}
+    assert await worker.run_pass() == {"checked": 1, "refused": 1} | _NO_PROBES
     assert run["failures"] == []
     after = _head(store, "quick")
     assert after["check_state"] == "refused" and after["checked_at"] > before["checked_at"]
@@ -245,7 +253,7 @@ async def test_a_registration_removed_before_its_recheck_is_skipped(
         return due
 
     monkeypatch.setattr(worker.sources, "due_for_check", then_removed)
-    assert await worker.run_pass() == {"checked": 1, "refused": 0}
+    assert await worker.run_pass() == {"checked": 1, "refused": 0} | _NO_PROBES
     assert run["failures"] == [] and run["checked"] == ["db.example.com"]
 
 
@@ -254,7 +262,7 @@ async def test_an_engine_without_an_adapter_is_left_alone(
 ) -> None:
     _due(store, "other", "db.example.com", datetime(2026, 1, 1), engine="unserved")
     written = len(store.rows)
-    assert await worker.run_pass() == {"checked": 0, "refused": 0}
+    assert await worker.run_pass() == {"checked": 0, "refused": 0} | _NO_PROBES
     assert len(store.rows) == written and run["checked"] == []
 
 
@@ -278,3 +286,71 @@ async def test_the_gauge_counts_refused_and_stale_registrations(
     _due(store, "pending", "c.example.com", datetime(2026, 1, 1), check_state="pending")
     await worker.run_pass()
     assert run["gauge"] == 2
+
+
+async def test_a_pass_schedules_the_cards_of_a_changed_table_and_builds_none(
+    store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def never(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the pass built cards")
+
+    monkeypatch.setattr(live_cards, "run_cards", never)
+    monkeypatch.setattr(live_cards, "refresh_schema_cards", never)
+    _due(store, "quick", "db.example.com", datetime(2026, 1, 1))
+    assert await worker.run_pass() == {"checked": 1, "refused": 0} | _NO_PROBES
+    # The check stored another description of the tables: a cards run starts beside it,
+    # and leaves the catalogue lines, which hold nothing of the tables, as they are.
+    assert store.refreshes == [("acme", "team", "quick")]
+    assert store.catalogue_refreshes == [False]
+
+
+async def test_probes_run_when_rechecks_are_slow(
+    store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(handlers, "CHECKLIST_S", 0.2)
+    monkeypatch.setattr(worker, "RECHECK_NEEDS_S", 0.5)
+    deadline = time.monotonic() + 1.0
+    monkeypatch.setattr(pass_context, "time_left", lambda: deadline - time.monotonic())
+    names = [f"slow{n}" for n in range(5)]
+    for n, name in enumerate(names):
+        # Serving: its last passing check within its age, so its operation is probed.
+        _due(store, name, _SLOW, datetime(2026, 1, 1 + n), check_ok_at=naive_utc_now_ms())
+    op = Operation(id="errors", kind="query", title="Errors", description="Errors.")
+
+    async def probes_due(due_s: int, **_: Any) -> list[DueOp]:
+        return [DueOp("acme", "team", "slow0", "d1", op)]
+
+    async def run_service(*_: Any) -> LegResult:
+        run["checked"].append("probe")
+        return LegResult(
+            id="svc:errors",
+            namespace="team",
+            registration_id="src-slow0",
+            source_name="slow0",
+            engine="clickhouse",
+            operation_id="errors",
+            credential_mode="service",
+            state="searched",
+            reason=None,
+            rows=0,
+            bytes=0,
+            locators=(),
+        )
+
+    async def write_probe(*_: Any, **__: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(worker.specs, "probes_due", probes_due)
+    monkeypatch.setattr(worker.broker, "run_service", run_service)
+    monkeypatch.setattr(worker.cards, "write_probe", write_probe)
+    out = await worker.run_pass()  # no PassStopped
+    assert time.monotonic() < deadline
+    probe, *started = run["checked"]
+    assert probe == "probe" and out["probed"] == 1
+    assert 0 < len(started) < len(names)
+    # The registrations no re-check reached lead the next pass, in order.
+    due = await worker.sources.due_for_check(
+        settings.live_registration_recheck_s, refused=[], limit=10
+    )
+    left = names[len(started) :]
+    assert [r["source_name"] for r in due][: len(left)] == left

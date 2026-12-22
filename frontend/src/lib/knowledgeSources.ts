@@ -38,7 +38,7 @@ export interface KnowledgeSourceSync {
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
   /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
-   *  upstream_budget_unavailable; "" = never run. A source assigned to a worker subject also
+   *  upstream_budget_unavailable · dependency_hold; "" = never run. A source assigned to a worker subject also
    *  answers importing · needs_reconnect · blocked · revoked. */
   status: string;
   /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */
@@ -152,6 +152,12 @@ export interface KnowledgeSourceSync {
   /** Documents the last turn did not write because the source's secret policy refuses
    *  a document that holds a credential-shaped value. */
   documents_refused?: number;
+  /** The dependency the source's sync waits for while it does not answer; null or absent
+   *  when none is held. */
+  dependency_hold?: DependencyHold | null;
+  /** The source's failed items by class; null before a turn that read its waits, absent
+   *  from an older server. */
+  failed_counts?: FailedCounts | null;
   /** Links the last turn stored, tombstoned, refused for an attribute, address or validity
    *  not of its type, and cut at the per-item cap. Absent from an older server; 0 for a
    *  source the server shows no counts of (one that does not take controls). */
@@ -184,6 +190,26 @@ export function linkCounts(
       .sort(([a], [b]) => a.localeCompare(b)),
   };
 }
+
+/** A dependency outage holding a source's sync: the next try is at `until`. */
+export interface DependencyHold {
+  /** embedder · extractor · store · upstream; a later server may send another. */
+  dependency: string;
+  since: string;
+  until: string;
+  backoff_s: number;
+}
+
+/** A source's failed items: given up for their own failure (`item`), given up while a
+ *  dependency did not answer (`dependency`), and waiting for another try (`queued`). */
+export interface FailedCounts {
+  item: number;
+  dependency: number;
+  queued: number;
+}
+
+/** The failure classes `knowledge.source.sync_now` re-queues with `retry`. */
+export type FailureClass = "dependency" | "item";
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
  *  may send a code this dashboard does not know; `accessRuleWords` words each. */
@@ -1067,8 +1093,11 @@ export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies
    *  when the request waits for the sync worker's next pass. Absent from an older server. */
   starts_after?: string;
   /** The request fields the server that answered did not read: one a release behind
-   *  names `accept_absent` here and records a plain full request. */
+   *  names `accept_absent` here and records a plain full request, and `retry`, recording
+   *  a plain request. */
   ignored_args?: string[];
+  /** With `retry`: the items of each class asked for that get one more try. */
+  requeued?: Partial<Record<FailureClass, number>> | null;
 }
 
 /** What `knowledge.source.update` answers a pause or a resume of a worker source. */
@@ -2135,6 +2164,14 @@ export function outsideBound(sync: Pick<KnowledgeSourceSync, "outside_bound" | "
   return `${turns} than the bound: its copies will be ${then} between turns.`;
 }
 
+/** The dependencies a held sync waits for, as the badge names them. */
+export const DEPENDENCY_WORDS: Record<string, string> = {
+  embedder: "the embedding model",
+  extractor: "file reading",
+  store: "Loom's database",
+  upstream: "the upstream service",
+};
+
 /** The last sync as one badge. A turn that ended `ok` with a `cut_reason` reads
  *  "Incomplete", with what stopped it and when it goes on (`cutLine`); one with an
  *  `error` and no reason left a note and reads "Synced with a note", whatever the text
@@ -2204,6 +2241,15 @@ export function syncBadge(
           paused_until: ahead(sync.paused_until),
           next_due_at: ahead(sync.next_due_at),
         }),
+      };
+    }
+    case "dependency_hold": {
+      const hold = sync.dependency_hold;
+      const next = listTimeTitle(hold?.until);
+      return {
+        text: `Waiting for ${DEPENDENCY_WORDS[hold?.dependency ?? ""] ?? "a dependency"}`,
+        tone: "warn",
+        tip: `Nothing is charged to the items; the next try is ${next ? `at ${next}` : "at the next pass"}.`,
       };
     }
     case "upstream_budget_unavailable":
