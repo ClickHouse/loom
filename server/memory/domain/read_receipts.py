@@ -37,7 +37,7 @@ LIVE_ITEM = "live_item"
 # The migration of the release that commits a read's receipts before its reply when
 # `audit_reads_required` covers it: a value other than "off" waits until every live
 # process runs it, since an older one serves those reads with no receipt committed.
-RECEIPT_COMMIT_MIGRATION: Final = 324  # not a setting: the number of the gate migration
+RECEIPT_COMMIT_MIGRATION: Final = 340  # not a setting: the number of the gate migration
 # A locator past this many characters is kept as its digest (`sha256:<hex>`).
 # not a setting: bounds one key, alike on every deployment
 LOCATOR_MAX: Final = 1024

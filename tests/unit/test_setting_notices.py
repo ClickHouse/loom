@@ -138,7 +138,7 @@ async def test_a_value_in_force_carries_its_notices_whoever_set_it(
     ]
     assert all(n["text"] and "previous_source" not in n for n in notices)
     assert "(1 of 2 replicas active now)" in notices[1]["text"]
-    assert fleet == [setting_gates.FLEET_GATED[REQUIRED].migration]
+    assert fleet == [setting_gates.FLEET_GATED[REQUIRED].migration()]
 
     _fleet(monkeypatch, at=True)
     notices = await setting_notices.standing(object(), in_force=values.__getitem__)

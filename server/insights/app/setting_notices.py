@@ -86,7 +86,7 @@ async def standing(
         return []
     ch = ch or get_client()
     notices = []
-    if not await machines.fleet_at(ch, setting_gates.FLEET_GATED[name].migration):
+    if not await machines.fleet_at(ch, setting_gates.FLEET_GATED[name].migration()):
         text = FLEET_TEXT.format(setting=name, value=required)
         notices.append({"code": "fleet_not_ready", "setting": name, "text": text})
     return notices + await _receipt_layout(name, required, ch)

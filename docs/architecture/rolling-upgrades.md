@@ -14168,7 +14168,7 @@ in ClickHouse as before.
      gate checks the refusal while N-1 serves, N-1's copy, N's decision and the read once
      N-1 stops.
 
-633. **Required read receipts wait for the whole fleet** (`324_receipt_commit_gate.sql`, no
+633. **Required read receipts wait for the whole fleet** (`340_receipt_commit_gate.sql`, no
      statement; `RECEIPT_COMMIT_MIGRATION` in `server/memory/domain/read_receipts.py`). N
      reads `audit_reads_required`: a read it covers commits its receipts under a majority
      quorum before the reply, and is refused 503 `read_receipts_unavailable` when they are

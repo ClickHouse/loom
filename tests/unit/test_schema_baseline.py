@@ -399,7 +399,6 @@ def test_the_journal_files() -> None:
         "322_egress_implicit_gate.sql",
         "323_bot_flags_gate.sql",
         "324_item_link_writers.sql",
-        "324_receipt_commit_gate.sql",
         "325_entity_records.sql",
         "326_knowledge_source_card_contract.sql",
         "327_person_erasure_sources_gate.sql",
@@ -415,6 +414,7 @@ def test_the_journal_files() -> None:
         "337_sender_constrained_gate.sql",
         "338_agent_spend_by_bot.sql",
         "339_branch_inheritance.sql",
+        "340_receipt_commit_gate.sql",
     ]
 
 

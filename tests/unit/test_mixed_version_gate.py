@@ -1199,7 +1199,7 @@ def test_a_refusal_reads_the_status_and_the_retry_of_any_answer(
         ),
         pytest.param(
             "required_receipts_wait_for_the_fleet",
-            "324_receipt_commit_gate.sql",
+            "340_receipt_commit_gate.sql",
             "off",
             id="required-receipts",
         ),
