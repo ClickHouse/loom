@@ -64,16 +64,20 @@ def test_a_refused_relation_names_what_it_was_stored_as(verb, stored):
     ],
 )
 def test_a_relation_in_any_script_keeps_its_letters(verb, stored):
+    import json
+
     from server.memory.api.models_crud import _relation_verb
-    from server.memory.domain.graph_quality import canonical_relation
-    from server.memory.domain.search_text import canonicalize_verb
+    from server.memory.app.extract.parse import _parse_fact_list
 
     for model in _inputs(("Ana", verb, "car")):
         assert model.relations == [("Ana", verb, "car")]
     assert _relation_verb(verb) == stored
-    # An extracted relation is canonicalised once when parsed and again when written:
-    # it lands on the same predicate as a point write's.
-    assert canonical_relation(canonicalize_verb(canonicalize_verb(verb))).verb == stored
+    # An extracted relation keeps the verb as written, so it is stored as a point write's.
+    reply = {
+        "facts": [{"key": "k", "value": "v", "relations": [{"s": "ana", "v": verb, "o": "car"}]}]
+    }
+    (fact,) = _parse_fact_list(json.dumps(reply))
+    assert fact.relations == [("ana", verb, "car")]
 
 
 @pytest.mark.parametrize(

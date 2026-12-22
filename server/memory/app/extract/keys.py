@@ -220,6 +220,7 @@ def relation_canonical_key(
     supersession retire real facts, and two relations leave the attribute
     ambiguous."""
     from server.memory.domain.graph_quality import is_single_valued_relation
+    from server.memory.domain.search_text import verb_phrase
 
     rels = [r for r in (fact.relations or []) if isinstance(r, (list, tuple)) and len(r) == 3]
     if len(rels) != 1:
@@ -227,6 +228,7 @@ def relation_canonical_key(
     subject, verb, obj = (str(x or "").strip().lower() for x in rels[0])
     if not subject or not verb or not obj:
         return None
+    # The verb as written: the check stems it once, to the form the writer stores.
     if not is_single_valued_relation(verb, declared):
         return None
     ents = {str(e or "").strip().lower() for e in (fact.entities or [])}
@@ -235,9 +237,7 @@ def relation_canonical_key(
     # The key spells the relation as the model wrote it (not its stem), so it
     # matches the key a model writes for the same attribute when another
     # version of the fact carries no relation.
-    phrases = list(fact.relation_phrases or [])
-    readable = phrases[0].strip().lower() if len(phrases) == len(fact.relations or []) else ""
-    key = _sanitize_key(f"{subject}_{readable or verb}")
+    key = _sanitize_key(f"{subject}_{verb_phrase(verb)}")
     return key or None
 
 

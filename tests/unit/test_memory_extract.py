@@ -540,7 +540,7 @@ def test_parse_assistant_recommendation_shape() -> None:
     assert fact.memory_key == "assistant_recommended_waterminder"
     assert fact.entities == ["waterminder"]
     assert fact.source_message_indices == [1]
-    assert fact.relations == [("assistant", "recommend", "waterminder")]
+    assert fact.relations == [("assistant", "recommended", "waterminder")]
 
 
 # ----------------------------------------------------------------------

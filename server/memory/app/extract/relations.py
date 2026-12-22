@@ -57,8 +57,8 @@ async def _backfill_relations(
     interval repair, supersession) is only as good as that field.
 
     Only facts with two or more entities and no relation are sent, with
-    their values and entities; the reply's triples are canonicalised like
-    the first pass's. Returns the facts (same order), the call's usage (None
+    their values and entities; the reply's triples keep their verbs as written,
+    like the first pass's. Returns the facts (same order), the call's usage (None
     when no call was made) and how many facts gained a relation. Fail-open:
     a parse failure or a provider error leaves the facts as they were."""
     todo = [i for i, f in enumerate(facts) if len(f.entities) >= 2 and not f.relations]
@@ -96,9 +96,11 @@ async def _backfill_relations(
         raw = []
     if not isinstance(raw, list):
         raw = []
-    from server.memory.domain.search_text import canonicalize_verb
+    from server.memory.domain.graph_quality import lemma_relation
 
-    gained: dict[int, list[tuple[str, str, str]]] = {}
+    # Per fact, each triple as written under the triple it is stored as: two
+    # spellings of one verb ("founded by", "founded_by") are one triple.
+    gained: dict[int, dict[tuple[str, str, str], tuple[str, str, str]]] = {}
     for rel in raw:
         if not isinstance(rel, dict):
             continue
@@ -109,16 +111,17 @@ async def _backfill_relations(
         if not 0 <= n < len(todo):
             continue
         s_ = str(rel.get("s", "")).strip().lower()
-        v_ = canonicalize_verb(str(rel.get("v", "")))
+        v_ = " ".join(str(rel.get("v", "")).split())
         o_ = str(rel.get("o", "")).strip().lower()
-        if len(s_) < 2 or len(v_) < 2 or len(o_) < 1:
+        stored = lemma_relation(v_)
+        if len(s_) < 2 or len(stored) < 2 or not o_:
             continue
-        bucket = gained.setdefault(todo[n], [])
-        if len(bucket) < 4 and (s_, v_, o_) not in bucket:
-            bucket.append((s_, v_, o_))
+        bucket = gained.setdefault(todo[n], {})
+        if len(bucket) < 4:
+            bucket.setdefault((s_, stored, o_), (s_, v_, o_))
     if not gained:
         return facts, result, 0
     out = list(facts)
     for i, rels in gained.items():
-        out[i] = replace(out[i], relations=rels)
+        out[i] = replace(out[i], relations=list(rels.values()))
     return out, result, len(gained)

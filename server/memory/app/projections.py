@@ -561,6 +561,7 @@ async def write_entity_triples(
             if not isinstance(rel, (list, tuple)) or len(rel) != 3:
                 continue
             s = canonical_entity_text(str(rel[0]))
+            # The verb's one stem: extraction and point writes pass it as written.
             relation = canonical_relation(canonicalize_verb(str(rel[1])))
             o = canonical_entity_text(str(rel[2]))
             _append_triple(

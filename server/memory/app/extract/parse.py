@@ -150,28 +150,29 @@ def _parse_fact_list(
 
         raw_relations = raw.get("relations", [])
         relations: list[tuple[str, str, str]] = []
-        relation_phrases: list[str] = []
         if isinstance(raw_relations, list):
-            from server.memory.domain.search_text import canonicalize_verb, verb_phrase
+            from server.memory.domain.graph_quality import lemma_relation
 
             for rel in raw_relations[:4]:
                 if not isinstance(rel, dict):
                     continue
                 s = str(rel.get("s", "")).strip().lower()
-                v = canonicalize_verb(str(rel.get("v", "")))
+                # The verb as written: the triple writer stems it once, as it does a
+                # point write's, since a stem stemmed again can change (found -> find).
+                v = " ".join(str(rel.get("v", "")).split())
                 o = str(rel.get("o", "")).strip().lower()
-                if not s or not v or not o:
-                    continue
-                if len(s) < 2 or len(v) < 2 or len(o) < 1:
+                # Dropped as a point write refuses it: a copula stores as nothing.
+                if len(s) < 2 or not o or len(lemma_relation(v)) < 2:
                     continue
                 relations.append((s, v, o))
-                relation_phrases.append(verb_phrase(str(rel.get("v", ""))) or v)
 
         # Per-occurrence operands for cross-session count/sum/date-diff;
         # canonical predicate so occurrences group.
         raw_derived = raw.get("derived", [])
         derived: list[dict[str, object]] = []
         if isinstance(raw_derived, list):
+            from server.memory.domain.search_text import canonicalize_verb
+
             for d in raw_derived[:MAX_DERIVED_PER_FACT]:
                 if not isinstance(d, dict):
                     continue
@@ -209,7 +210,6 @@ def _parse_fact_list(
                 linked_keys=linked_keys,
                 source_message_indices=source_message_indices,
                 relations=relations,
-                relation_phrases=relation_phrases,
                 derived=derived,
                 temporal_anchor=temporal_anchor,
                 temporal_confidence=temporal_confidence,
