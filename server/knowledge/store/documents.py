@@ -85,6 +85,10 @@ class DocumentRow(BaseModel):
     session_id: str = "-"
     actor: str = ""
     source_class: str = ""
+    # Who wrote the text (`provenance`: '' unknown, person, bot or agent) and how its
+    # writer knows it ('' unknown, firsthand, reported or inferred).
+    author_kind: str = ""
+    evidence_class: str = ""
     # The source's revision (1, 2, ... per source_uri; 0 on a row no write numbered)
     # and, for a file Loom parsed, its format, extraction artifact (a sha256 in
     # loom.document_blobs), parser, coverage JSON and the ingestion that published it.
@@ -145,6 +149,8 @@ def _hydrate(row: dict[str, Any]) -> DocumentRow:
         session_id=row.get("session_id") or "-",
         actor=row.get("actor") or "",
         source_class=row.get("source_class") or "",
+        author_kind=row.get("author_kind") or "",
+        evidence_class=row.get("evidence_class") or "",
         revision=int(row.get("revision") or 0),
         format=row.get("format") or "",
         artifact_sha256=row.get("artifact_sha256") or "",
@@ -613,6 +619,8 @@ async def _read(
                toString(blob_content_type) AS blob_content_type,
                original_filename, content_sha256, blob_erased_at,
                agent, user_id, session_id, actor, toString(source_class) AS source_class,
+               toString(author_kind) AS author_kind,
+               toString(evidence_class) AS evidence_class,
                revision, toString(format) AS format, artifact_sha256, parser, coverage,
                ingestion_id, access_json, auto_anchors_off, hidden_checked, hidden_json,
                hidden_visible, hidden_visible_by, hidden_visible_at, hidden_reviewed,
@@ -1872,6 +1880,8 @@ DOCUMENT_COLUMNS: tuple[str, ...] = (
     "protected_channel",
     "change_note",
     "published_by",
+    "author_kind",
+    "evidence_class",
 )
 
 _REQUIRED_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "content", "version")
@@ -1947,6 +1957,8 @@ class DocumentInsertRow(TypedDict):
     protected_channel: str
     change_note: str
     published_by: str
+    author_kind: str
+    evidence_class: str
 
 
 def row_of(row: DocumentInsertRow) -> DocumentRow:
@@ -2051,6 +2063,8 @@ def build_document_row(
         "protected_channel": "",
         "change_note": "",
         "published_by": "",
+        "author_kind": "",
+        "evidence_class": "",
     }
     if existing is not None:
         row.update({c: getattr(existing, c) for c in _CARRIED})

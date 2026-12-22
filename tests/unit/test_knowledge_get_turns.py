@@ -95,9 +95,14 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 def _discussion(row: DocumentRow, *, include_turns: bool = True, cursor: str | None = None) -> Any:
     start = discussion_hits.turns_start(row, cursor)
-    return asyncio.run(
-        discussion_hits.document_discussion("acme", row, include_turns=include_turns, start=start)
-    )
+
+    async def read() -> Any:
+        tm = await discussion_hits.turn_map_of("acme", row, with_turns=include_turns)
+        return await discussion_hits.document_discussion(
+            "acme", row, tm, include_turns=include_turns, start=start
+        )
+
+    return asyncio.run(read())
 
 
 def test_turns_come_200_a_page_until_the_last(stored: dict[str, Any]) -> None:

@@ -643,13 +643,17 @@ class _Lane:
     world: _World
     clock: list[float]
     source: KnowledgeSource
+    # the tally of the last run()
+    tally: catalog_leg.Tally = field(default_factory=catalog_leg.Tally)
 
     async def run(self, seconds: float = 100.0) -> int:
         """How many times one pass read the namespace's cards."""
         before = self.world.reads
         self.clock[0] += 60
-        tally = catalog_leg.Tally()
-        await catalog_leg.index_lane(PassReads(), [], stop_at=self.clock[0] + seconds, tally=tally)
+        self.tally = catalog_leg.Tally()
+        await catalog_leg.index_lane(
+            PassReads(), [], stop_at=self.clock[0] + seconds, tally=self.tally
+        )
         return self.world.reads - before
 
 
@@ -682,6 +686,21 @@ def lane(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Lane:
     return out
 
 
+async def test_a_pass_counts_each_namespace_it_refreshed(lane: _Lane) -> None:
+    """Fails when the lane counts its refreshes nowhere: a pass whose only work was a
+    refresh would report none. A refresh that returned counts; a namespace not due and one whose
+    lease another refresh holds do not."""
+    assert await lane.run() == 1
+    assert lane.tally.indexed == 1 and lane.tally.counts()["index_refreshed"] == 1
+    assert lane.tally.any() and not lane.tally.behind
+    assert await lane.run() == 0  # its marker is a minute old: not due
+    assert lane.tally.indexed == 0 and not lane.tally.any()
+    lane.clock[0] += catalog_leg.INDEX_REVISIT_S  # due again, its lease held elsewhere
+    lane.world.held.add(catalog_section.index_lease(ORG, NS))
+    assert await lane.run() == 0
+    assert lane.tally.indexed == 0 and not lane.tally.any()
+
+
 async def test_a_refresh_that_failed_or_stopped_at_its_bound_is_taken_again_next_pass(
     lane: _Lane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -693,6 +712,7 @@ async def test_a_refresh_that_failed_or_stopped_at_its_bound_is_taken_again_next
     world.embedder.fails = True
     assert await lane.run() == 1
     assert world.ch.markers()[-1]["name"] == INDEX_INCOMPLETE and world.ch.rows() == []
+    assert lane.tally.indexed == 0  # it raised
     world.embedder.fails = False
     readable = catalog.index_lines
 
@@ -703,6 +723,7 @@ async def test_a_refresh_that_failed_or_stopped_at_its_bound_is_taken_again_next
     monkeypatch.setattr(catalog, "index_lines", slow)
     assert await lane.run(seconds=1) == 1
     assert world.ch.markers()[-1]["name"] == INDEX_INCOMPLETE and world.ch.rows() == []
+    assert lane.tally.indexed == 1  # it returned at its bound
     monkeypatch.setattr(catalog, "index_lines", readable)
     assert await lane.run() == 1
     assert world.ch.markers()[-1]["name"] == "" and len(world.ch.rows()) == 2

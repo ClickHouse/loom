@@ -1184,6 +1184,106 @@ def test_n_stores_a_document_bound_above_the_gate_once_n_1_stops(
     assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
 
 
+class _ProvenanceBuilds:
+    """N and N-1 over one document and one memory: N stores its writer's kind and the
+    declared class once `open_after` of its writes past N-1's stop have run (all of them
+    when `early`), N-1 stores neither. `steps` lists the stops, starts and writes."""
+
+    def __init__(self, *, open_after: int, early: bool = False) -> None:
+        self.open_after, self.early = open_after, early
+        self.stopped = False
+        self.past_stop: list[str] = []  # the texts N wrote after N-1's stop
+        self.doc: dict[str, str] = {}
+        self.memory: dict[str, str] = {}
+        self.steps: list[str] = []
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.steps.append("stop")
+
+    def start(self) -> None:
+        self.stopped = False
+        self.steps.append("start")
+
+    def call(self, build: str, op: str, body: dict[str, object], _token: str) -> dict[str, object]:
+        if op in ("knowledge.upsert", "memory.set"):
+            self.steps.append(f"{build} {op}")
+            if build == "N" and self.stopped and op == "knowledge.upsert":
+                self.past_stop.append(str(body["content"]))
+            past = self.early or (self.stopped and len(self.past_stop) >= self.open_after)
+            stamped = build == "N" and past
+            row = {
+                "text": str(body.get("content") or body.get("value")),
+                "kind": "agent" if stamped else "",
+                "class": str(body["evidence_class"]) if stamped else "",
+            }
+            (self.doc if op == "knowledge.upsert" else self.memory).update(row)
+            return {}
+        if op == "knowledge.get":
+            got = {"content": self.doc["text"]}
+            if build == "N":
+                got.update(author_kind=self.doc["kind"], evidence_class=self.doc["class"])
+            return got
+        memory = {"value": self.memory["text"]}
+        if build == "N":
+            memory["evidence_class"] = self.memory["class"]
+        return {"memory": memory}
+
+
+@pytest.mark.parametrize(
+    ("carried", "open_after", "early", "failures"),
+    [
+        # The first write after N-1's stop is still refused a kind; the third stores it.
+        pytest.param((), 3, False, 0, id="waits-for-the-fleet"),
+        pytest.param((), 1, True, 1, id="stored-beside-n-1"),
+        pytest.param((), 10_000, False, 1, id="never-stored-once-n-1-stops"),
+        pytest.param(("331_provenance_columns.sql",), 1, False, 0, id="base-carries-it"),
+    ],
+)
+def test_n_stores_provenance_only_once_n_1_stops(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    open_after: int,
+    early: bool,
+    failures: int,
+) -> None:
+    """Fails when N stores an author kind or an evidence class beside N-1, or stores
+    neither within the wait after N-1's stop. Every write past the stop carries new
+    text, N-1 starts again before the last read, and nothing is asked beside a base build
+    that carries the migration."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "token")
+    builds = _ProvenanceBuilds(open_after=open_after, early=early)
+    base = SimpleNamespace(tree=tmp_path, stop=builds.stop, start=builds.start)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.call = builds.call  # type: ignore[method-assign]
+    scenario.provenance_waits_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert builds.steps == []
+        return
+    assert builds.steps[:5] == [
+        "N knowledge.upsert",
+        "N memory.set",
+        "N-1 knowledge.upsert",
+        "N-1 memory.set",
+        "stop",
+    ]
+    assert builds.steps[-1] == "start"
+    assert len(set(builds.past_stop)) == len(builds.past_stop)
+    if not failures:
+        assert len(builds.past_stop) == open_after
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + mixed_version.FLEET_CACHE_S + 2
+
+
 _LISTING, _MODE = "outbound_hosts_implicit", "outbound_hosts_mode"
 _ALLOWLIST = "outbound_hosts_allowlist"
 _LISTING_OFF_PENDING = {

@@ -8348,6 +8348,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_hidden": "",
         "include_turns": "",
         "lines": "",
+        "machine_authored": "",
         "reply_offset": "",
         "turns_cursor": "",
     },
@@ -8390,6 +8391,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
+        "machine_authored": "",
         "page": "",
         "reply_chars": "",
         "sources": "",
@@ -9801,6 +9803,7 @@ class OtherClaim(TypedDict, total=False):
     term: Required[str]
     applies_to: Required[dict[str, str]]
     body: Required[Optional[str]]
+    source_class: NotRequired[str]
 
 
 class CodeEdgeWire(TypedDict, total=False):
@@ -18427,6 +18430,8 @@ class KnowledgeAddInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    author_kind: NotRequired[Literal["", "bot", "agent"]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
     replaces: NotRequired[Optional[list[str]]]
@@ -18461,6 +18466,8 @@ class KnowledgeAddBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    author_kind: NotRequired[Literal["", "bot", "agent"]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
     replaces: NotRequired[Optional[list[str]]]
@@ -18600,6 +18607,8 @@ class KnowledgeBulkEntry(TypedDict, total=False):
     replaces: NotRequired[Optional[list[str]]]
     change_note: NotRequired[str]
     expected_draft_sha256: NotRequired[Optional[str]]
+    author_kind: NotRequired[Literal["", "bot", "agent"]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     access: NotRequired[Optional["AccessListIn"]]
 
 
@@ -20159,6 +20168,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
+    machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -20196,6 +20206,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
+    machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -20219,6 +20230,9 @@ class KnowledgeGetOutput(TypedDict, total=False):
     superseded: NotRequired[Optional[bool]]
     doc_id: NotRequired[Optional[str]]
     revision: NotRequired[Optional[int]]
+    source_class: NotRequired[Optional[str]]
+    author_kind: NotRequired[Optional[str]]
+    evidence_class: NotRequired[Optional[str]]
     format: NotRequired[Optional[str]]
     parser: NotRequired[Optional[str]]
     coverage: NotRequired[Optional[dict[str, Any]]]
@@ -20255,6 +20269,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hidden_note: NotRequired[str]
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
     bidi_controls: NotRequired[int]
+    machine_omitted: NotRequired[int]
     discussion: NotRequired[Optional["DiscussionDocument"]]
     truncated: NotRequired[bool]
     cut: NotRequired[Optional["Cut"]]
@@ -22217,6 +22232,7 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
             "credential_revoked",
             "source_removed",
             "rolling_expired",
+            "excluded_author",
         ]
     ]
     purged_at: NotRequired[Optional[str]]
@@ -22501,6 +22517,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
+    machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -22557,6 +22574,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
+    machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -22618,6 +22636,7 @@ class SearchHit(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[str]
+    author_kind: NotRequired[str]
     revision: NotRequired[int]
     format: NotRequired[str]
     block_type: NotRequired[str]
@@ -23229,6 +23248,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     optout_reaction: NotRequired[str]
     secret_policy: NotRequired[str]
     secret_allow_pattern_count: NotRequired[int]
+    exclude_authors: NotRequired[Optional[list[str]]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     time_precision_counts: NotRequired[dict[str, int]]
@@ -23547,6 +23567,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     optout_reaction: NotRequired[str]
     secret_policy: NotRequired[str]
     secret_allow_pattern_count: NotRequired[int]
+    exclude_authors: NotRequired[Optional[list[str]]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     rule_counts: NotRequired[dict[str, int]]
@@ -24044,6 +24065,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
+    exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -24114,6 +24136,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
+    exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -25521,6 +25544,8 @@ class KnowledgeUpsertInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    author_kind: NotRequired[Literal["", "bot", "agent"]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
     replaces: NotRequired[Optional[list[str]]]
@@ -25549,6 +25574,8 @@ class KnowledgeUpsertBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    author_kind: NotRequired[Literal["", "bot", "agent"]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
     replaces: NotRequired[Optional[list[str]]]
@@ -27324,6 +27351,7 @@ class MemoryGetOutput(TypedDict, total=False):
     pinned: NotRequired[bool]
     actor: NotRequired[str]
     source_class: NotRequired[str]
+    evidence_class: NotRequired[str]
     source_trace: NotRequired[str]
     source_resource_id: NotRequired[str]
     agent: NotRequired[str]
@@ -27505,6 +27533,7 @@ class BulkSetEntry(TypedDict, total=False):
     confidence: NotRequired[float]
     source_trace: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    evidence_class: NotRequired[Literal["", "firsthand", "reported", "inferred"]]
     ttl_seconds: NotRequired[Optional[int]]
     tags: NotRequired[list[str]]
     entities: NotRequired[list[str]]
@@ -30497,6 +30526,7 @@ class MemorySetInput(TypedDict, total=False):
     confidence: NotRequired[float]
     source_trace: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    evidence_class: NotRequired[Literal["", "firsthand", "reported", "inferred"]]
     source_resource_id: NotRequired[str]
     ttl_seconds: NotRequired[Optional[int]]
     clear_expiry: NotRequired[bool]
@@ -30532,6 +30562,7 @@ class MemorySetBody(TypedDict, total=False):
     confidence: NotRequired[float]
     source_trace: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    evidence_class: NotRequired[Literal["", "firsthand", "reported", "inferred"]]
     source_resource_id: NotRequired[str]
     ttl_seconds: NotRequired[Optional[int]]
     clear_expiry: NotRequired[bool]
@@ -32528,6 +32559,7 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
 
 
 class MemoryUpdateByIdBody(TypedDict, total=False):
@@ -32543,6 +32575,7 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
 
 
 class MemoryUpdateByIdOutput(TypedDict, total=False):
@@ -34095,6 +34128,7 @@ class SnapshotMemoryRow(TypedDict, total=False):
     content_sha256: NotRequired[str]
     actor: NotRequired[str]
     source_class: NotRequired[str]
+    evidence_class: NotRequired[str]
     source_resource_id: NotRequired[str]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
@@ -37887,6 +37921,7 @@ class LiveSearchHit(TypedDict, total=False):
     provider: Required[Literal["gdrive", "notion", "linear"]]
     content: NotRequired[str]
     live: NotRequired[Literal[True]]
+    source_class: NotRequired[Literal["external"]]
 
 
 SearchSection = dict[str, Any]

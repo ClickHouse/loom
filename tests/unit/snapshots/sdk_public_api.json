@@ -3771,7 +3771,8 @@
           "include_turns",
           "turns_cursor",
           "draft",
-          "draft_id"
+          "draft_id",
+          "machine_authored"
         ],
         "get_pages": [
           "source_uri",
@@ -3878,6 +3879,7 @@
           "include_hidden",
           "include_turns",
           "coverage",
+          "machine_authored",
           "extra"
         ],
         "search_page": [
@@ -3898,6 +3900,7 @@
           "include_hidden",
           "include_turns",
           "coverage",
+          "machine_authored",
           "extra"
         ],
         "synthesize": [

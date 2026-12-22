@@ -158,6 +158,7 @@ export const CAUSE_WORDS: Record<string, string> = {
   credential_revoked: "credential revoked",
   source_removed: "source removed",
   rolling_expired: "rolling window expired",
+  excluded_author: "author excluded",
   source_retired: "source retired",
   store_retired: "gone from {store}",
   copy_expired: "copy expired",
@@ -181,6 +182,7 @@ export const CAUSE_BY: Record<string, string> = {
   credential_revoked: "after its credential was revoked",
   source_removed: "with its source",
   rolling_expired: "at the end of its source's rolling window",
+  excluded_author: "because the source leaves its authors out",
 };
 /** The causes whose released documents stay restorable for 89 days. */
 export const RESTORE_WINDOW_CAUSES: readonly string[] = ["source_retired", "store_retired"];

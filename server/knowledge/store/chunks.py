@@ -153,6 +153,8 @@ class ChunkInsertRow(TypedDict):
     user_id: str
     session_id: str
     source_class: str
+    # Who wrote the chunk's text ('' unknown, person, bot or agent; `provenance`).
+    author_kind: str
     keys: list[str]
     embed_input_sha256: str
     hidden_reason: str
@@ -182,6 +184,7 @@ def build_chunk_rows(
     author: Mapping[str, str],
     hidden: Sequence[hidden_text.ChunkMark] | None = None,
     hidden_spans: int = 0,
+    author_kinds: Sequence[str] | None = None,
 ) -> list[ChunkInsertRow]:
     """One ingestion's loom.chunks rows, every column set: each chunk with its
     context (`chunk_context`) and vector, the sha256 of the text the vector was
@@ -197,8 +200,11 @@ def build_chunk_rows(
     placeholder is stored with no vector, no keys and no content hash, its
     `embed_last_error` saying why (`screen.HELD_UNEMBEDDED`), so no rebuild embeds it and
     no duplicate count matches it. `hidden_spans`: the passages of the document default
-    reads leave out, which each chunk's metadata records when there are any."""
+    reads leave out, which each chunk's metadata records when there are any.
+    `author_kinds`: who wrote each chunk's text, aligned with `chunks` (None: '' for
+    every chunk, unknown)."""
     marks = hidden if hidden is not None else [hidden_text.VISIBLE] * len(chunks)
+    kinds = author_kinds if author_kinds is not None else [""] * len(chunks)
     labels = _noise_labels(title, chunks, loom_titled=loom_titled(json_object(metadata)))
     counted: dict[str, object] = {"hidden_spans": hidden_spans} if hidden_spans > 0 else {}
     return [
@@ -227,6 +233,7 @@ def build_chunk_rows(
             "user_id": author["user_id"],
             "session_id": author["session_id"],
             "source_class": author["source_class"],
+            "author_kind": kind,
             "keys": [] if held else list(chunk.keys),
             "embed_input_sha256": embed_input_digest(embedding_text(context, chunk.text)),
             "hidden_reason": mark.reason,
@@ -234,8 +241,8 @@ def build_chunk_rows(
             "hidden": mark.hidden,
             "embed_last_error": HELD_UNEMBEDDED if held else "",
         }
-        for chunk, context, embedding, label, mark in zip(
-            chunks, contexts, embeddings, labels, marks, strict=True
+        for chunk, context, embedding, label, mark, kind in zip(
+            chunks, contexts, embeddings, labels, marks, kinds, strict=True
         )
         for held in (mark.reason == hidden_text.HELD,)
     ]

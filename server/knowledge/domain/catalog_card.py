@@ -634,6 +634,7 @@ INDEX_CARD_TYPES: tuple[IndexCardType, ...] = get_args(IndexCardType)
 INDEX_MARKER_TYPE = "refresh"
 # The marker's name when its refresh left work for the next one: it raised, or stopped
 # embedding at its bound, or left tombstones past their keep. The next pass takes it again.
+# The `name` column holds it because a marker row stands for no card and has no card name.
 INDEX_INCOMPLETE = "incomplete"
 # A sentence ends at '.', '!' or '?' before white space, or at a line break.
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s)|\n")
