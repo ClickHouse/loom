@@ -13,6 +13,7 @@ from pathlib import Path
 from server.core.ifc import PROVENANCE_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
+from server.knowledge.domain.recording_scope import RECORDING_SCOPE_MIGRATION
 from server.knowledge.store.catalog import INDEX_MIGRATION
 from server.memory.domain.entity_kinds import ENTITY_RECORDS_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
@@ -404,6 +405,7 @@ def test_the_journal_files() -> None:
         "331_provenance_columns.sql",
         "332_code_repo_indexer.sql",
         "333_code_repo_name_stem.sql",
+        "334_recording_scope_gate.sql",
     ]
 
 
@@ -414,6 +416,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_RECORDS_MIGRATION}_entity_records.sql").is_file()
     assert (MIGRATIONS / f"{PROVENANCE_MIGRATION}_provenance_columns.sql").is_file()
+    assert (MIGRATIONS / f"{RECORDING_SCOPE_MIGRATION}_recording_scope_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

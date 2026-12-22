@@ -497,6 +497,57 @@ def _probe_slack_follow(now: Any = None) -> _Series:
     return {"slack_follow_lag_s": _slack_follow_series(rows, now, notice_bound_s=_notice_bound_s())}
 
 
+# not a setting: a bound on one gauge's read, far above any deployment's recording sources.
+_RECORDING_STALL_LIMIT = 100_000
+# How long the active recording sources that read by scope have listed no window to its
+# end, in full-listing intervals. An id list walks no windows, and its config names no
+# scope. ClickHouse-only, as the Slack follow lag: under the Postgres authority both tables'
+# rows are the first boot's frozen copy, so no gauge is registered there.
+_RECORDING_STALL_SQL = f"""
+        SELECT JSONExtractString(detail, 'window_advanced_at') AS advanced
+        FROM loom.code_index_state FINAL
+        WHERE startsWith(state_key, 'knowledge_source:')
+          AND (org, namespace, state_key) IN (
+              SELECT org, namespace, concat('knowledge_source:', name)
+              FROM loom.knowledge_sources FINAL
+              WHERE active AND source_kind = 'recording'
+                AND JSONExtractString(config_json, 'scope') NOT IN ('', 'ids'))
+        LIMIT {_RECORDING_STALL_LIMIT}
+"""
+
+
+def _recording_stall_series(
+    rows: list[tuple[Any, ...]], now: Any, *, interval_s: float
+) -> list[tuple[float, dict[str, str]]]:
+    """The largest time since a row's `window_advanced_at`, in `interval_s` units; no point
+    when no row holds a readable time."""
+    import datetime as _dt
+
+    ratios: list[float] = []
+    for (advanced,) in rows:
+        try:
+            at = _dt.datetime.fromisoformat(str(advanced or ""))
+        except ValueError:
+            continue
+        if at.tzinfo is not None:
+            ratios.append(max(0.0, (now - at).total_seconds()) / interval_s)
+    return [(max(ratios), {})] if ratios else []
+
+
+def _probe_recording_stall(now: Any = None) -> _Series:
+    """Under ClickHouse alone, `loom.knowledge.recording_window_stall_ratio` from the
+    sources' rows and sync state, against `now` and the live full-listing interval; nothing
+    while source sync is off."""
+    import datetime as _dt
+
+    if not settings.knowledge_source_sync_enabled:
+        return {"recording_window_stall": []}
+    rows = list(_probe_client().query(_RECORDING_STALL_SQL).result_rows)
+    now = now or _dt.datetime.now(_dt.UTC)
+    interval_s = float(settings.knowledge_source_sync_full_interval_seconds)
+    return {"recording_window_stall": _recording_stall_series(rows, now, interval_s=interval_s)}
+
+
 def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """The storage housekeeping gauges; cached five minutes.
     A refused `system.view_refreshes` (a login without the grant, an engine
@@ -784,6 +835,7 @@ def _state_gauge_probes() -> dict[str, Any]:
         ),
         # Both tables stay in ClickHouse under either authority.
         "requalify_probe": _census_only(_probe_requalify),
+        "recording_stall_probe": None if pg.enabled() else _census_only(_probe_recording_stall),
     }
 
 

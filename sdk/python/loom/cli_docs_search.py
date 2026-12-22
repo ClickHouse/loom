@@ -126,7 +126,8 @@ def add_search_parser(actions: Any, common: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--date",
         choices=("modified", "created"),
-        help="the date --since and --until compare: modified (default) or created",
+        help="the date --since and --until compare: modified or created; unset compares "
+        "each document's own kind of date (a meeting's start, else its last change)",
     )
     p.add_argument(
         "--folder",

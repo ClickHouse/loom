@@ -197,6 +197,14 @@
               "title": "Date Kind",
               "type": "string"
             },
+            "doc_sets": {
+              "description": "For sql: the document sets the statement read, in name order.",
+              "items": {
+                "$ref": "#/$defs/CitationDocSet"
+              },
+              "title": "Doc Sets",
+              "type": "array"
+            },
             "kind": {
               "enum": [
                 "memory",
@@ -465,6 +473,118 @@
             "cache_write"
           ],
           "title": "AssistantUsage",
+          "type": "object"
+        },
+        "CitationDocSet": {
+          "description": "One document set that a sql citation's statement read.\n\nIt holds every filter of the set as the op applied it, each empty or false when not\nsent, and what the statement's answer reported the set held.",
+          "properties": {
+            "contains_whole": {
+              "default": false,
+              "description": "True when `predicate` matched whole identifiers only.",
+              "title": "Contains Whole",
+              "type": "boolean"
+            },
+            "cut": {
+              "default": "",
+              "description": "Why it held fewer: cap or deadline; '' when it held every match.",
+              "title": "Cut",
+              "type": "string"
+            },
+            "documents": {
+              "default": 0,
+              "description": "How many documents it held.",
+              "minimum": 0,
+              "title": "Documents",
+              "type": "integer"
+            },
+            "kinds": {
+              "description": "The kinds of source its documents came from; empty for all.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Kinds",
+              "type": "array"
+            },
+            "match": {
+              "default": "any",
+              "description": "With `query`: any word kept a document, or all of them.",
+              "enum": [
+                "any",
+                "all"
+              ],
+              "title": "Match",
+              "type": "string"
+            },
+            "name": {
+              "description": "The set's name: the statement read it as `docs_<name>`.",
+              "title": "Name",
+              "type": "string"
+            },
+            "predicate": {
+              "default": "",
+              "description": "The literal text its documents hold (`contains`); '' for none.",
+              "title": "Predicate",
+              "type": "string"
+            },
+            "prefix": {
+              "description": "The address prefixes its documents start with (`uri_prefix`).",
+              "items": {
+                "type": "string"
+              },
+              "title": "Prefix",
+              "type": "array"
+            },
+            "query": {
+              "default": "",
+              "description": "The words its documents hold (`query`); '' for none.",
+              "title": "Query",
+              "type": "string"
+            },
+            "sources": {
+              "description": "The sources its documents came from; empty for all.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Sources",
+              "type": "array"
+            },
+            "tags": {
+              "description": "The tags its documents carry: one of them, or each with `tags_every`.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Tags",
+              "type": "array"
+            },
+            "tags_every": {
+              "default": false,
+              "description": "True when its documents carry every tag of `tags`.",
+              "title": "Tags Every",
+              "type": "boolean"
+            },
+            "truncated": {
+              "default": false,
+              "description": "True when more documents matched than it held.",
+              "title": "Truncated",
+              "type": "boolean"
+            },
+            "window": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DocSetWindow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The dates its documents fall between; null for no date filter."
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "title": "CitationDocSet",
           "type": "object"
         },
         "Coverage": {
@@ -762,6 +882,35 @@
             "summary"
           ],
           "title": "Coverage",
+          "type": "object"
+        },
+        "DocSetWindow": {
+          "description": "The dates a document set kept its documents between.",
+          "properties": {
+            "date": {
+              "default": "modified",
+              "description": "The date compared: modified or created.",
+              "enum": [
+                "modified",
+                "created"
+              ],
+              "title": "Date",
+              "type": "string"
+            },
+            "since": {
+              "default": "",
+              "description": "The earliest date kept, ISO UTC; '' for none.",
+              "title": "Since",
+              "type": "string"
+            },
+            "until": {
+              "default": "",
+              "description": "The latest date kept, ISO UTC; '' for none.",
+              "title": "Until",
+              "type": "string"
+            }
+          },
+          "title": "DocSetWindow",
           "type": "object"
         },
         "Gap": {
@@ -2195,6 +2344,7 @@
             "created_at": "",
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
+            "doc_sets": [],
             "kind": "doc",
             "link": "https://wiki.example.com/handbook/deploys",
             "modified_at": "2026-03-02T09:30:00+00:00",

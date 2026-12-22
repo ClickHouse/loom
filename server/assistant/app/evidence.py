@@ -6,17 +6,22 @@ import logging
 from collections.abc import Iterator, Sequence
 from typing import Any
 
+from pydantic import TypeAdapter, ValidationError
+
 from server.assistant.api.models import AssistantCitation
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import support as rule
 from server.assistant.domain.citation_fields import SNIPPET_CHARS, display_fields
-from server.assistant.domain.citations import Citation, parse, section_path
+from server.assistant.domain.citations import Citation, parse, section_path, statement_ran
 from server.assistant.domain.quotes import quote_in
+from server.knowledge.api.models_docset import DocSetSpec
 from server.llm.agent import CitationSpan
 from server.observability.event_args import project_result
 from server.operations.toolsets import ASSISTANT_CITABLE_OPS, ASSISTANT_NO_NAMESPACE_DATA_OPS
 
 log = logging.getLogger(__name__)
+# An `insights.query` call's document sets, read as the op reads them.
+_DOC_SETS = TypeAdapter(dict[str, DocSetSpec])
 
 
 def support(
@@ -74,9 +79,9 @@ def _nodes(value: Any) -> Iterator[dict[str, Any]]:
 
 def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | None:
     """The item of `receipt`'s result that `citation` names, or None when it names none:
-    the `memory.history` row of its version, the statement's result, the document a
-    `knowledge.get` read, else the walked node (a memory, a search hit, a grep line, a
-    code unit)."""
+    the `memory.history` row of its version, the document a `knowledge.get` read, else
+    the walked node (a memory, a search hit, a grep line, a code unit). A statement is
+    bound across every receipt (`_sql_match`)."""
     result, op = receipt.result, receipt.op
     if citation.kind == "memory" and op == "memory.history":
         rows = result.get("rows")
@@ -94,12 +99,6 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
             ),
             None,
         )
-    if citation.kind == "sql":
-        ran = (
-            op == "insights.query"
-            and citation.sql.strip() == str(receipt.arguments.get("sql", "")).strip()
-        )
-        return result if ran else None
     for node in _nodes(result):
         if citation.kind == "memory" and op in (
             "memory.search",
@@ -157,14 +156,63 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
     return None
 
 
-def _matched(citation: Citation, receipts: list[Receipt]) -> dict[str, Any] | None:
-    """The display fields of the item `citation` names in the first receipt that holds
-    one (`display_fields`); None when no receipt does."""
+def _matched(citation: Citation, receipts: list[Receipt]) -> tuple[dict[str, Any] | None, str]:
+    """The display fields of the item `citation` names (`display_fields`), from the
+    receipt it binds to: a statement's own call (`_sql_match`), else the first receipt
+    that holds the item. None and the reason when no receipt does."""
+    if citation.kind == "sql":
+        bound, reason = _sql_match(citation, receipts)
+        if bound is None:
+            return None, reason
+        return display_fields(bound.op, bound.result, bound.result, _applied(bound.arguments)), ""
     for receipt in receipts:
         node = _matching_node(citation, receipt)
         if node is not None:
-            return display_fields(receipt.op, node, receipt.result, receipt.arguments)
-    return None
+            return display_fields(receipt.op, node, receipt.result, receipt.arguments), ""
+    return None, _UNREAD
+
+
+def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
+    """A statement call's `arguments` with its document sets as the op applied them, the
+    filters its statement's comment lines name: blank tags dropped, each prefix stripped
+    and named once. The op refuses a call whose sets do not validate, so a call that ran
+    has none; a receipt that holds one anyway names no set."""
+    try:
+        sets = _DOC_SETS.validate_python(arguments.get("doc_sets") or {})
+    except ValidationError:
+        sets = {}
+    return {**arguments, "doc_sets": {name: spec.model_dump() for name, spec in sets.items()}}
+
+
+def _sql_match(citation: Citation, receipts: list[Receipt]) -> tuple[Receipt | None, str]:
+    """The one `insights.query` receipt a sql citation binds to, or None and why not.
+
+    Only calls that ran count: a refused call read nothing. A citation whose text is a
+    statement a call returned binds to that call. Otherwise one whose text is the SQL a
+    call sent binds only when every call that sent it ran the same statement: the same SQL
+    run with different document sets is ambiguous. Texts compare exactly once their outer
+    whitespace is stripped, so a statement with a comment line reordered or rewritten, or
+    with only some of them dropped, matches nothing; with all of them dropped it is the
+    SQL the call sent."""
+    text = citation.sql.strip()
+    runs = [
+        (receipt, statement_ran(receipt.arguments, receipt.result).strip())
+        for receipt in receipts
+        if receipt.op == "insights.query" and not receipt.refused
+    ]
+    for receipt, statement in runs:
+        if statement == text:
+            return receipt, ""
+    sent = [
+        (receipt, statement)
+        for receipt, statement in runs
+        if str(receipt.arguments.get("sql", "")).strip() == text
+    ]
+    if not sent:
+        return None, _UNREAD
+    if len({statement for _, statement in sent}) > 1:
+        return None, _SQL_AMBIGUOUS
+    return sent[0][0], ""
 
 
 def _help(citation: Citation, receipts: list[Receipt]) -> tuple[str, str] | None:
@@ -208,6 +256,10 @@ def _help(citation: Citation, receipts: list[Receipt]) -> tuple[str, str] | None
 
 _UNREAD = "this answer did not read this source"
 _NOT_QUOTED = "the cited text is not in what this answer read"
+_SQL_AMBIGUOUS = (
+    "this SQL ran more than once with different document sets; cite the statement the "
+    "result returned, comment lines included"
+)
 
 
 def _cited_text(span: CitationSpan) -> str | None:
@@ -249,7 +301,9 @@ def verify(
     out = []
     for citation in parse(text):
         help_source = _help(citation, receipts) if citation.kind == "help" else None
-        fields = None if citation.kind == "help" else _matched(citation, receipts)
+        fields, reason = (
+            (None, _UNREAD) if citation.kind == "help" else _matched(citation, receipts)
+        )
         unquoted = citation.text in failed
         if unquoted:
             fields = None
@@ -263,7 +317,7 @@ def verify(
                 ref=help_source[0] if help_source else citation.ref,
                 anchor=help_source[1] if help_source else "",
                 verified=verified,
-                reason="" if verified else (_NOT_QUOTED if unquoted else _UNREAD),
+                reason="" if verified else (_NOT_QUOTED if unquoted else reason),
                 **(fields or {}),
             )
         )

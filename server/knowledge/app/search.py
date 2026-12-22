@@ -63,6 +63,10 @@ class HybridSearchQuery:
     since_seconds: int | None = None
     # Only chunks of documents dated inside the range (`dated_at`); None = any date.
     dated: DateRange | None = None
+    # The source kinds whose documents `dated` compares by their creation time (a meeting's
+    # start), each other document by `dated_at`, as is a document of these kinds that
+    # records no creation time; empty compares every document by `dated_at`.
+    created_kinds: tuple[str, ...] = ()
     # Only chunks of documents created inside the range (`source_created_at` in the
     # document's metadata), and those that record no creation time, which the render
     # leaves out and counts once the caller's access admitted them; None = any time.
@@ -615,6 +619,35 @@ def _source_filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
     return where, params
 
 
+def _dated_filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
+    """The source-date range of `q`, with its parameters, under names of its own: `since`
+    is also the write time's, and a request may send both. A row of the `created_kinds`
+    is compared by its creation time when it records one."""
+    bounds = [
+        (side, op, bound)
+        for side, op in (("since", ">="), ("until", "<="))
+        if q.dated is not None and (bound := getattr(q.dated, side)) is not None
+    ]
+    where: list[str] = []
+    params: dict[str, Any] = {}
+    dated = "dated_at"
+    if bounds and q.created_kinds:
+        dated = (
+            "if(JSONExtractString(doc_metadata, 'source_kind') IN {created_kinds:Array(String)} "
+            f"AND {_CREATED} IS NOT NULL, {_CREATED}, dated_at)"
+        )
+        params["created_kinds"] = list(q.created_kinds)
+    for side, op, bound in bounds:
+        if side == "since" and q.created_kinds:
+            # A meeting's copy last changed when its transcript was finished, no earlier than
+            # the meeting started, so every row the arm keeps passes `dated_at` too: a column
+            # test that drops the older rows before their metadata is parsed.
+            where.append("dated_at >= {dated_since:DateTime}")
+        where.append(f"{dated} {op} {{dated_{side}:DateTime}}")
+        params[f"dated_{side}"] = bound
+    return where, params
+
+
 def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
     """The request's filters on the chunks of its scope, with their parameters: every
     predicate of a leg beside the scope's. A vector index applies none of them."""
@@ -631,16 +664,8 @@ def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         cutoff = read_at - timedelta(seconds=q.since_seconds)
         where.append("ingested_at >= {since:DateTime}")
         params["since"] = cutoff
-    # The source's date, under its own parameter names: `since` above is the write time,
-    # and a request may send both.
-    if q.dated is not None and q.dated.since is not None:
-        where.append("dated_at >= {dated_since:DateTime}")
-        params["dated_since"] = q.dated.since
-    if q.dated is not None and q.dated.until is not None:
-        where.append("dated_at <= {dated_until:DateTime}")
-        params["dated_until"] = q.dated.until
-    terms, bound = _source_filters(q)
-    where, params = where + terms, params | bound
+    for terms, bound in (_dated_filters(q), _source_filters(q)):
+        where, params = where + terms, params | bound
     if q.session_ids:
         where.append("session_id IN {sessions:Array(String)}")
         params["sessions"] = list(q.session_ids)

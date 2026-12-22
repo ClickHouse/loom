@@ -28603,7 +28603,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "the date --since and --until compare: modified (default) or created",
+           "help": "the date --since and --until compare: modified or created; unset compares each document's own kind of date (a meeting's start, else its last change)",
            "metavar": null
           },
           {
@@ -49661,6 +49661,7 @@
                 "item_json",
                 "include",
                 "meeting_id",
+                "config",
                 "recording_links",
                 "recording_links",
                 "credential_file",
@@ -49672,6 +49673,7 @@
                 "no_mining",
                 "backfill_days",
                 "members_notified",
+                "participants_notified",
                 "private_channels",
                 "audience_attested",
                 "kind_option",
@@ -49809,8 +49811,8 @@
                "choices": null,
                "nargs": null,
                "type": null,
-               "required": true,
-               "help": "The source kind: gdrive, linear, notion, recording or slack",
+               "required": false,
+               "help": "The source kind: gdrive, linear, notion, recording or slack; recording when --config is given and --kind is not",
                "metavar": null
               },
               {
@@ -49887,6 +49889,21 @@
                "required": false,
                "help": "A numeric Zoom meeting id (9 to 12 digits); repeat for several, up to 20; recording only",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--config"
+               ],
+               "dest": "config",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "recording: the source's config as a JSON object file (- reads standard input), such as {\"provider\": \"zoom\", \"scope\": \"users\", \"users\": [\"ada@example.com\"]}; not with --meeting-id",
+               "metavar": "FILE"
               },
               {
                "option_strings": [
@@ -50058,6 +50075,21 @@
               },
               {
                "option_strings": [
+                "--participants-notified"
+               ],
+               "dest": "participants_notified",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "recording: say you told the people whose meetings the source reads that Loom copies them; without it a config that reads named people prints the notice and writes nothing, and a dry run prints it either way",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--private-channels"
                ],
                "dest": "private_channels",
@@ -50190,11 +50222,13 @@
                 "backfill_days",
                 "confirm_channel",
                 "notice_sha256",
+                "config",
                 "mining",
                 "mining",
                 "paused",
                 "paused",
                 "members_notified",
+                "participants_notified",
                 "description",
                 "tag",
                 "add_tag",
@@ -50507,6 +50541,21 @@
               },
               {
                "option_strings": [
+                "--config"
+               ],
+               "dest": "config",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A recording source's whole config as a JSON file (- reads standard input); it replaces the stored one",
+               "metavar": "FILE"
+              },
+              {
+               "option_strings": [
                 "--mining"
                ],
                "dest": "mining",
@@ -50578,6 +50627,21 @@
                "type": null,
                "required": false,
                "help": "slack: say you posted the notice in each channel the call adds, reads again or confirms, or whose window it widens; without it such a call prints the notice and writes nothing, and a dry run of such a call prints it either way",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--participants-notified"
+               ],
+               "dest": "participants_notified",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "recording: say you told the people whose meetings the source reads that Loom copies them; without it a config that reads named people prints the notice and writes nothing, and a dry run prints it either way",
                "metavar": null
               },
               {
@@ -55586,7 +55650,7 @@
             },
             {
              "dest": "add",
-             "help": "Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace; a namespace admin may declare its upstream rate (knowledge.source.add).",
+             "help": "Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace; a namespace admin may declare its upstream rate (knowledge.source.add).",
              "metavar": "add"
             },
             {
