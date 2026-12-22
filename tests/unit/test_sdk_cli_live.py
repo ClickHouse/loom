@@ -315,6 +315,63 @@ def test_remove_is_a_dry_run_until_confirmed_by_the_name(
     assert len(server.sent("live.source.remove")) == 4
 
 
+def test_remove_of_a_name_no_source_holds_retires_the_cards_left_under_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = "No live source named events in analytics"
+    gone = {"removed": False, "name": "events", "operations": 0}
+    wired(
+        ScriptedServer(
+            live_source_remove=[
+                {
+                    **gone,
+                    "dry_run": True,
+                    "cards_retired": 2,
+                    "summary": f"{missing}; the schema cards left under its name would be "
+                    "retired from search.",
+                },
+                {
+                    **gone,
+                    "dry_run": False,
+                    "cards_retired": 2,
+                    "summary": f"{missing}; the schema cards left under its name were "
+                    "retired from search.",
+                },
+                {
+                    **gone,
+                    "dry_run": True,
+                    "cards_kept": 1,
+                    "summary": f"{missing}; no schema card left under its name would be "
+                    "retired from search: 1 kept while the legal holds could not be read.",
+                },
+                {
+                    **gone,
+                    "dry_run": False,
+                    "cards_kept": 1,
+                    "summary": f"{missing}; no schema card left under its name was retired "
+                    "from search: 1 kept while the legal holds could not be read.",
+                },
+            ]
+        )
+    )
+    # The dry run offers the remove that retires them, which exits 0 once it did.
+    code, out, _ = _source(capsys, "remove")
+    summary, confirm = out.splitlines()
+    assert code == 0 and summary.endswith("would be retired from search.")
+    assert parsed(confirm.removeprefix("confirm with `").removesuffix("`")).confirm == "events"
+    code, out, _ = _source(capsys, "remove", "--confirm", "events")
+    assert (code, out) == (
+        0,
+        f"{missing}; the schema cards left under its name were retired from search.\n",
+    )
+    # Cards a remove would keep offer no remove, which would retire none, and one sent
+    # anyway that retired none exits 1.
+    code, out, _ = _source(capsys, "remove")
+    assert code == 1 and out.endswith("could not be read.\n") and "confirm" not in out
+    code, out, _ = _source(capsys, "remove", "--confirm", "events")
+    assert code == 1 and out.endswith("could not be read.\n")
+
+
 def test_list_prints_each_source_its_connection_and_its_operations(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -604,7 +661,7 @@ def test_field_names_match_the_generated_ops() -> None:
     assert {live.DIGEST_FIELD, live.HOSTS_FIELD, "state", "added", "changed", "changes"} <= spec
     assert "widens_audience" in _keys("LiveOpChange")
     assert live.APPLY_FIELD in _body("live.source.remove")
-    removed = {live.REMOVED_FIELD, live.DRY_RUN_FIELD, live.SUMMARY_FIELD}
+    removed = {live.REMOVED_FIELD, live.DRY_RUN_FIELD, live.SUMMARY_FIELD, live.CARDS_RETIRED_FIELD}
     assert removed <= _output("live.source.remove")
     row = {live.STATE_FIELD, live.SERVING_FIELD, live.CHECKS_FIELD, live.LOGIN_FIELD}
     for op in ("add", "rotate", "check", "approve"):

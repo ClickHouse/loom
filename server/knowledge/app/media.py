@@ -208,6 +208,7 @@ async def ledger_row(
     started: float,
     *,
     outcome: str,
+    run: int,
 ) -> None:
     """One worker row a call `route` answered, whatever its transcript holds, committed
     before the job goes on: `OPERATION` as agent '-' and user '-', the args audio_seconds,
@@ -218,9 +219,10 @@ async def ledger_row(
     booking is neither dropped nor late for the quota read. A store that cannot answer is
     tried once a pause of LEDGER_TRIES, its last failure raised as BackendUnavailableError
     (the run's transient failure); any other failure is raised as it is, which no retry
-    mends. Every try names the call by the job and its attempt (one paid call an attempt: a
-    wait refunds an attempt that called nothing), so a try that landed but answered an
-    error is not booked twice."""
+    mends. Every try names the call by the job and `run`, the run that made it (the version
+    of the job row its first save wrote), so a try that landed but answered an error is not
+    booked twice, and no other run's booking, one after knowledge.ingest_retry queued the
+    job again included, is dropped as a repeat of it."""
     price = settings.knowledge_stt_price_per_minute_usd
     cost = media.stt_cost_usd(seconds, route.backend, price)
     model = route.model[:128]
@@ -233,7 +235,7 @@ async def ledger_row(
         "ingestion_id": ingestion_id,
         "outcome": outcome,
     }
-    token = f"{OPERATION}:{ingestion_id}:{int(job['attempts'])}"
+    token = f"{OPERATION}:{ingestion_id}:{run}"
     for n, pause in enumerate(LEDGER_TRIES):
         await asyncio.sleep(pause)
         try:

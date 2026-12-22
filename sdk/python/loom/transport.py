@@ -34,7 +34,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC
 from email.utils import parsedate_to_datetime
@@ -366,7 +366,11 @@ def unreachable_error(
 
 # The headers the SDK builds from an argument, by the name it writes them under: the
 # refusal of one names that argument.
-_ARGUMENT_HEADERS = {"Idempotency-Key": "idempotency_key", "X-Loom-Namespace": "namespace"}
+_ARGUMENT_HEADERS = {
+    "Idempotency-Key": "idempotency_key",
+    "X-Loom-Namespace": "namespace",
+    "X-Loom-On-Behalf-Of": "on_behalf_of",
+}
 
 # The header names the HTTP library reads or writes itself, as a refusal lists them: a
 # caller's header of one of these names is refused, in any letter case, so the library
@@ -457,6 +461,28 @@ def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
             )
         argument = _ARGUMENT_HEADERS.get(name, f"a header value of {source}")
         check_header_value(where, value, argument)
+
+
+def _caller_headers(where: str, headers: Mapping[str, str] | None) -> dict[str, str]:
+    """`headers` a caller passed for one request to `where`, checked (`check_headers`).
+    An `Authorization` in any letter case is refused the same way: the transport sends
+    the credential, and httpx would let a request's own header replace it."""
+    given = dict(headers or {})
+    check_headers(where, given, "headers")
+    if any(name.lower() == "authorization" for name in given):
+        raise _not_sent(where, "headers cannot carry a credential: the transport sends it")
+    return given
+
+
+def merge_caller_headers(
+    caller: Mapping[str, str], own: Mapping[str, str], also_taken: Iterable[str] = ()
+) -> dict[str, str]:
+    """`own`, the headers the SDK sets, and each header of `caller` whose name neither
+    `own` nor `also_taken` has in any letter case. A header name is case-insensitive and a
+    server reads the first of two, so a caller's header that differs only in case would
+    replace the SDK's."""
+    taken = {name.lower() for name in (*own, *also_taken)}
+    return {**{n: v for n, v in caller.items() if n.lower() not in taken}, **own}
 
 
 # The request header that declares session protection; the server reads exactly `v1`.
@@ -959,6 +985,7 @@ class Transport:
         json: Mapping[str, Any],
         headers: Mapping[str, str] | None = None,
         read_timeout_s: float | None = None,
+        request_id: str | None = None,
     ) -> AsyncIterator[httpx.Response]:
         """One streamed POST to a route outside the op registry (the assistant's chat):
         the open response once the server answered 2xx, for the caller to read as it
@@ -968,23 +995,26 @@ class Transport:
         Raises the typed error for a 4xx/5xx and for a redirect, which is not
         followed, and `unreachable_error` for a connection that fails before or while
         the body is read. `read_timeout_s` bounds each read (default: the transport's
-        timeout). A `path` that is not a path on this server raises `ValueError`, and a
-        header of `headers` that a request cannot carry raises the `input` `LoomError`
-        of `check_headers`; nothing is sent for either."""
+        timeout). `request_id` is sent as `X-Request-Id` when it is of the form the server
+        keeps, else a new uuid is (`post_with_meta`). A header of `headers` never
+        replaces or doubles one the SDK sets, `X-Request-Id`, the identity headers and
+        the client's defaults among them, in any letter case, and never declares session
+        protection, which only the constructor does. A `path` that is not a path on this
+        server raises `ValueError`, and a header of `headers` that a request cannot carry,
+        or an `Authorization`, raises the `input` `LoomError` of `_caller_headers`; nothing
+        is sent for either."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         self._require_path(path)
-        check_headers(path, headers or {}, "headers")
-        request_id = str(uuid.uuid4())
-        sent = {
-            **self._ident_headers,
-            **(headers or {}),
-            "Accept": "text/event-stream",
-            "X-Request-Id": request_id,
-        }
+        caller = _caller_headers(path, headers)
+        request_id = _request_id_to_send(path, request_id)
+        own = {**self._ident_headers, "Accept": "text/event-stream", "X-Request-Id": request_id}
         if roots:
-            sent["Accept-Encoding"] = "identity"
+            own["Accept-Encoding"] = "identity"
+        # httpx lets a request's header replace a client default, and the declaration of
+        # session protection is the constructor's alone, made or not.
+        sent = merge_caller_headers(caller, own, (*self._client.headers, SESSION_PROTECTION_HEADER))
         timeout = httpx.Timeout(self._timeout_s, read=read_timeout_s or self._timeout_s)
         try:
             async with contextlib.AsyncExitStack() as stack:

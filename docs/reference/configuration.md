@@ -1304,6 +1304,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between sync passes while there are sources. Also the hold: a turn a sync request started that wrote and retired nothing keeps a change notification from starting the source's next turn for this long. |
 | `LOOM_KNOWLEDGE_SOURCE_AGE_OBJECTIVE_FACTOR` | `float` | `3.0` | live | A source is behind once its last sync is older than its sync interval times this factor: a read's coverage, the catalogue card's state and its content clock all read that one bound. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_IDLE_INTERVAL_SECONDS` | `int` | `1800` |  | Seconds between passes that found no source to sync; one idle sleep plus one pass stays under three intervals, so the worker never reads as stalled. |
+| `LOOM_KNOWLEDGE_SOURCE_SYNC_HELD_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between passes while an embedder or store outage holds the sync: the next pass asks again soon after the hold's backoff (at most 300 s) ends. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` | `int` | `600` |  | Seconds one sync pass may run before it is cancelled; it stops starting sources at three quarters of it. At least 180: 90 for the sync, then 60 of read time for one document's extraction and 30 for its writes before the deadline. |
 | `LOOM_KNOWLEDGE_SOURCE_GOVERNANCE_BEHIND_INTERVAL_SECONDS` | `int` | `30` |  | Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval. |
 | `LOOM_KNOWLEDGE_STORE_CHECK_BEHIND_INTERVAL_SECONDS` | `int` | `15` |  | Seconds the store check waits after a pass that left checking to do (a check or a follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s interval. |
@@ -1365,6 +1366,7 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_REGISTRATION_CHECK_ENABLED` | `bool` | `True` |  | Run the live_registration_check worker, which runs each live source's checklist again. Off, no source is checked again, so each stops serving at its check's maximum age. |
 | `LOOM_LIVE_REGISTRATION_RECHECK_S` | `int` | `3600` | live | Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due. |
 | `LOOM_LIVE_REGISTRATION_CHECK_MAX_AGE_S` | `int` | `7200` | live | Seconds a live source serves after its last passing checklist run; past it, its calls read unavailable: registration_refused and live.source.list shows it stale. At least live_registration_recheck_s. |
+| `LOOM_LIVE_VALUE_INDEX_MAX_VALUES` | `int` | `1000` | live | Distinct values of one admin-selected column that join its table's schema card. A column with more is left out of the index. Zero turns the value index off. |
 | `LOOM_CH_PROFILE_LIVE` | `str` | `''` |  | The operator's settings profile a live ClickHouse registration's user must have enabled, else its checklist refuses it. Empty = none. |
 
 ## Mcp

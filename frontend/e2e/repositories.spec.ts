@@ -524,6 +524,57 @@ test.describe("Markdown files as documents", () => {
   });
 });
 
+// A maintainer's access in Settings: the trunk's controls reach every branch that takes its
+// readers, and each branch's Inherit trunk access switch is one call on its own namespace.
+test.describe("trunk readers", () => {
+  test.use({ viewport: { width: 1360, height: 900 } });
+
+  test("a maintainer turns a branch's trunk readers off with its switch, in one call", async ({ page }) => {
+    const errors = collectErrors(page);
+    await installApi(page, { codeRepos: reposWith("admin") });
+    const sent: unknown[] = [];
+    await page.route("**/v1/code.repo.set_access", async (route) => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      sent.push(body);
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          org: "dev",
+          namespace: body.namespace,
+          repo: CODE_REPO,
+          classification: "standard",
+          join_policy: "open",
+          previous_classification: "standard",
+          previous_join_policy: "open",
+          directory_updated: false,
+          effective_within_s: 60,
+          inherits_trunk_access: false,
+        }),
+      });
+    });
+
+    await page.goto("/repositories");
+    await unfold(card(page), CODE_REPO);
+    await card(page).getByRole("button", { name: "Settings" }).click();
+    const panel = card(page).getByRole("region", { name: `Access to ${CODE_REPO}` });
+    await expect(panel.getByText("Applies to the trunk and every branch that takes its readers.")).toBeVisible();
+    // 25.7's own join rule keeps it apart: its switch is off and only its reason line says why.
+    await expect(panel.getByRole("switch", { name: "Inherit trunk access: 25.7" })).toBeDisabled();
+    await expect(panel.getByRole("group", { name: "Access to 25.7" })).toBeVisible();
+    const taking = panel.getByRole("switch", { name: "Inherit trunk access: 25.8" });
+    await expect(taking).toBeChecked();
+    expect(await violations(page)).toEqual([]);
+
+    await taking.click();
+    await expect(page.getByText("25.8 keeps its own readers")).toBeVisible();
+    expect(sent).toEqual([
+      { org: "dev", namespace: "code-clickhouse-25-8", inherits_trunk_access: false, consumer: "loom-ui" },
+    ]);
+    expect(errors).toEqual([]);
+  });
+});
+
 test.describe("phone 400, coarse pointer", () => {
   test.use({ viewport: { width: 400, height: 860 }, hasTouch: true, isMobile: true });
 

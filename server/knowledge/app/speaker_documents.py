@@ -14,13 +14,11 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
-from server.auth.context import current_auth_var
 from server.clients import slack
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
@@ -70,8 +68,8 @@ from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
 from server.knowledge.store.speaker_matches import LabelCount, Pending, StoredId, TitleHit
 from server.llm import customer
+from server.memory.app.provenance import acting_as
 from server.memory.domain.lineage import item_time_of, item_type_of
-from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit
 
 log = logging.getLogger(__name__)
@@ -727,21 +725,6 @@ async def head_titles(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
     return out
 
 
-def _as_writer(actor: str) -> AbstractContextManager[None]:
-    """Writes in the block are the rewrite's own: `actor`, and no end user."""
-
-    @contextmanager
-    def _block() -> Iterator[None]:
-        bound = current_auth_var.set(None)
-        try:
-            with pipeline_actor(actor):
-                yield
-        finally:
-            current_auth_var.reset(bound)
-
-    return _block()
-
-
 def _bodies(d: LoadedDoc, turn_ids: Collection[int]) -> tuple[list[str], list[str]]:
     """The bodies of the removed turns and of the kept ones."""
     wanted = set(turn_ids)
@@ -843,7 +826,7 @@ async def store_revision(
         "source_class": row.source_class or "asserted",
     }
     try:
-        with _as_writer(stamp["actor"]), customer.for_org(org, namespace=ns):
+        with acting_as(stamp["actor"]), customer.for_org(org, namespace=ns):
             out = await writes.handle_knowledge_upsert(
                 body,
                 stamp=stamp,

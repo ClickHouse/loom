@@ -3652,6 +3652,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds between passes that found no source to sync; one idle sleep plus one
     # pass stays under three intervals, so the worker never reads as stalled.
     knowledge_source_sync_idle_interval_seconds: int = Field(default=1800, ge=60)
+    # Seconds between passes while an embedder or store outage holds the sync: the next
+    # pass asks again soon after the hold's backoff (at most 300 s) ends.
+    knowledge_source_sync_held_interval_seconds: int = Field(default=60, ge=10, le=300)
     # Seconds one sync pass may run before it is cancelled; it stops starting sources
     # at three quarters of it. At least 180: 90 for the sync, then 60 of read time for
     # one document's extraction and 30 for its writes before the deadline.
@@ -3949,6 +3952,9 @@ class LiveSettings(BaseModel):
     # read unavailable: registration_refused and live.source.list shows it stale. At least
     # live_registration_recheck_s.
     live_registration_check_max_age_s: Annotated[int, LIVE] = Field(default=7200, ge=60)
+    # Distinct values of one admin-selected column that join its table's schema card. A
+    # column with more is left out of the index. Zero turns the value index off.
+    live_value_index_max_values: Annotated[int, LIVE] = Field(default=1000, ge=0, le=100_000)
     # The operator's settings profile a live ClickHouse registration's user must have
     # enabled, else its checklist refuses it. Empty = none.
     ch_profile_live: OperatorProfile = ""
@@ -9390,6 +9396,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.grep": 3000,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
+    # The job, its cancel, its stored original and the live document read, then one
+    # conditional write of the job.
+    "knowledge.ingest_retry": 120,
     "knowledge.ingest_status": 40,
     # Thirteen reads: eight of the documents, chunks and retired ingestions (one a join), one
     # of the extractions' coverage, three of the knowledge.ingest jobs (each a GROUP BY
@@ -9525,9 +9534,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One head read, the checklist on the target within its 40 s bound, then the
     # namespace's claim, a second head read, the erasure ledger and one waited insert.
     "live.source.check": 45000,
-    # The namespace's claim, one head, the spec's operation count, and with `apply` the
-    # fleet read, the erasure ledger and one waited insert.
-    "live.source.remove": 1000,
+    # With `apply`: the fleet read, the registration's cards claim (waiting up to 20 s for
+    # a cards step) and the read of its cards owed to ClickHouse, then within its 150 s
+    # bound one head, the pages of stored cards and each card's delete and audit row, four
+    # at a time, the namespace's claim (waiting up to 5 s), a second head, the spec's
+    # operation count, the erasure ledger and one waited insert. A dry run is the
+    # namespace's claim, one head and the count, then up to four pages of stored cards and
+    # one read of their legal holds.
+    "live.source.remove": 170000,
     # The admin verdict, one page of the namespace's registrations and one read of their
     # approved operations.
     "live.source.list": 250,

@@ -437,6 +437,12 @@ def test_a_source_paused_past_a_window_lists_in_full(
     assert len(store.listings()) == 3 * len(USERS)
 
 
+# A meeting whose transcript does not read answers 5xx, the upstream's failure: the turn's
+# end asks the upstream once (`dependency_checks.down`), and its probe lists the first
+# user's newest window.
+PROBE = 1
+
+
 def _with_detail(world: _World, **changes: Any) -> None:  # noqa: F811
     """The source's stored sync state with `changes` merged into its detail."""
     state = world.states[NAME]
@@ -464,7 +470,7 @@ def test_a_full_walk_whose_last_turn_ends_short_is_not_walked_again(
     _with_detail(world, full=True, requested_at=datetime.now(UTC).isoformat())
     store.requests.clear()
     asyncio.run(source_sync.run_sync())
-    assert len(store.listings()) == 3 * len(USERS)
+    assert len(store.listings()) == 3 * len(USERS) + PROBE
 
 
 def test_a_full_sync_asked_for_after_a_walk_ended_short_starts_another(
@@ -482,7 +488,7 @@ def test_a_full_sync_asked_for_after_a_walk_ended_short_starts_another(
     assert _cursor(world).phase == "incremental"
     store.requests.clear()
     asyncio.run(source_sync.run_sync(full=True))
-    assert len(store.listings()) == 3 * len(USERS)
+    assert len(store.listings()) == 3 * len(USERS) + PROBE
     assert _detail(world, NAME)["requested_at"] != served
 
 
@@ -513,7 +519,8 @@ def test_a_full_sync_asked_for_during_a_walk_is_served_by_the_next_however_the_w
         (ORDER[1], second),
         (ORDER[2], second),
     ]
-    assert len(store.listings()) == 2 + len(USERS)  # the rest of the second, then the third
+    # The rest of the second, then the third.
+    assert len(store.listings()) == 2 + len(USERS) + (PROBE if short else 0)
     cursor = _cursor(world)
     assert (cursor.phase, cursor.window, cursor.user_key) == ("full", 0, "")
     assert cursor.started_at > began
@@ -521,7 +528,8 @@ def test_a_full_sync_asked_for_during_a_walk_is_served_by_the_next_however_the_w
     store.requests.clear()
     asyncio.run(source_sync.run_sync())
     today = datetime.now(UTC).date().isoformat()
-    assert store.listings()[0][2] == today and len(store.listings()) == 3 * len(USERS)
+    assert store.listings()[0][2] == today
+    assert len(store.listings()) == 3 * len(USERS) + (PROBE if short else 0)
     assert _cursor(world).phase == "incremental"
     store.requests.clear()
     asyncio.run(source_sync.run_sync())
@@ -586,7 +594,7 @@ def test_a_walk_longer_than_the_full_interval_whose_last_turn_ends_short_is_not_
     store.broken.add("m-broken")
     store.requests.clear()
     asyncio.run(source_sync.run_sync())
-    assert len(store.listings()) == len(USERS)
+    assert len(store.listings()) == len(USERS) + PROBE
     assert (_detail(world, NAME)["status"], _cursor(world).phase) == ("failed", "incremental")
     store.requests.clear()
     asyncio.run(source_sync.run_sync())

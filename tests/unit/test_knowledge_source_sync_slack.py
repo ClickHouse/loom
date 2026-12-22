@@ -36,6 +36,7 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as app
 from server.knowledge.app.discussion_writes import write_item as real_write_item
 from server.knowledge.app.document_removals import RemoveResult
+from server.knowledge.domain import failures
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, held_set_of
@@ -1257,6 +1258,50 @@ def test_the_reply_round_rereads_an_older_thread_and_rewrites_an_edited_reply(
     assert result.kind_state["slack_reply_edits_reflected_at"]  # an empty round is served
 
 
+def test_store_failures_in_a_row_in_a_reply_round_ask_the_store_and_the_round_goes_on(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the re-read's writes skip the check `sync_item` runs on its own: three
+    store failures in a row stop the round, and every later one stops it at once, though
+    the store answers its check."""
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.app import dependency_checks
+
+    src = _added(world)
+    old = world.now[0] - timedelta(days=10)
+    threads = [
+        _thread(world, DESIGN, old + timedelta(hours=h), [old + timedelta(hours=h, minutes=5)])
+        for h in range(4)
+    ]
+    _turn(world, src, monkeypatch)
+    uris = sorted(docs.written())
+    assert len(uris) == 4
+    for ts in threads:
+        world.slack.threads[(DESIGN, ts)][1]["text"] = "reply edited"
+    world.advance(900)
+    asked: list[str] = []
+
+    async def down(dep: str, **_: Any) -> bool:
+        asked.append(dep)
+        return False
+
+    async def write_item(src: KnowledgeSource, f: Any, item: DiscussionItem, **kw: Any) -> bool:
+        if item.meta.address in uris[:3]:
+            raise BackendUnavailableError("the store did not take the write")
+        return await docs.write_item(src, f, item, **kw)
+
+    monkeypatch.setattr(dependency_checks, "down", down)
+    monkeypatch.setattr(source_sync_slack.discussion_writes, "write_item", write_item)
+    written = len(docs.items)
+    result = _turn(world, src, monkeypatch)
+    assert asked == ["store"]
+    assert [item.meta.address for _, item, _ in docs.items[written:]] == [uris[3]]
+    assert result.streak == 0 and result.dependency_hold is None
+    # charged once the store answered, as `sync_item`'s check charges them
+    reasons = {result.waits[f"{DESIGN}/{ts}"][2] for ts in threads[:3]}
+    assert reasons == {"write_failed:BackendUnavailableError"}
+
+
 def test_the_quota_spreads_a_round_over_its_target_at_the_measured_spacing() -> None:
     def turn_with(gap: float, started: str = "") -> Any:
         rounds = {k: source_sync_slack._round_state({"started": started}) for k in ("r",)}
@@ -1286,7 +1331,7 @@ def test_the_served_reply_time_is_the_mark_at_or_before_the_cursor() -> None:
 
 def test_a_walk_s_start_retries_its_channel_s_given_up_items_once() -> None:
     result = source_sync.TurnResult()
-    spent = source_sync._WAIT_PASSES
+    spent = failures.GIVE_UP_PASSES
     result.waits = {
         f"{DESIGN}/1.000001": ["r", spent, "http_503"],
         f"{DESIGN}/2.000002": ["r", spent, "too_large"],
@@ -1309,7 +1354,7 @@ def test_a_given_up_thread_is_fetched_once_more_after_its_channel_s_next_walk_st
     alone, and the walk's grant lets the next listing fetch and write it."""
     src = _added(world)
     ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
-    fid, passes = f"{DESIGN}/{ts}", source_sync._WAIT_PASSES
+    fid, passes = f"{DESIGN}/{ts}", failures.GIVE_UP_PASSES
     for _ in range(passes):
         world.slack.queue("conversations.replies", httpx.Response(503))
     statuses = []

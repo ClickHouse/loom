@@ -217,7 +217,7 @@ List the namespace's live sources.
 
 ## `live.source.remove`
 
-Remove a live source and its stored credential; without `apply`, say what would be removed.
+Remove a live source, its stored credential and its schema cards: every document under `live-card:<name>:`, whoever wrote it and whether or not a source holds the name, except one a legal hold keeps.
 
 `POST /v1/live.source.remove` · not served over MCP · role `admin` · write · audited · experimental
 
@@ -226,7 +226,7 @@ Remove a live source and its stored credential; without `apply`, say what would 
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
-| `apply` | `bool` | `False` | Remove it; default false, which only says what would be removed. |
+| `apply` | `bool` | `False` | Remove it and delete every document under `live-card:<name>:` but one a legal hold keeps; default false, which only says what would be removed. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -234,7 +234,9 @@ Remove a live source and its stored credential; without `apply`, say what would 
 | `dry_run` | `bool` |  |
 | `name` | `str` |  |
 | `operations` | `int` | The approved spec's operations the source held. |
-| `summary` | `str` | One sentence saying what was, or would be, removed. |
+| `cards_retired` | `int` | Schema cards an applied remove retired from search, or a dry run says it would retire, for a name no source holds too. |
+| `cards_kept` | `int` | Schema cards an applied remove kept in search, or a dry run says it would keep: under a legal hold, or while the legal holds could not be read, as the summary names them. |
+| `summary` | `str` | What was, or would be, removed, then what becomes of the source's schema cards. |
 
 ## `live.source.rotate`
 

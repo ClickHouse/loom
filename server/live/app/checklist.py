@@ -417,19 +417,24 @@ async def run_read_only_checks(
 
 # ---- the golden check (item 12)
 
-# The longest one golden statement runs on the target, in seconds.
+# The longest one check statement (a golden statement, a cards run's value read) runs on
+# the target, in seconds.
 # not a setting: a protocol bound, alike on every deployment
-GOLDEN_STATEMENT_S: Final = 10
+CHECK_STATEMENT_S: Final = 10
+# The principal set a run Loom starts itself (a re-check, a cards run's value reads) is
+# counted under on the target: no caller's reads go through it.
+SERVICE_PRINCIPAL: Final = "service"
 
 
-def _golden_settings(op: Operation, principal: str) -> dict[str, Any]:
-    """What a golden statement sends: its bound and its tag on the target (the item and
-    the operation, never a value), and the transport settings, sent as URL parameters,
-    that name the statement and the principal set it runs for."""
+def check_settings(part: str, comment: Mapping[str, Any], principal: str) -> dict[str, Any]:
+    """What a check statement sends: its bound and its tag on the target (`comment`: its
+    item's number under `loom_check` and what it reads, never a value), and the transport
+    settings, sent as URL parameters, that name the statement (`loom_check_<hex>_<part>`)
+    and the principal set it runs for."""
     return {
-        "max_execution_time": GOLDEN_STATEMENT_S,
-        "log_comment": json.dumps({"loom_check": checks.CHECK_ITEMS["golden"].number, "op": op.id}),
-        "query_id": f"loom_check_{uuid.uuid4().hex}_golden",
+        "max_execution_time": CHECK_STATEMENT_S,
+        "log_comment": json.dumps(comment),
+        "query_id": f"loom_check_{uuid.uuid4().hex}_{part}",
         "quota_key": digests.principal_tag(principal, secret=settings.jwt_secret),
     }
 
@@ -448,7 +453,11 @@ async def _golden(
             # On lines of its own: a statement that ends in a comment still closes.
             f"SELECT * FROM (\n{statement_of(op)}\n) LIMIT 0",
             bound.values,
-            settings=_golden_settings(op, principal),
+            settings=check_settings(
+                "golden",
+                {"loom_check": checks.CHECK_ITEMS["golden"].number, "op": op.id},
+                principal,
+            ),
         )
     except TimeoutError:
         return "timeout", ""

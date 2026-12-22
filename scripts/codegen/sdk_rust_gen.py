@@ -104,6 +104,7 @@ FIELD_NAMES = {
 # the whole response.
 OPEN_ENUMS = frozenset(
     {
+        "CatalogSearchHitType",
         "ChainNodeDirection",
         "ChainSuggestionWhat",
         "CheckFlagOutCategory",

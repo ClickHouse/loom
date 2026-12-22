@@ -66,6 +66,7 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.item_links import ItemRef, Writer
 from server.knowledge.store import (
     archive_imports,
+    documents,
     held_items,
     ingestions,
     item_links,
@@ -821,6 +822,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "live spec headers": lambda c: live_specs.headers(
         "acme",
         [("team", "events", _SPEC)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The stored schema cards of a live source, which decide the cards a run writes and
+    # retires, and those a remove retires.
+    "live schema card page": lambda c: documents.fields_under(
+        "acme",
+        "team",
+        "live-card:events:",
+        "",
+        500,
         ch=c,  # type: ignore[arg-type]
     ),
     # Which stored pages of a cut live result a caller is served, and whether the org may

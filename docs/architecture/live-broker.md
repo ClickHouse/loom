@@ -772,6 +772,118 @@ pending or refused registration reads its check state; a ready one serves until
 `check_ok_at` plus `live_registration_check_max_age_s`, and reads `stale` past it or with
 no passing check. Native sources have no checklist and are not aged.
 
+### Cards
+
+`server/live/app/cards.py` builds a registration's
+[schema cards](../features/live-queries.md#schema-cards) and serves its catalogue card. A
+schema card is a knowledge document at `live-card:<source>:<db.table>`, built by
+`server/live/domain/cards.py` from the stored `objects_json`, the approved spec's card
+texts and the value index, and written through `knowledge.upsert`'s handler as
+`worker:live-schema-cards`, class `derived`, with the review route
+`internal:live-schema-cards`. The knowledge plane refuses every other writer
+at that prefix (`require_live_card_writer`, 422 `LIVE_CARD_LOCKED`) on each route that
+writes, moves, restores or removes a document, so a card's text changes only through the
+target's comments or an approved spec. A text write that leaves the card exactly as it is
+and sends no `derived_from`, `replaces` or `change_note` passes (`writes._plan`):
+`loom rechunk` sends a card's own fields again to cut it under new window settings or a
+new embedder, and its rows keep the cards writer as their author. A change note is
+refused, since its revision would store and serve it as the cards writer's. No document
+replaces a card (`link_targets.usable_target`): another document's `replaces` naming one
+answers 422 `replaces_unknown`, and its frontmatter entry is a link warning, so no
+writer's text takes the card's place in what a read serves.
+`loom instance import` leaves a card out, since its bundle carries no live source. The
+document metadata `source_revision` holds the SHA-256 of the card's text, so a card that
+did not change is told apart without reading it: a step compares the stored writer,
+title, description, tags and metadata with the card it builds (`documents.fields_under`),
+the title and description as the write's screen stores them (`screening.masked`). An
+earlier build lets any writer change a card's fields but its text, and the card then keeps
+the cards writer as its author, so this comparison, not the writer alone, finds that edit.
+
+A cards run starts right after an add, a rotate and an approval, and after a re-check
+whose run stored an `objects_json` that differs in more than a row count within its band
+(`server.live.domain.cards.schema_changed`): a row count alone moves at every insert,
+and no card shows it. A re-check that turns a refused registration pending or ready
+starts one too, since a run leaves a refused registration's cards as they are: one
+refused at its add stored the description its cards show, and has none. It starts once
+the namespace's claim is released, in a task with an empty context (`detached_task`), so
+it carries no caller's token and no worker pass: the check worker's pass only schedules
+it, and a pass that stops never cuts it. After an add
+or an approval it first refreshes the namespace's catalogue index, whose lines come from the
+registration's name and id and the approved spec, never from the schema cards, so a run
+that fails leaves no approved operation out of it; a rotate and a re-check change none of
+them. A refresh that finds another one holding the index lease waits up to 60 s for it,
+then reads the lines again, so of two changes in a row the second still reaches the
+index. A process runs one such refresh per namespace: the changes that come while it
+waits or runs cost one more refresh, when it ends.
+
+A run takes steps, each in one of the process's two step slots, so a burst of schema
+changes queues its value reads, and then under the registration's own claim
+(`live.cards/<org>/<namespace>/<name>`, 60 s of work): a step reads the head again, leaves
+a removed or refused registration as it is, and writes or retires at most 8 cards that
+differ from the stored ones. A run retires only the documents the cards writer wrote under
+the prefix. A card the knowledge plane refuses, such as one in which the deployment's
+secret policy (`knowledge_secret_policy_default`, when set to `refuse`) finds a credential
+(422 `SECRET_REFUSED`), one whose text a required regression suite holds until an admin
+records passing results for it (409 `CHECKS_REQUIRED`), or a new card while the org
+holds all the documents its limit allows under the Postgres authority (409
+`QUOTA_EXCEEDED`, which leaves revisions open), is logged by its error's class and not
+tried again in the run, so the cards after it are still written; the next run tries it
+again. A step that finds an applied remove
+waiting for the claim (the remove's mark, `live.cards.removing/<org>/<namespace>/<name>`)
+writes nothing and lets go of the claim. The run is then tried again, as when another
+process holds the claim: it reads the remove's tombstone, or goes on if the remove was
+refused. The values are read once per run, before the first step's writes, and a stored
+card's title and description are screened once per run. A step that finds a card write or
+retirement still waiting on its publication to ClickHouse under the Postgres authority
+(`address_copies.owed`), which its read of the stored cards would miss and write again,
+writes nothing: the run lets go of its slot and the claim and steps again 10 s later, up
+to three times in a row, so a lagging publication holds no slot another run could use. A
+run takes at most 33 steps that write and ends at a step that only met cards a legal hold
+keeps, or when a publication outlasts those waits; the next change resumes it. Another
+process holding the claim is tried three times, 10 s apart. The value reads go to the
+registration's pinned host as its user, at most `limits.max_in_flight` at once and 20 s
+for all of them, each a `SELECT DISTINCT` over the first 100,000 rows that cuts each value
+to 257 characters on the target, with a 10 s `max_execution_time`, the `log_comment`
+`{"loom_check": 10, "part": "values"}` (item 10 described the tables) and the `query_id`
+`loom_check_<hex>_values`; an Enum column's values come from its type.
+
+An applied `live.source.remove` marks itself, then takes the registration's cards claim
+(waiting 20 s for the running step, then 503 `OVERLOADED`; a cards run takes no further
+step while the mark is held), answers the same 503 before it retires anything while a card
+write or retirement still waits on its publication to ClickHouse, which its read of the
+cards would miss, and retires every document under the name's prefix, four at a time,
+whoever wrote it: the prefix is the source's, which the lock keeps every other writer from
+changing, and the admin's remove is the request that deletes what is there, such as a
+document an earlier build let another writer put there. Each delete runs as the cards
+writer, which the lock requires, so the tombstone revision names it, and its
+`knowledge.delete` audit row names the admin who sent the remove, on a single-user server
+its one user (`acting_actor`); a run's retirement names the cards writer in both. For a
+live source it then writes the tombstone under the namespace's claim, waiting up to 5 s
+for it, which a retirement never holds. The answer's `cards_retired` counts the cards
+retired. A card a legal hold keeps stays and is counted in `cards_kept`, as is one kept
+while the holds could not be read, which the `summary` names apart. A failed retirement,
+or a tombstone refused after it (the namespace's claim still held, an erasure of the
+namespace), fails the remove, which may be sent again, and schedules a cards run, which
+writes the cards of the source that still serves again. A remove of a name no source holds
+retires what is left under it: a card a released hold kept, or one an earlier build's
+remove left. A dry run counts the documents under the prefix and those a legal hold would
+keep (all of them while the holds cannot be read, as the delete then refuses), so its
+`summary`, `cards_retired` and `cards_kept` say what the applied remove would. The op's
+client timeout is 180 s, and its latency budget 170 s.
+
+`LiveCards` is the catalogue's provider of live sources (`catalog.register_provider`): a
+card of type `registration` per live registration, read in three statements whatever
+their number (the registrations, then their specs' operations and headers together, kept
+5 s), with the operations each reader's role and subject admit, and an index line of each
+registration and operation once every replica runs migration 341. An operation's line
+names it, its title, the first sentence of its description, its parameters and its tags,
+and holds no probe state, so a probe never embeds a line again; its search hit takes the
+probe state from the card.
+`knowledge.catalog` narrows these cards by `sources` and `kinds` (`live_clickhouse`) as it
+does a source's, and `fields` without `mode` leaves out their mode. A registration's card
+is read at `catalog://<namespace>/registration/<source>`, so a document source and a live
+source of one name each keep an address of their own.
+
 ## Metrics
 
 `loom.live.legs` {`kind`, `state`, `reason`}, `loom.live.leg_duration` (s) {`kind`,
@@ -830,6 +942,16 @@ more audit subject field. Ad hoc SQL adds no column: an earlier build refuses a 
 `source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
 keeps the stored switch on its re-add, so turn a source's switch on once every replica
 runs this build.
+
+A live source's cards add no table: the schema cards are knowledge documents and the
+catalogue lines are rows of the catalogue index. An earlier build has no live provider,
+and an index refresh it runs turns each line it did not produce into a tombstone, so the
+provider adds no line until every replica runs migration 341
+(`server.live.domain.cards.CATALOG_LINES_MIGRATION`), and a refresh that cannot read the
+replicas keeps the lines it has. An earlier build's remove leaves the source's cards,
+which a remove this build serves retires, and it answers a registration card's address as
+no card
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 640).
 
 `loom.live_handles` is written only once every replica runs its migration
 (`machines.fleet_at_cached`), so until then a cut call answers its preview and `cut`

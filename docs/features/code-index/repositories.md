@@ -104,7 +104,7 @@ chunks carry a vector; until then `code.search` answers lexically
 | `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                |
 | `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`, `indexer`                                          |
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings |
-| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                                                      |
+| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`), a trunk's with its inheriting branches; or `inherits_trunk_access`                  |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                          |
 | `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                         |
 | `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                                                |
@@ -987,6 +987,51 @@ there.
 shows one line per branch. A refusal on a branch never names its trunk. How the trunk is
 found and how the gate decides is in
 [branch inheritance](../../architecture/branch-inheritance.md).
+
+#### Changing a repository's access
+
+A change of classification or join rule on the trunk applies to the trunk and to every
+branch that takes its readers, in one `code.repo.set_access` call. Of the branches
+`code.repos` lists to you, the answer names the changed ones in `applied_to` and those
+that keep their own readers in `left_unchanged`. A branch that stops taking the trunk's
+readers while the call runs keeps its own access too. A narrowing change writes the
+branches before the trunk, so a call that stops part way leaves no branch wider than its
+trunk; repeat it. A widening change writes the trunk first, so a call that stops part way
+leaves each branch it had not reached with its own, narrower access: repeated, the call
+names those branches in `left_unchanged` and leaves them, and each is opened or loosened
+on its own. A call that finds the trunk's access changed while it ran answers 503
+`GRANT_BUSY`; send it again. The audit row names every branch the call changed, and
+`audit.list` names to each reader only the branches `code.repos` lists to that reader,
+counting the others in `hidden_branches`.
+
+`code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
+trunk, and empty where the repository has no trunk, on a branch registered before its
+trunk, and on another entry on `master` or `main`. In the card's Settings, the trunk's
+controls say they reach the inheriting branches, and opening a restricted trunk lists the
+branches that keep their own readers and stay as they are. Each branch that keeps its own
+readers has its own controls. Opening one of them asks for that branch's own namespace,
+typed. When opening or loosening the trunk fails on the server's side, the page says that
+a branch the change had not reached keeps its own readers, to be changed on its own row.
+
+A change on a branch that sets it apart from its trunk, classified differently or with a
+stricter join rule, also turns its `inherits_trunk_access` off, and the answer says so in
+`inheritance_turned_off`.
+
+Each branch row has an **Inherit trunk access** switch, which sends `inherits_trunk_access`
+alone:
+
+- Off: the branch's maintainer turns it off in one call.
+- On, on a standard repository: the branch's maintainer turns it on in one call.
+- On, on a restricted repository: only an org admin with a direct admin grant on the
+  branch turns it on (`code.repos` sets `may_turn_on_inheritance` for them). A dry run
+  (`dry_run: true`) answers how many people and accounts with a direct grant on the trunk
+  would read the branch and a `preview_sha256`, and the confirm sends that hash back. If
+  the trunk's grants changed in between, the confirm answers 409 with reason
+  `preview_changed`, and the page previews again.
+
+The switch is off and disabled while something other than its value keeps the branch
+apart from its trunk, such as its classification, its join rule or a trunk added after it:
+its line says why. Turning it on there answers 422 `inherit_not_allowed`.
 
 ## Repository groups
 
