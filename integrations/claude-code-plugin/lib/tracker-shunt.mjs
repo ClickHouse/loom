@@ -2,7 +2,7 @@
 // search issues`) from an indexed checkout is answered by the tracker record
 // first. Asked "is this already reported?", a model otherwise spends several
 // searches (often empty: GitHub's search wants the exact phrase) while
-// tracker.duplicate_check has the calibrated answer in about a second.
+// tracker.duplicate_check answers in about a second.
 //
 // It asks tracker.duplicate_check, which is no code op, and names `loom_op`,
 // which the listing of code tools alone leaves out: it runs in a session with
