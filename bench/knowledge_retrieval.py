@@ -421,12 +421,12 @@ def check_reranked(rerank: str, reranked: int) -> None:
         raise SystemExit("no answer names a reranker: the rerank arm did not run")
 
 
-def check_default_reranked(default: str | None, reranked: int) -> None:
+def check_default_reranked(default: str, reranked: int) -> None:
     """Fail a `search.query` arm that leaves `rerank` out whose answers disagree with the
     default reranker its report records (`QUERY_RERANK_SETTING`): one set that no answer
     names, which the server refused or a read that may call no model skipped, or none set
     though an answer names one. `none` sets none, as on a request."""
-    name = (default or "").strip()
+    name = default.strip()
     if name not in ("", "none") and not reranked:
         raise SystemExit(
             f"no answer names a reranker, though {QUERY_RERANK_SETTING} is {name!r}: the"
@@ -481,8 +481,8 @@ def search_hits(post: SyncPost, op: Op, body: dict[str, Any]) -> Hits:
     out = post(f"/v1/{op}", {**body, "coverage": "full"})
     if out.get("ignored_args"):
         raise SystemExit(f"{op} ignored {out['ignored_args']}: the arm did not run")
-    if moved := [a for a in out.get("applied") or () if a.get("field") in body]:
-        raise SystemExit(f"{op} served {moved} otherwise than sent: the arm did not run")
+    if served_otherwise := [a for a in out.get("applied") or () if a.get("field") in body]:
+        raise SystemExit(f"{op} served {served_otherwise} otherwise than sent: the arm did not run")
     answer = out["knowledge"] if op == "search.query" else out
     if unsearched := answer.get("error") or answer.get("cut_off") or answer.get("skipped"):
         raise SystemExit(f"the knowledge section was not searched: {unsearched}")

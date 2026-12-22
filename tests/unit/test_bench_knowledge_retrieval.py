@@ -14,6 +14,7 @@ from bench.knowledge_retrieval import (
     FIXTURE,
     QUERY_FIELDS,
     SEARCH_FIELDS,
+    Op,
     check_corpus,
     fixture_tag,
     ingest,
@@ -540,23 +541,54 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
     assert run()["reranked"] == int(bool(reranked_by))
 
 
-def test_an_answer_that_served_a_sent_field_otherwise_fails_the_run() -> None:
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+def test_an_answer_that_served_a_sent_field_otherwise_fails_the_run(op: Op) -> None:
     """Fails when an arm writes a report though the answer's `applied` says the server
     served a field the arm sent otherwise: `rewrite: "on"` on a deployment that turned the
-    leg off ran as the baseline. An entry for a field the arm did not send, such as
-    `literal` served off under one search mode, is the op's own and passes."""
+    leg off ran as the baseline. On `search.query` the knowledge section's entries come in
+    the top-level `applied`. An entry for a field the arm did not send, such as `literal`
+    served off under one search mode, is the op's own and passes."""
     queries = [
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
-    off = {"field": "rewrite", "requested": "on", "served": "off"}
-    answer = {"results": [hit], "applied": [off]}
+
+    def answer(applied: dict) -> dict:
+        if op == "search.query":
+            return {"knowledge": {"results": [hit]}, "applied": [applied]}
+        return {"results": [hit], "applied": [applied]}
+
+    off = answer({"field": "rewrite", "requested": "on", "served": "off"})
     with pytest.raises(SystemExit, match="served .*rewrite.* otherwise than sent"):
-        search(lambda path, body: answer, "o", "n", queries, {"rewrite": "on"})
-    own = {"field": "literal", "requested": "auto", "served": "off"}
-    answer = {"results": [hit], "applied": [own]}
-    report = search(lambda path, body: answer, "o", "n", queries, {"search_mode": "semantic"})
-    assert report["params"] == {"search_mode": "semantic", "rerank": "none"}
+        search(lambda path, body: off, "o", "n", queries, {"rewrite": "on"}, op)
+    own = answer({"field": "literal", "requested": "auto", "served": "off"})
+    report = search(lambda path, body: own, "o", "n", queries, {"search_mode": "semantic"}, op)
+    assert report["params"]["search_mode"] == "semantic"
+
+
+@pytest.mark.parametrize(("reranked_by", "fails"), [("", False), ("builtin:openai", True)])
+def test_a_knowledge_search_arm_is_held_to_the_rerank_it_sent_whatever_the_default(
+    reranked_by: str, fails: bool
+) -> None:
+    """Fails when a `knowledge.search` run that records the default reranker
+    (`--setting knowledge_search_rerank_default`) is held to that default: it sends
+    `rerank`, `none` when the arm leaves it out, so its answers answer to what it sent."""
+    queries = [
+        {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
+    ]
+    hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
+    answer = {"results": [hit], "reranked_by": reranked_by}
+
+    def run() -> dict:
+        return search(
+            lambda path, body: answer, "o", "n", queries, {}, rerank_default="builtin:openai"
+        )
+
+    if fails:
+        with pytest.raises(SystemExit, match="though the arm names none"):
+            run()
+        return
+    assert run()["params"] == {"rerank": "none"}
 
 
 @pytest.mark.parametrize("op", ["knowledge.search", "search.query"])

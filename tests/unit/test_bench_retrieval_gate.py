@@ -226,17 +226,69 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
         )
 
 
-def test_a_default_reranker_arm_whose_reports_send_rerank_is_refused() -> None:
-    """Fails when two runs that each send `rerank` pass as an arm of the default reranker:
-    no request read the setting, so a treatment that changed nothing could pass. A
-    `search.query` pair that leaves `rerank` out reads it, and is judged."""
-    setting = "knowledge_search_rerank_default"
-    values = ("", "builtin:openai")
-    sent = [_report(_scores(300, 0.5), settings={setting: v}) for v in values]
-    with pytest.raises(SystemExit, match=f"^both reports send rerank, which overrides {setting}"):
-        gate(*sent, arm_setting=setting)
-    left_out = [_report(_scores(300, 0.5), params={}, settings={setting: v}) for v in values]
-    (verdict,) = gate(*left_out, arm_setting=setting)
+@pytest.mark.parametrize(
+    ("setting", "values", "params", "settings", "why"),
+    [
+        (
+            "knowledge_search_rerank_default",
+            ("", "builtin:openai"),
+            {"rerank": "none"},
+            {},
+            "they send rerank, which overrides it",
+        ),
+        ("knowledge_search_rerank_default", ("", "builtin:openai"), {}, {}, None),
+        ("knowledge_search_rerank_top", (30, 60), {"rerank": "none"}, {}, "rerank nothing"),
+        (
+            "knowledge_search_rerank_top",
+            (30, 60),
+            {},
+            {"knowledge_search_rerank_default": " "},
+            "rerank nothing",
+        ),
+        ("knowledge_search_rerank_top", (30, 60), {"rerank": "builtin:openai"}, {}, None),
+        (
+            "knowledge_search_rerank_excerpt_chars",
+            (800, 1600),
+            {},
+            {"knowledge_search_rerank_default": "builtin:openai"},
+            None,
+        ),
+        ("search_rewrite_enabled", (False, True), {"rerank": "none"}, {}, "rewrite leg"),
+        ("search_rewrite_enabled", (False, True), {"rewrite": "on"}, {}, None),
+    ],
+    ids=[
+        "default-sent",
+        "default-left-out",
+        "top-sent-none",
+        "top-default-unset",
+        "top-sent-named",
+        "excerpt-default-set",
+        "rewrite-not-asked",
+        "rewrite-asked",
+    ],
+)
+def test_a_setting_arm_no_request_read_is_refused(
+    setting: str,
+    values: tuple[Any, Any],
+    params: dict[str, Any],
+    settings: dict[str, Any],
+    why: str | None,
+) -> None:
+    """Fails when two runs pass as an arm of a setting no request of theirs read, so a
+    treatment that changed nothing could pass: the default reranker under a sent `rerank`,
+    a reranker's setting in runs that rerank nothing (sent `none`, or a `search.query` run
+    whose recorded default is unset), and the rewrite switch in runs that never ask for the
+    leg. Runs that read the setting are judged."""
+    reports = [
+        _report(_scores(300, 0.5), params=params, settings={**settings, setting: v}) for v in values
+    ]
+    if why:
+        with pytest.raises(SystemExit, match=f"^no request of either report read {setting}: "):
+            gate(*reports, arm_setting=setting)
+        with pytest.raises(SystemExit, match=why):
+            gate(*reports, arm_setting=setting)
+        return
+    (verdict,) = gate(*reports, arm_setting=setting)
     assert verdict.verdict == "pass"
 
 
