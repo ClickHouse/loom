@@ -8,7 +8,9 @@ on:
       - server/transport/**
       - server/auth/**
       - server/memory/api/models_blacklist.py
+      - server/memory/api/ops_blacklist.py
       - server/memory/app/blacklist.py
+      - server/memory/store/blacklist.py
       - server/core/read_envelope.py
       - server/operations/arguments.py
       - server/operations/reply_shape.py
@@ -35,7 +37,9 @@ on:
       - server/transport/**
       - server/auth/**
       - server/memory/api/models_blacklist.py
+      - server/memory/api/ops_blacklist.py
       - server/memory/app/blacklist.py
+      - server/memory/store/blacklist.py
       - server/core/read_envelope.py
       - server/operations/arguments.py
       - server/operations/reply_shape.py
