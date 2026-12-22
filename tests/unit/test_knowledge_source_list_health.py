@@ -146,7 +146,12 @@ def test_a_caller_not_shown_the_details_sees_no_probe_or_failed_items(
         "status": "failed",
         "last_synced_at": _at(minutes=5),
         "probe": {"status": "ok", "at": AT, "failures": 0},
-        "failed_counts": {"item": 2, "dependency": 1, "queued": 0},
+        # Two items given up for their own failure, one for a dependency's.
+        "file_waits": {
+            "a": ["r", 3, "too_large"],
+            "b": ["r", 3, "too_large"],
+            "c": ["r", 3, "unreachable"],
+        },
     }
     _source(fake, "shared", detail)
     _source(fake, "connected", detail, credential_mode="connected", owner_subject="owner-subject")
