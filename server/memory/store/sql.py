@@ -144,6 +144,13 @@ _MEMORY_FINAL_PROJECTION = f"""
 # `loom.memory`'s sort key after (org, namespace).
 ROW_KEY = "agent, user_id, session_id, memory_key"
 
+# The label columns of a group's newest version, each under its column's name: a read that
+# resolves versions with argMax tests the label condition (`label_scope.namespaces_sql`) in
+# its HAVING, where these names stand for the aggregates.
+NEWEST_LABEL = (
+    "argMax(reach_removed, version) AS reach_removed, argMax(label_set_id, version) AS label_set_id"
+)
+
 
 def heads_sql(columns: str, found: str, kept: str) -> str:
     """A read of `columns` of heads in two steps. The first reads, without FINAL, the

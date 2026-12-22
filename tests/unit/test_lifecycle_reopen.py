@@ -41,7 +41,7 @@ async def test_a_rejected_head_is_reopened_with_its_vectors(
     async def head_versions(org: str, rows: list[dict[str, object]], **kw: object) -> object:
         return {lifecycle._key_in_org(r): int(r["version"]) for r in rows}  # type: ignore[call-overload]
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_by_ids)
     monkeypatch.setattr(lifecycle, "_head_versions", head_versions)
     monkeypatch.setattr("server.memory.store.write_fence.memory_rows_by_identity_keys", current)
     assert await lifecycle.reopen_by_id("o", "n", "m1", ch=ch) is True

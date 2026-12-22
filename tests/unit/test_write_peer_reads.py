@@ -159,7 +159,8 @@ async def test_a_value_update_retires_its_peer_only_as_the_postgres_head_holds_i
 
     async def heads(keys: Any, **_k: Any) -> dict[Any, Any]:
         head = {**peer, "memory_id": "p1", "value": head_holds, "tags": []}
-        return {0: {**head, "memory_type": "semantic", "valid_at": datetime(2023, 5, 23)}}
+        head |= {"namespace": keys[0][1], "memory_type": "semantic"}
+        return {0: {**head, "valid_at": datetime(2023, 5, 23)}}
 
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)

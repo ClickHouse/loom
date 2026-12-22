@@ -19,6 +19,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any, Literal
 
+from server.core import label_scope
 from server.core.ch_params import fitting
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -62,17 +63,19 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
     from server.core.ch import get_client
 
     ch = get_client()
+    params: dict[str, Any] = {"org": input.org, "k": input.memory_key}
+    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
     row = await ch.query_one(
-        """
+        f"""
         SELECT tags, created_at, user_id, agent, actor, source_trace, source_resource_id
         FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND memory_key = {k:String}
+        WHERE org = {{org:String}}
+          AND {names}
+          AND memory_key = {{k:String}}
           AND tombstoned_at IS NULL
         LIMIT 1
         """,
-        params={"org": input.org, "ns": input.namespace, "k": input.memory_key},
+        params=params,
     )
     if row is None:
         return MemoryLineageOutput(found=False, memory_key=input.memory_key)
@@ -296,7 +299,7 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
         canonical_key = ""
         canonical_agent = ""
         if canonical_id:
-            canon = await memory_repo.get_canonical_row(input.org, canonical_id)
+            canon = await memory_repo.get_canonical_row(input.org, input.namespace, canonical_id)
             if canon is not None:
                 canonical_key = canon.memory_key
                 canonical_agent = canon.agent

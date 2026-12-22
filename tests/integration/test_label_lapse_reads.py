@@ -1,21 +1,25 @@
 """A document or a memory whose removal entry lapsed is hidden from a reader who does not
-hold the removed namespace: its list, count, search and by-id reads leave it out, and each
-of their statements over a labelled table tests `reach_removed`. A reader who holds it, and
-an org with no removal entry, read the plain namespace filter (docs/architecture/labels.md).
+hold the removed namespace: its list, count, search, keyed and by-id reads leave it out,
+and each of their statements over a labelled table tests `reach_removed`. A reader who
+holds it, and an org with no removal entry, read the plain namespace filter
+(docs/architecture/labels.md).
 
-Seeds the label columns and the removal entry straight to ClickHouse: no op writes them
+Seeds the label columns and the removal entry straight to the store: no op writes them
 yet. A server process adopts the entry within one grant cache TTL. Skips without
-LOOM_BASE_URL and LOOM_CH_HOST, and under the Postgres authority, whose heads the seed does
-not reach.
+LOOM_BASE_URL and LOOM_CH_HOST. The ClickHouse cases skip under the Postgres authority,
+whose heads their seed does not reach; the Postgres case seeds the head in
+`loom.memory_current` and runs only under that authority.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import uuid
 from typing import Any
 
+import asyncpg
 import httpx
 import pytest
 
@@ -262,3 +266,133 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
     assert calls["memory.owner_report"].json()["live_rows"] == 1
     for op, carried_by in _carried(ch_client, calls, _MEMORY).items():
         assert not any(carried_by), op
+
+
+def _write_memory(base: str, token: str, org: str, target: str) -> dict[str, Any]:
+    return ok(
+        base,
+        token,
+        "memory.set",
+        {
+            "org": org,
+            "namespace": target,
+            "agent": "bot",
+            "user_id": "u1",
+            "memory_key": _KEY,
+            "value": "The quarterly plan names three goals for the team.",
+        },
+    )
+
+
+def _keyed_calls(
+    base: str, token: str, org: str, ns: str, memory_id: str
+) -> dict[str, httpx.Response]:
+    """The reads of the memory by its key, by its id and through its history."""
+    at = {"org": org, "namespace": ns, "agent": "bot", "user_id": "u1", "memory_key": _KEY}
+    return {
+        "memory.get": post(base, token, "memory.get", at),
+        "memory.get_by_id": post(
+            base, token, "memory.get_by_id", {"org": org, "memory_id": memory_id}
+        ),
+        "memory.history": post(base, token, "memory.history", at),
+    }
+
+
+def _found(r: httpx.Response) -> bool:
+    assert r.status_code == 200, r.text[:300]
+    return bool(r.json().get("found"))
+
+
+@pytest.mark.slow
+def test_a_lapsed_removal_hides_the_memory_from_its_keyed_and_id_reads(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A key read and an id read answer as for a missing row, and the history leaves out
+    the version that carries the entry; each tests the removals where versions are
+    resolved. A reader who holds the removed namespace reads the row under the plain
+    filter."""
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("label-lapse-keyed"), uuid.uuid4().hex[:6]
+    target, removed = f"t-{tag}", f"r-{tag}"
+    writer = mint_test_token(org=org, namespaces=[target], roles=["writer"])
+    memory_id = str(_write_memory(control_plane_url, writer, org, target)["memory_id"])
+    lacking = mint_test_token(org=org, namespaces=[target], roles=["viewer"])
+    holding = mint_test_token(org=org, namespaces=[target, removed], roles=["viewer"])
+    assert _found(_keyed_calls(control_plane_url, lacking, org, target, memory_id)["memory.get"])
+
+    _seed_memory(ch_client, org, target, removed)
+    at = {"org": org, "namespace": target, "agent": "bot", "user_id": "u1", "memory_key": _KEY}
+
+    def hidden() -> bool:
+        return not _found(post(control_plane_url, lacking, "memory.get", at))
+
+    wait_until(hidden, max_wait=_ADOPTED_S, description="the lapsed memory hidden")
+    calls = _keyed_calls(control_plane_url, lacking, org, target, memory_id)
+    assert not _found(calls["memory.get_by_id"])
+    head = post(control_plane_url, holding, "memory.get", at).json()
+    assert head.get("found") and head["memory_id"] == memory_id
+    versions = [row["version"] for row in calls["memory.history"].json()["rows"]]
+    assert head["version"] not in versions
+    for op, carried_by in _carried(ch_client, calls, frozenset({"loom.memory"})).items():
+        assert any(carried_by), (op, carried_by)
+
+    calls = _keyed_calls(control_plane_url, holding, org, target, memory_id)
+    assert _found(calls["memory.get"]) and _found(calls["memory.get_by_id"])
+    for op, carried_by in _carried(ch_client, calls, frozenset({"loom.memory"})).items():
+        assert not any(carried_by), op
+
+
+async def _seed_head(dsn: str, org: str, target: str, removed: str) -> None:
+    """The entry on the authority's head of the key, and the removal row."""
+    conn = await asyncpg.connect(dsn)
+    try:
+        await conn.execute(
+            "UPDATE loom.memory_current SET row = jsonb_set(row, '{reach_removed}',"
+            " jsonb_build_array($4::text)) WHERE org = $1 AND namespace = $2 AND memory_key = $3",
+            org,
+            target,
+            _KEY,
+            _ENTRY.format(removed=removed),
+        )
+        await conn.execute(
+            "INSERT INTO loom.label_removals"
+            " (org, namespace, removed_namespace, incarnation, rule, est_rows)"
+            " VALUES ($1, $2, $3, 0, 'default_label', 1)",
+            org,
+            target,
+            removed,
+        )
+    finally:
+        await conn.close()
+
+
+@pytest.mark.slow
+def test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Under the Postgres authority the key and id reads answer from `memory_current`,
+    whose head read binds the condition: a head that carries a lapsed entry reads as
+    missing to a reader who does not hold the removed namespace."""
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        if c.get("/health").json().get("storage_authority") != "postgres":
+            pytest.skip("the authority's heads are Postgres rows only under that authority")
+    dsn = os.environ.get("LOOM_PG_DSN")
+    if not dsn:
+        pytest.skip("LOOM_PG_DSN names no Postgres to seed the head in")
+    org, tag = unique_org("label-lapse-pg"), uuid.uuid4().hex[:6]
+    target, removed = f"t-{tag}", f"r-{tag}"
+    writer = mint_test_token(org=org, namespaces=[target], roles=["writer"])
+    memory_id = str(_write_memory(control_plane_url, writer, org, target)["memory_id"])
+    lacking = mint_test_token(org=org, namespaces=[target], roles=["viewer"])
+    holding = mint_test_token(org=org, namespaces=[target, removed], roles=["viewer"])
+    asyncio.run(_seed_head(dsn, org, target, removed))
+    at = {"org": org, "namespace": target, "agent": "bot", "user_id": "u1", "memory_key": _KEY}
+
+    def hidden() -> bool:
+        return not _found(post(control_plane_url, lacking, "memory.get", at))
+
+    wait_until(hidden, max_wait=_ADOPTED_S, description="the lapsed head hidden")
+    calls = _keyed_calls(control_plane_url, lacking, org, target, memory_id)
+    assert not _found(calls["memory.get_by_id"])
+    calls = _keyed_calls(control_plane_url, holding, org, target, memory_id)
+    assert _found(calls["memory.get"]) and _found(calls["memory.get_by_id"])

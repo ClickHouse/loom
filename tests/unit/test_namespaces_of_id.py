@@ -61,6 +61,8 @@ def _head_row(namespace: str = "n", deleted_at: datetime | None = None) -> dict[
         "deleted_at": deleted_at,
         "head_status": "active",
         "redacted": 0,
+        "reach_removed": [],
+        "label_set_id": 0,
     }
 
 
@@ -267,12 +269,12 @@ async def test_live_heads_sends_long_namespace_names_a_form_field_at_a_time() ->
     class _Recording:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
             sent.append(params)
-            head = {"id": _ID, "deleted_at": None, "head_status": "active", "redacted": 0}
-            return [head | {"namespace": ns} for ns in params["namespaces"]]
+            head = _head_row() | {"namespace": ""}
+            return [head | {"namespace": ns} for ns in params.get("lk_n", ["n"])]
 
     asked = [_ID.upper(), "not-a-uuid", _ID]
     heads = await reads.live_heads("o", asked, namespaces[::-1], strong=False, ch=_Recording())  # type: ignore[arg-type]
-    parts = [params["namespaces"] for params in sent]
+    parts = [params["lk_n"] for params in sent]
     assert len(parts) > 1
     assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in parts)
     assert [ns for part in parts for ns in part] == namespaces
@@ -281,4 +283,4 @@ async def test_live_heads_sends_long_namespace_names_a_form_field_at_a_time() ->
     # every namespace of the org: one statement, with no namespace bound
     sent.clear()
     await reads.live_heads("o", [_ID], strong=False, ch=_Recording())  # type: ignore[arg-type]
-    assert [params["namespaces"] for params in sent] == [[]]
+    assert len(sent) == 1 and "lk_n" not in sent[0]

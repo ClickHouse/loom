@@ -108,7 +108,8 @@ async def test_by_id_lookup_retries_the_same_way() -> None:
     assert "FROM loom.memory FINAL" in ch.sqls[2]
     for pred in (
         "org = {org:String}",
-        "namespace = {in_ns:String}",
+        "namespace IN {lk_n:Array(String)}",
+        "(namespace = {ls_t0:String})",
         "created_at = {ca:DateTime}",
         "memory_key = {k:String}",
         "memory_id = {mid:UUID}",

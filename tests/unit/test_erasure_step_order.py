@@ -70,7 +70,7 @@ def _refuted_by_the_user(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
         fields = {"namespace": "a", "agent": "b", "memory_id": h.memory_id}
         return [replace(kinds_rows.head("hypothesis", h.tags, **fields), version=h.version)]
 
-    heads_by_ids, by_keys = lifecycle.heads_by_ids, write_fence.memory_rows_by_identity_keys
+    heads_by_ids, by_keys = lifecycle.written_heads_by_ids, write_fence.memory_rows_by_identity_keys
 
     async def heads_by_ids_(org: str, ns: str, ids: list[str], **k: Any) -> dict[str, Any]:
         h = newest()
@@ -84,7 +84,7 @@ def _refuted_by_the_user(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
     monkeypatch.setattr(kind_records, "kinds_open", opened)
     monkeypatch.setattr(operator_edges, "edge_rows_out", edge_rows_out)
     monkeypatch.setattr(kind_status, "kind_heads", kind_heads)
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_by_ids_)
+    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_by_ids_)
     monkeypatch.setattr(write_fence, "memory_rows_by_identity_keys", by_keys_)
 
 

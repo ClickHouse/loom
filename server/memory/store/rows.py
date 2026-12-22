@@ -44,13 +44,16 @@ LIVE_HEADS_IDS_MAX = 1000
 
 
 class IdHead(NamedTuple):
-    """The newest row of one key that carries a memory id (`live_heads`)."""
+    """The newest row of one key that carries a memory id (`live_heads`), with the label
+    columns a read tests it by (`label_scope.admits`)."""
 
     namespace: str
     memory_id: str
     tombstoned_at: datetime | None
     status: str
     redacted: bool
+    reach_removed: tuple[str, ...] = ()
+    label_set_id: int = 0
 
 
 def row_field(row: Any, name: str) -> Any:

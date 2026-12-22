@@ -118,7 +118,7 @@ async def test_get_by_key_hits_correct_filters_and_hydrates() -> None:
     assert "LIMIT 1" in sql
     # Every identity field threads through
     assert params["org"] == "clickhouse"
-    assert params["ns"] == "personal-alice"
+    assert params["ls_t0"] == params["lk_n"][0] == "personal-alice"
     assert params["agent"] == "claude-desktop"
     assert params["uid"] == "alice@example.com"
     assert params["sid"] == "-"
@@ -414,8 +414,8 @@ async def test_get_by_id_scopes_by_org_and_namespace() -> None:
         scope=WHOLE_NAMESPACE,
     )
     sql, params = ch.query_one_calls[0]
-    assert "org = {org:String} AND namespace = {in_ns:String}" in sql
-    assert (params["org"], params["in_ns"]) == ("clickhouse", "ns")
+    assert "org = {org:String} AND namespace IN {lk_n:Array(String)}" in sql
+    assert (params["org"], params["lk_n"]) == ("clickhouse", ["ns"])
 
 
 def test_identity_key_reads_a_model_a_dict_and_a_driver_record_alike() -> None:
