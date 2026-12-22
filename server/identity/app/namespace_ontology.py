@@ -134,15 +134,16 @@ _TEXT = {
         "instead, or retire it first: in Structure, or with `{set}` or `{retire}`."
     ),
     "name_unreadable": (
-        "Not registered: {name} is already the name of relation {other}, whose stored "
-        "relation fields this server cannot read; register another name, or edit {other} "
-        "instead or retire it, by sending all seven relation fields (`status: tombstoned` "
-        "to retire)."
+        "Not registered: {name} matches the same words as relation {other}, whose stored "
+        "relation fields this server cannot read; register another name, or replace the "
+        "stored relation fields of {other} by sending all seven (`status: tombstoned` to "
+        "retire it)."
     ),
     "alias_unreadable": (
         "Not registered: {name} is already an alias of relation {other}, whose stored "
         "relation fields this server cannot read; register another name, or send all seven "
-        "relation fields of {other} with `aliases` leaving out {aliases}."
+        "relation fields of {other}, which replace the stored ones, with `aliases` leaving "
+        "out {aliases}."
     ),
     "relation_unreadable": (
         "Not registered: the stored relation fields of {name} are in a form this server "
@@ -538,9 +539,9 @@ def _unsent_alias(
     set when that write would follow the seed and serve an alias another term holds
     (`_still_held`). The second has the holder give `alias` up: by removing it where that
     frees the term (`_frees`), by retiring otherwise. It is named only when no other alias
-    of `own` is held, `holders` counts one term for `alias` and that term is not a relation
-    this build cannot read (`_unreadable`), so that one command frees every alias of `own`
-    other terms hold."""
+    of `own` is held and `holders` counts one term for `alias`, so that one command frees
+    every alias of `own` other terms hold, and never on a relation this build cannot read
+    (`_unreadable`), whose `set` and `retire` are refused."""
     key = key_text(alias)
     # `rest` leaves out every alias another term holds, so the same write sending it is not
     # refused for the next one.

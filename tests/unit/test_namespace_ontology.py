@@ -1996,9 +1996,10 @@ def test_a_removal_its_own_checks_refuse_is_not_named(
 # `cites` and `cite`, which fold alike. A register of `rates` that sends fewer than all seven
 # relation fields is refused `relation_unreadable`, so no refusal names
 # `loom ontology set rates` or `loom ontology retire rates`. The refusal of the alias `cites`
-# that `Citation` stores names no fix on `rates`. That of the name `Rates` says to edit or
-# retire `rates` by sending all seven relation fields, and only the retire frees `Rates`; that
-# of the name `Cites` says to send them leaving out both aliases, which frees `Cites`.
+# that `Citation` stores names no fix on `rates`. That of the name `Rate`, which folds as
+# `rates`, says to replace the relation fields of `rates` by sending all seven, and only the
+# retire frees `Rate`; that of the name `Cites` says to send them leaving out both aliases,
+# which frees `Cites`.
 UNREADABLE_RATES = _stored("rates", authority_class="absolute", aliases=["cites", "cite"])
 CITATION_HELD_BY_UNREADABLE = (
     "Not registered: Citation would serve its stored alias cites, which is already an alias "
@@ -2009,15 +2010,15 @@ CITATION_HELD_BY_UNREADABLE = (
 CITES_NAME_HELD_BY_UNREADABLE = (
     "Not registered: Cites is already an alias of relation rates, whose stored relation "
     "fields this server cannot read; register another name, or send all seven relation "
-    "fields of rates with `aliases` leaving out cites, cite."
+    "fields of rates, which replace the stored ones, with `aliases` leaving out cites, cite."
 )
-RATES_NAME_HELD_BY_UNREADABLE = (
-    "Not registered: Rates is already the name of relation rates, whose stored relation "
-    "fields this server cannot read; register another name, or edit rates instead or retire "
-    "it, by sending all seven relation fields (`status: tombstoned` to retire)."
+RATE_NAME_HELD_BY_UNREADABLE = (
+    "Not registered: Rate matches the same words as relation rates, whose stored relation "
+    "fields this server cannot read; register another name, or replace the stored relation "
+    "fields of rates by sending all seven (`status: tombstoned` to retire it)."
 )
 HELD_BY_UNREADABLE = {"other_kind": "relation_verb", "other": "rates"}
-RATES_TERM: dict[str, Any] = {"kind": "entity_type", "name": "Rates"}
+RATE_TERM: dict[str, Any] = {"kind": "entity_type", "name": "Rate"}
 RATES_SEVEN_FIELDS: dict[str, Any] = {
     "inverse": "",
     "direction": "",
@@ -2029,17 +2030,8 @@ RATES_SEVEN_FIELDS: dict[str, Any] = {
 }
 
 
-# The seven fields sent with no alias edit `rates` to free `Cites`, or retire it to free
-# `Rates`.
-@pytest.mark.parametrize(
-    ("remedy", "freed"), [({}, CITES_TERM), ({"status": "tombstoned"}, RATES_TERM)]
-)
 async def test_no_refusal_names_a_command_a_relation_this_build_cannot_read_refuses(
-    table: Ontology,
-    fleet: list[int],
-    clock: list[datetime],
-    remedy: dict[str, Any],
-    freed: dict[str, Any],
+    table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     await _register(**CITES_PENDING)
     await table.ch.insert("loom.namespace_ontology", [UNREADABLE_RATES])
@@ -2050,7 +2042,7 @@ async def test_no_refusal_names_a_command_a_relation_this_build_cannot_read_refu
             CITATION_HELD_BY_UNREADABLE,
         ),
         (CITES_TERM, {"reason": "alias_taken", "field": "name"}, CITES_NAME_HELD_BY_UNREADABLE),
-        (RATES_TERM, {"reason": "name_taken", "field": "name"}, RATES_NAME_HELD_BY_UNREADABLE),
+        (RATE_TERM, {"reason": "name_taken", "field": "name"}, RATE_NAME_HELD_BY_UNREADABLE),
     ):
         with pytest.raises(ValidationError) as refused:
             await _register(**write)
@@ -2060,6 +2052,23 @@ async def test_no_refusal_names_a_command_a_relation_this_build_cannot_read_refu
         with pytest.raises(ValidationError) as refused:
             await _register(name="rates", **fields)
         assert refused.value.extra["reason"] == "relation_unreadable"
+
+
+# The seven fields sent with no alias replace those of `rates` to free `Cites`, or retire it
+# to free `Rate`.
+@pytest.mark.parametrize(
+    ("remedy", "freed"), [({}, CITES_TERM), ({"status": "tombstoned"}, RATE_TERM)]
+)
+async def test_the_write_a_refusal_names_on_a_relation_this_build_cannot_read_frees_the_name(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    remedy: dict[str, Any],
+    freed: dict[str, Any],
+) -> None:
+    await table.ch.insert("loom.namespace_ontology", [UNREADABLE_RATES])
+    with pytest.raises(ValidationError):
+        await _register(**freed)
     await _register(name="rates", **remedy, **RATES_SEVEN_FIELDS)
     assert (await _register(**freed)).registered
 
