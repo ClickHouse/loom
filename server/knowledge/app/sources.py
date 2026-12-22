@@ -2901,16 +2901,10 @@ async def _labels_without_bot(org: str, mapping: Mapping[str, Sequence[str]]) ->
     if not mapping:
         return []
     try:
-        bots = await machines.listed()
+        declared = await machines.declared_labels(org)
     except Exception as e:  # noqa: BLE001 — a hint must not fail a stored mapping
         log.warning("reads_as: the bots could not be read for the label hint: %s", type(e).__name__)
         return None
-    declared = {
-        label
-        for bot in bots
-        if bot["org"] == org and bot["active"]
-        for label in bot.get("reads_as") or ()
-    }
     return sorted(set(mapping) - declared)
 
 

@@ -2234,9 +2234,11 @@ class KnowledgeSourceUpdateOutput(BaseModel):
         description="The source's reads_as mapping as stored after a call that sent it; null "
         "for any other call.",
     )
-    # Labels of this mapping no active bot of the org declares; null when the bots could not
-    # be read, and for a call that sent no mapping.
-    labels_without_bot: list[str] | None = None
+    labels_without_bot: list[str] | None = Field(
+        default=None,
+        description="The labels of the reads_as mapping a call sent that no active bot of the "
+        "org declares, sorted; null when the bots could not be read, and for any other call.",
+    )
 
 
 class KnowledgeSourceParseLinksInput(ReplyResume):

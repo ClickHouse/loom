@@ -4347,7 +4347,13 @@ statements and census keys against these, and its tests pin each one:
 - **A bot reads through no mapping on N-1.** N-1 ignores `reads_as` on
   `knowledge.source.update` and names it in `ignored_args`, its rewrite of a shared
   source drops the stored mapping, and it ignores an answer token's `reads_as_bot` claim:
-  there a bot and the answers to its own token read as nobody, which reads less.
+  there a bot and the answers to its own token read as nobody, which reads less. N-1's
+  retirement of a source assigned to a worker subject copies the history bytes, so its
+  inactive row keeps the mapping. A namespace erasure N runs clears it
+  (`store.retire_mapped`, and under the Postgres authority the retirement statement). One
+  N-1 runs does not, and no census counts the key, so the emails and group names of a
+  mapping stay in the inactive rows of a namespace N-1 erased: erase that namespace again
+  once N serves.
 - **Rollback and restores.** N-1 has no mirror leg, but its gate admits a wildcard admin
   token that names a mirror, its org-wide reads (insights, usage, cost, the analytics
   export) include `acl-` rows, and nothing on N-1 ages the lists. N reports the

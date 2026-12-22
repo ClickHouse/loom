@@ -8386,6 +8386,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "contract",
         "terms": "contract",
         "deletion_lag_action": "contract",
+        "reads_as": "reads_as",
     },
     "knowledge.add": {
         "change_note": "",

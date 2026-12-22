@@ -2182,7 +2182,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `card` | `SourceCardSummary \| None` | The source's card as stored after the call, with this call's lint advice; null when the call set no card field. |
 | `contract` | `ContractView \| None` | The source's contract after the call; null when the call set no contract field. |
 | `reads_as` | `dict[str, list[str]] \| None` | The source's reads_as mapping as stored after a call that sent it; null for any other call. |
-| `labels_without_bot` | `list[str] \| None` | Labels of this mapping no active bot of the org declares; null when the bots could not be read, and for a call that sent no mapping. |
+| `labels_without_bot` | `list[str] \| None` | The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. |
 
 ## `knowledge.source.worker.claim`
 

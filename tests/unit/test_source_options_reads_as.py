@@ -235,3 +235,23 @@ def test_the_audit_row_of_a_mapping_names_counts_and_a_hash_never_a_principal() 
     assert re.fullmatch("[0-9a-f]{64}", subject["reads_as_sha256"])
     written = json.dumps(subject)
     assert not any(p in written or p.partition(":")[2] in written for p in principals)
+
+
+def test_the_label_hint_reads_only_the_labels_of_the_orgs_active_bots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the hint of a mapping change reads bots past the caller's org, or every
+    column of every bot, or when a failed read refuses the stored mapping."""
+    ch = RecordingCH().on("FROM loom.machine_identities", [{"label": "desk"}])
+    ch.install(monkeypatch, "server.auth.machines")
+    mapping = {"desk": ("group:eng",), "dsek": ("group:eng",)}
+    assert asyncio.run(source_ops._labels_without_bot("acme", mapping)) == ["dsek"]
+    (read,) = ch.statements("FROM loom.machine_identities")
+    assert read.params == {"org": "acme"} and "active = 1" in read.sql
+    assert "arrayJoin(reads_as)" in read.sql and "*" not in read.sql
+    assert asyncio.run(source_ops._labels_without_bot("acme", {})) == []
+
+    monkeypatch.setattr(
+        source_ops.machines, "declared_labels", AsyncMock(side_effect=ConnectionError)
+    )
+    assert asyncio.run(source_ops._labels_without_bot("acme", mapping)) is None

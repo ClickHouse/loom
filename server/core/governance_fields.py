@@ -281,6 +281,16 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         json_path=("options_json", "discover_org_wide"),
         default=False,
     ),
+    # A mirrored source's bot mapping, `{label: [principal, ...]}`: a bot that declares a
+    # label reads the copies whose lists name one of its principals (`sources.READS_AS`),
+    # so each added label and principal pair widens and each removed one restricts.
+    ("loom.knowledge_sources", "reads_as"): FieldRule(
+        "set_diff",
+        "namespace",
+        "knowledge.source.update",
+        items="json_pairs",
+        json_path=("options_json", "reads_as"),
+    ),
     # -- directory groups and source groups
     ("loom.principal_groups", "members"): FieldRule("set_diff", "org", "/scim/v2/Groups"),
     ("loom.principal_groups", "deleted"): FieldRule(
@@ -681,7 +691,8 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.knowledge_sources", _SECRET, "credential_enc", "secret_enc", "approval_enc"),
     **_ordinary(
         "loom.knowledge_sources",
-        "source options; the discovery switch inside it is governed on its own",
+        "source options; the discovery switch and the reads_as mapping inside it are "
+        "governed on their own",
         "options_json",
     ),
     **_ordinary(
@@ -1039,8 +1050,13 @@ def _members(rule: FieldRule, value: Any) -> set[str]:
     if rule.items == "comma":
         return {v.strip() for v in str(value).split(",") if v.strip()}
     if rule.items == "json_pairs":
+        # A list value is one pair per item: a source's reads_as maps a label to several.
         pairs = _decoded(value)
-        return {f"{k}:{v}" for k, v in pairs.items()} if isinstance(pairs, Mapping) else set()
+        if not isinstance(pairs, Mapping):
+            return set()
+        return {
+            f"{k}:{v}" for k, vs in pairs.items() for v in (vs if isinstance(vs, list) else [vs])
+        }
     if rule.items == "jwks":
         keys = (_decoded(value) or {}).get("keys") or []
         return {_digest(k) for k in keys} if isinstance(keys, list) else {_digest(value)}
