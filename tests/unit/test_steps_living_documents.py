@@ -662,6 +662,26 @@ async def test_an_org_named_as_anothers_written_form_reaches_the_other_orgs_curs
     assert _older_dropped(ch) == [("retry/a%2Fb/repo", 4), ("seen/a%2Fb/repo", 4)]
 
 
+@pytest.mark.parametrize("newer_first", [True, False])
+async def test_a_cursor_both_reads_return_is_judged_by_its_newer_version(
+    newer_first: bool,
+) -> None:
+    """Fails when the scrub judges the version the last read returned. The read is sent
+    once for each spelling of the org and each returns `reconcile/{org}`; one of them
+    can be answered from an older version, which here names another document while the
+    newer one names the erased namespace."""
+    newer = _cursor("reconcile/a/b", {"after": ["docs", "doc://gone.md"]}, version=6)
+    older = _cursor("reconcile/a/b", {"after": ["kb", "doc://b.md"]}, version=5)
+    ch = RecordingCH()
+    for answer in (newer, older) if newer_first else (older, newer):
+        ch.on("FROM loom.code_index_state", [answer], times=1)
+    await living_steps.scrub_anchor_cursors("a/b", {"docs"}, set(), ch=ch)
+    assert ch.unused_routes() == []  # one read for each spelling
+    assert _rewritten(ch) == {"reconcile/a/b": {"after": ["docs", ""]}}
+    assert [r["version"] for r in ch.inserted("loom.code_index_state")] == [7]
+    assert _older_dropped(ch) == [("reconcile/a/b", 7)]
+
+
 async def test_a_plain_orgs_cursor_read_binds_its_name_once() -> None:
     """An org whose name holds neither `/` nor `%` has one spelling: the scrub sends one
     read, with the org's name as it is in every key and prefix."""

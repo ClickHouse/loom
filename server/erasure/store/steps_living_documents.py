@@ -955,7 +955,12 @@ async def scrub_anchor_cursors(
                 "org": org,
             },
         )
-        rows.update((str(r["state_key"]), r) for r in found)
+        for r in found:
+            # A read can be answered from an older version than the read before it: the
+            # newer version of a key both return is the one to judge.
+            held = rows.get(str(r["state_key"]))
+            if held is None or int(r["version"]) > int(held["version"]):
+                rows[str(r["state_key"])] = r
 
     def erased(ns: str, uri: str) -> bool:
         return ns in namespaces or (ns, uri) in documents
