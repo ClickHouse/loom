@@ -14307,7 +14307,7 @@ in ClickHouse as before.
      read; `scripts/gates/mixed_version.py` starts no Postgres, so the mixed-version
      gate does not check this rule.
 
-634. **Required read receipts wait for the whole fleet** (`340_receipt_commit_gate.sql`, no
+639. **Required read receipts wait for the whole fleet** (`340_receipt_commit_gate.sql`, no
      statement; `RECEIPT_COMMIT_MIGRATION` in `server/memory/domain/read_receipts.py`). N
      reads `audit_reads_required`: a read it covers commits its receipts under a majority
      quorum before the reply, and is refused 503 `read_receipts_unavailable` when they are

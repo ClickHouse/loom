@@ -1501,7 +1501,7 @@ at most once a minute for each table (`read receipts not committed to <table>`).
 A value other than `off` is refused at save with 409 `PRECONDITION_FAILED`, reason
 `fleet_not_ready`, until every live process runs the release that commits receipts
 (`RECEIPT_COMMIT_MIGRATION`, `340_receipt_commit_gate.sql`; [rolling
-upgrades](rolling-upgrades.md#the-rules), rule 634): an older build ignores the setting
+upgrades](rolling-upgrades.md#the-rules), rule 639): an older build ignores the setting
 and serves the reads it covers with their receipts queued after the answer, and cannot
 be made to commit them. A value set in a process's environment, or a rollback to
 an older build, escapes that check, so Deployment settings and `loom doctor`
