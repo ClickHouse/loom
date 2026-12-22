@@ -764,18 +764,19 @@ upgrade through it. On 1.5.0, before upgrading to this release:
    steps](./deployment.md#identity-and-authentication) give: the reseal does not reach a
    feed's token.
 4. `loom secrets reseal --check-open` exits 0 once every stored value opens under the
-   sealing root. Under the Postgres authority it also names the SSO sessions signed in
-   before the reseal: their identity-provider token stays under `LOOM_JWT_SECRET`,
-   unresealed, until the session refreshes or lapses within 30 days.
+   sealing root. Under the Postgres authority it also names the SSO sessions' refresh
+   grants issued before the reseal: their identity-provider token stays under
+   `LOOM_JWT_SECRET`, unresealed, until the grant lapses, 30 days after it was issued.
 
 This release's installer runs that check on the installed 1.5.0 before it changes a file,
 and refuses the upgrade while it fails, with `.env`, `compose.yaml` and `VERSION` as they
 were. It refuses too while `.env` names no sealing root: below 1.5.0 it names 1.5.0 as the
 release to install first, and from 1.5.0 on it asks for the deployment's
-`LOOM_SEALING_SECRET` (or `LOOM_SEALING_KMS_KEY`) back in `.env`. The chart runs it with this release's build in a `pre-upgrade` Job ahead of every
-other hook Job, and the upgrade fails while it does; Argo CD skips that Job, so there step 4
-is the only check ([Kubernetes](./kubernetes.md)). Under the Postgres authority that can
-take up to 30 days after the reseal, while the sessions step 4 names lapse.
+`LOOM_SEALING_SECRET` (or `LOOM_SEALING_KMS_KEY`) back in `.env`. The chart runs it with
+this release's build in a `pre-upgrade` Job ahead of every other hook Job, and the upgrade
+fails while it does; Argo CD skips that Job, so there step 4 is the only check
+([Kubernetes](./kubernetes.md)). Under the Postgres authority that can take up to 30 days
+after the reseal, while the grants step 4 names lapse.
 
 A rollback to 1.5.0 needs no step: it opens values under the sealing root. Below 1.5.0,
 first roll back to 1.5.0 with the sealing root still set, then, on its build, set

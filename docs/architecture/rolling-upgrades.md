@@ -14700,28 +14700,23 @@ in ClickHouse as before.
      that a base build names the field, over HTTP and the MCP fetch tool
      (`fetch_fresh_across`).
 
-653. **Stored values sealed under the sealing root** (`344_audit_keys.sql`, a new table;
-     `secrets_at_rest.SEALING_MIGRATION`): N opens a stored credential, signing key or
-     audit key under `LOOM_SEALING_SECRET` (or the root the key manager unwraps from
-     `LOOM_SEALING_KMS_KEY`), `LOOM_SEALING_SECRET_PREVIOUS`, `LOOM_JWT_SECRET` and
-     `LOOM_JWT_SECRET_PREVIOUS`, and seals a new value under the sealing root only once a
-     root is configured and `machines.fleet_at` says every live process runs migration 344.
-     Until then, and whenever the fleet read fails, N seals under `LOOM_JWT_SECRET`, which
-     N-1 opens, so N-1 never meets a value it cannot open while it serves. A
-     replica not yet restarted with a new sealing root opens none of the values sealed
-     under it, so a root reaches every replica first as `LOOM_SEALING_SECRET_PREVIOUS`,
-     which opens and never seals, and readiness accepts it alone
-     ([security](security.md#secrets)). `loom secrets reseal` takes the target the server
-     takes, refuses with exit 2 while the fleet gate is closed and with exit 3 while a
-     model change is pending. N makes the deployment's audit key in
+653. **Stored values sealed under the sealing root** (`344_audit_keys.sql`, a new table):
+     N opens a stored credential, signing key or audit key under `LOOM_SEALING_SECRET`
+     (or the root the key manager unwraps from `LOOM_SEALING_KMS_KEY`),
+     `LOOM_SEALING_SECRET_PREVIOUS`, `LOOM_JWT_SECRET` and `LOOM_JWT_SECRET_PREVIOUS`, and
+     seals a new value under the sealing root only once a root is configured and every
+     live process runs migration 344. Until then, and whenever its fleet read fails, N
+     seals under `LOOM_JWT_SECRET`, which N-1 opens, so N-1 never meets a value it cannot
+     open while it serves. A root reaches every replica first as
+     `LOOM_SEALING_SECRET_PREVIOUS`, which opens and never seals
+     ([security](security.md#secrets)). N makes the deployment's audit key in
      `loom.audit_keys`, which N-1 neither reads nor erases; under the Postgres authority
      the table is Postgres's from the start, and the boot's copy step
      (`table_copied:audit_keys`) carries a ClickHouse-only deployment's rows across. A
-     rollback to N-1 first moves every value back under `LOOM_JWT_SECRET`: set
-     `LOOM_SEALING_SECRET_PREVIOUS` to the sealing root, unset `LOOM_SEALING_SECRET`, roll
-     the replicas, run `loom secrets reseal`, then roll back
-     ([upgrades](../operations/upgrades.md)). `tests/unit/test_secrets_reseal.py` checks
-     the reseal's target and refusals; the mixed-version gate does not check this rule.
+     rollback to N-1 first moves every value back under `LOOM_JWT_SECRET` on N's build
+     ([upgrades](../operations/upgrades.md)). The release after N opens and seals stored
+     values under the sealing roots alone (rule 654). The mixed-version gate does not
+     check this rule.
 654. **Stored values open only under the sealing root** (no migration): N opens a stored
      credential, signing key or audit key under `LOOM_SEALING_SECRET` (or the root the key
      manager unwraps from `LOOM_SEALING_KMS_KEY`) and `LOOM_SEALING_SECRET_PREVIOUS` alone,

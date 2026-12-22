@@ -1036,14 +1036,21 @@ def test_a_new_install_runs_no_check(install, installer_env: dict[str, str]) -> 
     assert "--check-open" not in docker_log.read_text()
 
 
-def _entered_again(target: Path) -> str:
+def _entered_again(target: Path, grants: str = "") -> str:
     return (
         "Loom installer: This release opens stored credentials only under the sealing root, "
         "and the values above do not open under it. Run `docker compose --project-directory "
         f"{target} run --rm loom loom secrets reseal`, which moves those the installed Loom "
-        "opens, or enter again each value named above. Then run this installer again. "
-        "Nothing was changed."
+        f"opens, or enter again each value named above.{grants} Then run this installer "
+        "again. Nothing was changed."
     )
+
+
+GRANTS_LAPSE = (
+    " Under the Postgres authority no reseal rewrites the loom.oauth_state.upstream_refresh "
+    "values, SSO sessions' refresh grants: each lapses 30 days after it was issued, with "
+    "nothing to enter again."
+)
 
 
 CHECK_NOT_RUN = (
@@ -1104,6 +1111,27 @@ def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
     }
     assert [name for name, text in refusals.items() if text in result.stderr] == [refusal]
     assert _installed(target) == before
+
+
+def test_a_check_that_names_the_sessions_grants_says_they_lapse(
+    install, installer_env: dict[str, str]
+) -> None:
+    """Fails when the refusal sends the sessions' refresh grants the check names to a reseal
+    or a new entry, neither of which clears them."""
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("9.9.8\n")
+    named = "! loom.oauth_state.upstream_refresh: does not open under the sealing root: s/a"
+    _start_stubs(
+        installer_env,
+        docker_body=(
+            f'case "$*" in *"--check-open") echo "{named}"; echo "{REMAIN}" >&2; exit 1 ;; '
+            "esac\nexit 0"
+        ),
+    )
+    result = run(LOOM_SKIP_START="0")
+    assert result.returncode == 1
+    assert _entered_again(target, GRANTS_LAPSE) in result.stderr
 
 
 def _stub_curl(bin_dir: Path, *, fail: bool = False) -> Path:

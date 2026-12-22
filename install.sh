@@ -388,7 +388,13 @@ main() {
         # run (exit 2) or Compose's own (exit 1), is the check not having run.
         [ "$older" = 0 ] || fail "$sealing_refusal"
         grep -q 'stored values remain that do not open' "$checked" || fail "The installed Loom's \`loom secrets reseal --check-open\` could not run: see its output above. Fix what it names, then run this installer again. Nothing was changed."
-        fail "This release opens stored credentials only under the sealing root, and the values above do not open under it. Run \`docker compose --project-directory $INSTALL_DIR run --rm loom loom secrets reseal\`, which moves those the installed Loom opens, or enter again each value named above. Then run this installer again. Nothing was changed."
+        # The sessions' refresh grants, which no reseal rewrites under the Postgres
+        # authority, lapse on their own.
+        grants=""
+        if grep -q 'loom\.oauth_state\.upstream_refresh' "$checked"; then
+          grants=" Under the Postgres authority no reseal rewrites the loom.oauth_state.upstream_refresh values, SSO sessions' refresh grants: each lapses 30 days after it was issued, with nothing to enter again."
+        fi
+        fail "This release opens stored credentials only under the sealing root, and the values above do not open under it. Run \`docker compose --project-directory $INSTALL_DIR run --rm loom loom secrets reseal\`, which moves those the installed Loom opens, or enter again each value named above.$grants Then run this installer again. Nothing was changed."
       fi
     fi
   fi

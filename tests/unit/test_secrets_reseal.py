@@ -81,6 +81,7 @@ class Store:
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
         self.executed: list[str] = []
         self.read: list[str] = []
+        self.streamed: list[str] = []
         self.pending: list[dict[str, Any]] = []
         self.missing: set[str] = set()
 
@@ -105,6 +106,18 @@ class Store:
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         rows = await self.query_all(sql, params)
         return rows[0] if rows else None
+
+    @contextlib.asynccontextmanager
+    async def raw_stream(self, sql: str, params: Any = None, **_: Any) -> AsyncIterator[Any]:
+        """A streamed read: the rows `query_all` answers, one JSON line each."""
+        self.streamed.append(sql := sql.removesuffix("\nFORMAT JSONEachRow"))
+        rows = await self.query_all(sql, params)
+
+        async def body() -> AsyncIterator[bytes]:
+            for row in rows:
+                yield (json.dumps(row) + "\n").encode()
+
+        yield body()
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
         self.read.append(sql)
@@ -781,8 +794,27 @@ def test_check_open_names_the_sessions_not_under_a_sealing_root(
     old = _grant("a", 1_900_000_000, root=SIGNING)
     current = [_grant("b", 1_900_000_100), _grant("c", 1_900_000_200)]
     _grants(monkeypatch, [old, *current])
-    named = asyncio.run(cli.check_open(Store()))
+    counts, named = asyncio.run(cli.check_open(Store()))
     assert named == {"loom.oauth_state.upstream_refresh": ["session_refresh/a"]}
+    assert counts == Counter({"loom.oauth_state.upstream_refresh": 1})
+
+
+def test_check_open_counts_past_the_keys_it_names_and_says_the_sessions_lapse(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the check an upgrade runs prints every key of a column that holds many,
+    or sends the sessions' grants, which no reseal rewrites, to a remedy that cannot clear
+    them."""
+    monkeypatch.setattr(cli, "_NAMED_MAX", 2)
+    _grants(monkeypatch, [_grant(g, 1_900_000_000, root=SIGNING) for g in "abc"])
+    store = Store()
+    monkeypatch.setattr(cli, "run_control_connected", lambda go, **_: asyncio.run(go(store)))
+    assert cli._cmd_reseal(_args(check_open=True)) == 1
+    out = capsys.readouterr().out
+    assert (
+        "! loom.oauth_state.upstream_refresh: does not open under the sealing root: "
+        "session_refresh/a, session_refresh/b, and 1 more\n" + cli.GRANTS_LAPSE
+    ) in out
 
 
 def test_check_counts_the_sessions_under_the_previous_root(
@@ -869,6 +901,7 @@ def test_a_bounded_read_limits_each_statement_and_stops_at_its_bound(
     store = _seeded()
     seen = asyncio.run(_collect(cli._stored_values(store, 3)))
     reads = [q for q in store.read if " AS sealed FROM " in q]
+    assert reads == store.streamed  # each table off one streamed response, never held whole
     assert 0 < len(seen) <= 3
     assert reads[0].endswith(" LIMIT 3") and reads[-1].endswith(" LIMIT 1")
     assert all(re.search(r" LIMIT [1-3]$", q) for q in reads)

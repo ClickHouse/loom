@@ -17,7 +17,7 @@ import contextlib
 import json
 import sys
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -38,6 +38,9 @@ _GRANTS = next(c for c in STORED if c.table == "loom.oauth_state")
 _PG_BATCH = 500
 # not a setting: bounds the doctor's diagnostic read of every stored value
 _SCAN_MAX = 100_000
+# not a setting: the keys `--check-open` names of each column, the rest counted, so an
+# upgrade's output stays short
+_NAMED_MAX = 20
 # The refusals of a reseal: no sealing root, or one the key manager does not unwrap.
 SET_ROOT_FIRST: Final = "set LOOM_SEALING_SECRET or LOOM_SEALING_KMS_KEY first"
 NOT_UNWRAPPED: Final = "the key manager did not unwrap LOOM_SEALING_KMS_KEY"
@@ -45,6 +48,12 @@ NOT_UNWRAPPED: Final = "the key manager did not unwrap LOOM_SEALING_KMS_KEY"
 LOST_FIX: Final = (
     "enter each one again, or set LOOM_SEALING_SECRET_PREVIOUS to the root that sealed it "
     "and reseal; keep the previous root until then"
+)
+# What `--check-open` says of the sessions' refresh grants it names: nothing is entered again.
+GRANTS_LAPSE: Final = (
+    "  under the Postgres authority no reseal rewrites the loom.oauth_state.upstream_refresh "
+    "values, SSO sessions' refresh grants: each lapses 30 days after it was issued, with "
+    "nothing to enter again"
 )
 
 
@@ -719,7 +728,7 @@ async def _live_columns(ch: Any) -> tuple[set[tuple[str, str]], set[tuple[str, s
 
 async def _stored_values(
     ch: Any, limit: int | None = None
-) -> AsyncIterator[tuple[SealedColumn, bool, str, str]]:
+) -> AsyncGenerator[tuple[SealedColumn, bool, str, str], None]:
     """Each stored sealed value the live schema holds, reading at most `limit` rows: its
     entry, whether it is the frozen ClickHouse copy of a registry Postgres holds, its row's
     keys joined by '/', and the value. An entry whose table or column the live schema lacks
@@ -736,46 +745,72 @@ async def _stored_values(
             return
         if (entry.table, entry.column) not in (in_pg if on_pg else in_ch):
             continue
-        cut = "" if left is None else f" LIMIT {left}"
-        filters = (entry.where, "active" if entry.clear_retired else "")
-        where = "".join(f" AND {f}" for f in filters if f)
-        if on_pg:
-            keys = ", ".join(f"{k}::text AS k{i}" for i, k in enumerate(entry.key))
-            rows = await pg.fetch(
-                f"SELECT {keys}, {entry.column} AS sealed FROM {entry.table} "
-                f"WHERE {entry.column} <> ''{where}{cut}"
-            )
-        else:
-            keys = ", ".join(f"toString({k}) AS k{i}" for i, k in enumerate(entry.key))
-            rows = await ch.query_all(
-                f"SELECT {keys}, {entry.column} AS sealed FROM {entry.table} FINAL "
-                f"WHERE {entry.column} != ''{where}{cut}"
-            )
-        if left is not None:
-            left -= len(rows)
-        for row in rows:
-            *_, sealed = _sealed_in(str(row["sealed"]), entry.path)
-            if sealed:
-                key = "/".join(str(row[f"k{i}"]) for i in range(len(entry.key)))
-                yield entry, frozen and entry.pg_head and not on_pg, key, sealed
+        async with contextlib.aclosing(_entry_rows(ch, entry, on_pg, left)) as rows:
+            async for row in rows:
+                if left is not None:
+                    left -= 1
+                *_, sealed = _sealed_in(str(row["sealed"]), entry.path)
+                if sealed:
+                    key = "/".join(str(row[f"k{i}"]) for i in range(len(entry.key)))
+                    yield entry, frozen and entry.pg_head and not on_pg, key, sealed
     if (_GRANTS.table, _GRANTS.column) not in in_pg or left == 0:
         return
     async for grant in _pg_grants(left):
         yield _GRANTS, False, f"session_refresh/{grant['id']}", str(grant["upstream_refresh"])
 
 
-async def check_open(ch: Any) -> dict[str, list[str]]:
-    """The keys of each stored value that opens under neither sealing root, by table and
-    column: a release that opens stored values under the sealing roots alone opens none of
-    them. Writes nothing."""
+def _entry_rows(
+    ch: Any, entry: SealedColumn, on_pg: bool, limit: int | None
+) -> AsyncGenerator[Any, None]:
+    """`entry`'s rows holding a value, at most `limit`: each row's keys as text (`k0`...)
+    and its column (`sealed`). A ClickHouse table is read off one streamed response, which
+    holds one row at a time however many the table has (a row per span a document's
+    screening holds); a Postgres one, a registry of keys, connections and sources, in one
+    read."""
+    from server.core.ch_stream import stream_rows
+
+    cut = "" if limit is None else f" LIMIT {limit}"
+    filters = (entry.where, "active" if entry.clear_retired else "")
+    where = "".join(f" AND {f}" for f in filters if f)
+    if on_pg:
+        keys = ", ".join(f"{k}::text AS k{i}" for i, k in enumerate(entry.key))
+        return _fetched(
+            f"SELECT {keys}, {entry.column} AS sealed FROM {entry.table} "
+            f"WHERE {entry.column} <> ''{where}{cut}"
+        )
+    keys = ", ".join(f"toString({k}) AS k{i}" for i, k in enumerate(entry.key))
+    return stream_rows(
+        ch,
+        f"SELECT {keys}, {entry.column} AS sealed FROM {entry.table} FINAL "
+        f"WHERE {entry.column} != ''{where}{cut}",
+        {},
+    )
+
+
+async def _fetched(sql: str) -> AsyncGenerator[Any, None]:
+    """The rows a Postgres statement reads, one at a time."""
+    from server.core import pg
+
+    for row in await pg.fetch(sql):
+        yield row
+
+
+async def check_open(ch: Any) -> tuple[Counter[str], dict[str, list[str]]]:
+    """Per table and column, how many stored values open under neither sealing root, and
+    the keys of the first `_NAMED_MAX`: a release that opens stored values under the sealing
+    roots alone opens none of them. Writes nothing."""
     from server.core.secrets_at_rest import sealed_root
 
+    counts: Counter[str] = Counter()
     named: dict[str, list[str]] = {}
     async for entry, frozen, key, sealed in _stored_values(ch):
         # A frozen copy no root opens is never read, as the reseal leaves it unlisted.
         if not frozen and sealed_root(entry.purpose, sealed) == "none":
-            named.setdefault(f"{entry.table}.{entry.column}", []).append(key)
-    return named
+            where = f"{entry.table}.{entry.column}"
+            counts[where] += 1
+            if counts[where] <= _NAMED_MAX:
+                named.setdefault(where, []).append(key)
+    return counts, named
 
 
 async def stored_roots(ch: Any) -> tuple[Counter[str], bool]:
@@ -787,13 +822,14 @@ async def stored_roots(ch: Any) -> tuple[Counter[str], bool]:
 
     counts: Counter[str] = Counter()
     seen = 0
-    async for entry, frozen, _, sealed in _stored_values(ch, _SCAN_MAX + 1):
-        seen += 1
-        if seen > _SCAN_MAX:
-            return counts, True
-        root = sealed_root(entry.purpose, sealed)
-        if not (frozen and root == "none"):
-            counts[root] += 1
+    async with contextlib.aclosing(_stored_values(ch, _SCAN_MAX + 1)) as values:
+        async for entry, frozen, _, sealed in values:
+            seen += 1
+            if seen > _SCAN_MAX:
+                return counts, True
+            root = sealed_root(entry.purpose, sealed)
+            if not (frozen and root == "none"):
+                counts[root] += 1
     return counts, False
 
 
@@ -822,9 +858,13 @@ def _cmd_check_open(args: argparse.Namespace) -> int:
             return 2
         if await _copies_pending(_not_checked):
             return 2
-        named = await check_open(ch)
+        counts, named = await check_open(ch)
         for where, keys in named.items():
-            print(f"! {where}: does not open under the sealing root: {', '.join(keys)}")
+            more = counts[where] - len(keys)
+            rest = f", and {more} more" if more else ""
+            print(f"! {where}: does not open under the sealing root: {', '.join(keys)}{rest}")
+        if f"{_GRANTS.table}.{_GRANTS.column}" in named:
+            print(GRANTS_LAPSE)
         if named:
             print("✗ stored values remain that do not open under the sealing root", file=sys.stderr)
             return 1

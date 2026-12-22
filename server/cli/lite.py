@@ -522,7 +522,9 @@ def _server_env(settings: Any, data: Path, *, ephemeral: bool = False) -> dict[s
     signing = secret(data) if settings.jwt_secret_is_dev_default() else str(settings.jwt_secret)
     if settings.jwt_secret_is_dev_default():
         env["LOOM_JWT_SECRET"] = signing
-    if not (settings.auth_actually_required() or _sealing_root_set(settings)):
+    from server.core import secrets_at_rest
+
+    if not (settings.auth_actually_required() or secrets_at_rest.configured(settings)):
         # With auth off a token grants nothing a tokenless call lacks, so the signing root
         # may seal too: the keys saved in the dashboard keep opening under it. One the
         # server would refuse as a root (a short operator secret) seals nothing.
@@ -535,15 +537,13 @@ def _server_env(settings: Any, data: Path, *, ephemeral: bool = False) -> dict[s
     return env
 
 
-def _sealing_root_set(settings: Any) -> bool:
-    return bool(settings.sealing_secret or settings.sealing_kms_key)
-
-
 def _no_sealing_root(settings: Any, data: Path) -> str:
     """Why the server would not start, '' when it may: with auth on, readiness refuses a
     server with no sealing root. The way on keeps the keys saved in the dashboard with
     auth off opening, as they are sealed under the signing root."""
-    if not settings.auth_actually_required() or _sealing_root_set(settings):
+    from server.core import secrets_at_rest
+
+    if not settings.auth_actually_required() or secrets_at_rest.configured(settings):
         return ""
     signing = data / SECRET_FILE if settings.jwt_secret_is_dev_default() else "LOOM_JWT_SECRET"
     return (
