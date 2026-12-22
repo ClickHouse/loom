@@ -1640,6 +1640,21 @@ type DelegationGrantInput = wire.DelegationGrantInput
 // DelegationGrantOutput is the response from delegation.grant.
 type DelegationGrantOutput = wire.DelegationGrantOutput
 
+// DelegationListInput is the request to delegation.list.
+type DelegationListInput = wire.DelegationListInput
+
+// DelegationListOutput is the response from delegation.list.
+type DelegationListOutput = wire.DelegationListOutput
+
+// DelegationRevokeInput is the request to delegation.revoke.
+type DelegationRevokeInput = wire.DelegationRevokeInput
+
+// DelegationRevokeOutput is the response from delegation.revoke.
+type DelegationRevokeOutput = wire.DelegationRevokeOutput
+
+// DelegationRow is a model used by Loom operations.
+type DelegationRow = wire.DelegationRow
+
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
 
@@ -8675,6 +8690,27 @@ func (s DelegationService) Grant(ctx context.Context, state string, opts ...Opti
 	return callOperation[DelegationGrantOutput](s.client, ctx, "delegation.grant", in)
 }
 
+// List calls delegation.list.
+// Use WithInput to supply additional request fields.
+func (s DelegationService) List(ctx context.Context, opts ...Option[DelegationListInput]) (*DelegationListOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationListOutput](s.client, ctx, "delegation.list", in)
+}
+
+// Revoke calls delegation.revoke.
+// Use WithInput to supply additional request fields.
+func (s DelegationService) Revoke(ctx context.Context, consentID string, opts ...Option[DelegationRevokeInput]) (*DelegationRevokeOutput, error) {
+	in := applyOptions(opts)
+	in.ConsentID = consentID
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationRevokeOutput](s.client, ctx, "delegation.revoke", in)
+}
+
 // Decide calls entity.decide.
 // Use WithInput to supply additional request fields.
 func (s EntityService) Decide(ctx context.Context, decision string, opts ...Option[EntityDecideInput]) (*EntityDecideOutput, error) {
@@ -14623,6 +14659,8 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.review_queue":                  {idempotent: true, readOnly: true, replays: true},
 	"delegation.consent_link":                {idempotent: true, readOnly: false, replays: false},
 	"delegation.grant":                       {idempotent: false, readOnly: false, replays: false},
+	"delegation.list":                        {idempotent: true, readOnly: true, replays: true},
+	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: true},
 	"entity.decide":                          {idempotent: true, readOnly: false, replays: true},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},
 	"erasure.export":                         {idempotent: true, readOnly: false, replays: true},

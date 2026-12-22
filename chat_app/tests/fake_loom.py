@@ -1,10 +1,11 @@
 """A fake Loom chat route with the server's turn-key rules, served on a free port.
 
 A turn key whose answer completed is answered 409 `completed`, one an open stream holds
-409 `running`; any other key is held while the contract's `ok` stream replays. The stream
-waits after its text until the key's gate or the global gate opens. A disconnect
-releases the key, and the stream's end marks it completed. A bot signs in at the fake's
-token endpoint, which issues a token to any client assertion and records it.
+409 `running`, each as the contract's `duplicate` refusal with that reason; any other key
+is held while the contract's `ok` stream replays. The stream waits after its text until
+the key's gate or the global gate opens. A disconnect releases the key, and the stream's
+end marks it completed. A bot signs in at the fake's token endpoint, which issues a token
+to any client assertion and records it.
 """
 
 from __future__ import annotations
@@ -27,10 +28,18 @@ from starlette.routing import Route
 
 STREAMS = Path(__file__).parent / "fixtures" / "streams"
 _POLL_S = 0.05
+_DUPLICATE: dict[str, Any] = json.loads((STREAMS / "duplicate.jsonl").read_text(encoding="utf-8"))
 _MESSAGES = {
     "running": "an answer with this turn key is running",
     "completed": "an answer with this turn key completed",
 }
+
+
+def refusal(reason: str, run_id: str) -> tuple[int, dict[str, Any]]:
+    """The contract's `duplicate` refusal with this reason and run id, as the status and
+    detail `FakeLoom.errors` holds."""
+    changed = {"message": _MESSAGES[reason], "reason": reason, "run_id": run_id}
+    return _DUPLICATE["status"], {**_DUPLICATE["detail"], **changed}
 
 
 def _replaced(value: Any, old: str, new: str) -> Any:
@@ -118,17 +127,8 @@ class FakeLoom:
         if reason:
             with self._lock:
                 self.refused[reason] += 1
-            detail = {
-                "category": "input",
-                "code": "ANSWER_ALREADY_STARTED",
-                "message": _MESSAGES[reason],
-                "next_step": "This question is already being answered; use that answer.",
-                "outcome": "duplicate",
-                "reason": reason,
-                "retryable": False,
-                "run_id": run_id,
-            }
-            return JSONResponse({"detail": detail}, 409, {"X-Request-Id": request_id})
+            status, detail = refusal(reason, run_id)
+            return JSONResponse({"detail": detail}, status, {"X-Request-Id": request_id})
         events = _replaced(self.events, "<run_id>", run_id)
         answer = self.answers.get(question)
         return StreamingResponse(

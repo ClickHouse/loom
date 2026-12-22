@@ -2,8 +2,8 @@
 
 A turn picked again after a lost lease, a drain or `chat-app replay` first looks for the
 answer an earlier attempt posted, and settles from it instead of asking again. Every post
-goes through `Runner.post`, which fences the lease first: a replica whose lease another
-one took posts nothing.
+goes through `Runner.post`. It fences the lease first, so a replica whose lease another
+one took posts nothing, and it posts only an entry of the message inventory.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import asyncio
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from loom_chat_app import logs, metrics
+from loom_chat_app import inventory, logs, metrics
 from loom_chat_app.adapters.base import Adapter, MessageRef, PlatformError, Posted, Target
 from loom_chat_app.admission import Admission, Refuse
 from loom_chat_app.config import ChatAppConfig
@@ -21,9 +21,6 @@ from loom_chat_app.store.base import REPLAYED, Store, StoreUnavailable, Turn, po
 
 Part = Literal["answer", "progress", "stopped", "note", "chart", "pointer"]
 
-# Posted where the answer would go when Loom completed the answer but no post of it is
-# found. Not `typing.Final`: `loom_client.Final` is imported here.
-LOST_ANSWER = "I lost this answer while posting it; please ask again. Request {request_id}."
 # The reason a drain hands a turn back with. Its attempt is not counted, but it may have
 # posted the answer before the drain cancelled it.
 DRAINED = "drained"
@@ -113,7 +110,12 @@ class Runner:
         if answer is None:
             raise LoomFailure.empty(req)
         await self.post(
-            turn, self.answer_target(turn), answer.text, part="answer", run_id=answer.run_id
+            turn,
+            self.answer_target(turn),
+            "answer",
+            {"answer": answer.text},
+            part="answer",
+            run_id=answer.run_id,
         )
         await self.finish(
             turn,
@@ -140,8 +142,14 @@ class Runner:
         elif f.code == "ANSWER_ALREADY_STARTED":
             # It ended: posted by whoever ran it, or lost on the way.
             if not await self._resume(turn, run_id=f.run_id, request_id=f.request_id):
-                text = LOST_ANSWER.format(request_id=f.request_id)
-                await self.post(turn, self.answer_target(turn), text, part="note", run_id=f.run_id)
+                await self.post(
+                    turn,
+                    self.answer_target(turn),
+                    "lost_answer",
+                    {"request_id": f.request_id},
+                    part="note",
+                    run_id=f.run_id,
+                )
                 await self.finish(
                     turn,
                     "failed",
@@ -169,14 +177,23 @@ class Runner:
         return True
 
     async def post(
-        self, turn: Turn, target: Target, text: str, *, part: Part, run_id: str = ""
+        self,
+        turn: Turn,
+        target: Target,
+        entry_id: str,
+        vars: Mapping[str, str],
+        *,
+        part: Part,
+        run_id: str = "",
     ) -> Posted:
-        """The one place a running turn posts: the fence, the post with the metadata
-        that marks it as the app's, then its record in `marks.posted`."""
+        """The one place a running turn posts: the fence, the inventory entry rendered
+        for the adapter, the post with the metadata that marks it as the app's, then its
+        record in `marks.posted`."""
         if not await self.store.fence(turn.turn_id, self.holder, self.cfg.store.lease_ttl_s):
             raise LeaseLost(turn.turn_id)
+        payload = inventory.render(self.adapter, entry_id, vars)
         metadata = {"type": "loom_answer", "run_id": run_id, "turn_id": turn.turn_id, "part": part}
-        posted = await self.adapter.post(target, text, metadata=metadata)
+        posted = await self.adapter.post(target, payload, metadata=metadata)
         if part != "progress":
             await self.store.add_posted(turn.turn_id, _item(posted, part))
         return posted

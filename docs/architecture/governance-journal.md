@@ -279,8 +279,9 @@ reach governance rows under their own record). A path over every content
 table covers removals from the erasure census's tables and no governance write.
 
 `ungoverned(reason)` writes governance rows with no record when the write changes no value:
-a one-time step that copies rows between stores, a mirror of a Postgres head, the
-deletion of revocations and invitations past their expiry. It covers governance tables
+a one-time step that copies rows between stores, a mirror of a Postgres head, a recorded
+legal hold a reconcile inserts into ClickHouse as recorded, the deletion of revocations
+and invitations past their expiry. It covers governance tables
 only: an instance import, which lands another instance's rows as its export held them,
 runs inside both `ungoverned` and the `instance.import` housekeeping path.
 
