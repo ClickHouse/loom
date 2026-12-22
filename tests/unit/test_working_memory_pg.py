@@ -306,21 +306,22 @@ async def test_get_and_render_read_postgres(store: Store) -> None:
     assert store.fetched == (*IDENTITY.values(), ["notes"], 20)
 
 
-async def test_a_get_judges_the_block_by_its_label_in_the_postgres_read_alone(
+async def test_a_get_answers_a_block_the_label_scope_hides_as_missing(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`pg_working_memory.get` applies `admits` and returns no label column. Fails when the
-    handler loads the scope again to test a row that no longer holds the columns."""
-    asked: list[tuple[str, tuple[str, ...] | None]] = []
+    """Fails when a get serves a block carrying a removal entry the reader does not hold,
+    or answers a block that carries none as missing."""
+    entry = "finance#0:default_label"
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        asked.append((org, targets))
-        return LabelScope(targets=targets)
+        return LabelScope(targets=targets, unheld={"n": (entry,)})
 
     await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="hello"))
     monkeypatch.setattr(label_scope, "_loader", load)
     got = await wm.handle_working_memory_get(_input(WorkingMemoryGetInput))
-    assert got.found and asked == [("o", ("n",))]
+    assert got.found and got.content == "hello"
+    store.rows[KEY]["reach_removed"] = [entry]
+    assert not (await wm.handle_working_memory_get(_input(WorkingMemoryGetInput))).found
 
 
 async def test_a_key_postgres_cannot_store_is_never_read(store: Store) -> None:

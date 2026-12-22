@@ -220,6 +220,21 @@ def test_the_postgres_condition_reads_the_entries_from_the_row_document() -> Non
     assert "jsonb_array_length((row->'reach_removed'))" in sql
 
 
+def test_the_postgres_names_alone_are_the_targets_and_their_readable_shadows() -> None:
+    """Fails when the Postgres names-alone form binds a value into the text, names anything
+    but the targets and their readable shadows, tests a label field, or keeps a reserved
+    name of an org-wide read."""
+    scope = LabelScope(targets=("t",), unheld={"t": ("r#0:public",)}, shadows={"t~derived": (5,)})
+    args: list[Any] = ["org"]
+    bind = label_scope.binder(args)
+    assert label_scope.pg_key(scope, bind, alias="h") == "h.namespace = ANY($2::text[])"
+    assert args == ["org", ["t", "t~derived"]]
+    org_wide: list[Any] = []
+    bind = label_scope.binder(org_wide)
+    assert label_scope.pg_key(LabelScope(targets=None), bind) == "namespace !~ $1::text"
+    assert org_wide == [naming.RESERVED_NAME_PATTERN]
+
+
 def test_present_names_the_target_of_a_shadow() -> None:
     """Fails when a reply would name a reserved shadow, or a plain, mirror or code-store
     name is changed."""

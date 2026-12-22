@@ -382,12 +382,12 @@ The other labelled tables follow the same placement:
   so another identity's version answers. The change feed judges the two versions a change
   compares and counts only the versions the condition admits. The upstream ladder ends a
   key's list above its first hidden version, which then reads as cut. Under the Postgres
-  authority the heads the ladder is checked against are read under the whole condition
-  (`pg_memory.head_versions_at_keys`), so a hidden head is no head there either and its
-  identity reads as cut, never as lagging. A statement that only names keys or versions,
-  or reads a fact of a key's whole history (its newest version, whether any version is
-  `high`), reads the names alone, and the text of a version is read again under the whole
-  condition.
+  authority the heads the ladder is checked against are read by the names alone and judged
+  by their label fields (`upstream_reads.pg_head_versions`): an identity whose head is
+  hidden reads as cut with no version, never as lagging, even while the history holds only
+  an older, readable version. A statement that only names keys or versions, or reads a
+  fact of a key's whole history (its newest version, whether any version is `high`), reads
+  the names alone, and the text of a version is read again under the whole condition.
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving

@@ -9,13 +9,14 @@ second statement reads the state and cause of each kind version (`version_states
 namespace without kinds reads no `tags`; a caller that reads no state, or the states it
 needs beside the ladder, turns it off. The value of a version is read only where two
 hashes differ (`past_time.version_rows`). Under the Postgres authority `pg_head_versions`
-reads the heads the history must hold for the read to be caught up. The worklist narrows the
-upstream keys it evaluates to those whose rows changed after the first edge into them
-(`changed_upstreams`), and in a namespace that holds kind rows (`holds_state_rows`) also to
-those whose refuted or set-aside state began after it or before an edge into them was
-declared, or ended after it, but for a decision restored since it was set aside: it holds
-no `set-aside:` tag to find it by. `keys_of_ids` finds the key a row named by id is stored
-at: where a moved row went.
+reads the heads the history must hold for the read to be caught up, and the identities
+whose head the label scope hides. The worklist narrows the upstream keys it evaluates to
+those whose rows changed after the first edge into them (`changed_upstreams`), and in a
+namespace that holds kind rows (`holds_state_rows`) also to those whose refuted or
+set-aside state began after it or before an edge into them was declared, or ended after
+it, but for a decision restored since it was set aside: it holds no `set-aside:` tag to
+find it by. `keys_of_ids` finds the key a row named by id is stored at: where a moved row
+went.
 
 `decision_changes_since` and `decision_lapses_since` read a namespace's decision keys
 whose rows or records took a version, or whose live rows lapsed, since a cursor: a check
@@ -27,7 +28,9 @@ names alone: the ladder judges each version it reads by its label columns
 or keys only name what the ladder then judges. The rule reads a key's versions as a run
 in time, so a version the request may not read is not dropped from the run, which would
 give its time to the version below it: the identity's list ends above it and reads as cut
-there, and the rule answers unknown where it would need the versions below.
+there, and the rule answers unknown where it would need the versions below. Under the
+Postgres authority the heads read beside the ladder are judged the same way, so an identity
+whose head is hidden reads as cut even before the history holds that head.
 """
 
 from __future__ import annotations
@@ -270,21 +273,30 @@ async def version_states(
 
 async def pg_head_versions(
     org: str, namespace: str, keys: Sequence[str], *, scope: ReadFilters
-) -> dict[KeyId, tuple[str, int]]:
+) -> tuple[dict[KeyId, tuple[str, int]], set[KeyId]]:
     """Under the Postgres authority, the `(memory_id, version)` of each head at `keys`
-    inside `scope` and the request's label scope, by identity and key; empty under
-    ClickHouse. A hidden head is no head, as `ladder_versions` lists no version of its
-    identity, so both authorities read that identity as cut."""
+    inside `scope` that the request's label scope admits, by identity and key, and the
+    identities whose head it hides; both empty under ClickHouse. A caller reads a hidden
+    head's identity as cut with no version, as `ladder_versions` reads one, whatever
+    version of it the history holds yet: one the history has not received would otherwise
+    leave its older version standing for the key."""
     if not pg.enabled():
-        return {}
-    rows = await pg_memory.head_versions_at_keys(org, namespace, keys, scope=scope)
-    return {
-        (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"])): (
-            str(r["memory_id"]),
-            int(r["version"]),
+        return {}, set()
+    label = await label_scope.scope(org, [namespace])
+    heads: dict[KeyId, tuple[str, int]] = {}
+    hidden: set[KeyId] = set()
+    for r in await pg_memory.head_versions_at_keys(org, namespace, keys, scope=scope, label=label):
+        key_id: KeyId = (
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["memory_key"]),
         )
-        for r in rows
-    }
+        if label_scope.admits(r, label):
+            heads[key_id] = (str(r["memory_id"]), int(r["version"]))
+        else:
+            hidden.add(key_id)
+    return heads, hidden
 
 
 # Whether the namespace holds a requirement, hypothesis or experiment row, or a decision row

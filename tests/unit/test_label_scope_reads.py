@@ -97,7 +97,8 @@ _USAGE_LEDGER = (
 )
 _SERVED_HEADS = (
     "reads the heads of rows a serving read already admitted, to check the revision that "
-    "read served or add its trust and review fields: it brings in no row the read left out"
+    "read served, add its trust and review fields, or date it for a search window: it "
+    "brings in no row the read left out"
 )
 _PG_REPORT = (
     "a Postgres report head holds no label column, so there is nothing to test; the "
