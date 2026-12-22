@@ -536,6 +536,53 @@ def test_a_run_indexes_the_tip_beside_a_first_index_stopped_after_its_watermark(
     assert store.state["git_head"] == tip
 
 
+def test_a_run_indexes_the_tip_beside_a_full_run_stopped_after_its_watermark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A full run wrote `git_head` and stopped before it cleared its cursor, which counted
+    the pinned tree's files. The pin stays beside them until the cursor is gone, so the
+    next run, at a tip with more files, drops both and indexes every file of the tip."""
+    from server.code.app.index import bootstrap
+
+    store, _plan = _harness(monkeypatch, tmp_path, _PATHS)
+    pinned, tip = "a" * 40, "f" * 40
+    grown = [*_PATHS, *(f"g{i}.py" for i in range(200))]
+    run: dict[str, Any] = {"head": pinned, "paths": _PATHS}
+
+    async def _head(*_a: object) -> str:
+        return str(run["head"])
+
+    async def _paths(_cfg: object, _args: object, _head: str) -> Any:
+        return list(run["paths"]), list(run["paths"])
+
+    indexed: list[str] = []
+    batch = code_backfill._held_batch
+
+    async def _batch(repo: Any, org: str, ns: str, chunk: list[str], **k: Any) -> str:
+        indexed.extend(chunk)
+        return await batch(repo, org, ns, chunk, **k)
+
+    async def _stamps(*_a: object) -> None:
+        if run["head"] == pinned:
+            raise _Interrupted("stamps")
+
+    monkeypatch.setattr(code_backfill, "_backfill_head", _head)
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _paths)
+    monkeypatch.setattr(code_backfill, "_held_batch", _batch)
+    monkeypatch.setattr(bootstrap, "record_backfill_stamps", _stamps)
+    with pytest.raises(_Interrupted):
+        _backfill()
+    assert store.state["git_head"] == pinned
+    assert store.state["backfill_cursor:index"] == str(len(_PATHS))
+    run.update(head=tip, paths=grown)
+    indexed.clear()
+    assert _backfill() == 0
+    assert sorted(indexed) == sorted(grown)
+    assert store.state["git_head"] == tip
+    assert store.state["backfill_head:index"] == ""
+    assert store.state["backfill_cursor:index"] == ""
+
+
 @pytest.mark.parametrize("watermark", ["c" * 40, "f" * 40], ids=["moved-on", "at-the-pin"])
 def test_a_run_given_the_pin_beside_a_watermark_indexes_every_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, watermark: str

@@ -603,7 +603,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # would stop the worker's first build, and never settles the stage from its coverage.
     sample = bool(args.limit)
     first_watermark = not await repo.get_state(org, ns, "git_head")
-    if not repair and not suffix and not (sample and first_watermark):
+    publish = not repair and not suffix and not (sample and first_watermark)
+    if publish:
         from server.code.app.index import history_bound
         from server.code.app.index.bootstrap import (
             HEAD_KEY,
@@ -620,7 +621,6 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             repo, org, ns, configured=cfg.source == "config"
         )
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
-        await repo.set_state(org, ns, HEAD_KEY, "")
         await record_backfill_stamps(repo, org, ns)
         if embedding:
             await settle_embedding_stage(repo, org, ns)
@@ -631,6 +631,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if not repair:
         # Cleared once the phase has published: an interrupted run resumes at the end.
         await repo.set_state(org, ns, cursor_key, "")
+    if publish:
+        # The pin goes after the cursor, as the worker's `_finish` clears it: a cursor
+        # beside a watermark and no pin would be resumed on the next run's tree.
+        await repo.set_state(org, ns, HEAD_KEY, "")
     if repair:
         print(f"repair complete at {head[:12]} (watermark untouched): {counters}")
         return backfill_index_exit_code(counters["files"], counters["errors"])
