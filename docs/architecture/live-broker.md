@@ -93,8 +93,9 @@ process takes its share, the cap divided by the processes the rate limits count
 (replicas × web workers), never below the lower of the cap and `ORG_FLOOR` (4), so a
 request can still run 4 legs at once when the processes outnumber the cap. A request's legs
 past its process's share wait for its own first ones: at the default cap of 32, a search
-of `knowledge_live_search_max_sources` (16) sources runs at most 32 ÷ processes of them at
-once, and 4 from 8 processes on. The deployment then runs at most the larger of the cap and
+of `knowledge_live_search_max_sources` (16) connected sources and as many live sources'
+search operations, 32 legs, runs at most 32 ÷ processes of them at once, and 4 from 8
+processes on. The deployment then runs at most the larger of the cap and
 `min(cap, 4) × processes` legs of one org at once; raise the cap with the process count for
 a full fan-out on every process.
 
@@ -317,7 +318,10 @@ probe: an error with a code, an end at the target's own time limit, and a run st
 kill at the deadline that the target confirmed. What the target answered for a reader's
 statement thus never opens the breaker that the source's named operations share. A plan or
 estimate statement cut at the deadline, a kill the target did not confirm, a dropped
-connection and a client timeout still count: they are how a hung target answers.
+connection and a client timeout still count: they are how a hung target answers. A
+`search.query` leg of a live source's search operation frees the probe on an error the
+target answered with a code, which the search's words can cause (a needle or a pattern the
+statement refuses); its cut at the deadline still counts.
 
 Outside [private work](#private-work), each transition is written as a `live.breaker`
 audit row with its `from` and `to` states, under the registration's name and namespace as
@@ -369,7 +373,9 @@ caller's log holds none of its names, and `leg_states` leaves the row out.
 deployment from these rows: its outcomes over the last day, and its breaker, open when
 any live process's last transition opened it (a process that stopped beating is left
 out). A private leg's row holds no outcome and is left out. Legs in flight are per process
-and not served.
+and not served. `live.source.list` keeps a namespace's states for 15 seconds in each
+process, half the dashboard's 30-second poll, so tabs open on one namespace share a read; a
+read that fails is not kept and is noted `leg_states_unread`.
 
 ## Reach
 
@@ -545,8 +551,11 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
   verified identity, the list's owner and the source's group evidence within
-  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A caller with no
-  verified identity passes only a list open to anyone. A connected source's list also
+  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A bot reading on
+  its own token passes as the principals the source's `reads_as` mapping names for its
+  labels, as a mirror read admits it
+  ([who may read](document-sources.md#who-may-read)). Any other caller with no verified
+  identity passes only a list open to anyone. A connected source's list also
   admits its owner, whose own account read it, even when the store withholds the share
   list; any other withheld list, and evidence that cannot be read, admit nobody.
   Otherwise the answer is `no_access` with every other field empty. A mirrored or
@@ -990,7 +999,10 @@ range that leaves out its start, and answers a too-wide range's `rewrite` with `
 more audit subject field. Ad hoc SQL adds no column: an earlier build refuses a call with
 `source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
 keeps the stored switch on its re-add, so turn a source's switch on once every replica
-runs this build.
+runs this build. A `live.source.list` whose `fields` names a column an earlier build does
+not serve, such as a namespace admin's `breaker`, `rate` or `pending`, is refused there
+with 422 naming it in `unknown_fields`; the dashboard's Health → Sources then reads the
+list again with every column, which that build answers without the column.
 
 A live source's cards add no table: the schema cards are knowledge documents and the
 catalogue lines are rows of the catalogue index. An earlier build has no live provider,

@@ -2,8 +2,9 @@
 the org_oidc_connections migration), on a database of the test's own (LOOM_PG_DSN): a row
 written and read back field by field, a change that keeps a blank secret and every field it
 leaves out, the two unique keys told apart by their constraint names, an enabled connection
-with no admin group refused, the serving index, the delete, and `loom secrets reseal` of
-the sealed secret."""
+with no admin group refused, the serving index, the delete, the credential inventory's row
+of each connection until `org.sso.delete`, and `loom secrets reseal` of the sealed
+secret."""
 
 from __future__ import annotations
 
@@ -138,6 +139,51 @@ async def test_delete_removes_the_row(dsn: str) -> None:
     assert not await org_connections.delete("acme", "not-a-uuid")
     assert await org_connections.rows("acme") == ()
     assert await org_connections.closed_orgs() == frozenset()
+
+
+async def test_each_connection_is_listed_until_it_is_deleted(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """credentials.list lists each sign-in connection of the org by its issuer, an enabled
+    one with its `sign_in` use and a disabled one with none, never its secret, and
+    org.sso.delete takes it out of the list."""
+    from server.auth.context import set_current_auth
+    from server.identity.api.models_credentials import CredentialsListInput
+    from server.identity.api.models_org_sso import OrgSsoDeleteInput
+    from server.identity.app.credentials import handle_credentials_list
+    from server.identity.app.org_sso import handle_delete
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    set_current_auth(None)
+    enabled = await _write()
+    disabled = await _write(issuer="https://idp2.acme.example", enabled=False)
+    assert isinstance(enabled, org_connections.Connection)
+    assert isinstance(disabled, org_connections.Connection)
+
+    async def listed() -> dict[str, list[tuple[str, str]]]:
+        out = await handle_credentials_list(
+            CredentialsListInput(org="acme", kinds=["sign_in_connection"])
+        )
+        text = out.model_dump_json()
+        assert "s3cret" not in text
+        assert enabled.client_secret_sealed[:12] not in text
+        for row in out.credentials:
+            assert (row.org, row.owner_scope, row.held_by, row.root) == (
+                "acme",
+                "org",
+                "loom",
+                "jwt",
+            )
+            assert row.age_days == 0 and row.holder is None
+        return {row.scope[0]: [(u.kind, u.name) for u in row.uses] for row in out.credentials}
+
+    assert await listed() == {
+        ISSUER: [("sign_in", enabled.connection_id)],
+        "https://idp2.acme.example": [],
+    }
+    gone = await handle_delete(OrgSsoDeleteInput(org="acme", connection_id=enabled.connection_id))
+    assert gone.deleted
+    assert await listed() == {"https://idp2.acme.example": []}
 
 
 async def test_reseal_seals_the_secret_again_under_the_new_root(

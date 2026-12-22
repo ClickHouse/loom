@@ -15,6 +15,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from server.operations.reply_shape import ReplyResume
+
 
 class DelegationConsentLinkInput(BaseModel):
     """Ask for a link a person opens to approve this bot reading as them. Called by the bot
@@ -80,7 +82,7 @@ class DelegationGrantOutput(BaseModel):
     )
 
 
-class DelegationListInput(BaseModel):
+class DelegationListInput(ReplyResume):
     """List the live consents that let bots read as people, each cut to the caller's view
     of the org: the caller's own, or as an org admin every person's."""
 

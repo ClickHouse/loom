@@ -31,6 +31,7 @@ from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     CursorOrderChangedError,
+    LimitExceededError,
     PastTimeUnsupportedError,
     ReplyBudgetTooSmallError,
     ValidationError,
@@ -51,6 +52,7 @@ from server.knowledge.api.models_discussion import DiscussionDocument
 from server.knowledge.api.models_knowledge import (
     GET_NARROW,
     DocumentPassage,
+    FetchItemOut,
     HiddenPassageOut,
     KnowledgeGetInput,
     KnowledgeGetOutput,
@@ -68,6 +70,7 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     drafts,
+    fetch_items,
     hidden_reads,
     legal_holds,
     lifecycle,
@@ -108,13 +111,16 @@ from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
-from server.knowledge.domain.text_owner import text_owner
+from server.knowledge.domain.text_owner import as_noted, text_owner
 from server.knowledge.store import document_parses
 from server.memory.app.read_receipts import note_document
+from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
+from server.operations.read_projection import FETCH_ALWAYS
 from server.operations.read_projection import resolve as _resolve_projection
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.app.copy_freshness import Withheld
@@ -123,13 +129,15 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A topic, a link, a date, anchor and decision warnings, the properties, the living
-# fields, a replacer and the protection come with a list row whatever `fields` names: a
-# reader that asked for one by name would get a 422 from a replica still on a build
-# without it. A projected row carries no key for one that holds null or the value of a
-# document without it, given here (`[]` for `open_drafts`: no draft waits); `properties`
-# is `{}`, not None, for a document parsed with no property.
+# The source class (which the MCP fence reads), a topic, a link, a date, anchor and
+# decision warnings, the properties, the living fields, a replacer and the protection
+# come with a list row whatever `fields` names: a reader that asked for one by name
+# would get a 422 from a replica still on a build without it. A projected row carries no
+# key for one that holds null or the value of a document without it, given here (`[]`
+# for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
+# parsed with no property.
 _LIST_WHEN_SET: Mapping[str, object] = {
+    "source_class": "",
     "topic": "",
     "source_link": None,
     "source_modified_at": None,
@@ -160,6 +168,13 @@ BAD_CHARS = "chars.end must be at least chars.start"
 BAD_RESUME = (
     "knowledge.get reads on by reply_offset and reply_set alone; send the cut.next it "
     "returned, unchanged"
+)
+# The refusals of a call that names no document, or `items` beside a field that reads
+# one document.
+SOURCE_URI_REQUIRED = "source_uri or items is required"
+ITEMS_WITH_SOURCE_URI = (
+    "items reads each document as current and whole or by its own range; send {names} on "
+    "a single-document call"
 )
 Key = tuple[str, str]  # (namespace, source_uri)
 # What the continuation of a read at a past time counts on each form of its answer: the
@@ -714,6 +729,7 @@ def list_entries(
             namespace=r["namespace"],
             source_uri=r["source_uri"],
             title=r["title"] or "",
+            source_class=r["source_class"],
             topic=facts.topics.get((r["namespace"], r["source_uri"]), ""),
             description=r.get("description") or "",
             tags=list(r["tags"]),
@@ -926,7 +942,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         shown = [r for r in rows if input.include_hidden or not r.hidden]
         chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in shown]
         labels = {r.chunk_idx: r.hidden_reason for r in shown if r.hidden_reason}
-        output = _outline_output(input, doc.title or "", chunks, labels)
+        output = _outline_output(input, doc.title or "", doc.source_class, chunks, labels)
         output.hidden_omitted = len(rows) - len(shown)
         return await anchor_views.outline(output, doc, chunks, anchors, marks)
     if not plan.marked:
@@ -953,7 +969,9 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     }
     from server.knowledge.app.source_search_proofs import SearchProofs
 
-    output = _outline_output(input, checked.row.title or "", chunks, labels)
+    output = _outline_output(
+        input, checked.row.title or "", checked.row.source_class, chunks, labels
+    )
     output.hidden_omitted = len(admitted) - len(kept)
     source_publication.retain_document(plan, checked)
     source_publication.retain(
@@ -987,7 +1005,9 @@ async def _outline_marks(doc: DocumentRow) -> list[tuple[str, MarkOut]]:
         op="knowledge.outline",
     )
     mode = mark_notes.write_mode(owner, verdicts.get(key, "publish"))
-    outs = marks_read.mark_outs(served, owner=owner, mode=mode)
+    # Over MCP the notes name a copied path by its field, which the reply fences.
+    noted = as_noted(owner, doc.source_class, fenced=current_budget().fences_copied_text)
+    outs = marks_read.mark_outs(served, owner=noted, mode=mode)
     return [(m.section_key, out) for m, out in zip(served.marks, outs, strict=True)]
 
 
@@ -1004,7 +1024,11 @@ def _outline_chunk(idx: int, content: str, metadata: str) -> Chunk:
 
 
 def _outline_output(
-    input: KnowledgeOutlineInput, title: str, chunks: list[Chunk], labels: Mapping[int, str]
+    input: KnowledgeOutlineInput,
+    title: str,
+    source_class: str,
+    chunks: list[Chunk],
+    labels: Mapping[int, str],
 ) -> KnowledgeOutlineOutput:
     """The outline of `chunks`; in `section_content`, a chunk the original hid (`labels`:
     chunk index -> reason) is led by its label on a line of its own."""
@@ -1041,6 +1065,7 @@ def _outline_output(
         found=True,
         source_uri=input.source_uri,
         title=title,
+        source_class=source_class,
         structured=bool(entries),
         chunk_count=len(chunks),
         sections=entries,
@@ -1057,19 +1082,23 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     time when it is the passages of an earlier ingestion (`_fit_passages`). A meeting or
     chat document answers its `discussion`, with a page of turns when `include_turns`. The
     address of a catalogue card of the namespace the reader is shown answers the card
-    (`catalog_fetch`); any other is a document's."""
+    (`catalog_fetch`); any other is a document's. A call that names `items` answers each
+    as such a read (`fetch_items`)."""
     from server.knowledge.app import catalog_fetch, source_access
 
+    _check_items(input)
+    # Before any read: an unknown field name is refused alike for every address. The names
+    # are an item's, a read of one document's and `deferred`, which every item keeps: a
+    # call of several reads each item as a call of one with the same `fields`.
+    keep = _resolve_projection(FetchItemOut, input.fields, always=FETCH_ALWAYS)
+    if input.items is not None:
+        return await _items_answer(input, keep)
     address = catalog_fetch.card_of(input)
     # The card is read before its refused fields are checked: an address that names no
     # card the reader is shown is a document's, which takes them.
     card = await catalog_fetch.get(input, address) if address is not None else None
     if card is not None:
-        catalog_fetch.check(input)
-        _check_lines(input)
-        _check_chars(input)
-        _fit_page(card, input)
-        return card
+        return _card_answer(card, input, keep)
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
@@ -1078,7 +1107,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     _check_chars(input)
     _check_machine(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
-        return await _past_answer(input)
+        return await _past_answer(input, keep)
     key = (input.namespace, input.source_uri)
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
@@ -1128,6 +1157,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
         # Last, so the page is measured with every other field the answer carries.
+        output._projection = keep
         _fit_page(output, input)
         return output
     finally:
@@ -1136,13 +1166,14 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         _drop(drafts_task)
 
 
-async def _past_answer(input: KnowledgeGetInput) -> KnowledgeGetOutput:
+async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) -> KnowledgeGetOutput:
     """The namespace's own document as recorded at `known_as_of` or `revision`
-    (`past_time.get_past`), paged by characters when that is its text and a passage at a
-    time when it is the passages of an earlier ingestion."""
+    (`past_time.get_past`), projected to `keep`, paged by characters when that is its text
+    and a passage at a time when it is the passages of an earlier ingestion."""
     from server.knowledge.app import past_time
 
     output = await past_time.get_past(input)
+    output._projection = keep
     unit = _PAST_UNITS.get(output.as_recorded)
     if unit is not None and input.reply_unit not in (None, unit):
         # The document was written again between two pages and the answer changed
@@ -1307,6 +1338,61 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
         )
 
 
+async def _items_answer(
+    input: KnowledgeGetInput, keep: frozenset[str] | None
+) -> KnowledgeGetOutput:
+    """The answer of a call that names `items`, each read as a read of one document is
+    (`fetch_items`) and projected to `keep`."""
+    if input.include_hidden:  # before any item is read
+        document_rules.require_person("include_hidden")
+    return await fetch_items.handle_items(input, handle_knowledge_get, keep)
+
+
+def _check_items(input: KnowledgeGetInput) -> None:
+    """Refuse a call that names no document, one that names `items` beside a field of a
+    read of one document, one that names more than `knowledge_fetch_max_items` and an
+    item's range a read of one document refuses, before any read. A catalogue card's item
+    is checked once its namespace is (`fetch_items.handle_items`)."""
+    if input.items is None:
+        if not input.source_uri:
+            raise ValidationError(SOURCE_URI_REQUIRED, reason="source_uri_required")
+        return
+    sent = [name for name, value in _single_document_fields(input) if value]
+    if sent:
+        raise ValidationError(
+            ITEMS_WITH_SOURCE_URI.format(names=", ".join(sent)),
+            reason="items_with_source_uri",
+            fields=sent,
+        )
+    limit = settings.knowledge_fetch_max_items
+    if len(input.items) > limit:
+        raise LimitExceededError(
+            field="items", setting="knowledge_fetch_max_items", limit=limit, sent=len(input.items)
+        )
+    for item in input.items:
+        one = fetch_items.item_input(input, item)
+        _check_lines(one)
+        _check_chars(one)
+
+
+def _single_document_fields(input: KnowledgeGetInput) -> tuple[tuple[str, bool], ...]:
+    """Whether the call sends each field that only a read of one document takes."""
+    return (
+        ("source_uri", bool(input.source_uri)),
+        ("lines", input.lines is not None),
+        ("chars", input.chars is not None),
+        ("known_as_of", input.known_as_of is not None),
+        ("revision", input.revision is not None),
+        ("include_turns", input.include_turns),
+        ("turns_cursor", input.turns_cursor is not None),
+        ("draft", input.draft is not None),
+        ("draft_id", input.draft_id is not None),
+        ("reply_offset", input.reply_offset is not None),
+        ("reply_set", input.reply_set is not None),
+        ("reply_unit", input.reply_unit is not None),
+    )
+
+
 def _check_lines(input: KnowledgeGetInput) -> None:
     """Refuse a range of `lines` `doc_lines.check_range` refuses."""
     if input.lines is not None:
@@ -1430,7 +1516,9 @@ def _living(
     verdict = document_rules.reader_verdict(reader, rules, actor=document_rules.review_actor())
     mode = mark_notes.write_mode(owner, verdict)
     output.text_owner = owner
-    output.write_note = mark_notes.get_line(owner, mode, revision=row.revision)
+    # Over MCP the notes name a copied path by its field, which the reply fences.
+    noted = as_noted(owner, row.source_class, fenced=current_budget().fences_copied_text)
+    output.write_note = mark_notes.get_line(noted, mode, revision=row.revision)
     if page is None:
         return
     key = (row.namespace, row.source_uri)
@@ -1442,7 +1530,7 @@ def _living(
     )
     lines = marks_read.section_lines(row.content, index, hidden=output._hidden_cuts)
     output.stale_sections = marks_read.mark_outs(
-        doc, owner=owner, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
+        doc, owner=noted, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
     )
     if page.rests_on is not None and index is not None:  # read from a record of this text
         decided = next((r.mark for r in raw if r.mark.cause == "decision" and r.mark.open), None)
@@ -1617,12 +1705,28 @@ def _passages_out(passages: Sequence[hidden_text.ServedPassage]) -> list[HiddenP
     ]
 
 
+def _card_answer(
+    card: KnowledgeGetOutput, input: KnowledgeGetInput, keep: frozenset[str] | None
+) -> KnowledgeGetOutput:
+    """The answer of `card`, the catalogue card the read addresses, once the fields a card
+    refuses are checked: projected to `keep` and paged as a document's answer is."""
+    from server.knowledge.app import catalog_fetch
+
+    catalog_fetch.check(input)
+    _check_lines(input)
+    _check_chars(input)
+    card._projection = keep
+    _fit_page(card, input)
+    return card
+
+
 def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     """Serve in `output` the page of the span the read asks for (`chars`, `lines`, else
     the whole text) from `reply_offset`, cut to what the reply budget leaves once every
     other field is filled: its text, its passages, the `range` it covers, whether the
     pages read cover the whole text and, for a cut, the `cut.next` that reads on. With no
-    budget the page is the rest of the span. An answer with no text is left as it is.
+    budget, or `fields` that leave `content` out, the page is the rest of the span. An
+    answer with no text is left as it is.
     Raises `ReplyBudgetTooSmallError` when the budget leaves no room for the text."""
     served = output._served
     if served is None:
@@ -1661,11 +1765,13 @@ def _planned(
     input: KnowledgeGetInput,
 ) -> fetch_page.Page:
     """The page of `req` in `text` that `budget` leaves room for once every other field of
-    `output` is measured; with no budget, the rest of the span."""
-    if budget.chars is None:
+    `output` is measured; with no budget, or none of the text served, the rest of the span."""
+    keep = output._projection
+    if budget.chars is None or (keep is not None and "content" not in keep):
         return fetch_page.plan_page(text, req, None)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
-    room = budget.chars - _without_text(output, input, req) - fetch_page.PAGE_MARGIN_CHARS
+    without = _without_text(output, input, req, fenced=budget.fences_copied_text)
+    room = budget.chars - without - fetch_page.PAGE_MARGIN_CHARS
     try:
         return fetch_page.plan_page(text, req, room)
     except fetch_page.PageTooSmall:
@@ -1705,19 +1811,32 @@ def _served_range(text: str, page: fetch_page.Page) -> TextRange:
     )
 
 
+# The one character the skeleton of a page holds for its text (`_without_text`): a blank
+# text is not fenced, and this one is, as the page's text will be.
+_TEXT_STAND_IN = "x"
+
+
 def _without_text(
-    output: KnowledgeGetOutput, input: KnowledgeGetInput, req: fetch_page.PageRequest
+    output: KnowledgeGetOutput,
+    input: KnowledgeGetInput,
+    req: fetch_page.PageRequest,
+    *,
+    fenced: bool,
 ) -> int:
     """What the answer takes without its text, as `units.reply_chars` measures a reply:
     with every passage of the span at its offset in the text, and the longest `range`,
-    count of controls and `cut` the read can name."""
+    count of controls and `cut` the read can name. When the transport sends it `fenced`
+    (`ReplyBudget.fences_copied_text`, MCP), a document copied from outside Loom is
+    measured as the reply fences it (`prompt_fence.fence_untrusted`): its fields fenced,
+    the fence its text sits in, and the line before the text block that says what the
+    markers mean."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
     passages = served.passages if served is not None else ()
     skeleton = output.model_copy(
         update={
-            "content": "",
+            "content": _TEXT_STAND_IN,
             "hidden_passages": _passages_out(
                 [p for p in passages if p.end > req.start and p.start < req.end]
             ),
@@ -1734,7 +1853,12 @@ def _without_text(
             ),
         }
     )
-    return units.reply_chars(skeleton.model_dump(mode="json"))
+    sent, note = skeleton.model_dump(mode="json"), 0
+    if fenced:
+        nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
+        sent, count = prompt_fence.fence_untrusted(sent, nonce)
+        note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
+    return units.reply_chars(sent) - len(_TEXT_STAND_IN) + note
 
 
 def _next_call(
@@ -1745,15 +1869,11 @@ def _next_call(
     own `reply_chars`, and the digest of what this page read. A read at a past time also
     names the instant and the unit, since the answer there can change form between pages
     (`KnowledgeGetInput.reply_unit`)."""
-    arguments: dict[str, Any] = {"source_uri": input.source_uri, "namespace": input.namespace}
-    if input.include_superseded:
-        arguments["include_superseded"] = True
-    if input.include_hidden:
-        arguments["include_hidden"] = True
-    if input.machine_authored != "demote":
-        arguments["machine_authored"] = input.machine_authored
-    if input.reply_chars is not None:
-        arguments["reply_chars"] = input.reply_chars
+    arguments: dict[str, Any] = {
+        "source_uri": input.source_uri,
+        "namespace": input.namespace,
+        **fetch_items.carried_arguments(input),
+    }
     if input.chars is not None:
         arguments["chars"] = input.chars.model_dump()
     if input.lines is not None:
@@ -1776,10 +1896,10 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     passages, and `reply_set` digests the passages read. A continuation whose `reply_set`
     names other passages, or a page of the text the read answered before the document was
     written again, counts nothing of these: they are served from the first, with
-    `set_changed`, and the pages after count from there. With no budget the page is every
-    passage from the offset. A passage is never clipped: one that alone overflows refuses
-    with `ReplyBudgetTooSmallError`. The passages are digested only for a `reply_set` to
-    compare or a cut to name."""
+    `set_changed`, and the pages after count from there. With no budget, or `fields` that
+    leave `passages` out, the page is every passage from the offset. A passage is never
+    clipped: one that alone overflows refuses with `ReplyBudgetTooSmallError`. The
+    passages are digested only for a `reply_set` to compare or a cut to name."""
     budget = current_budget()
     if budget.chars is None and input.reply_offset is None:
         return  # nothing to cut, skip or compare
@@ -1790,7 +1910,8 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
         output.set_changed = True
     offset = 0 if changed else input.reply_offset or 0
     rest = output.passages = held[offset:]
-    if budget.chars is None or not rest:
+    keep = output._projection
+    if budget.chars is None or not rest or (keep is not None and "passages" not in keep):
         return
     assert budget.bound_by is not None  # a budget that holds chars names what set it
     skeleton = output.model_copy(

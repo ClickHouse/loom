@@ -35,8 +35,11 @@ from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 # not a setting: a copy removed for privacy is gone within it (the purge worker's pass
 # plus the vector purge's bound, `PURGE_DUE_BY`)
 PURGE_LEAD: Final = timedelta(hours=24)
-DEFAULT_DAYS: Final = 28  # a rolling source's window when it sets none
-CEILING_DAYS: Final = 30  # the most days a Drive source's terms keep a copy
+# not a setting: the window of every stored source that sets no `rolling_days`
+DEFAULT_DAYS: Final = 28
+# not a setting: the most days a Drive source's terms keep a copy; a source passes it only
+# with a terms attestation
+CEILING_DAYS: Final = 30
 MIN_DAYS: Final = 2  # not a setting: the window less PURGE_LEAD must be a day or more
 MAX_ATTESTED_DAYS: Final = 365  # not a setting: wire contract with a terms attestation
 # not a setting: how long past its re-derive age a copy may wait for its turn before its

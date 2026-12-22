@@ -210,7 +210,7 @@ The tracker record of up to ten issue / PR numbers: component, severity, bisect 
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `numbers` | `list[int]` | required | Issue or PR numbers to read (1–10); duplicates fold and numbers <= 0 are dropped. |
+| `numbers` | `list[int]` | required | Issue or PR numbers to read (1–10); duplicates fold and numbers &lt;= 0 are dropped. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

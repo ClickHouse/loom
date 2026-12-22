@@ -1,8 +1,8 @@
 """`loom docs ls | cat | grep` (the Python SDK's commands) over a scripted server: grep's
 output and exit codes, its pages and the context lines it does not print twice, a folder's
-entries in path order, a document's raw text and numbered ranges, the knowledge address
-of several namespaces, escaping on a terminal, and exit 2 on a server that does not
-support what a command asked."""
+entries in path order, a document's raw text and numbered ranges, several documents read
+in one call under their headers, the knowledge address of several namespaces, escaping on
+a terminal, and exit 2 on a server that does not support what a command asked."""
 
 from __future__ import annotations
 
@@ -979,3 +979,245 @@ def test_cat_turns_exit_codes(wired: Wire, capsys: pytest.CaptureFixture[str]) -
         "",
         "this server does not support include_turns; nothing was printed\n",
     )
+
+
+def _item(uri: str, content: str | None, **more: Any) -> dict[str, Any]:
+    """An item of an answer of several documents: found with `content`, else missing."""
+    if content is None:
+        return {"found": False, "source_uri": uri, "namespace": "team", "deferred": False, **more}
+    return {
+        "found": True,
+        "source_uri": uri,
+        "namespace": "team",
+        "deferred": False,
+        "content": content,
+        **more,
+    }
+
+
+def _several(*items: dict[str, Any], follow: dict[str, Any] | None = None) -> dict[str, Any]:
+    cut = {"truncated": True, "cut": {"reason": "reply_budget", "next": follow}} if follow else {}
+    return {"found": True, "source_uri": "", "items": list(items), "truncated": False, **cut}
+
+
+def test_cat_of_several_addresses_prints_each_under_its_header(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the addresses are not sent as one call's items in their namespaces, when
+    a document is printed without its header or out of order, or when --lines is not sent
+    for each."""
+    server = wired(
+        ScriptedServer(knowledge_get=[_several(_item("a.md", "one\n"), _item("b.md", "two"))])
+    )
+    code, out, err = _docs(capsys, "cat", "a.md", "knowledge:other/b.md")
+    assert (code, out, err) == (0, "==> a.md <==\none\n\n==> knowledge:other/b.md <==\ntwo\n", "")
+    (sent,) = server.bodies["knowledge.get"]
+    assert sent["items"] == [
+        {"source_uri": "a.md", "namespace": "team"},
+        {"source_uri": "b.md", "namespace": "other"},
+    ]
+    assert (sent["namespace"], "source_uri" in sent) == ("team", False)
+    rows = {"range": {"char_start": 0, "char_end": 9, "line_start": 4, "line_end": 5}}
+    server = wired(
+        ScriptedServer(
+            knowledge_get=[_several(_item("a.md", "four\nfive", **rows), _item("b.md", "x"))]
+        )
+    )
+    code, out, _ = _docs(capsys, "cat", "a.md", "b.md", "--lines", "4:", "-n")
+    assert (code, out) == (0, "==> a.md <==\na.md:4:four\na.md:5:five\n\n==> b.md <==\nb.md:1:x\n")
+    lines = [item["lines"] for item in server.bodies["knowledge.get"][0]["items"]]
+    assert lines == [{"start": 4, "end": cli_docs_files.CAT_LAST_LINE}] * 2
+
+
+def test_cat_of_several_with_one_missing_names_it_and_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """As `cat` of the missing address alone exits."""
+    replies = [_several(_item("a.md", "one"), _item("gone.md", None))]
+    wired(ScriptedServer(knowledge_get=list(replies)))
+    assert _docs(capsys, "cat", "a.md", "gone.md") == (
+        2,
+        "==> a.md <==\none\n",
+        "loom docs cat: gone.md: no such document\n",
+    )
+    # --json prints every answer and names the missing one on standard error all the same.
+    wired(ScriptedServer(knowledge_get=list(replies)))
+    code, out, err = _docs(capsys, "cat", "a.md", "gone.md", "--json")
+    assert (code, err) == (2, "loom docs cat: gone.md: no such document\n")
+    assert json.loads(out) == [_item("a.md", "one"), _item("gone.md", None)]
+
+
+def test_cat_of_several_names_an_item_left_unread_and_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An answer that defers an item and names no `cut.next` that reads it: the item is
+    named as stopped at the start of its span, never as missing."""
+    deferred = {"found": None, "source_uri": "b.md", "namespace": "team", "deferred": True}
+    stopped = {**_several(_item("a.md", "one"), deferred), "truncated": True}
+    wired(ScriptedServer(knowledge_get=[stopped]))
+    assert _docs(capsys, "cat", "a.md", "b.md", "--chars", "5:") == (
+        2,
+        "==> a.md <==\none\n",
+        "loom docs cat: b.md: stopped at character 5: the server cut its answer and names no "
+        "call that reads on\n",
+    )
+
+
+def test_cat_of_several_with_no_text_in_the_range_exits_1(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(ScriptedServer(knowledge_get=[_several(_item("a.md", ""), _item("b.md", ""))]))
+    assert _docs(capsys, "cat", "a.md", "b.md", "--lines", "90:99") == (
+        1,
+        "==> a.md <==\n\n==> b.md <==\n",
+        "",
+    )
+
+
+def test_cat_turns_of_two_addresses_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(ScriptedServer())
+    assert _docs(capsys, "cat", "a.md", "b.md", "--turns") == (
+        2,
+        "",
+        "loom docs cat: --turns reads one address\n",
+    )
+    assert server.sent("knowledge.get") == []
+
+
+def test_cat_of_several_follows_cut_next_and_prints_one_json_array(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the deferred items are not read by the answer's `cut.next` as given, or
+    when --json prints anything but one array of the item answers in the order named."""
+    follow = {
+        "op": "knowledge.get",
+        "arguments": {"namespace": "team", "items": [{"source_uri": "b.md"}]},
+    }
+    deferred = {"found": None, "source_uri": "b.md", "namespace": "team", "deferred": True}
+    replies = [
+        _several(_item("a.md", "one"), deferred, follow=follow),
+        _several(_item("b.md", "two")),
+    ]
+    server = wired(ScriptedServer(knowledge_get=list(replies)))
+    code, out, err = _docs(capsys, "cat", "a.md", "b.md", "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out) == [_item("a.md", "one"), _item("b.md", "two")]
+    assert server.bodies["knowledge.get"][1] == {"org": "acme", **follow["arguments"]}
+
+
+def test_cat_reads_a_paged_first_item_whole(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two addresses with --reply-chars, the first longer than the budget: it is printed
+    whole under its header, then the second; --json prints two item answers, the first's
+    content the whole text, complete and with no cut."""
+    on = {
+        "source_uri": "a.md",
+        "namespace": "team",
+        "reply_chars": 900,
+        "reply_offset": 3,
+        "reply_set": "a" * 32,
+    }
+    first = {**_page_of("one", 0, 7, {"op": "knowledge.get", "arguments": on}), "namespace": "team"}
+    rest = {
+        "op": "knowledge.get",
+        "arguments": {"namespace": "team", "items": [{"source_uri": "b.md"}]},
+    }
+    deferred = {"found": None, "source_uri": "b.md", "namespace": "team", "deferred": True}
+    replies = [
+        _several({**first, "deferred": False}, deferred, follow=rest),
+        _several(_item("b.md", "second")),
+        _page_of(" two\n", 3, 8),
+    ]
+    server = wired(ScriptedServer(knowledge_get=list(replies)))
+    code, out, err = _docs(capsys, "cat", "a.md", "b.md", "--reply-chars", "900")
+    assert (code, out, err) == (0, "==> a.md <==\none two\n\n==> b.md <==\nsecond\n", "")
+    assert server.bodies["knowledge.get"][0]["reply_chars"] == 900
+    assert server.bodies["knowledge.get"][2] == {"org": "acme", **on}
+    wired(ScriptedServer(knowledge_get=list(replies)))
+    code, out, _ = _docs(capsys, "cat", "a.md", "b.md", "--reply-chars", "900", "--json")
+    whole, second = json.loads(out)
+    assert (whole["content"], whole["complete"], whole.get("cut")) == ("one two\n", True, None)
+    assert whole["range"] == {"char_start": 0, "char_end": 8} and second["content"] == "second"
+
+
+def test_cat_of_several_names_a_read_that_stopped_short_and_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A document whose pages read two versions of its text, and one whose text was cut
+    with no `cut.next`: each is printed as read, then named with where it stopped, as one
+    address's paged read names it, never printed as a whole document."""
+    on = {
+        "source_uri": "a.md",
+        "namespace": "team",
+        "reply_chars": 900,
+        "reply_offset": 3,
+        "reply_set": "a" * 32,
+    }
+    first = {**_page_of("one", 0, 7, {"op": "knowledge.get", "arguments": on}), "namespace": "team"}
+    cut = _item("b.md", "tw", truncated=True)
+    replies = [
+        _several({**first, "deferred": False}, cut),
+        _page_of(" two", 3, 7, set_changed=True),
+    ]
+    wired(ScriptedServer(knowledge_get=replies))
+    code, out, err = _docs(capsys, "cat", "a.md", "b.md", "--reply-chars", "900")
+    assert (code, out) == (2, "==> a.md <==\none two\n\n==> b.md <==\ntw\n")
+    assert err == (
+        "loom docs cat: a.md: stopped at character 7 of 7: the document changed between two "
+        "pages, which do not join; read it again\n"
+        "loom docs cat: b.md: stopped at character 2: the server cut its answer and names no "
+        "call that reads on\n"
+    )
+
+
+def test_cat_of_several_prints_the_notes_of_every_answer(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    follow = {
+        "op": "knowledge.get",
+        "arguments": {"namespace": "team", "items": [{"source_uri": "b.md"}]},
+    }
+    deferred = {"found": None, "source_uri": "b.md", "namespace": "team", "deferred": True}
+    replies = [
+        _several(_item("a.md", "one"), deferred, follow=follow),
+        {**_several(_item("b.md", "two")), **NOTED},
+    ]
+    wired(ScriptedServer(knowledge_get=replies))
+    assert _docs(capsys, "cat", "a.md", "b.md") == (
+        0,
+        "==> a.md <==\none\n\n==> b.md <==\ntwo\n",
+        NOTES,
+    )
+
+
+def test_cat_reads_several_addresses_in_the_one_org_they_resolve_to(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file of a checkout is read in its repository's org: with a knowledge address of
+    the agent's own org the call is refused before any read, and with another file of the
+    same repository it is sent there, in the repository's namespace."""
+
+    async def resolve(agent: Any, target: str, **_: Any) -> tuple[str, str]:
+        if target.endswith(".md") and not target.startswith("knowledge:"):
+            agent.org = "code"
+            return "repo-docs", target
+        return "notes", target.removeprefix("knowledge:notes/")
+
+    monkeypatch.setattr(cli_docs_files, "resolve_document", resolve)
+    server = wired(ScriptedServer())
+    assert _docs(capsys, "cat", "README.md", "knowledge:notes/plan.md") == (
+        2,
+        "",
+        "loom docs cat: the addresses are in more than one org (code, acme); read each org's "
+        "documents in a cat of its own\n",
+    )
+    assert server.sent("knowledge.get") == []
+    server = wired(
+        ScriptedServer(knowledge_get=[_several(_item("README.md", "r"), _item("docs/a.md", "a"))])
+    )
+    assert _docs(capsys, "cat", "README.md", "docs/a.md")[0] == 0
+    (sent,) = server.bodies["knowledge.get"]
+    assert (sent["org"], sent["namespace"]) == ("code", "repo-docs")

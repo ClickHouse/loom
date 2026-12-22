@@ -1,11 +1,12 @@
 // The `knowledge.source.*` client, imported from here rather than through the `api.ts`
 // barrel (as `api/tasks.ts`): a re-export there adds bytes to the boot chunk, and only the
 // repository card's Sources facet and its dialogs call these.
-import { LONG_CALL_MS, post } from "../api";
+import { longSignal, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type {
   AccessRule,
   CapabilityKey,
+  DependencyHold,
   EffectiveRetention,
   FailedCounts,
   FailureClass,
@@ -31,6 +32,7 @@ import type {
   RulePreview,
   SourceForm,
   StoreCheck,
+  UpstreamDisabled,
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
@@ -199,6 +201,13 @@ export interface OrgSourceRow {
   /** Its failed items by class; null for a source a worker syncs, a mirrored source, and
    *  before a turn that read its waits; absent from an older server. */
   failed_counts?: FailedCounts | null;
+  /** The last turn's status as the source's sync block shows it: ok, failed, rate_limited,
+   *  upstream_disabled and the others; "" before any turn; absent from an older server. */
+  status?: string;
+  /** With `upstream_disabled`: the upstream's reason and what an admin does; null otherwise. */
+  disabled?: UpstreamDisabled | null;
+  /** The dependency holding the source's sync; null when none holds it. */
+  dependency_hold?: DependencyHold | null;
 }
 
 /** One live registration with a leg in the last 24 hours or a breaker change in the last 7
@@ -223,6 +232,9 @@ export interface OrgSourcePage {
   next: { op: string; arguments: Record<string, unknown> } | null;
   /** `<op>: <effect> (<reason>)` notes of what the answer left unread. */
   degraded?: string[];
+  /** Sync turns run at once on each pod that runs sync turns; null or absent when the
+   *  server does not report it. */
+  sync_concurrency?: number | null;
 }
 
 /** A page of the org's document sources (`rows: "synced"`) or live registrations
@@ -232,20 +244,6 @@ export function listOrgSources(
   opts: RequestOpts = {},
 ): Promise<OrgSourcePage> {
   return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
-}
-
-/** A namespace's live registration, the fields Health → Sources reads. */
-export interface LiveSourceEntry {
-  name: string;
-  engine: string;
-}
-
-/** The most live registrations one `live.source.list` call answers. */
-export const LIVE_SOURCES_MAX = 1000;
-
-/** A namespace's live registrations, the first `LIVE_SOURCES_MAX`. */
-export function listLiveSources(id: Ns, opts: RequestOpts = {}): Promise<{ sources: LiveSourceEntry[] }> {
-  return post("/v1/live.source.list", { org: id.org, namespace: id.namespace, limit: LIVE_SOURCES_MAX }, opts.signal);
 }
 
 export async function inspectKnowledgeSource(
@@ -520,11 +518,10 @@ export function previewWorkerSource(
   setup: WorkerSourceSetupBody,
   opts: RequestOpts = {},
 ): Promise<WorkerSourcePreview> {
-  const bound = AbortSignal.timeout(LONG_CALL_MS);
   return post(
     "/v1/knowledge.source.worker_preview",
     { org: id.org, namespace: id.namespace, ...setup },
-    opts.signal ? AbortSignal.any([opts.signal, bound]) : bound,
+    longSignal(opts.signal),
   );
 }
 

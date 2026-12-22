@@ -3,8 +3,8 @@ row's state, last sync and bound as `sync_health.health_rows` judges them, the r
 `rate_view` shows it to a namespace's admins alone, the error a namespace's readers are
 shown, a page's state, budget and admin reads run at once and a read that fails the call
 stops the others, a budget read that fails reads null, noted when a row would have shown a
-rate, a live read that fails reads empty with a note, and a live page keeps one row per name
-in the active namespaces. The Postgres page binds its key and the scope; the ClickHouse
+rate, a live read that fails reads empty with a note, and a live page keeps the legs of the
+registrations that stand in the active namespaces. The Postgres page binds its key and the scope; the ClickHouse
 statement is pinned in `test_knowledge_sources_ch_path`. CH-free."""
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,15 +28,20 @@ from server.knowledge.api.models_source_health import (
     SourceListOrgInput,
     SourceListOrgOutput,
 )
-from server.knowledge.api.models_sources import FailedCountsOut
+from server.knowledge.api.models_sources import (
+    DependencyHoldOut,
+    FailedCountsOut,
+    KnowledgeSourceDisabled,
+)
 from server.knowledge.app import source_health, sync_health
 from server.knowledge.app.sync_health import RateState
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import DISABLED_ACTION, MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import sources as store
-from server.live.app import broker
+from server.live.app import broker, registrations
 from server.live.app.broker import LiveLegState
 from server.observability import degradations
 from server.operations.base import Role
+from server.settings import settings
 
 ORG = "acme"
 NOW = datetime.now(UTC).replace(microsecond=0)
@@ -67,6 +73,8 @@ class World:
         self.rates: dict[str, RateState] | Exception = {}
         self.admins: set[str] = set()
         self.legs: list[LiveLegState] | Exception = []
+        # The source ids of registrations removed since their legs ran.
+        self.removed: set[str] = set()
         self.inactive: set[str] = set()
         self.auth: AuthInfo | None = None
         self.calls: dict[str, int] = {"states": 0, "rates": 0}
@@ -126,6 +134,14 @@ class World:
             raise self.legs
         return self.legs
 
+    async def registered(self, org: str, namespaces: list[str]) -> list[SimpleNamespace]:
+        assert org == ORG and not isinstance(self.legs, Exception)
+        return [
+            SimpleNamespace(source_id=leg.source_id)
+            for leg in self.legs
+            if leg.namespace in namespaces and leg.source_id not in self.removed
+        ]
+
     async def admitted(self, scope: Any, names: Any) -> list[str]:
         return sorted(n for n in set(names) if n != "hidden")
 
@@ -148,6 +164,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(context, "admitted", w.admitted)
     monkeypatch.setattr(store, "inactive_namespaces", w.inactive_namespaces)
     monkeypatch.setattr(broker, "leg_states", w.leg_states)
+    monkeypatch.setattr(registrations, "rows", w.registered)
     # The handler's clock is the one the rows are written against: a pause two minutes
     # ahead stays ahead however long after import the test runs.
     monkeypatch.setattr(source_health, "utc_now", lambda: NOW)
@@ -162,6 +179,7 @@ async def _list(**body: Any) -> SourceListOrgOutput:
 def _leg(namespace: str, name: str, **over: Any) -> LiveLegState:
     fields: dict[str, Any] = {
         "namespace": namespace,
+        "source_id": f"src_{namespace}_{name}",
         "source_name": name,
         "engine": "clickhouse",
         "breaker": "closed",
@@ -289,6 +307,33 @@ async def test_a_row_carries_its_failed_items_by_class_as_its_readers_see_them(
     assert rows["mirrored"].failed_counts is None
 
 
+async def test_a_row_names_its_status_the_admin_action_and_the_dependency_held(
+    world: World,
+) -> None:
+    """Fails when a row cannot say that the upstream turned its API off and what an admin
+    does, which dependency holds the source, or reads anything more to say it."""
+    recent = NOW - timedelta(minutes=10)
+    off = {"reason": "accessnotconfigured", "action": DISABLED_ACTION, "at": "t"}
+    hold = {"dependency": "embedder", "since": "s", "until": "u", "backoff_s": 30.0}
+    world.sources = [_source("a", "off"), _source("a", "held"), _source("a", "new")]
+    for name, extra in (("off", {"disabled": off}), ("held", {"dependency_hold": hold})):
+        status = "upstream_disabled" if name == "off" else "dependency_hold"
+        state = _state(status, recent, "e")
+        state["detail"] = json.dumps({**json.loads(state["detail"]), **extra})
+        world.states[("a", name)] = state
+    rows = {r.name: r for r in (await _list()).sources}
+    assert (rows["off"].state, rows["off"].status) == ("not_syncing", "upstream_disabled")
+    assert rows["off"].disabled == KnowledgeSourceDisabled(**off)
+    assert rows["held"].status == "dependency_hold" and rows["held"].disabled is None
+    assert rows["held"].dependency_hold == DependencyHoldOut(**hold)
+    assert (rows["new"].status, rows["new"].disabled, rows["new"].dependency_hold) == (
+        "",
+        None,
+        None,
+    )
+    assert world.calls == {"states": 1, "rates": 1}
+
+
 async def test_a_connected_source_shows_no_rate_and_its_budget_is_not_read(
     world: World,
 ) -> None:
@@ -375,32 +420,34 @@ async def test_a_live_row_of_an_inactive_namespace_is_left_out(world: World) -> 
     assert [(r.namespace, r.name) for r in out.live] == [("a", "events"), ("z", "orders")]
 
 
-async def test_a_name_added_again_reads_as_one_live_row(world: World) -> None:
-    """A registration removed and added again keeps a leg state per source id: one row,
-    its outcomes summed, the worse breaker and its earliest opening, and a page that ends
-    on it skips nothing."""
+async def test_a_name_added_again_shows_the_registration_that_stands(world: World) -> None:
+    """A source removed and added again under its name keeps its old id's leg state: its row
+    shows the new registration's breaker and outcomes alone, as the namespace's own list
+    does; a source removed for good shows no row, and a page that ends on it skips nothing."""
     opened = NOW - timedelta(minutes=5)
     world.legs = [
-        _leg("a", "events", outcomes_24h={"searched": 2, "unavailable:upstream_error": 1}),
         _leg(
             "a",
             "events",
-            engine="native",
+            source_id="src_old",
             breaker="open",
             opened_at=opened,
             outcomes_24h={"unavailable:upstream_error": 3},
         ),
+        _leg("a", "events", source_id="src_new", outcomes_24h={"searched": 2}),
+        _leg("a", "gone", source_id="src_gone"),
         _leg("a", "orders"),
     ]
+    world.removed = {"src_old", "src_gone"}
     first = await _list(rows="live", page_size=1)
     assert first.live == [
         OrgLiveRow(
             namespace="a",
             name="events",
-            engine="native",
-            breaker="open",
-            opened_at=opened,
-            outcomes_24h={"searched": 2, "unavailable:upstream_error": 4},
+            engine="clickhouse",
+            breaker="closed",
+            opened_at=None,
+            outcomes_24h={"searched": 2},
             org_cap=8,
         )
     ]
@@ -411,6 +458,20 @@ async def test_a_name_added_again_reads_as_one_live_row(world: World) -> None:
 
 async def test_an_unread_live_table_reads_empty_with_a_note(world: World) -> None:
     world.legs = TimeoutError("audit")
+    out = await _list(rows="live")
+    assert (out.live, out.next) == ([], None)
+    assert degradations.current() == ["knowledge.source.list_org: live_unread (TimeoutError)"]
+
+
+async def test_an_unread_registration_list_reads_the_live_table_empty_with_a_note(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.legs = [_leg("a", "events")]
+
+    async def fails(org: str, namespaces: list[str]) -> list[Any]:
+        raise TimeoutError("registrations")
+
+    monkeypatch.setattr(registrations, "rows", fails)
     out = await _list(rows="live")
     assert (out.live, out.next) == ([], None)
     assert degradations.current() == ["knowledge.source.list_org: live_unread (TimeoutError)"]
@@ -478,6 +539,15 @@ async def test_the_answer_is_an_envelope_with_no_unread_count(world: World) -> N
     out = await _list()
     assert isinstance(out, Envelope) and out.namespaces_unread_count is None
     assert out.coverage is None and out.cut is None
+
+
+@pytest.mark.parametrize("rows", ["synced", "live"])
+async def test_each_page_names_the_sync_turns_a_pod_runs_at_once(
+    world: World, monkeypatch: pytest.MonkeyPatch, rows: str
+) -> None:
+    # The value in force on the answering replica, a runtime override included.
+    monkeypatch.setattr(settings, "knowledge_source_sync_concurrency", 8)
+    assert (await _list(rows=rows)).sync_concurrency == 8
 
 
 async def test_only_an_org_wide_admin_lists_the_org(world: World) -> None:

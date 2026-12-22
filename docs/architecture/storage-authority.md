@@ -3250,7 +3250,7 @@ such table and runs no statement on it.
 | Failure                                              | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Postgres unreachable                                 | writes, point reads, the reads of ClickHouse that wait at the barrier (`memory.list`, `memory.history`, `memory.definitions.disputes`, the `as_of` replays, `namespace.rollback`'s plan), the knowledge reads that check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.citations.check`) and the dataset ops (`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`) answer 503 `POSTGRES_UNAVAILABLE`, and a call sent with an idempotency key 503 `BACKEND_UNAVAILABLE` with `reason: "idempotency_unavailable"` before it runs; nothing falls back to ClickHouse's copy; every session-content op, `code.search` and the other code-plane reads included, answers 503 `BACKEND_UNAVAILABLE` (operation `session_protection`) before its own work to a caller whose process must run a mirror latch proof ([the session rule](document-sources.md#the-latch-under-the-postgres-authority)), and never falls back to the KeeperMap latch |
-| A commit's answer lost                               | 503 `POSTGRES_UNAVAILABLE` with `outcome_unknown: true`; a retry with the same idempotency key replays what committed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| A commit's answer lost                               | 503 `POSTGRES_UNAVAILABLE` with `outcome_unknown: true` (`BACKEND_UNAVAILABLE` when the bound of a claim cut the commit's wait): the write may be in force. A retry with the same idempotency key replays what committed for the memory writes that commit their key with their revisions (`memory.set`, `memory.bulk_set`, `memory.append_batch` and the update ops); any other op runs again ([a write sent alone](#a-write-sent-alone))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ClickHouse unreachable before a commit               | a commit that reads the namespace's review rule ([the write path](#the-write-path), step 4) answers 503 `OVERLOADED` with nothing committed; the required regression suites are read from Postgres                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ClickHouse unreachable after a commit                | the write is durable; its delivery is published once ClickHouse answers; semantic admissions and the reads that wait at the barrier in the namespace answer 503 `PROJECTION_BEHIND` until then                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | A writer dies after its commit                       | its lease runs out within `LOOM_PG_PUBLISH_LEASE_SECONDS`; the next admission in the namespace, or the worker, publishes the revision                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -3259,6 +3259,47 @@ such table and runs no statement on it.
 | A write built from an erased memory                  | 404 `RESOURCE_NOT_FOUND`, nothing committed: the erasure's deletion evidence refuses it at the commit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+
+### A write sent alone
+
+A statement sent outside a transaction commits on its own. When its commit's answer is lost
+(a standby wait the client's command timeout cut, a connection that ended), the client
+cannot tell it from a statement that never ran, and the call answers 503
+`POSTGRES_UNAVAILABLE` with `outcome_unknown: false`. That suits what a failover may lose:
+a lease, a claim, the state of a job or a delivery, a counter, a cursor, a sweep's
+deletion. A write in a transaction (`pg.transaction()`, or `pg.execute_in_transaction` for
+one statement) answers a lost commit with `outcome_unknown: true`, and so does one whose
+claim's bound cut the commit's wait (`leases.holding`, `leases.holding_all`): that 503 is
+`BACKEND_UNAVAILABLE`. An op that answers a claim's expiry with an error of its own
+carries that error's fields instead. Some writes a failover must not lose are sent alone too, among them a
+signing key, a service account, a governance record and the OAuth store's rows: for those,
+`outcome_unknown: false` does not say that nothing was written.
+
+The settings an org's admin writes commit in a transaction: `org.sso.set`, `org.sso.delete`,
+`org.issuers.set`, `org.issuers.delete`, `org.scim.issue`, `org.scim.revoke`,
+`org.set_retention` and `org.set_model_calls`. Their lost commit answer is 503 with
+`outcome_unknown: true`: `POSTGRES_UNAVAILABLE`, or `BACKEND_UNAVAILABLE` when the bound of the
+claim `org.set_retention` and `org.set_model_calls` write under cut the commit's wait. When the
+read that builds the answer of `org.sso.set` or `org.issuers.set` answers 503 after the commit,
+that 503 keeps its own code and carries `outcome_unknown: true`. The change may then be in force
+with no audit row, since only a call that answers writes one. Read the setting (`org.sso.get`,
+`org.issuers.get`, `org.retention`, `org.model_calls`) and send the call again: it runs again,
+with the same idempotency key too, and a call that answers writes its audit row.
+
+- `org.issuers.set`, `org.set_model_calls` and a change of a sign-in connection write the
+  same values again.
+- `org.set_retention` finds the value stored and answers the stored row without writing. A
+  lengthening whose first send landed leaves no widening record in the
+  [governance journal](governance-journal.md).
+- A new sign-in connection whose first send landed answers 409, since the org has a
+  connection for that issuer, and a 409 writes no audit row. `org.sso.get` lists the
+  connection; an `org.sso.set` naming its `connection_id` answers, and its audit row
+  records the connection as stored.
+- A delete or a revoke of what the first send removed answers `deleted: false` or
+  `revoked: 0`.
+- `org.scim.issue` keeps no replay and issues another token at each call, so the first one
+  may be live though nobody was shown it, and no audit row names it. Its error carries that
+  token's `token_id`: revoke it with `org.scim.revoke`, then issue again.
 
 ## No impact between modes
 
@@ -3279,15 +3320,18 @@ A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
   by its statement, so another FINAL read of its table is flagged. Each flag must match
   an entry of `tests/mode_shapes.py` for the op of its request: `P_ALLOWED` names the
   change that takes the statement off the path and the release it lands in, `P_KEPT` a
-  statement kept for good, with its reason. A flag no entry names fails, an entry no
-  request of its op matches fails, so the change that takes a statement off the path
-  deletes its entry, and an entry whose release the build has reached fails. An entry
-  for a read a process caches, or for a step only some writes reach, is not held to
-  every request: whichever request finds the cache cold sends it, whatever its op. It
-  fails when no request of the whole run matches it, unless it is for a step a race
-  between two writes decides. Under the ClickHouse authority `memory.set` must show its
-  insert fences, which shows the flags see a KeeperMap statement; CI's ClickHouse server
-  has no `LOOM_PG_DSN`, so a Postgres statement on one of these paths fails its request.
+  statement kept for good, with its reason. An entry for a sequential read of every
+  table a registry lists, such as the census a name's first write reads to decide its
+  owner, names every table its site reads but those whose rows Postgres answers for in
+  the in-use check. A flag no entry names fails, an entry no request of its op matches
+  fails, so the change that takes a statement off the path deletes its entry, and an
+  entry whose release the build has reached fails. An entry for a read a process
+  caches, or for a step only some writes reach, is not held to every request: whichever
+  request finds the cache cold sends it, whatever its op. It fails when no request of
+  the whole run matches it, unless it is for a step a race between two writes decides.
+  Under the ClickHouse authority `memory.set` must show its insert fences, which shows
+  the flags see a KeeperMap statement; CI's ClickHouse server has no `LOOM_PG_DSN`, so a
+  Postgres statement on one of these paths fails its request.
 - `tests/unit/test_pg_down_no_fallback.py` refuses every Postgres connection: each op it
   sends answers 503 `POSTGRES_UNAVAILABLE` and writes ClickHouse nothing but a lease.
   Every other memory and knowledge op is exempt with its reason.

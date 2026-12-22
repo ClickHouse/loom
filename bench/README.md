@@ -155,6 +155,11 @@ built from it is right.
   only, with no ClickHouse access and no model call, except that under
   `--op search.query` the server's default reranker ranks each search, which
   may call a model ([running](../docs/benchmarks/running.md#parity-replay)).
+- **`bot_parity_replay.py`** — a headless bot's parity: a recorded question set
+  asked through `assistant.ask` as a person, as a bot on its own token and as the bot's
+  delegation token for that person, with the mean overlap of the documents each pair's
+  answers cite, and a failure for any bot answer that cites a namespace outside the
+  token's roles (`/v1/whoami`). Three model calls a question.
 - **`beir_knowledge.py`** — BEIR passage retrieval through `knowledge.search`:
   nDCG@10, recall@10/100 and MRR@10 against the dataset's graded judgements;
   `--fetch` pulls one small dataset (checked against its published MD5) into
@@ -512,6 +517,11 @@ Latency, throughput and storage at scale.
   with the per-stage breakdown and event-loop lag every response carries.
   Point it at an isolated server from the branch under test, never at a
   shared process.
+- **`search_reply_chars.py`** — reply characters of a search at the server's
+  default bodies: `loom_search` over MCP and `memory.search` over HTTP at `top_k`
+  10 and 50, each question of a kept `longmemeval.py` run sent to its namespace.
+  It prints the median and p95 per call, explanation characters apart, under a
+  `--build` label, so one run per build compares a default change.
 - **`write_rate.py`** — writes at a fixed rate (`memory.set` and
   `conversation.append` against a server, or the append's inserts in-process:
   batched by default, as `ch_batched_inserts` sends them, and committed with

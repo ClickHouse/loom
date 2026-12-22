@@ -40,14 +40,18 @@ _SENTENCE_END: Final = re.compile(r"(?<=[.!?])\s")
 # each of which takes room on every page. `items` keeps the documents counted; `probe`
 # carries the missing fields and, since no narrower part gives them, the card's examples;
 # the server fills `rate` and `cost_30d` for a namespace admin alone.
-PRINTED_PARTS: Final = ("items", "mode", "probe", "rate", "cost_30d")
+PRINTED_PARTS: Final = ("items", "mode", "probe", "rate", "cost_30d", "mode_advice")
 
 CATALOG_HELP: Final = """\
 Each source's catalogue card in the namespaces you read (knowledge.catalog): its name, kind
 and type, the mode it is read at, how current it is, the documents you may read and the
 first sentence of its description, a line when its examples failed or its fields are no
-longer provided, and for a namespace admin its spend over 30 days and its upstream
-budget; then the repository document sets and each namespace's largest pushed sets.
+longer provided, a line per data set advised to move to another mode, and for a namespace
+admin its spend over 30 days and its upstream budget; then the repository document sets
+and each namespace's largest pushed sets. An admin applies a move with
+`loom call knowledge.source.update`, sending the move's `to` (under --json) as the data
+set's value in `modes`; on a rolling Drive source, which refuses `modes`, sending its
+`to.days` as `kind_options:='{"rolling_days": N}'`.
 --lint adds, for a namespace admin, the findings on each card's texts: `refuse` keeps a
 text from being saved or served, `advise` does not. --source and --kind keep the sources
 named. --json prints the operation's answers as one JSON array, one answer per page read,
@@ -165,11 +169,23 @@ def _probe_line(card: Mapping[str, Any]) -> str | None:
     return f"  probe: {'; '.join(parts)}" if parts else None
 
 
+def _advice_lines(card: Mapping[str, Any]) -> list[str]:
+    """One line per move of the card's mode advice: the data set, its rung now, the rung
+    advised and why."""
+    moves = (card.get("mode_advice") or {}).get("moves") or []
+    return [
+        f"  advice: {m.get('data_set')} {rung_text(m.get('current') or {})} -> "
+        f"{rung_text(m.get('to') or {})}: {', '.join(str(r) for r in m.get('reasons') or [])}"
+        for m in moves
+        if isinstance(m, Mapping)
+    ]
+
+
 def card_lines(card: Mapping[str, Any], *, lint: bool) -> list[str]:
     """One card: its name, kind and type, mode, state and documents; the first sentence of
     its description, or why it is withheld; the spend and the upstream budget when the card
-    carries them (a namespace admin's), and the examples' probe when it flags the card; with
-    `lint`, one line per finding."""
+    carries them (a namespace admin's), the examples' probe when it flags the card, and one
+    line per move of its mode advice; with `lint`, one line per finding."""
     computed = (card.get("mode") or {}).get("computed")
     documents = card.get("documents")
     head = (
@@ -189,6 +205,7 @@ def card_lines(card: Mapping[str, Any], *, lint: bool) -> list[str]:
         lines.append(_line(_rate_line(rate)))
     if probe := _probe_line(card):
         lines.append(_line(probe))
+    lines += [_line(advice) for advice in _advice_lines(card)]
     if lint:
         lines += [
             _line(

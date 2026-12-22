@@ -678,10 +678,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         unended=consent.UNENDED,
         ch=c,  # type: ignore[arg-type]
     ),
-    # The consents a person lists, cut to their view, and the one a revoke names by its id.
+    # The consents a person lists, cut to their view, the orgs a deployment-wide credential
+    # list reads them of, and the one a revoke names by its id.
     "delegation consent listing": lambda c: consent.listing(
         "acme", persons=["ada"], view=None, limit=10
     ),
+    "orgs holding a live consent": lambda c: consent.live_orgs(),
     "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
@@ -716,6 +718,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
         "acme", ["docs", "wiki"], limit=5, ch=c
     ),
+    # The registry rows a namespace erasure writes retired, on ClickHouse and in the
+    # ClickHouse leg under Postgres.
+    "retired mapped sources": lambda c: source_store.retire_mapped("acme", ["docs"], ch=c),  # type: ignore[arg-type]
+    "retired frozen sources": lambda c: source_store.retire_frozen("acme", ["docs"], ch=c),  # type: ignore[arg-type]
     "removal copy page": lambda c: source_governance.stored_addresses(
         "acme",
         "docs",
@@ -838,6 +844,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "live operation row": lambda c: live_specs.op_row(
         "acme", "team", "events", _SPEC, "errors", ch=c
     ),  # type: ignore[arg-type]
+    # The pending spec a namespace admin reviews before approving it.
+    "live spec keyed rows": lambda c: live_specs.keyed_rows(
+        "acme",
+        [("team", "events", _SPEC)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Which stored pages of a cut live result a caller is served, and whether the org may
     # store another.
     "live handle pages": lambda c: live_handles.pages("acme", _HANDLE, "p" * 64, 0, 1000, ch=c),  # type: ignore[arg-type]
@@ -1012,8 +1024,12 @@ async def _page_entry_retirement(client: _SettingsRecorder) -> None:
 REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], bool]] = {
     # The repository cap admits or refuses an add on it.
     "repository count": (lambda c: repo_registry.active_count("acme", c), False),
-    # `code.repo.set_access` refuses a removed branch on it, or writes its next version.
-    "row an access change replaces": (lambda c: repo_registry.live_row(_ENTRY, c), True),
+    # `code.repo.set_access` refuses a removed branch on it, or writes its next version;
+    # `code.repo.add_branch` refuses on it, or seals the branch's row from its token.
+    "row an access change replaces and a branch add opens": (
+        lambda c: repo_registry.live_row(_ENTRY, c),
+        True,
+    ),
     # The registrar registers, opens, narrows or widens the namespace's directory row by
     # it, under claims that make the read current
     # (`tests/unit/test_registry_narrow_only.py`).
@@ -1085,6 +1101,7 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
         discovery_sources={("acl-mirror", "s1"): "docs"},
         discovery_reader=None,
         check=admits_none,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
     )

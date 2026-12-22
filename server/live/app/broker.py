@@ -65,7 +65,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import httpx
 
 from server.auth.context import principal_of
-from server.auth.reader_identity import reader_subject
+from server.auth.reader_identity import bot_name, reader_subject
 from server.clients import _vendor, github, linear, upstream_draw
 from server.core import (
     admission,
@@ -463,6 +463,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         principal=principal,
         headless=bool(auth.is_service_account and not auth.reads_as_creator),
         reader=reader_subject(auth),
+        bot=bot_name(auth),
     )
 
 
@@ -1224,6 +1225,8 @@ class LiveLegState:
     """A registration's live legs across the deployment, from their audit rows."""
 
     namespace: str
+    # The registration's id: a source removed and added again under its name has another.
+    source_id: str
     source_name: str
     engine: Engine
     # Open when any live process's last transition opened it, half open when any is
@@ -1268,6 +1271,7 @@ async def leg_states(org: str, namespaces: Sequence[str] | None) -> list[LiveLeg
     return [
         LiveLegState(
             namespace=namespace,
+            source_id=source_id,
             source_name=e["name"],
             engine=e["engine"],
             breaker=_replica_breaker([state for state, _ in e["heads"]]),
@@ -1276,8 +1280,45 @@ async def leg_states(org: str, namespaces: Sequence[str] | None) -> list[LiveLeg
             in_flight=None,
             org_cap=cap,
         )
-        for (namespace, _), e in sorted(found.items(), key=lambda kv: (kv[0][0], kv[1]["name"]))
+        for (namespace, source_id), e in sorted(
+            found.items(), key=lambda kv: (kv[0][0], kv[1]["name"])
+        )
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class LegSignals:
+    """A registration's live legs in one namespace over a window: what mode advice reads."""
+
+    calls: int
+    p95_share: float  # the p95 of a leg's time over the default deadline; 1 when cut off at it
+    rate_limited_share: float
+    identity_skips: int  # legs skipped for want of the caller's identity upstream
+    repeat_share: float  # legs that repeat a call within the registration's permission lag
+
+
+async def leg_signals(
+    org: str, namespace: str, *, days: int, lags: Mapping[str, int]
+) -> dict[str, LegSignals]:
+    """{source id: its legs' figures} of the registrations of `lags` ({source id:
+    permission lag bound in seconds}) in `namespace` over the last `days`, each leg's time
+    judged against the deadline a leg gets when its request names none
+    (`knowledge_live_search_timeout_s`); a registration with no leg is absent. A failed
+    read raises."""
+    deadline_ms = int(settings.knowledge_live_search_timeout_s * 1000)
+    rows = await audit_reads.leg_signals(
+        org, namespace, days=days, lags=lags, deadline_ms=deadline_ms
+    )
+    return {
+        str(r["source_id"]): LegSignals(
+            calls=int(r["calls"]),
+            p95_share=float(r["p95_share"]),
+            rate_limited_share=float(r["rate_limited_share"]),
+            identity_skips=int(r["identity_skips"]),
+            repeat_share=float(r["repeat_share"]),
+        )
+        for r in rows
+    }
 
 
 def _replica_breaker(states: Sequence[str]) -> Literal["closed", "open", "half_open"]:

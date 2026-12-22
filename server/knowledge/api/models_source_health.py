@@ -12,7 +12,11 @@ from pydantic import BaseModel, Field
 
 from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
-from server.knowledge.api.models_sources import FailedCountsOut
+from server.knowledge.api.models_sources import (
+    DependencyHoldOut,
+    FailedCountsOut,
+    KnowledgeSourceDisabled,
+)
 
 # The most rows one page holds.
 LIST_ORG_PAGE_MAX = 200  # not a setting: a wire bound clients validate against
@@ -64,6 +68,21 @@ class OrgSourceRow(BaseModel):
         "them; null for a source a worker syncs, a mirrored source, and before a turn "
         "that read its waits.",
     )
+    status: str = Field(
+        "",
+        description="The last turn's sync status, as knowledge.source.list shows it: ok, "
+        "failed, rate_limited, upstream_disabled and the others; empty before any turn.",
+    )
+    disabled: KnowledgeSourceDisabled | None = Field(
+        None,
+        description="With status upstream_disabled: the reason, the admin action and when "
+        "it was recorded.",
+    )
+    dependency_hold: DependencyHoldOut | None = Field(
+        None,
+        description="With status dependency_hold: the dependency the sync waits for, as "
+        "knowledge.source.list shows it.",
+    )
 
 
 class OrgLiveRow(BaseModel):
@@ -91,3 +110,6 @@ class SourceListOrgOutput(Envelope):
     live: list[OrgLiveRow] = Field(default_factory=list)
     # The call that reads the next page; null on the last.
     next: NextCall | None = None
+    # Sync turns run at once on each pod that runs sync turns
+    # (knowledge_source_sync_concurrency); null when this server does not report it.
+    sync_concurrency: int | None = None

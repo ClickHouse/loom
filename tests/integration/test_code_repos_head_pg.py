@@ -337,7 +337,7 @@ async def test_the_step_run_again_over_the_mirror_takes_its_rows_without_a_token
     assert head is not None and head["github_token_enc"] == ""
     assert head["version"] == 7 and head["repo"] == "acme/app"
     assert any(
-        f"{org}/code-app" in r.getMessage() and "enter its token again" in r.getMessage()
+        f"{org}/code-app" in r.getMessage() and "add it again with its token" in r.getMessage()
         for r in caplog.records
     )
     (mirror,) = await _mirror(client, org)

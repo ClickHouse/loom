@@ -4,20 +4,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry } from "../../api";
 import {
   listKnowledgeSources,
-  listLiveSources,
   listOrgSources,
-  LIVE_SOURCES_MAX,
   syncKnowledgeSourceNow,
   type OrgLiveRow,
   type OrgSourcePage,
   type OrgSourceRow,
 } from "../../api/knowledgeSources";
+import { listLiveSources, LIVE_SOURCES_MAX, type LiveSourceRow } from "../../api/live";
 import { toast, toastError } from "../../components/Toast";
 import { ListTime } from "../../components/ui/ListTime";
 import { ApiError } from "../../lib/errors";
 import type { KnowledgeSource, KnowledgeSourceRate } from "../../lib/knowledgeSources";
-import { listTime } from "../../lib/format";
-import { LIVE_COLUMNS, outcomeWord, STATE_WORDS, SYNCED_COLUMNS } from "../../lib/sourceHealthWords";
+import { listTime, listTimeTitle } from "../../lib/format";
+import { LIVE_COLUMNS, outcomeSummary, outcomeWord, STATE_WORDS, SYNCED_COLUMNS } from "../../lib/sourceHealthWords";
 import { useStore } from "../../lib/state";
 import { administered } from "./administered";
 import { HealthSources, NS_PAGE } from "./HealthSources";
@@ -26,8 +25,11 @@ vi.mock("../../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/knowledgeSources")>()),
   listOrgSources: vi.fn(),
   listKnowledgeSources: vi.fn(),
-  listLiveSources: vi.fn(),
   syncKnowledgeSourceNow: vi.fn(),
+}));
+vi.mock("../../api/live", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/live")>()),
+  listLiveSources: vi.fn(),
 }));
 vi.mock("../../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/Toast")>()),
@@ -142,6 +144,28 @@ function asNamespaceAdmin(namespaces: string[]) {
 }
 
 /** One `knowledge.source.list` entry, of the fields the tab reads. */
+// A namespace's live source as `live.source.list` answers it, without a namespace admin's
+// fields unless `over` sets them.
+const liveRow = (name: string, over: Partial<LiveSourceRow> = {}): LiveSourceRow => ({
+  name,
+  source_id: `src_${name}`,
+  engine: "clickhouse",
+  credential_mode: "service",
+  generation: 1,
+  check_state: "ready",
+  serving: "ready",
+  checked_at: null,
+  check_ok_at: null,
+  check_expires_at: null,
+  objects: [],
+  cluster_reads: false,
+  active_spec: "",
+  pending_spec: "",
+  operations: [],
+  ad_hoc_sql: false,
+  ...over,
+});
+
 const entry = (name: string, sync: Record<string, unknown>, rate?: KnowledgeSourceRate | null) =>
   ({
     name,
@@ -239,6 +263,56 @@ describe("HealthSources for an org admin", () => {
     expect(within(marked).getByText("<b>x</b>")).toBeInTheDocument();
     expect(marked.querySelector("b")).toBeNull();
     expect(within(cellsOf(await rowOf("Synced sources", "quiet"))[3]).queryByText("Show all")).toBeNull();
+  });
+
+  // Fails when a status whose tip names the remedy shows its raw code or the upstream's
+  // words, or another status loses its detail line.
+  it("words a remedy status or a rate limit as its badge and tip in place of the detail", async () => {
+    const until = ahead(3600_000);
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    answer(() =>
+      page({
+        sources: [
+          synced({
+            name: "off",
+            state: "not_syncing",
+            status: "upstream_disabled",
+            detail: "the upstream API is turned off (accessnotconfigured)",
+            disabled: { reason: "accessnotconfigured", action, at: ago(60_000) },
+          }),
+          synced({
+            name: "budget",
+            state: "not_syncing",
+            status: "upstream_budget_unavailable",
+            detail: "upstream_budget_unavailable",
+          }),
+          synced({
+            name: "limited",
+            state: "paused",
+            status: "rate_limited",
+            detail: "rate_limited",
+            rate: rate({ state: "paused", paused_until: until }),
+          }),
+          synced({ name: "failing", state: "not_syncing", status: "failed", detail: "http_500" }),
+          synced({ name: "older", state: "not_syncing", detail: "http_502" }),
+        ],
+      }),
+    );
+    render(<HealthSources />);
+    const headerRow = await syncedTable();
+    expect(headers(headerRow)).toEqual(SYNCED_COLUMNS);
+    const off = cells(await rowOf("Synced sources", "off"))[3];
+    expect(off).toBe(`${STATE_WORDS.not_syncing}Upstream API turned off${action}`);
+    const budget = cells(await rowOf("Synced sources", "budget"))[3];
+    expect(budget).toContain("Waiting to sync");
+    expect(budget).not.toContain("upstream_budget_unavailable");
+    const limited = cells(await rowOf("Synced sources", "limited"))[3];
+    expect(limited).toContain("Rate limited");
+    expect(limited).toContain(listTimeTitle(until));
+    expect(limited).not.toContain("rate_limited");
+    expect(cells(await rowOf("Synced sources", "failing"))[3]).toBe(`${STATE_WORDS.not_syncing}http_500`);
+    // An older server's row carries no status: its detail line stays.
+    expect(cells(await rowOf("Synced sources", "older"))[3]).toBe(`${STATE_WORDS.not_syncing}http_502`);
   });
 
   it("pages with Next and Previous, each reading its own cursor", async () => {
@@ -411,6 +485,27 @@ describe("HealthSources for an org admin", () => {
     expect(screen.queryByText(/No live source ran/)).toBeNull();
   });
 
+  // Fails when a concurrency raised with `loom settings set` waits past one refresh to show.
+  it("captions the synced table with the sync turns each pod runs at once, read again on each refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let concurrency = 4;
+    answer(() => page({ sources: [synced({ name: "handbook" })], sync_concurrency: concurrency }));
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    expect(await screen.findByText("Up to 4 sync turns at once on each pod that runs sync turns.")).toBeInTheDocument();
+    concurrency = 8;
+    await tick();
+    expect(await screen.findByText("Up to 8 sync turns at once on each pod that runs sync turns.")).toBeInTheDocument();
+    expect(screen.queryByText(/Up to 4 sync turns/)).toBeNull();
+  });
+
+  it("shows no concurrency caption for an answer without the field", async () => {
+    answer(() => page({ sources: [synced({ name: "handbook" })] }));
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    expect(screen.queryByText(/sync turns? at once/)).toBeNull();
+  });
+
   it("says a server without the op does not serve the list", async () => {
     vi.mocked(listOrgSources).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "" }));
     render(<HealthSources />);
@@ -429,6 +524,8 @@ describe("HealthSources for an org admin", () => {
     // The namespace's own list holds every live source registered in it, so no window is named.
     expect(await screen.findByText("No live sources in the namespaces you administer.")).toBeInTheDocument();
     expect(screen.queryByText(/in the last 24 hours/)).toBeNull();
+    // Nor the sync concurrency, which only the org-wide list carries.
+    expect(screen.queryByText(/sync turns? at once/)).toBeNull();
   });
 });
 
@@ -513,8 +610,9 @@ describe("HealthSources for a namespace admin", () => {
     expect(read.filter((ns) => ns === "ns-5")).toEqual(["ns-5"]);
   });
 
-  // Fails when a cell reads a field the namespace's lists do not serve, or drops one they do.
-  it("maps each entry's error, last sync and rate, and reads state, bound, breaker and outcomes as a dash", async () => {
+  // Fails when a cell reads a field the namespace's lists do not serve, or drops one they do,
+  // or when the live list asks for columns the table does not draw.
+  it("maps each entry's error, last sync, rate, breaker and outcomes, and reads what none holds as a dash", async () => {
     asNamespaceAdmin(["team-a"]);
     const last = ago(2 * 3600_000);
     vi.mocked(listKnowledgeSources).mockResolvedValue({
@@ -524,7 +622,13 @@ describe("HealthSources for a namespace admin", () => {
       ],
       enabled: true,
     });
-    vi.mocked(listLiveSources).mockResolvedValue({ sources: [{ name: "warehouse", engine: "clickhouse" }] });
+    const outcomes = { searched: 4, "unavailable:upstream_error": 3 };
+    vi.mocked(listLiveSources).mockResolvedValue({
+      sources: [
+        liveRow("warehouse"),
+        liveRow("events", { breaker: "half_open", opened_at: null, outcomes_24h: outcomes }),
+      ],
+    });
     render(<HealthSources />);
     const failing = cells(await rowOf("Synced sources", "failing"));
     expect(failing[3]).toBe("—http_403");
@@ -533,7 +637,41 @@ describe("HealthSources for a namespace admin", () => {
     expect(failing[6]).toBe("5 req/s");
     expect(cells(await rowOf("Synced sources", "unsynced")).slice(3)).toEqual(["—", "never", "—", "—"]);
     expect(cells(await rowOf("Live sources", "warehouse"))).toEqual(["team-a", "warehouse", "clickhouse", "—", "—"]);
+    expect(cells(await rowOf("Live sources", "events")).slice(3)).toEqual(["Half open", outcomeSummary(outcomes)]);
     expect(screen.queryByText(/live legs at once/)).toBeNull();
+    // The columns drawn, and no other: the list reads no operation, budget or pending spec.
+    expect(vi.mocked(listLiveSources).mock.calls[0][1]?.fields).toEqual([
+      "name",
+      "engine",
+      "breaker",
+      "opened_at",
+      "outcomes_24h",
+    ]);
+  });
+
+  // Fails when the namespace path shows a remedy status's raw error in place of its badge.
+  it("words a namespace entry's remedy status as its badge and tip", async () => {
+    asNamespaceAdmin(["team-a"]);
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      sources: [
+        entry("off", {
+          status: "upstream_disabled",
+          error: "the upstream API is turned off (accessnotconfigured)",
+          disabled: { reason: "accessnotconfigured", action, at: ago(60_000) },
+        }),
+        entry("budget", { status: "upstream_budget_unavailable", error: "upstream_budget_unavailable" }),
+        entry("failing", { status: "failed", error: "http_500" }),
+      ],
+      enabled: true,
+    });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    expect(cells(await rowOf("Synced sources", "off"))[3]).toBe(`—Upstream API turned off${action}`);
+    const budget = cells(await rowOf("Synced sources", "budget"))[3];
+    expect(budget).toContain("Waiting to sync");
+    expect(budget).not.toContain("upstream_budget_unavailable");
+    expect(cells(await rowOf("Synced sources", "failing"))[3]).toBe("—http_500");
   });
 
   // Fails when a namespace past the live list's page drops its other sources without a word.
@@ -541,10 +679,9 @@ describe("HealthSources for a namespace admin", () => {
     asNamespaceAdmin(["team-a", "team-b"]);
     vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [], enabled: true });
     vi.mocked(listLiveSources).mockImplementation(async (id) => ({
-      sources: Array.from({ length: id.namespace === "team-b" ? LIVE_SOURCES_MAX : 1 }, (_, i) => ({
-        name: `${id.namespace}-${i}`,
-        engine: "clickhouse",
-      })),
+      sources: Array.from({ length: id.namespace === "team-b" ? LIVE_SOURCES_MAX : 1 }, (_, i) =>
+        liveRow(`${id.namespace}-${i}`),
+      ),
     }));
     render(<HealthSources />);
     await rowOf("Live sources", "team-b-999");
