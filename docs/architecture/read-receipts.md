@@ -93,11 +93,13 @@ that revision.
 The transport can cut a reply to its budget after the op has answered
 ([reply budget](../reference/read-envelope.md#reply-budget)), so the receipts of an
 answer are held until the transport has fitted the reply, and written then for the items
-the fitted reply keeps (`deferring` and `flush_deferred`). A receipt held from an answer
-made under private work is written under private work again, so it goes to the private
-store. A held receipt names the same reader as one written with the answer, since the
-flush reads the identity of the same request. A refused reply, or one that ends in an
-error, writes none.
+the fitted reply keeps (`deferring` and `flush_deferred`). A call that continues a cut
+answer (it sends `reply_offset`, as a `cut.next` does) holds its receipts too, with or
+without a budget, and writes them only for the items its page serves: earlier pages wrote
+the rest. A receipt held from an answer made under private work is written under private
+work again, so it goes to the private store. A held receipt names the same reader as one
+written with the answer, since the flush reads the identity of the same request. A
+refused reply, or one that ends in an error, writes none.
 
 ### Kinds
 

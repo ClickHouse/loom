@@ -19,6 +19,9 @@ cases:
 - the fallback belongs to no provider (a store read or a handler's own step);
 - a provider failed, and its own client already recorded the failure.
 
+A step that runs once the notes are on the response (a reply budget's cut) lists its own
+note in that response alone (`noted`).
+
 An answer kept for a later call (a memo, a stored brief) is built inside `unit()`, and
 kept only when the unit's own notes are empty and nothing in it called `unkeepable()`
 (`keepable`): an earlier note of the request is not the answer's. An answer a later step
@@ -158,17 +161,9 @@ def note(provider: str, effect: str, reason: object = "", *, health: bool = True
     Never raises.
     """
     try:
-        text = str(reason) if reason is not None else ""
-        if isinstance(reason, BaseException):
-            # The op's `degraded` list gets `caller_text`; provider health, which
-            # `/v1/health` shows without a token, gets the kind below. The call site
-            # logs the text.
-            text = caller_text(reason)
-        text = text.replace("\n", " ").strip()[:_MAX_REASON]
-        entry = f"{provider}: {effect}" + (f" ({text})" if text else "")
         # No transport bound a list (a worker, a test): still count it for health, and
         # start a list so a later reader sees it.
-        _add(_bound(), entry)
+        _add(_bound(), _entry(provider, effect, reason))
         if not health:
             return
         try:
@@ -182,6 +177,17 @@ def note(provider: str, effect: str, reason: object = "", *, health: bool = True
             pass
     except Exception:  # fail open: a note never fails the request it describes
         log.debug("degradations.note failed", exc_info=True)
+
+
+def _entry(provider: str, effect: str, reason: object) -> str:
+    """The note `degraded` lists: `<provider>: <effect>`, then the reason, bounded."""
+    text = str(reason) if reason is not None else ""
+    if isinstance(reason, BaseException):
+        # The op's `degraded` list gets `caller_text`; provider health, which `/v1/health`
+        # shows without a token, gets the kind (`note`). The call site logs the text.
+        text = caller_text(reason)
+    text = text.replace("\n", " ").strip()[:_MAX_REASON]
+    return f"{provider}: {effect}" + (f" ({text})" if text else "")
 
 
 def partial(provider: str, effect: str, reason: object = "") -> None:
@@ -210,6 +216,19 @@ def restore(entries: Any) -> None:
                 lst.append(item)
             continue
         _add(lst, str(item))
+
+
+def noted(body: dict[str, Any], provider: str, effect: str, reason: object = "") -> dict[str, Any]:
+    """`body`, a response that already carries the request's notes (`on_response`), with a
+    note of a step that ran after they were put on it (a reply budget's cut) listed in its
+    `degraded`. The request's own notes are left as they are, so a later step of the
+    request, which may store them, does not repeat it. A `degraded` that is not a list is
+    left as it is."""
+    notes = body.get("degraded", [])
+    if not isinstance(notes, list):
+        return body
+    entry = _entry(provider, effect, reason)
+    return body if entry in notes else {**body, "degraded": [*notes, entry]}
 
 
 def unkeepable() -> None:
@@ -260,6 +279,7 @@ __all__ = [
     "hold",
     "keepable",
     "note",
+    "noted",
     "on_response",
     "partial",
     "restore",

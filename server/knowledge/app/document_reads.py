@@ -17,7 +17,7 @@ from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from server.code.domain import units
 from server.core import ifc, invisible_chars
@@ -36,7 +36,14 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.evidence import Authority, SyncedFrom, TextRange, clean_iso
-from server.core.read_envelope import Cut, NextCall, ReplyBudget, current_budget
+from server.core.read_envelope import (
+    Cut,
+    NextCall,
+    ReplyBudget,
+    Units,
+    current_budget,
+    reply_digest,
+)
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_anchors import DraftOut, MarkOut
@@ -1036,9 +1043,11 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     """Fetch an ordinary document or one current, admitted source copy, whole or the
     `chars` or `lines` asked, a page at a time past the reply budget (`_fit_page`); with
     `known_as_of` or `revision`, the namespace's own document as recorded then
-    (`past_time.get_past`). A meeting or chat document answers its `discussion`, with a
-    page of turns when `include_turns`. The address of a catalogue card of the namespace
-    the reader is shown answers the card (`catalog_fetch`); any other is a document's."""
+    (`past_time.get_past`), paged the same way when that is its text, and a passage at a
+    time when it is the passages of an earlier ingestion (`_fit_passages`). A meeting or
+    chat document answers its `discussion`, with a page of turns when `include_turns`. The
+    address of a catalogue card of the namespace the reader is shown answers the card
+    (`catalog_fetch`); any other is a document's."""
     from server.knowledge.app import catalog_fetch, past_time, source_access
 
     name = catalog_fetch.card_of(input)
@@ -1047,19 +1056,24 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     card = await catalog_fetch.get(input, name) if name is not None else None
     if card is not None:
         catalog_fetch.check(input)
-        _check_lines(input, past=False)
-        _check_chars(input, past=False)
+        _check_lines(input)
+        _check_chars(input)
         _fit_page(card, input)
         return card
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
     _check_turns(input, past=past)
-    _check_lines(input, past=past)
-    _check_chars(input, past=past)
+    _check_lines(input)
+    _check_chars(input)
     _check_machine(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
-        return await past_time.get_past(input)
+        output = await past_time.get_past(input)
+        if output.as_recorded == "exact":
+            _fit_page(output, _counted_in(output, input, "chars"))
+        elif output.as_recorded == "identified":
+            _fit_passages(output, _counted_in(output, input, "passages"))
+        return output
     key = (input.namespace, input.source_uri)
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
@@ -1268,26 +1282,22 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
         )
 
 
-def _check_lines(input: KnowledgeGetInput, *, past: bool) -> None:
-    """Refuse `lines` at a past time, and a range `doc_lines.check_range` refuses."""
-    if input.lines is None:
-        return
-    if past:
-        raise PastTimeUnsupportedError(doc_lines.RANGE_PAST_TIME)
-    doc_lines.check_range(input.lines.start, input.lines.end)
+def _check_lines(input: KnowledgeGetInput) -> None:
+    """Refuse a range of `lines` `doc_lines.check_range` refuses."""
+    if input.lines is not None:
+        doc_lines.check_range(input.lines.start, input.lines.end)
 
 
-def _check_chars(input: KnowledgeGetInput, *, past: bool) -> None:
-    """Refuse `chars` with `lines`, at a past time and ending before it starts, and a
-    continuation into a cut item, which a read of one document never names."""
+def _check_chars(input: KnowledgeGetInput) -> None:
+    """Refuse `chars` with `lines` and ending before it starts, and a continuation into a
+    cut item, which a read of one document never names: neither a text nor a passage is
+    clipped."""
     if input.reply_item_offset:
         raise ValidationError(BAD_RESUME, reason="bad_resume")
     if input.chars is None:
         return
     if input.lines is not None:
         raise ValidationError(CHARS_WITH_LINES, reason="chars_with_lines")
-    if past:
-        raise PastTimeUnsupportedError(doc_lines.RANGE_PAST_TIME)
     if input.chars.end is not None and input.chars.end < input.chars.start:
         raise ValidationError(BAD_CHARS, reason="bad_chars")
 
@@ -1614,7 +1624,7 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
         output.cut = Cut(
             reason=budget.cut_reason,
             remaining=req.end - page.end,
-            next=_next_call(input, page.end - req.start, first),
+            next=_next_call(input, page.end - req.start, first, "chars"),
         )
 
 
@@ -1695,17 +1705,21 @@ def _without_text(
             "cut": Cut(
                 reason="transport_ceiling",
                 remaining=total,
-                next=_next_call(input, total, "0" * fetch_page.DIGEST_CHARS),
+                next=_next_call(input, total, "0" * fetch_page.DIGEST_CHARS, "chars"),
             ),
         }
     )
     return units.reply_chars(skeleton.model_dump(mode="json"))
 
 
-def _next_call(input: KnowledgeGetInput, offset: int, digest: str) -> NextCall:
-    """The call that reads the span on from `offset` characters into it: the same address,
-    the fields that select the same text and span, the call's own `reply_chars`, and the
-    digest of the text this page read."""
+def _next_call(
+    input: KnowledgeGetInput, offset: int, digest: str, unit: Literal["chars", "passages"]
+) -> NextCall:
+    """The call that reads on from `offset` `unit`s into the span (characters) or the
+    passages: the same address, the fields that select the same text and span, the call's
+    own `reply_chars`, and the digest of what this page read. A read at a past time also
+    names the instant and the unit, since the answer there can change form between pages
+    (`KnowledgeGetInput.reply_unit`)."""
     arguments: dict[str, Any] = {"source_uri": input.source_uri, "namespace": input.namespace}
     if input.include_superseded:
         arguments["include_superseded"] = True
@@ -1719,8 +1733,86 @@ def _next_call(input: KnowledgeGetInput, offset: int, digest: str) -> NextCall:
         arguments["chars"] = input.chars.model_dump()
     if input.lines is not None:
         arguments["lines"] = input.lines.model_dump()
+    # Every page of a read at a past time reads the same instant.
+    if input.known_as_of is not None:
+        arguments["known_as_of"] = input.known_as_of.isoformat()
+    if input.revision is not None:
+        arguments["revision"] = input.revision
+    if input.known_as_of is not None or input.revision is not None:
+        arguments["reply_unit"] = unit
     arguments.update(reply_offset=offset, reply_set=digest)
     return NextCall(op="knowledge.get", arguments=arguments)
+
+
+def _counted_in(
+    output: KnowledgeGetOutput, input: KnowledgeGetInput, unit: Literal["chars", "passages"]
+) -> KnowledgeGetInput:
+    """`input`, whose continuation counts `unit`s of `output`; else, when it counts the
+    other unit (the document was written again between two pages of a read at a past
+    time, which changed the answer's form), `input` read from the start, with `output`
+    saying `set_changed`."""
+    if input.reply_unit in (None, unit):
+        return input
+    output.set_changed = True
+    return input.model_copy(update={"reply_offset": None, "reply_set": None, "reply_unit": None})
+
+
+def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
+    """Serve in `output`, a read at a past time held as passages of an earlier ingestion,
+    the passages from `reply_offset` on that the reply budget leaves room for once every
+    other field is filled, and for a cut the `cut.next` that reads on: `reply_offset` counts
+    passages, and `reply_set` digests the passages read. A continuation whose `reply_set`
+    names other passages, or a page of the text the read answered before the document was
+    written again, counts nothing of these: they are served from the first, with
+    `set_changed`, and the pages after count from there. With no budget the page is every
+    passage from the offset. A passage is never clipped: one that alone overflows refuses
+    with `ReplyBudgetTooSmallError`."""
+    held = output.passages or []
+    passages = [p.model_dump(mode="json") for p in held]
+    digest = reply_digest(Units(None, "", passages))
+    changed = input.reply_set is not None and input.reply_set != digest
+    if changed:
+        output.set_changed = True
+    offset = 0 if changed else input.reply_offset or 0
+    rest, output.passages = passages[offset:], held[offset:]
+    budget = current_budget()
+    if budget.chars is None or not rest:
+        return
+    assert budget.bound_by is not None  # a budget that holds chars names what set it
+    skeleton = output.model_copy(
+        update={
+            "passages": [],
+            "truncated": True,
+            "set_changed": True,
+            "cut": Cut(
+                reason="transport_ceiling",
+                dropped=len(rest),
+                next=_next_call(input, offset + len(rest), digest, "passages"),
+            ),
+        }
+    )
+    used = units.reply_chars(skeleton.model_dump(mode="json")) + fetch_page.PAGE_MARGIN_CHARS
+    k = 0
+    for passage in rest:
+        used += units.reply_chars(passage) + 2  # its separator
+        if used > budget.chars:
+            break
+        k += 1
+    if k == 0:
+        raise ReplyBudgetTooSmallError(
+            min_reply_chars=used,
+            bound_by=budget.bound_by,
+            chars=budget.chars,
+            narrow=(),
+        )
+    if k < len(rest):
+        output.passages = output.passages[:k]
+        output.truncated = True
+        output.cut = Cut(
+            reason=budget.cut_reason,
+            dropped=len(rest) - k,
+            next=_next_call(input, offset + k, digest, "passages"),
+        )
 
 
 def _in_span(

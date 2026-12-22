@@ -497,3 +497,22 @@ def test_search_categories_filters_the_query_embedding_space(
     assert statement.params["org"] == "o" and statement.params["ns"] == "n"
     assert "embedding_dim > 0" in where and "tombstoned_at IS NULL" in where
     assert out.results == []
+
+
+def test_search_categories_at_one_distance_come_in_one_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cut answer continues by replaying the call, so categories at one distance come in
+    the order of their ids on every call, and a later page serves each once."""
+    ch = RecordingCH().on("FROM loom.categories FINAL", [])
+    monkeypatch.setattr(catalog, "get_client", lambda: ch)
+    monkeypatch.setattr("server.embedding.get_embedder", lambda: _Embedder())
+
+    asyncio.run(
+        catalog.handle_namespace_search_categories(
+            NamespaceSearchCategoriesInput(org="o", namespace="n", query="bills")
+        )
+    )
+
+    (statement,) = ch.calls
+    assert "ORDER BY distance ASC, category_id ASC LIMIT" in " ".join(statement.sql.split())

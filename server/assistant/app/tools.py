@@ -16,6 +16,7 @@ from server.assistant.domain.searched import page_handle, search_filters
 from server.clients._http import new_client
 from server.core import request_work, shielded
 from server.core.errors import AssistantUpstreamError
+from server.core.read_envelope import RESUME_ARGS
 from server.llm import endpoint_posture
 from server.observability.cost_accumulator import CostWatch, watch_costs
 from server.operations.toolsets import (
@@ -59,9 +60,12 @@ _INPUTS = frozenset(
 )
 # What a cut result's `cut.next` names so the model can read on: accepted as it is sent on
 # an op whose input declares it, and never offered to the model. `reply_chars` is always
-# the host's bound (`Tools.call`); `page` reads the hits a cut search reply left out, and
-# `cursor` the rows after those a cut `knowledge.list` reply kept.
-_CONTINUED = frozenset({"reply_chars", "reply_offset", "reply_set", "page", "cursor"})
+# the host's bound (`Tools.call`); `page` reads the hits a cut search reply left out,
+# `cursor` the rows after those a cut `knowledge.list` reply kept, and the `reply_*`
+# position the rest of any other cut reply.
+_CONTINUED = frozenset({"reply_chars", *RESUME_ARGS, "page", "cursor"})
+# The inputs of a search that read on past the hits a call already served.
+_PAGES = ("cursor", "reply_offset", "reply_item_offset")
 
 
 def set_app(app: Any) -> None:
@@ -277,10 +281,10 @@ class Tools:
         """The signature of the search a call runs or continues, which an expired page
         frees, and the call's own, which a repeat matches. A search is signed by its
         normalized query and the filters it sets (`search_filters`), whatever its other
-        arguments, and a cursor of its hits adds the cursor. A page of its hits runs no
-        search and serves the one whose reply named it, whatever else the call carries, so
-        it is signed by its handle alone, under that search. Any other call is signed by
-        all its arguments."""
+        arguments, and a cursor or reply position past its first hits adds it. A page of
+        its hits runs no search and serves the one whose reply named it, whatever else the
+        call carries, so it is signed by its handle alone, under that search. Any other
+        call is signed by all its arguments."""
         if handle := page_handle(args):
             own = _signature(op, {"page": handle})
             return self.pages.get(handle, own), own
@@ -289,8 +293,8 @@ class Tools:
             return own, own
         key = {"query": " ".join(args["query"].casefold().split()), **search_filters(op, args)}
         search = _signature(op, key)
-        if cursor := args.get("cursor"):
-            return search, _signature(op, {**key, "cursor": cursor})
+        if read_on := {k: args[k] for k in _PAGES if args.get(k)}:
+            return search, _signature(op, {**key, **read_on})
         return search, search
 
     def _settle(self, search: str, result: dict[str, Any]) -> None:
