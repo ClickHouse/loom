@@ -604,11 +604,15 @@ def assistant_connection(requested: str | None) -> bool:
 
 def _context_description(op_name: str) -> str:
     """A `context` tool's text with its LIMITS line filled from the live bounds, as the
-    listing reads every setting: the same bytes for every caller of the deployment."""
+    listing reads every setting: the same bytes for every caller of the deployment. Only
+    the two placeholders are replaced, so the shared sentences and the EXAMPLE JSON the
+    text holds keep their braces as written."""
     from server.settings import settings
 
-    return CONTEXT_TOOL_DESCRIPTIONS[op_name].format(
-        top_k_max=settings.search_top_k_max, items_max=settings.knowledge_fetch_max_items
+    return (
+        CONTEXT_TOOL_DESCRIPTIONS[op_name]
+        .replace("{top_k_max}", str(settings.search_top_k_max))
+        .replace("{items_max}", str(settings.knowledge_fetch_max_items))
     )
 
 

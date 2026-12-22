@@ -456,12 +456,10 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     # searched, and `namespaces_unread_count`, sent only when the request names namespaces.
     optional = {"applied", "abstain_code", "set_changed", "catalog", "namespaces_unread_count"}
     assert set(schema["properties"]) == sections | {"live", "tracker", "coverage"} | optional
-    assert not optional & set(schema.get("required", []))
+    # No key is required: a lean answer leaves out its empty sections, and a previous
+    # build's answer has no coverage during a rolling upgrade.
+    assert "required" not in schema
     assert schema["properties"]["live"]["type"] == "object"
-    assert "live" not in schema.get("required", [])
-    # Every answer of this build carries its coverage, but a strict client must still
-    # accept a previous build's answer, which has none during a rolling upgrade.
-    assert "coverage" not in schema.get("required", [])
 
     payload = SearchOutput.model_validate(
         {**{key: {"results": []} for key in sections}, "coverage": SEARCHED}

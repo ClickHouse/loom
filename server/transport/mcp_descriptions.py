@@ -3091,8 +3091,8 @@ def every_tag_to_document_search(text: str) -> str:
 # there; `knowledge.get`'s leave room for its rule to point at a coverage summary as the
 # search's does (`EMPTY_RESULT_RULE` beside `FOUND_FALSE`, 52 more characters). The
 # search's RETURNS line carries `READ_BY_ADDRESS`, which the lean pass of a hit's `next`
-# relies on. The LIMITS line is a template the listing fills from the live bounds
-# (`top_k_max`, `items_max`): an agent reads the number, never a setting's name. No text
+# relies on. The LIMITS line's placeholders (`{top_k_max}`, `{items_max}`) are replaced
+# with the live bounds: an agent reads the number, never a setting's name. No text
 # names a namespace, source, org, date or count of the caller's, so the listing stays
 # the same bytes for every caller.
 CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
@@ -3106,7 +3106,7 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "RETURNS: Each section's hits with ref, evidence, text_range and next; coverage "
         f"names what was and was not searched. {READ_BY_ADDRESS} {UNCONFIRMED_LEADS}\n"
         "LIMITS: top_k at most {top_k_max}; past the reply budget, follow cut.next.\n"
-        'EXAMPLE: {{"query": "why did the export fail", "contains": "ERR_QUOTA"}}'
+        'EXAMPLE: {"query": "why did the export fail", "contains": "ERR_QUOTA"}'
     ),
     "knowledge.get": (
         f"WHAT: Read documents by address: whole, a span or several. {FETCH_ABSENCE_RULE}\n"
@@ -3115,7 +3115,7 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "RETURNS: Text with range and complete; items in the order named, those past the "
         "budget deferred.\n"
         "LIMITS: items at most {items_max}; past the reply budget, follow cut.next.\n"
-        'EXAMPLE: {{"source_uri": "docs/runbook.md", "lines": {{"start": 1, "end": 40}}}}'
+        'EXAMPLE: {"source_uri": "docs/runbook.md", "lines": {"start": 1, "end": 40}}'
     ),
 }
 

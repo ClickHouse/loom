@@ -1066,14 +1066,12 @@ def test_a_coding_context_plugin_listing_is_measured():
 
 
 def test_the_default_plugin_listing_is_unchanged():
-    """The `coding` plugin listing carries no `context` tool or text, and hashes as the
-    snapshot recorded it."""
+    """The `coding` plugin listing carries no `context` tool or text; its hash is held by
+    the snapshot test below."""
     tools = {t["name"]: t for t in _plugin_listing("coding")}
     assert "loom_fetch" not in tools
     assert not tools["loom_search"]["description"].startswith("WHAT:")
     assert '"op": "memory.related"' in tools["loom_op"]["description"]
-    pinned = json.loads(_LISTING_HASHES.read_text(encoding="utf-8"))
-    assert listing_hash(list(tools.values())) == pinned["coding plugin on-demand"]
 
 
 def test_listing_hashes_match_the_snapshot(monkeypatch: pytest.MonkeyPatch):
