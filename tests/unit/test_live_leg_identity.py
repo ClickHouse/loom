@@ -17,7 +17,7 @@ import pytest
 from server.auth import reach
 from server.auth.jwt import AuthInfo
 from server.core.read_envelope import LEG_REASONS, NARROWING_REASONS, REASON_WORDS
-from server.core.secrets_at_rest import seal
+from server.core.secrets_at_rest import SealingUnavailable, seal
 from server.knowledge.app import connected_accounts
 from server.live.app import broker, registrations
 from server.live.app.reach import LiveReach
@@ -400,6 +400,33 @@ async def test_an_obo_leg_whose_row_the_store_cannot_read_sends_nothing(
     # A store blip is no unreadable key: no `credential` reason sends an admin to re-add it.
     assert (result.state, result.reason) == ("unavailable", None)
     assert engine.calls["live:docs"] == 0
+
+
+@pytest.mark.usefixtures("key_pair")
+async def test_an_obo_leg_whose_sealing_root_is_not_unwrapped_fails_alone(
+    engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a key that waits for the key manager fails the whole run, or leaves the
+    run's other legs without their audit rows."""
+
+    def waiting(sealed: str) -> typing.NoReturn:
+        raise SealingUnavailable()
+
+    monkeypatch.setattr(registrations, "signing_key", waiting)
+    rows = audit_rows(monkeypatch)
+    legs = [
+        leg(registration("signed", credential_mode="obo"), engine, op=operation()),
+        leg(registration(), engine, op=operation()),
+    ]
+    signed, service = await broker.run(legs, time.monotonic() + 2, _live(_bound(person=OWNER)))
+    # The key is intact: no `credential` reason sends an admin to replace it.
+    assert (signed.state, signed.reason) == ("unavailable", None)
+    assert engine.calls["live:signed"] == 0
+    assert service.state == "searched"
+    assert [(r["subject"]["source_name"], r["subject"]["state"]) for r in rows] == [
+        ("signed", "unavailable"),
+        ("docs", "searched"),
+    ]
 
 
 async def test_an_obo_leg_on_a_replaced_registration_sends_nothing(

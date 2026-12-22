@@ -300,8 +300,10 @@ def view(
             **(a.option_fields_of(row.engine_json) if a is not None else {}),
         }
         if row.credential_mode == "obo":
-            out[PUBLIC_KEY_FIELD] = json.loads(row.engine_json or "{}").get(PUBLIC_KEY_FIELD)
-            out["hop_grant_issuer"] = hop_grant.issuer()
+            out |= {
+                "hop_grant_public_key": json.loads(row.engine_json or "{}").get(PUBLIC_KEY_FIELD),
+                "hop_grant_issuer": hop_grant.issuer(),
+            }
     return LiveSourceRow.model_validate(out)
 
 
@@ -486,14 +488,22 @@ def _signing_key_pair(kept: SourceRow | None, candidate: Candidate) -> tuple[str
     still opens, else a new key pair. An upstream the key was not pinned for gets a key of
     its own, so a grant it is sent never verifies where the source connected before."""
     options = json.loads(candidate.engine_json or "{}")
-    sealed = ""
+    key: Ed25519PrivateKey | None = None
     if (
         kept is not None
         and kept.credential_mode == "obo"
         and checklist.upstream(kept) == checklist.upstream(candidate)
     ):
         sealed = kept.credential_enc
-    if (key := _opened_key(sealed)) is not None:
+        if (key := _opened_key(sealed)) is None:
+            # Loud: every replica then signs with a key the upstream has not pinned, and a
+            # replica that lacks the key's sealing root replaces one the others still open.
+            log.warning(
+                "live source %s: its stored key could not be read; a new key replaces it, "
+                "whose public half its upstream must pin",
+                kept.source_id,
+            )
+    if key is not None:
         public = hop_grant.public_pem(key.public_key())
     else:
         private, public = hop_grant.new_key()

@@ -89,6 +89,7 @@ from server.core.datetimes import utc_now
 from server.core.diagnostics import codes_only
 from server.core.logging_config import request_id_var
 from server.core.read_envelope import LegState
+from server.core.secrets_at_rest import SealingUnavailable
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.core.upstream_budget import Declared
@@ -491,7 +492,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         principal=principal,
         reader=reader,
         bot=bot,
-        signed_in=signed_in_subject(auth),
+        signed_in_subject=signed_in_subject(auth),
         audience=bound.audience.wire(),
         narrowed=bound.narrowed,
         mode=bound.mode,
@@ -916,8 +917,9 @@ async def _upstream(
 async def _signing_key(reg: Registration) -> Ed25519PrivateKey:
     """The key an `obo` registration's grants are signed with, sealed in its row. Raises
     LegFailure: `registration_refused` for a row replaced since the leg was resolved,
-    `unavailable` with no reason for a row the store did not answer for, and `credential`
-    for a key that cannot be read."""
+    `unavailable` with no reason for a row the store did not answer for or a sealing root
+    the key manager has not unwrapped yet, and `credential` for a key that cannot be
+    read."""
     try:
         sealed = await registrations.sealed_key(reg)
     except LegFailure:
@@ -930,6 +932,11 @@ async def _signing_key(reg: Registration) -> Ed25519PrivateKey:
     except ValueError:
         log.warning("live leg %s: its key could not be read", reg.source_id)
         raise LegFailure("unavailable", "credential") from None
+    except SealingUnavailable:
+        # The key is intact and opens once the root is unwrapped: no `credential` reason
+        # sends an admin to replace it.
+        log.debug("live leg %s: its key waits for the sealing root", reg.source_id)
+        raise LegFailure("unavailable", None) from None
 
 
 def _signer(

@@ -919,7 +919,7 @@ async def test_a_connected_source_under_an_audience_reads_not_permitted(
     ("reason", "expected"),
     [("owner", "not_permitted"), ("identity", "not_permitted"), ("budget", "unavailable")],
 )
-def test_a_leg_skipped_for_whom_it_reads_as_reads_not_permitted(
+def test_a_skipped_leg_reads_not_permitted_only_for_whom_it_reads_as(
     reason: str, expected: FreshUnavailableReason
 ) -> None:
     """A leg the broker skips with `owner` or `identity` reads `not_permitted`, which no
