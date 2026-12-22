@@ -1,8 +1,9 @@
 """A turn key against a live server: while an answer with a key runs, and for the
 setting's window after it completes, a request with the same key from the same caller is
-refused with a 409 that names the first answer's run id, on the chat route and through
-the Python SDK. Another caller's same key runs, and a key out of shape is the caller's
-422.
+refused with a 409 that names the first answer's run id, on the chat route, on
+`assistant.ask` and through the Python SDK, and spends nothing. A whole answer's key is
+refused the same way once its response was delivered. Another caller's same key runs,
+and a key out of shape is the caller's 422.
 
 The answers run only where `LOOM_TEST_ASSISTANT_OFFLINE=1` states that the server's
 assistant answers with its offline provider (`LOOM_ASSISTANT_PROVIDER=fake`), as
@@ -21,7 +22,8 @@ import httpx
 import pytest
 from loom import Agent, AnswerAlreadyStarted
 
-from tests.integration._eventually import acl_change_adopted_async
+from tests.integration._cost_calls import window
+from tests.integration._eventually import acl_change_adopted_async, eventually
 from tests.integration._resources import past_rate_limit, unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -92,6 +94,46 @@ class _Askers:
         sent = self.request(turn_key, streamed=False, subject=subject)
         return await past_rate_limit(lambda: self.client.post(ROUTE, **sent))
 
+    async def op(self, turn_key: str, *, subject: str = "viewer") -> httpx.Response:
+        """The question through `assistant.ask`, whose input takes the key as a field."""
+        body = {
+            "org": self.org,
+            "namespace": self.ns,
+            "question": QUESTION[0]["content"],
+            "turn_key": turn_key,
+        }
+        headers = {"Authorization": f"Bearer {self.tokens[subject]}"}
+        return await past_rate_limit(
+            lambda: self.client.post("/v1/assistant.ask", json=body, headers=headers)
+        )
+
+    async def answer_rows(self, *, ran: set[str], refused: int) -> dict[str, dict[str, Any]]:
+        """The namespace's `assistant.ask` ledger rows by run id, once the answers `ran`
+        and at least `refused` refused requests landed: each answer's row under its run
+        id, and every refused request's under '', since it ran no answer."""
+        start, end = window()
+        body = {
+            "org": self.org,
+            "namespace": self.ns,
+            "from_date": start.isoformat(),
+            "to_date": end.isoformat(),
+            "group_by": ["run_id"],
+            "operation": "assistant.ask",
+        }
+
+        async def landed() -> dict[str, dict[str, Any]] | None:
+            r = await past_rate_limit(
+                lambda: self.client.post(
+                    "/v1/cost.summary", json=body, headers={"Authorization": f"Bearer {self.admin}"}
+                )
+            )
+            assert r.status_code == 200, r.text
+            rows = {row["run_id"]: row for row in r.json()["rows"]}
+            arrived = ran <= rows.keys() and rows.get("", {}).get("ops", 0) >= refused
+            return rows if arrived else None
+
+        return await eventually(landed, max_wait=30.0, description="the answers' ledger rows")
+
 
 def _refused(response: httpx.Response) -> dict[str, Any]:
     assert response.status_code == 409, response.text
@@ -144,10 +186,45 @@ async def test_a_turn_key_runs_one_answer_and_refuses_its_repeats(
                 await agent.assistant.ask(QUESTION[0]["content"], turn_key=key)
         assert (raised.value.reason, raised.value.run_id) == ("completed", run_id)
 
+        # The op refuses the chat route's answer as the chat route does.
+        op = _refused(await askers.op(key))
+        assert (op["reason"], op["run_id"]) == ("completed", run_id)
+
         other = await askers.whole(key, subject="viewer-2")
         assert other.status_code == 200, other.text
-        assert other.json()["id"] != run_id
+        other_id = other.json()["id"]
+        assert other_id != run_id
         assert other.json()["completion"]["turn_key_checked"] is True
+        # A whole answer's marker is written once its response was delivered.
+        again = _refused(await askers.whole(key, subject="viewer-2"))
+        assert (again["reason"], again["run_id"]) == ("completed", other_id)
+
+        # Two answers ran, one per caller; the five refused requests called no model.
+        rows = await askers.answer_rows(ran={run_id, other_id}, refused=5)
+    assert rows.keys() == {run_id, other_id, ""}
+    assert rows[run_id]["ops"] == rows[other_id]["ops"] == 1
+    refusals = rows[""]
+    assert refusals["errors"] == refusals["ops"]
+    assert (refusals["tokens"], refusals["cost_usd"]) == (0, 0.0)
+
+
+async def test_a_whole_answer_through_the_op_refuses_its_repeats(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """`assistant.ask`'s whole answer writes its marker once its response was delivered:
+    a repeat on the op and on the chat route meets it."""
+    _offline_only()
+    key = f"turn-{uuid.uuid4().hex}"
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
+        askers = _Askers(client, mint_test_token)
+        await askers.granted()
+        first = await askers.op(key)
+        assert first.status_code == 200, first.text
+        run_id = first.json()["run_id"]
+        assert run_id and first.json()["completion"]["turn_key_checked"] is True
+        repeats = [_refused(await askers.op(key)), _refused(await askers.whole(key))]
+    assert [(r["reason"], r["run_id"]) for r in repeats] == [("completed", run_id)] * 2
 
 
 async def test_a_turn_key_out_of_shape_is_the_callers_422(

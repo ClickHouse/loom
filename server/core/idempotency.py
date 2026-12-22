@@ -440,30 +440,57 @@ async def store(
             handler_checks,
         )
         return
-    now = naive_utc_now()
     try:
-        await get_client().insert(
-            "loom.idempotency",
-            [
-                {
-                    "idempotency_key": idempotency_key,
-                    "org": org,
-                    "subject": subject,
-                    "body_hash": body_hash,
-                    "operation": operation,
-                    "status_code": status_code,
-                    "response_body": json.dumps(response_body, sort_keys=True, default=str),
-                    "response_headers": json.dumps(response_headers or {}, sort_keys=True),
-                    "row_namespace": row_namespace,
-                    "handler_checks": handler_checks,
-                    "created_at": now,
-                    "expires_at": now + TTL,
-                }
-            ],
+        row = _ch_row(
+            idempotency_key,
+            org=org,
+            subject=subject,
+            body_hash=body_hash,
+            operation=operation,
+            status_code=status_code,
+            body=response_body,
+            headers=response_headers,
+            row_namespace=row_namespace,
+            handler_checks=handler_checks,
+            ttl=TTL,
         )
+        await get_client().insert("loom.idempotency", [row])
     except Exception:  # the write has applied: a failed store lets a retry run it again
         log.exception("idempotency.store failed for key=%s op=%s", idempotency_key, operation)
         note(operation, "store_failed")
+
+
+def _ch_row(
+    key: str,
+    *,
+    org: str,
+    subject: str,
+    body_hash: str,
+    operation: str,
+    status_code: int,
+    body: Any,
+    headers: dict[str, str] | None,
+    row_namespace: str,
+    handler_checks: dict[str, str],
+    ttl: timedelta,
+) -> dict[str, Any]:
+    """One `loom.idempotency` row as ClickHouse stores it, stamped now and living `ttl`.
+    `store` and `record_marker` both build theirs here, so a column is added once."""
+    now = naive_utc_now()
+    return {
+        "idempotency_key": key,
+        "org": org,
+        "subject": subject,
+        "body_hash": body_hash,
+        "operation": operation,
+        "status_code": status_code,
+        "response_body": json.dumps(body, sort_keys=True, default=str),
+        "response_headers": json.dumps(headers or {}, sort_keys=True),
+        "row_namespace": row_namespace,
+        "handler_checks": handler_checks,
+        "created_at": now,
+        "expires_at": now + ttl,
+    }
 
 
 # ---- the Postgres authority ----------------------------------------------------
@@ -873,25 +900,22 @@ async def record_marker(
             answer_key = (await answer_keys_for(conn, [claim]))[claim]
             await conn.execute(_PG_MARKER_SEAL, *claim, _seal_answer(body, answer_key))
         return
-    now = naive_utc_now()
+    row = _ch_row(
+        owner.key,
+        org=owner.org,
+        subject=owner.subject,
+        body_hash="",
+        operation=operation,
+        status_code=status_code,
+        body=body,
+        headers=None,
+        row_namespace="",
+        handler_checks={},
+        ttl=ttl,
+    )
     await get_client().insert(
         "loom.idempotency",
-        [
-            {
-                "idempotency_key": owner.key,
-                "org": owner.org,
-                "subject": owner.subject,
-                "body_hash": "",
-                "operation": operation,
-                "status_code": status_code,
-                "response_body": json.dumps(body, sort_keys=True),
-                "response_headers": "{}",
-                "row_namespace": "",
-                "handler_checks": {},
-                "created_at": now,
-                "expires_at": now + ttl,
-            }
-        ],
+        [row],
         # Acknowledged once stored, not once buffered: a replica's read must find it.
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )

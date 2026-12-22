@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, NoReturn
 
@@ -59,8 +60,12 @@ class TurnClaim:
     checked: bool | None = None
     lease: leases.Lease | None = None
     owner: idempotency.Scope | None = None
-    state: TurnState = "none"
     settled: bool = False
+
+    @property
+    def state(self) -> TurnState:
+        """`checked` as the ledger names it."""
+        return "none" if self.checked is None else "claimed" if self.checked else "unchecked"
 
 
 async def claim(auth: AuthInfo, org: str, *, turn_key: str | None, run_id: str) -> TurnClaim:
@@ -119,7 +124,7 @@ async def _claimed(owner: idempotency.Scope, run_id: str) -> TurnClaim:
             _refuse("completed", marker.get("run_id"))
         log.warning("assistant turn key unchecked: %s", error_summary(e))
         metrics.record_turn_key_unchecked()
-        return TurnClaim(checked=False, owner=owner, state="unchecked")
+        return TurnClaim(checked=False, owner=owner)
     assert lease is not None  # raise_busy raises LeaseBusy instead
     try:
         marker, read = await first
@@ -133,8 +138,8 @@ async def _claimed(owner: idempotency.Scope, run_id: str) -> TurnClaim:
         _refuse("completed", marker.get("run_id"))
     if not read:
         metrics.record_turn_key_unchecked()
-        return TurnClaim(checked=False, lease=lease, owner=owner, state="unchecked")
-    return TurnClaim(checked=True, lease=lease, owner=owner, state="claimed")
+        return TurnClaim(checked=False, lease=lease, owner=owner)
+    return TurnClaim(checked=True, lease=lease, owner=owner)
 
 
 async def _marker(owner: idempotency.Scope) -> tuple[dict[str, Any] | None, bool]:
@@ -171,25 +176,33 @@ async def settle(claim: TurnClaim, *, completed: bool, run_id: str) -> None:
     )
 
 
-async def complete(claim: TurnClaim, *, run_id: str, whole: bool) -> None:
+async def complete(claim: TurnClaim, *, run_id: str, whole: bool, then: Callable[[], None]) -> bool:
     """End `claim` for an answer that passed its checks. A streamed answer's marker is
     written now, before its end goes out. A whole answer reaches its client only once its
     response passed the request's required steps, so its end is left to the response
     (`request_tail.after_response`): the marker is written once the response was
     delivered, and the key released with none when the response was withheld or failed.
-    Outside a response's tail, a whole answer's marker is written now too."""
+    Outside a response's tail, a whole answer's marker is written now too.
+
+    True when the response ends the claim: `then` runs once it did, so what the answer
+    holds until its key ends (its slot) is held as long. False when the claim ended now,
+    or held nothing; `then` is not called."""
     owner = claim.owner
     if claim.settled or owner is None:
-        return
+        return False
     if whole:
 
         async def ended(delivered: bool) -> None:
-            await _settle(claim, owner, completed=delivered, run_id=run_id)
+            try:
+                await _settle(claim, owner, completed=delivered, run_id=run_id)
+            finally:
+                then()
 
         if request_tail.after_response(ended):
             claim.settled = True  # the response ends it: `settle` now does nothing
-            return
+            return True
     await settle(claim, completed=True, run_id=run_id)
+    return False
 
 
 async def _settle(

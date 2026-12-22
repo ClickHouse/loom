@@ -301,13 +301,14 @@ def test_a_whole_answer_marks_its_key_once_its_response_is_delivered(
     cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A whole answer that a failed required step withholds writes no marker and frees
-    its key, so the retry runs; the retry's marker is written once its response went out,
-    and refuses the next repeat as completed."""
+    its key and its answer slot, so the retry runs; the retry's marker is written once its
+    response went out, and refuses the next repeat as completed. Until then the answer
+    keeps its slot beside its renewed lease."""
     a, b = cluster.replica("a"), cluster.replica("b")
     scripted = _model(monkeypatch)
-    # What a repeat would meet as each message goes out (the markers, a held key), and
-    # the run id the response delivered.
-    sent: list[tuple[str, int, bool]] = []
+    # What a repeat would meet as each message goes out (the markers, a held key), whether
+    # the answer's slot is held then, and the run id the response delivered.
+    sent: list[tuple[str, int, bool, bool]] = []
     delivered: list[str] = []
     scope = {"type": "http", "method": "POST", "path": "/v1/assistant.ask", "headers": []}
 
@@ -315,7 +316,8 @@ def test_a_whole_answer_marks_its_key_once_its_response_is_delivered(
         return {"type": "http.request", "body": b"", "more_body": False}
 
     async def send(message: dict[str, Any]) -> None:
-        sent.append((message["type"], len(_markers(cluster)), bool(cluster.locks)))
+        held = (bool(cluster.locks), bool(runtime._running))
+        sent.append((message["type"], len(_markers(cluster)), *held))
         if message["type"] == "http.response.body":
             delivered.append(json.loads(message["body"])["run_id"])
 
@@ -323,6 +325,7 @@ def test_a_whole_answer_marks_its_key_once_its_response_is_delivered(
         with cluster.on(a), pytest.raises(request_tail.RequiredTailError):
             await _whole_response(withheld=True)(scope, receive, send)
         assert sent == [] and cluster.locks == {} and _markers(cluster) == []
+        assert runtime._running == {}
         with cluster.on(b):
             await _whole_response(withheld=False)(scope, receive, send)
         with cluster.on(a):
@@ -330,9 +333,34 @@ def test_a_whole_answer_marks_its_key_once_its_response_is_delivered(
         assert refused.extra == {"reason": "completed", "run_id": delivered[0]}
 
     asyncio.run(run())
-    assert sent == [("http.response.start", 0, True), ("http.response.body", 0, True)]
+    assert sent == [
+        ("http.response.start", 0, True, True),
+        ("http.response.body", 0, True, True),
+    ]
     assert len(scripted.requests) == 2 and len(_markers(cluster)) == 1
-    assert cluster.locks == {}
+    assert cluster.locks == {} and runtime._running == {}
+
+
+def test_a_whole_answer_without_a_key_gives_its_slot_back_before_its_response(
+    cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a turn key's end waits for the response: a whole answer with none frees its
+    answer slot as its checks end."""
+    _model(monkeypatch)
+    held: list[bool] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        await runtime.ask(_caller(), ORG, NS, QUESTION)
+        held.append(bool(runtime._running))
+        await JSONResponse({})(scope, receive, send)
+
+    async def run() -> None:
+        scope = {"type": "http", "method": "POST", "path": "/v1/assistant.ask", "headers": []}
+        with cluster.on(cluster.replica("a")):
+            await request_tail.RequestTailMiddleware(app)(scope, _nothing, _nothing)
+
+    asyncio.run(run())
+    assert held == [False] and _markers(cluster) == [] and runtime._running == {}
 
 
 def test_a_deadline_while_the_marker_is_written_fails_no_answer(
@@ -767,14 +795,24 @@ def test_the_chat_route_refuses_a_repeat_before_its_headers(
     """A repeat of a completed answer's key is a 409 naming that answer, with no stream
     header and no model call; the row of the refused request carries its code."""
     http, rows = client
+    # Outermost, as in production: the whole answer's marker waits for its response.
+    http.app.add_middleware(request_tail.RequestTailMiddleware)
     replica = cluster.replica("a")
     for module in (ch, idempotency):  # the app answers in a thread of its own
         monkeypatch.setattr(module, "get_client", lambda: replica)
     scripted = _model(monkeypatch)
+    after_response, left = request_tail.after_response, []
+
+    def leaves(step: request_tail.ResponseEnd) -> bool:
+        left.append(after_response(step))
+        return left[-1]
+
+    monkeypatch.setattr(request_tail, "after_response", leaves)
     body = {"messages": QUESTION, "loom": {"turn_key": KEY}}
     first = http.post(ROUTE, headers=HEADERS, json=body)
     assert first.status_code == 200, first.text
     assert first.json()["completion"]["turn_key_checked"] is True
+    assert left == [True]  # the response ended the answer's turn key
     again = http.post(
         ROUTE, headers={**HEADERS, "X-Request-Id": "rid-2"}, json={**body, "stream": streamed}
     )

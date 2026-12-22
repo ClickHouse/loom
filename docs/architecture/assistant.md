@@ -56,9 +56,10 @@ the same, so a repeat that reaches another replica is refused too
    that holds its run id and expires after the window. A streamed answer's is written,
    acknowledged, before `loom.citations`. A whole answer reaches its client only once its
    response passed the request's required steps, so its marker is written once the
-   response was delivered. The marker is read with sequential consistency, so a repeat on
-   another replica sees it inside the replication lag. Under the Postgres memory
-   authority the marker is a sealed row of the same table.
+   response was delivered, and the answer keeps its answer slot until then: a process
+   holds no more renewed turn-key leases than it runs answers. The marker is read with
+   sequential consistency, so a repeat on another replica sees it inside the replication
+   lag. Under the Postgres memory authority the marker is a sealed row of the same table.
 4. The marker is read as the lease is taken, and read again once it is held: a marker
    written between the two refuses `completed` and frees the lease.
 
@@ -68,10 +69,11 @@ that cannot answer does not block the answer: it runs unchecked, its completion'
 `turn_key_checked` is false, its ledger row's facts say `turn_key_state: unchecked`, and
 `loom.assistant.turn_key_unchecked` counts it. A client that reads `turn_key_checked` as
 anything but true keeps its own dedupe. A build that does not read `turn_key` names it in
-`ignored_args` on the op and ignores `loom` on the chat route, and answers without
-`turn_key_checked`. No migration adds the marker: it uses the existing idempotency layout
-in both stores, and the org, namespace and user erasure steps delete it with every
-idempotency row of the org; an erased marker lets a retry run.
+`ignored_args` on the op, and `loom.turn_key` there on the chat route (a build before
+chat-route options ignores `loom`), and answers without `turn_key_checked`. No migration
+adds the marker: it uses the existing idempotency layout in both stores, and the org,
+namespace and user erasure steps delete it with every idempotency row of the org; an
+erased marker lets a retry run.
 
 A stream may open with `{"mirrored": true}`, then interleaves `loom.step` (live answers
 only), `loom.context`, `loom.tool`, `loom.model` and the text's chunks, then sends
@@ -1284,12 +1286,12 @@ the provider's cache. That build ignores an override of `assistant_prompt_cache`
 `assistant_prompt_cache_ttl` or `assistant_prompt_cache_wait_s`, and its ledger rows
 carry no cache counts. The gate between answers is per process.
 
-A build before turn keys names `turn_key` in `ignored_args` on `assistant.ask`, ignores
-`loom.turn_key` on the chat route, and answers without `turn_key_checked`, so its answers
-run unchecked and a client keeps its own dedupe. It neither reads nor writes a marker, and
-no schema changes: the marker is a row of the existing idempotency table, and the running
-answer's lease a key of the existing lease store. During the roll a repeat that reaches
-that build runs.
+A build before turn keys names `turn_key` in `ignored_args` on `assistant.ask`, and
+`loom.turn_key` there on the chat route (a build before chat-route options ignores
+`loom`), and answers without `turn_key_checked`, so its answers run unchecked and a client
+keeps its own dedupe. It neither reads nor writes a marker, and no schema changes: the
+marker is a row of the existing idempotency table, and the running answer's lease a key of
+the existing lease store. During the roll a repeat that reaches that build runs.
 
 The analyst's main profile is at version 11, whose statements start with the operator's
 profile. A build at version 10 never writes over it, so during the roll the inherited
