@@ -12,10 +12,11 @@ never the best-effort queue, which a retry names by its token."""
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import dataclasses
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -25,6 +26,7 @@ from server.core import diagnostics, leases, org_registry
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import extractors, ingest_jobs, ingest_run
 from server.knowledge.app import media as app_media
+from server.knowledge.domain.job_routes import NONE_HELD, HeldRoutes
 from server.knowledge.domain.media import MediaCapabilities
 from server.knowledge.store import ingestions, transcribed_audio
 from server.knowledge.store.ingestions import Lane
@@ -32,6 +34,7 @@ from server.knowledge.workers import transcribe
 from server.observability import budget, events, metrics, metrics_gauges
 from server.observability.events import AgentEvent
 from server.workers import cost_event, pass_context
+from tests.unit.held_routes_fake import held_out
 
 MIRROR = "acl-" + "1" * 24
 ROUTE = MediaCapabilities(
@@ -97,7 +100,7 @@ class Fleet:
             return self.ready
 
         async def due(
-            limit: int, *, lane: Lane, skip: Sequence[str] = (), **_: Any
+            limit: int, *, lane: Lane, held: HeldRoutes = NONE_HELD, **_: Any
         ) -> list[dict[str, Any]]:
             assert lane is Lane.TRANSCRIBE
             self.reads.append("due")
@@ -105,7 +108,8 @@ class Fleet:
             if self.due_fails:
                 self.due_fails -= 1
                 raise BackendUnavailableError("the queue read failed", operation="query")
-            return [j for j in self.due if j["ingestion_id"] not in skip][:limit]
+            up = [j for j in self.due if not held_out(held, j["format"], j["content_type"])]
+            return up[:limit]
 
         async def take(name: str, **_: Any) -> Any:
             self.reads.append(name)
@@ -275,9 +279,9 @@ def test_a_due_job_of_an_org_that_takes_no_work_gets_no_run_and_no_slot(
 def test_a_job_whose_transcriber_is_held_takes_no_slot_and_no_lease(
     fleet: Fleet, settings_override: Any
 ) -> None:
-    """The audio route's transcriber was found down: its job is passed over with no slot,
-    lease or read, and the video job of another namespace, routed to another service,
-    takes the one free slot at the first fill."""
+    """The audio route's transcriber was found down: the queue read leaves its job out, so
+    it takes no slot or lease, and the video job of another namespace, routed to another
+    service, takes the one free slot at the first fill."""
     from server.knowledge.app import dependency_holds
 
     settings_override(
@@ -297,11 +301,10 @@ def test_a_job_whose_transcriber_is_held_takes_no_slot_and_no_lease(
 def test_a_fill_reaches_a_job_whose_transcriber_answers_past_forty_namespaces_held(
     fleet: Fleet, monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
-    """Forty namespaces hold audio jobs, routed to the held transcriber, offered ahead of
-    another namespace's video job, routed to one that answers. The first fill reads again
-    at once while a read passes over every job, its fresh candidates doubled, and the
-    video job takes the free slot in that fill. The next fill passes over the rest, and the
-    pass's outcome counts each job passed over and names the held route's host."""
+    """Forty namespaces hold audio jobs, routed to the held transcriber, ahead of another
+    namespace's video job, routed to one that answers. The first fill's one queue read
+    leaves the audio jobs out, so the video job takes the free slot at once; the next fill
+    reads once and finds nothing due."""
     from server.knowledge.app import dependency_holds
 
     settings_override(
@@ -318,13 +321,21 @@ def test_a_fill_reaches_a_job_whose_transcriber_answers_past_forty_namespaces_he
     queue["calls"] = [video]
     limits: list[int] = []
 
-    async def due(limit: int, *, skip: Sequence[str] = (), **_: Any) -> list[dict[str, Any]]:
-        """Each namespace's first job not skipped nor run, in the order the statement
-        sorts them."""
+    async def due(limit: int, *, held: HeldRoutes, **_: Any) -> list[dict[str, Any]]:
+        """Each namespace's first job its held routes leave in, not yet run, in the order
+        the statement sorts them."""
         limits.append(limit)
         ran = {i for i, _ in fleet.ran}
         firsts = [
-            next((j for j in jobs if j["ingestion_id"] not in {*skip, *ran}), None)
+            next(
+                (
+                    j
+                    for j in jobs
+                    if j["ingestion_id"] not in ran
+                    and not held_out(held, j["format"], j["content_type"])
+                ),
+                None,
+            )
             for jobs in queue.values()
         ]
         return [j for j in firsts if j is not None][:limit]
@@ -337,16 +348,47 @@ def test_a_fill_reaches_a_job_whose_transcriber_answers_past_forty_namespaces_he
     finally:
         pass_context.clear()
     assert fleet.ran == [("job-999", Lane.TRANSCRIBE)]
-    # Each read takes one more for each namespace passed over: the first fill's three, the
-    # second's two, which find no namespace new to it after its first.
-    assert limits == [8, 8 + 16, 24 + 32, 8 + 40, 16 + 40]
+    assert limits == [8, 8]
     assert result == transcribe.TranscribeResult(started=1, ended=1, gated=False)
-    assert ctx.outcome == {
-        "started": 1,
-        "ended": 1,
-        "passed_over": 40 * 3,
-        "held_route": "stt-audio:8080",
-    }
+    assert ctx.outcome == {"started": 1, "ended": 1, "passed_over": 0, "held_route": ""}
+
+
+@pytest.mark.parametrize("answer", ["answered", "held again"])
+def test_a_route_whose_hold_ended_starts_one_job_until_its_service_answers(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, settings_override: Any, answer: str
+) -> None:
+    """Three slots are free and three namespaces' audio jobs are due on the transcriber
+    whose hold just ended. A fill starts one, which asks the service; the other two take
+    no slot, and a fill while that run lasts starts none of them. Once the service
+    answered, the next fill starts both; once its failed call held it again, none."""
+    from server.knowledge.app import dependency_holds
+
+    url = "http://stt"
+    settings_override(
+        knowledge_stt_jobs_in_flight=3, document_extractors_json=f'{{"audio": "{url}"}}'
+    )
+    ended = dependency_holds.hold_service(url).until
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: ended)
+    fleet.due = [{**_job(n), "namespace": f"ns{n}"} for n in range(3)]
+
+    async def fills() -> list[int | None]:
+        running: dict[asyncio.Task[str | None], dict[str, Any]] = {}
+        passed: collections.Counter[str] = collections.Counter()
+        started = [await transcribe._fill(running, passed)]
+        assert passed == {url: 2}, "the two jobs past the first are passed over"
+        started.append(await transcribe._fill(running, passed))
+        if answer == "answered":
+            dependency_holds.service_answered(url)
+        else:
+            dependency_holds.hold_service(url)
+        started.append(await transcribe._fill(running, passed))
+        fleet.release.set()
+        await asyncio.gather(*running)
+        return started
+
+    started = asyncio.run(fills())
+    assert started == ([1, 0, 2] if answer == "answered" else [1, 0, 0])
+    assert [i for i, _ in fleet.ran][:1] == ["job-0"]
 
 
 def test_a_fill_while_the_refused_orgs_are_unknown_reads_no_queue_and_takes_no_slot(

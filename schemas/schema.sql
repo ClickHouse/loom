@@ -3849,6 +3849,7 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_ingestions
     `error_message` String DEFAULT '',
     `failure_class` LowCardinality(String) DEFAULT '',
     `format` LowCardinality(String) DEFAULT '',
+    `route_format` LowCardinality(String) DEFAULT '',
     `coverage` String DEFAULT '',
     `warnings` Array(String) DEFAULT [],
     `artifact_sha256` String DEFAULT '',

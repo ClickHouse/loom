@@ -10,13 +10,13 @@ cancelled pass left `processing` is due again once no worker has updated it for
 its lease's TTL, and runs from its first stage (the artifact is
 content-addressed, vectors are reused, and a publish its own earlier run made is
 found and not repeated); each such run counts toward its attempts. While an embedder or
-store outage holds this process's passes (`dependency_holds`), a pass takes no job. A
-candidate whose extractor service is held is passed over with no lease, read or write
-(`ingest_jobs.offered`), and the pass takes the next one: the queue offers it no more
-until the hold ends, and its namespace's next job, another route's, takes its place. A
-read that offers only such jobs is followed by another at once, so the pass reaches
-another namespace's job however many wait for a held route; its outcome counts the jobs
-passed over and names the held routes' hosts.
+store outage holds this process's passes (`dependency_holds`), a pass takes no job. The
+queue read leaves out the jobs routed to an extractor service this process holds, so
+each namespace offers its next job on a route that is up (`ingest_jobs.due`). A
+candidate the read could not leave out (an earlier build queued it, or the hold began
+after the read) is passed over with no lease, read or write, as is a second job of a
+route whose hold just ended, whose first job asks the service whether it is back
+(`ingest_jobs.offered`); the pass's outcome counts them and names their routes' hosts.
 """
 
 from __future__ import annotations
@@ -33,9 +33,7 @@ from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
 
-# Due jobs one pass's first read takes to find one it can take, past one more a namespace
-# that holds a job passed over for its held route; a read that offers only such jobs is
-# followed by one of twice as many (`ingest_jobs.offered`).
+# Due jobs one pass reads to find one it can take.
 _CANDIDATES = 8  # not a setting: the only other job skipped is another process's
 
 
@@ -60,6 +58,7 @@ async def run_pass() -> IngestResult:
                 refused=refused,
                 lane=Lane.INGEST,
                 route_of=ingest_run.route_of,
+                probing=set(),
             )
             passed = offer.passed
             for job in offer.jobs:

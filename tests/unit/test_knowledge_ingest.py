@@ -41,7 +41,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestOptions,
     KnowledgeIngestStatusInput,
 )
-from server.knowledge.app import dependency_checks, dependency_holds, ingest, ingest_run
+from server.knowledge.app import dependency_checks, dependency_holds, extractors, ingest, ingest_run
 from server.knowledge.store import ingestions, pg_jobs, pg_uploads
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.source_claims_fake import heads_from_reads
@@ -580,6 +580,43 @@ def test_an_ingest_names_its_upload_and_carries_its_options_and_authorship(world
     assert json.loads(job["options"])["sql_dialect"] == "clickhouse"
     assert job["expected_revision"] == 0 and job["session_id"] == "s1" and job["tags"] == ["ops"]
     assert job["sha256"] == world.uploads[job["upload_id"]]["sha256"]
+
+
+@pytest.mark.parametrize(
+    ("filename", "content_type", "declared", "stored"),
+    [
+        ("retention.sql", "application/sql", "", "sql"),
+        ("deck", "application/pdf", "", "pdf"),
+        ("table.bin", "application/octet-stream", "csv", "csv"),
+        ("Notes.MD", "text/plain", "", "markdown"),
+        ("call.transcript.json", "application/json", "", ""),
+    ],
+)
+def test_a_queued_job_stores_the_format_its_run_routes_by(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    content_type: str,
+    declared: str,
+    stored: str,
+) -> None:
+    """The job an ingest queues stores the format its run sends to the extractor service,
+    and routes to the service that format goes to; '' for a file the server converts,
+    which calls none."""
+    sent: list[tuple[str, str]] = []
+
+    async def extract(data: bytes, *, name: str, media_type: str, declared_format: str, **_: Any):
+        fmt = extractors.format_of(name, media_type, declared_format)
+        sent.append((fmt, extractors.endpoint_for(fmt, media_type)))
+        raise extractors.ExtractionFailed("invalid_source", "not read here")
+
+    monkeypatch.setattr(ingest_run, "extract", extract)
+    upload = _upload(world, filename=filename, content_type=content_type, format="")
+    job_id = _ingest(world, upload, options=KnowledgeIngestOptions(format=declared))
+    job = world.job(job_id)
+    assert job is not None and job["route_format"] == stored
+    _run(world, job_id)
+    assert sent == ([(stored, ingest_run.route_of(job))] if stored else [])
 
 
 def test_an_ingest_refuses_a_missing_foreign_or_expired_upload(world: World) -> None:

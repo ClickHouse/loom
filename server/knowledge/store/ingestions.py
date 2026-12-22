@@ -21,10 +21,11 @@ from typing import Any
 from server.core import governance_journal, org_registry
 from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch import decision_reads, query_tag, sequential_reads
-from server.core.ch_params import chunks, none_of
+from server.core.ch_params import chunks
 from server.core.datetimes import to_naive_utc
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.job_routes import NONE_HELD, HeldRoutes
 from server.knowledge.domain.media import Waits
 
 UPLOADS = "loom.knowledge_uploads"
@@ -51,6 +52,37 @@ def lane_sql(lane: Lane, alias: str = "") -> str:
     """The lane's condition on a row of loom.knowledge_ingestions (`alias.` its columns)."""
     held = _IN_TRANSCRIBE.format(a=f"{alias}." if alias else "")
     return held if lane is Lane.TRANSCRIBE else f"NOT {held}"
+
+
+def route_column(lane: Lane, alias: str = "") -> str:
+    """The column of a row of `lane` its route is read by (`job_routes.route_format`): a
+    document job's `route_format`, and a transcription's `format`, which every build
+    writes on an audio or video job."""
+    a = f"{alias}." if alias else ""
+    return f"{a}format" if lane is Lane.TRANSCRIBE else f"{a}route_format"
+
+
+def held_sql(held: HeldRoutes, lane: Lane, alias: str, params: dict[str, Any]) -> str:
+    """The condition that leaves out the jobs of `lane` (`alias.` its columns) routed to a
+    held service (`job_routes.HeldRoutes`), its lists bound in `params`; '1' with none
+    held. A job's media type is its `content_type` up to the first `;`, trimmed and
+    lowercased (`media_type_of`)."""
+    if not held:
+        return "1"
+    params.update(
+        held_own=list(held.own),
+        held_default=list(held.by_default),
+        held_media=list(held.by_media),
+        held_kept=list(held.kept),
+    )
+    fmt, a = route_column(lane, alias), f"{alias}." if alias else ""
+    pair = f"concat({fmt}, ' ', lower(trimBoth(splitByChar(';', {a}content_type)[1])))"
+    return (
+        f"NOT (has({{held_own:Array(String)}}, {fmt})"
+        f" OR has({{held_media:Array(String)}}, {pair})"
+        f" OR (has({{held_default:Array(String)}}, {fmt})"
+        f" AND NOT has({{held_kept:Array(String)}}, {pair})))"
+    )
 
 
 def served_sql(lane: Lane) -> str:
@@ -92,6 +124,10 @@ INGESTION_COLUMNS = (
     # Not the report class knowledge.inspect derives from `error_code`.
     "failure_class",
     "format",
+    # The format the job's extractor route is read by, stored when it is queued
+    # (`job_routes.route_format`), so a queue read leaves out the jobs of a held route;
+    # '' for a job with no route and on a row an earlier build wrote.
+    "route_format",
     "coverage",
     "warnings",
     "artifact_sha256",
@@ -133,6 +169,7 @@ _DEFAULTS: dict[str, Any] = {
     "error_message": "",
     "failure_class": "",
     "format": "",
+    "route_format": "",
     "coverage": "",
     "warnings": [],
     "artifact_sha256": "",
@@ -339,7 +376,8 @@ _SELECT = (
     " expected_revision, allow_partial, state, toString(stage) AS stage,"
     " attempts, next_attempt_at, toString(error_code) AS error_code, error_message,"
     " toString(failure_class) AS failure_class,"
-    " toString(format) AS format, coverage, warnings, artifact_sha256, transcript_sha256, media,"
+    " toString(format) AS format, toString(route_format) AS route_format,"
+    " coverage, warnings, artifact_sha256, transcript_sha256, media,"
     " chunks, revision,"
     " doc_version, agent, user_id, session_id, actor,"
     " toString(source_class) AS source_class, toString(author_kind) AS author_kind,"
@@ -379,7 +417,7 @@ async def due(
     stale_after_s: float,
     refused: Sequence[str],
     lane: Lane = Lane.INGEST,
-    skip: Sequence[str] = (),
+    held: HeldRoutes = NONE_HELD,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The `lane`'s queue across tenants.
@@ -400,14 +438,13 @@ async def due(
     count as the ingest queue's service, and a transcription handed on still counts as
     the transcribe lane's. The `refused`
     orgs (`org_registry.work_refused`) offer none, so a suspended org's backlog takes
-    no turn. A candidate of `skip` (by id; a job the caller passed over) is left out after
-    its source's pick, so its source's later jobs still wait behind it and its namespace
-    offers its next due one."""
+    no turn. A candidate routed to a `held` service (`held_sql`) is left out after its
+    source's pick, so its source's later jobs still wait behind it and its namespace
+    offers its next due one on a route that is up."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"stale": int(stale_after_s * 1000), "lim": int(limit)}
     left_out = org_registry.ch_refused_sql("org", refused, params)
-    not_skipped, skipped = none_of("h.ingestion_id", skip, "skip", of="UUID")
-    params.update(skipped)
+    up = held_sql(held, lane, "h", params)
     rows = await ch.query_all(
         "SELECT c.* FROM (SELECT h.* FROM ("
         f"{_SELECT} WHERE state IN ('pending', 'processing') AND {UNEXPIRED}{left_out}"
@@ -415,7 +452,7 @@ async def due(
         " WHERE ((h.state = 'pending' AND h.next_attempt_at <= now64(3))"
         " OR (h.state = 'processing'"
         " AND h.updated_at <= now64(3) - toIntervalMillisecond({stale:UInt64})))"
-        f" AND {lane_sql(lane, 'h')} AND {not_skipped}"
+        f" AND {lane_sql(lane, 'h')} AND {up}"
         " ORDER BY h.state = 'processing' DESC, h.next_attempt_at"
         " LIMIT 1 BY h.org, h.namespace) AS c"
         " LEFT JOIN (SELECT org, namespace, max(updated_at) AS last_served"

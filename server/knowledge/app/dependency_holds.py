@@ -8,11 +8,12 @@ nothing is charged to an item meanwhile. A shared hold (`hold_shared`) stops eve
 the ingest worker takes no job and the sync worker starts no turn until it ends. A
 service's hold (`hold_service`) stops only the work routed to it: an ingest job, a
 transcription or a sync file whose format goes to that URL waits for it with no call
-(`service_held`), and every other job and file goes on, so one route down never stalls
-another's work. Each process learns of an outage itself and sends at most one try per
-hold, so nothing replica-wide lives here. An upstream hold is one source's, stored in its
-sync state (`source_sync`) and renewed from there (`renew_upstream`), never in this
-registry.
+(`service_held`; the queue reads leave its jobs out, `held_services`), and every other
+job and file goes on, so one route down never stalls another's work. Once the hold ends,
+the next call to it asks whether it is back (`service_released`). Each process learns of
+an outage itself and sends at most one try per hold, so nothing replica-wide lives here.
+An upstream hold is one source's, stored in its sync state (`source_sync`) and renewed
+from there (`renew_upstream`), never in this registry.
 
 The registry alone, with no I/O, so a call that shows a dependency answering (an
 embedding, an extraction) ends its hold from any layer; the checks that confirm an
@@ -100,6 +101,20 @@ def service_held(url: str) -> Hold | None:
     """The hold of the extractor service at `url`, while it runs."""
     held = _SERVICES.get(url)
     return held if held is not None and held.until > utc_now() else None
+
+
+def held_services() -> frozenset[str]:
+    """The URLs of the extractor services whose hold runs now."""
+    now = utc_now()
+    return frozenset(url for url, held in _SERVICES.items() if held.until > now)
+
+
+def service_released(url: str) -> bool:
+    """Whether the hold of the extractor service at `url` ran out with no answer from it
+    since: the next call to it asks whether it is back, and either answers
+    (`service_answered`) or holds it again (`hold_service`)."""
+    held = _SERVICES.get(url)
+    return held is not None and held.until <= utc_now()
 
 
 def renew_upstream(previous: Hold | None) -> Hold:

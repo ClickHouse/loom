@@ -32,24 +32,24 @@ it is:
    source has.
 
 Every slow step runs before anything is published, so a job that fails leaves the
-earlier revision serving. Chunks a publish inserted for a document row it never
-wrote (an error, a cancel, a cancelled pass, a crash) are retired by the job's
-retry, its failure or its next run; the document row names the job that wrote it
-(`ingestion_id`), which is how a run tells its own publish, and a job put back to
-write a transcript's turn map holds the revision it published on its own row. A job
-is taken under a lease, so two workers never run it at once (under the Postgres
-authority its row's own, `pg_jobs.JobLease`; otherwise a deployment-wide lease on
-its id), and re-read under it, so a cancel (recorded apart from the job's versions,
-`ingest_jobs.request_cancel`) or a finished run is seen. Under Postgres a run takes
-only a job Postgres holds: once an erasure deletes a running job's row, the run's next
-renewal or save finds it gone and stops it, and no worker runs the copy ClickHouse
-still holds. A transient failure (an extractor, store or provider outage) whose
-dependency is confirmed down holds the job, back to pending until the hold ends with no
-attempt spent, unless it was a transcription that booked its call
-(`dependency_holds`); one whose dependency answers puts the job back with
-a growing delay until `knowledge_ingest_max_attempts`, and a job that ends there records
-the failure's class. Anything else, a source the extractor refuses included, fails the
-job with a typed code.
+earlier revision serving. Chunks a publish inserted for a document row it never wrote
+(an error, a cancel, a cancelled pass, a crash) are retired by the job's retry, its
+failure or its next run; the document row names the job that wrote it (`ingestion_id`),
+which is how a run tells its own publish, and a job put back to write a transcript's
+turn map holds the revision it published on its own row. A job is taken under a lease,
+so two workers never run it at once (under the Postgres authority its row's own,
+`pg_jobs.JobLease`; otherwise a deployment-wide lease on its id), and re-read under it,
+so a cancel (recorded apart from the job's versions, `ingest_jobs.request_cancel`) or a
+finished run is seen. Under Postgres a run takes only a job Postgres holds: once an
+erasure deletes a running job's row, the run's next renewal or save finds it gone and
+stops it, and no worker runs the copy ClickHouse still holds. A transient failure (an
+extractor, store or provider outage) whose dependency is confirmed down holds the job:
+back to pending until the hold ends, its attempt given back unless the run's call
+reached the service it failed on, an extraction whose body went out or a transcription
+that sent its call, which keeps it (`_hold`, `dependency_holds`). One whose dependency
+answers puts the job back with a growing delay until `knowledge_ingest_max_attempts`,
+and a job that ends there records the failure's class. Anything else, a source the
+extractor refuses included, fails the job with a typed code.
 """
 
 from __future__ import annotations
@@ -128,6 +128,7 @@ from server.knowledge.app.extractors import (
 from server.knowledge.domain import (
     failures,
     hidden_text,
+    job_routes,
     media,
     provenance,
     source_fields,
@@ -342,13 +343,15 @@ async def _current(job: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _save(job: dict[str, Any], **fields: Any) -> dict[str, Any]:
-    """A new version of the job row; only the worker that holds the job's lease
-    writes them. The chunk version a publish recorded is kept: a caller's copy
-    of the row may predate it. A job an erasure deleted is not written again
-    (JobGone). A job Postgres holds is saved under the run's token, and one another
-    run took since is not written (LeaseLost)."""
+    """A new version of the job row; only the worker that holds the job's lease writes
+    them. The chunk version a publish recorded is kept: a caller's copy of the row may
+    predate it. A job an erasure deleted is not written again (JobGone). A job Postgres
+    holds is saved under the run's token, and one another run took since is not written
+    (LeaseLost). A job an earlier build queued with no route format is saved with the
+    one its run reads, so the queue leaves it out while its route is held."""
     current = await _current(job)
     fields.setdefault("doc_version", current["doc_version"])
+    fields.setdefault("route_format", job.get("route_format") or job_routes.route_format(job))
     row = ingestions.ingestion_row(job, **fields)
     token = _RUN_TOKEN.get()
     if token is None:
@@ -1624,12 +1627,13 @@ async def _hold(
     counts, and knowledge_ingest_max_attempts ends such a job `retries_exhausted`. A hold
     after a call that never reached its service counts nothing, so nothing bounds it but
     the service's return: the job waits for as long as its route stays down, and holds no
-    other route's work meanwhile (`dependency_holds.service_held`). The workers pass over
-    a queued job whose route is held with no lease, read or write
-    (`ingest_jobs.pass_over`), so of a held route's jobs only a run that called its
-    service comes here, about one a hold, and a run that read its job before the hold
-    began (`_route_held` in `run`): that one took the job's lease and read it, its publish
-    and its cancel, and writes it back here once."""
+    other route's work meanwhile (`dependency_holds.service_held`). The queue read leaves
+    out the jobs of a held route, and the worker passes over one the read could not leave
+    out with no lease, read or write (`ingest_jobs.offered`). So of a held route's jobs
+    only two kinds come here: the run that called its service, one a hold period in this
+    process (the first job read once a hold ends asks the service again), and a run that
+    read its job before the hold began (`_route_held` in `run`), which took the job's
+    lease and read it, its publish and its cancel, and writes it back here once."""
     await _retire_unpublished(job)
     until = to_naive_utc(hold.until)
     await _save(
@@ -1714,8 +1718,8 @@ async def run(job: dict[str, Any], lease: Any) -> str:
     finished (a pass cancelled at its deadline, a process that died) did not
     count its failure. An audio or video job waiting for its transcript runs its
     transcribe stage (`_transcribe`). A job whose extractor service a run of this process
-    found down since the worker read it (the worker passes over one held before,
-    `ingest_jobs.pass_over`) waits out that hold with no call and no attempt counted
+    found down since the worker read it (the queue leaves out a job of a route held
+    before, `ingest_jobs.due`) waits out that hold with no call and no attempt counted
     (`_route_held`)."""
     if media.in_transcribe_lane(job):
         return await _transcribe(job)
@@ -1786,17 +1790,15 @@ _HELD_ROUTE_TEXT = "the extractor its format goes to did not answer; the job wai
 
 
 def route_of(job: dict[str, Any]) -> str:
-    """The URL of the extractor service the job's next run calls: its transcriber while it
-    waits for its transcript, else the service its original goes to, the route `_extract`
-    reads before the original. '' for a job the server converts (`_server_converts`), and
-    for a name or format no service is asked for."""
+    """The URL of the extractor service the job's next run calls, by the format its route
+    is read by (`job_routes.route_format`, which the job is queued with): its transcriber
+    while it waits for its transcript, else the service its original goes to, the route
+    `_extract` reads before the original. '' for a job the server converts (a stored
+    transcript, a transcript upload), and for a name or format no service is asked for."""
+    fmt = job_routes.route_format(job)
     if media.in_transcribe_lane(job):
-        return extractors.endpoint_for(str(job["format"]), job["content_type"])
-    if _server_converts(job):
-        return ""
-    declared = str(json.loads(job["options"] or "{}").get("format") or "")
-    fmt = read_format(job["filename"], job["content_type"], declared)
-    if not fmt or fmt in MEDIA_FORMATS:
+        return extractors.endpoint_for(fmt, job["content_type"])
+    if not fmt or fmt in MEDIA_FORMATS or job.get("transcript_sha256"):
         return ""
     return extractors.endpoint_for(fmt, job["content_type"])
 
@@ -2042,8 +2044,8 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
     (`_hand_on`). A job whose route cannot be read fails what needs no route (`original_gone`,
     `too_large`) and waits on the route, unless its namespace's quota or cost share holds it
     (`app_media.held`); one whose route's transcriber a run of this process found down
-    since the worker read it (the worker passes over one held before,
-    `ingest_jobs.pass_over`) waits out that hold with no call. A wait goes back to
+    since the worker read it (the queue leaves out a job of a route held before,
+    `ingest_jobs.due`) waits out that hold with no call. A wait goes back to
     pending, the attempt refunded; a transient failure is retried (`_retry_or_fail`), or
     held when it is a dependency's (`_after_failure`); anything else ends it. Answers the
     job's state, the end `_transcribe` counts and the backend of the route the run read; a

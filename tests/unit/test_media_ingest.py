@@ -313,6 +313,8 @@ def test_an_audio_upload_is_transcribed_beside_the_queue_and_published_as_its_tr
         "audio",
         "",
     )
+    # Queued with the format its transcription is routed by, to the service it calls.
+    assert (queued["route_format"], ingest_run.route_of(queued)) == ("audio", "http://stt")
     # The ingest queue never runs it: it waits in the transcribe lane.
     assert _run(world, job_id) is None and stt.calls == []
 
@@ -330,6 +332,7 @@ def test_an_audio_upload_is_transcribed_beside_the_queue_and_published_as_its_tr
     }
     handed = _job(world, job_id)
     assert (handed["state"], handed["stage"], handed["attempts"]) == ("pending", "parse", 0)
+    assert ingest_run.route_of(handed) == "", "the server converts the stored transcript"
     stored = json.loads(world.originals[handed["transcript_sha256"]])
     assert [t["speaker"] for t in stored["turns"]] == ["Speaker 1", "Speaker 2"]
     record = app_media.media_job(handed)

@@ -13912,6 +13912,24 @@ in ClickHouse as before.
      `tests/unit/test_account_admin.py` and `tests/unit/test_delegation_page.py` check N's
      side; the mixed-version gate does not check this rule.
 
+622. **The route format an ingest job is queued with**
+     (`336_ingestion_failure_class_route_format.sql`; additive column). N queues each
+     ingest job with `route_format`, the format its run routes it by
+     (`job_routes.route_format`; '' for a job no extractor service takes), as a
+     ClickHouse column and a key of the Postgres row, and its ingest queue read leaves
+     out the jobs routed to a held extractor service by that format and the job's media
+     type. N-1 queues jobs without it, and its saves of a job write it '' under
+     ClickHouse and leave the key out under Postgres. N's ingest queue read cannot leave
+     such a row out: while a service it is routed to is held, a namespace whose next due
+     job is one offers it, the worker passes it over in memory as before, and that
+     namespace's jobs on other routes wait behind it until the hold ends, so such rows
+     can wait one per namespace behind a held route until they drain. N fills the field
+     when it runs or retries such a job. The transcribe lane reads the `format` column,
+     which both builds write, so its jobs are left out under both. Nothing else changes:
+     N-1 reads neither the column nor the key, and a rollback leaves values nothing
+     reads. `tests/unit/test_job_routes.py` and `tests/unit/test_dependency_outage.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

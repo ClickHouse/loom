@@ -77,6 +77,22 @@ def test_a_failed_job_runs_again_from_its_stored_upload(
     assert _run(world, job_id) == "ready" and len(world.documents) == 1
 
 
+def test_a_retry_queues_a_job_with_the_format_its_run_routes_by(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job an earlier build queued, which stores no route format, is queued again with
+    the one its run reads, so the queue leaves it out while that format's route is
+    held."""
+    job_id = _failed(world, monkeypatch)
+    failed = world.job(job_id)
+    assert failed is not None
+    failed["route_format"] = ""
+    _retry(job_id)
+    job = world.job(job_id)
+    assert job is not None and job["version"] > failed["version"]
+    assert job["route_format"] == "sql"
+
+
 def test_a_second_retry_finds_the_job_pending_and_queues_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -343,11 +359,13 @@ def test_a_held_job_waits_out_the_hold_with_no_attempt_spent(
     monkeypatch.setattr(dependency_checks, "down", down)
     world.fail_embed = ProviderUnavailableError("no answer", provider="p", model="m")
     job_id = _ingest(world, _upload(world))
+    world.job(job_id)["route_format"] = ""  # type: ignore[index]  # an earlier build's row
     for _ in range(3):
         dependency_holds._reset_for_tests()
         assert _run(world, job_id) == "pending"
     job = world.job(job_id)
     assert job is not None and job["attempts"] == 0
+    assert job["route_format"] == "sql", "a run saves the route format it reads"
     assert (job["error_code"], job["failure_class"]) == ("dependency_hold", "dependency")
     held = dependency_holds.held_shared()
     assert held is not None and held.dependency == "embedder"

@@ -1,0 +1,189 @@
+"""The format a queued job's extractor route is read by, and the routes a queue read leaves
+out while their service is held: each held service's jobs and no other's, as
+`extractors.endpoint_for` routes them, in Python and, under clickhouse-local, in the
+ClickHouse statement itself; and what a pass's outcome names of a route."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections import Counter
+from typing import Any
+
+import pytest
+
+from server.core.document_formats import KNOWN_FORMATS, MEDIA_FORMATS
+from server.knowledge.app import dependency_holds, extractors, ingest_jobs, ingest_run
+from server.knowledge.domain import job_routes
+from server.knowledge.store import ingestions
+from server.knowledge.store.ingestions import Lane
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.held_routes_fake import held_out
+
+SHA = "a" * 64
+
+# Each case: the deployment's routes, its default extractor and the services held.
+CASES: dict[str, tuple[dict[str, str], str, set[str]]] = {
+    "the default service": ({"pdf": "http://pdf"}, "http://word:9000", {"http://word:9000"}),
+    "a format's own route": ({"pdf": "http://pdf/"}, "http://word", {"http://pdf"}),
+    "a media type's route": ({"text/csv": "http://csv"}, "http://word", {"http://csv"}),
+    "the default, a media type's route up": (
+        {"text/csv": "http://csv"},
+        "http://word",
+        {"http://word"},
+    ),
+    "the default and a format's route": (
+        {"pdf": "http://pdf", "text/csv": "http://csv"},
+        "http://word",
+        {"http://word", "http://pdf"},
+    ),
+    "a transcriber": ({"audio": "http://stt", "video/mp4": "http://vid"}, "", {"http://stt"}),
+    "a media type's transcriber": (
+        {"audio": "http://stt", "video/mp4": "http://vid"},
+        "http://word",
+        {"http://vid"},
+    ),
+}
+CONTENT_TYPES = [
+    "",
+    "text/csv; charset=utf-8",
+    "TEXT/CSV",
+    "application/pdf",
+    "text/plain",
+    "video/mp4",
+    "audio/mpeg",
+    "application/octet-stream",
+]
+LANES = {Lane.INGEST: KNOWN_FORMATS, Lane.TRANSCRIBE: MEDIA_FORMATS}
+
+
+def _held(settings_override: Any, case: str, lane: Lane) -> job_routes.HeldRoutes:
+    routes, default, held = CASES[case]
+    settings_override(document_extractor_url=default, document_extractors_json=json.dumps(routes))
+    for url in held:
+        dependency_holds.hold_service(url)
+    return ingest_jobs.held_routes(lane)
+
+
+@pytest.mark.parametrize("lane", list(LANES))
+@pytest.mark.parametrize("case", list(CASES))
+def test_a_queue_read_leaves_out_each_held_service_s_jobs_and_no_other(
+    settings_override: Any, case: str, lane: Lane
+) -> None:
+    held = _held(settings_override, case, lane)
+    for fmt in LANES[lane]:
+        for ct in CONTENT_TYPES:
+            routed_to_held = extractors.endpoint_for(fmt, ct) in CASES[case][2]
+            assert held_out(held, fmt, ct) == routed_to_held, (fmt, ct)
+
+
+def test_no_route_held_leaves_out_nothing(settings_override: Any) -> None:
+    settings_override(document_extractor_url="http://word")
+    assert ingest_jobs.held_routes(Lane.INGEST) == job_routes.NONE_HELD
+    dependency_holds.hold_service("http://word")
+    assert ingest_jobs.held_routes(Lane.INGEST).by_default == tuple(KNOWN_FORMATS)
+    assert ingest_jobs.held_routes(Lane.TRANSCRIBE) == job_routes.NONE_HELD
+    dependency_holds.service_answered("http://word")
+    assert not ingest_jobs.held_routes(Lane.INGEST)
+
+
+def _row(n: int, fmt: str, content_type: str, lane: Lane) -> str:
+    """A due job of its own namespace whose route is read by `fmt`: a document job's
+    `route_format`, or a transcription's `format`."""
+    stored, route = (fmt, "") if lane is Lane.TRANSCRIBE else ("", fmt)
+    return (
+        "INSERT INTO loom.knowledge_ingestions (org, namespace, ingestion_id, source_uri,"
+        " upload_id, sha256, state, format, route_format, content_type, created_at,"
+        f" updated_at, next_attempt_at, version) VALUES ('o', 'ns{n}',"
+        f" '00000000-0000-0000-0000-{n:012d}', 'files/{n}',"
+        f" '00000000-0000-0000-0001-{n:012d}', '{SHA}', 'pending', '{stored}', '{route}',"
+        f" '{content_type}', now64(3) - 60, now64(3) - 10, now64(3) - 1, 2)"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("lane", list(LANES))
+@pytest.mark.parametrize("case", list(CASES))
+def test_the_clickhouse_queue_leaves_out_what_the_router_sends_to_a_held_service(
+    settings_override: Any, case: str, lane: Lane
+) -> None:
+    held = _held(settings_override, case, lane)
+    combos = [(fmt, ct) for fmt in LANES[lane] for ct in CONTENT_TYPES]
+    ch = LocalCH(
+        ddl("knowledge_ingestions"),
+        *(_row(n, fmt, ct, lane) for n, (fmt, ct) in enumerate(combos)),
+    )
+    offered = asyncio.run(
+        ingestions.due(1000, stale_after_s=120, refused=[], lane=lane, held=held, ch=ch)
+    )
+    got = {int(str(j["ingestion_id"])[-12:]) for j in offered}
+    up = {n for n, (fmt, ct) in enumerate(combos) if not held_out(held, fmt, ct)}
+    assert got == up
+    assert bool(held) == (len(up) < len(combos))
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_clickhouse_queue_offers_a_namespace_s_next_job_on_a_route_that_is_up(
+    settings_override: Any,
+) -> None:
+    """Job 1, a Word file the held service takes, is its source's oldest: its namespace
+    offers job 3, a PDF of another source, and job 2 still waits behind job 1 in theirs.
+    Job 4, queued by an earlier build with no route format, is offered: the worker checks
+    its route before it leases it."""
+    held = _held(settings_override, "the default service", Lane.INGEST)
+
+    def job(n: int, uri: str, route: str, created: int, ns: str = "ns") -> str:
+        return (
+            "INSERT INTO loom.knowledge_ingestions (org, namespace, ingestion_id, source_uri,"
+            " upload_id, sha256, state, route_format, created_at, updated_at,"
+            f" next_attempt_at, version) VALUES ('o', '{ns}', '00000000-0000-0000-0000-{n:012d}',"
+            f" '{uri}', '00000000-0000-0000-0001-{n:012d}', '{SHA}', 'pending', '{route}',"
+            f" now64(3) - {created}, now64(3) - 10, now64(3) - {created}, 2)"
+        )
+
+    ch = LocalCH(
+        ddl("knowledge_ingestions"),
+        job(1, "files/one.docx", "docx", 90),
+        job(2, "files/one.docx", "docx", 60),
+        job(3, "files/two.pdf", "pdf", 30),
+        job(4, "files/old.docx", "", 30, ns="older"),
+    )
+    offered = asyncio.run(ingestions.due(8, stale_after_s=120, refused=[], held=held, ch=ch))
+    assert sorted(int(str(j["ingestion_id"])[-12:]) for j in offered) == [3, 4]
+    assert {j["route_format"] for j in offered} == {"pdf", ""}
+
+
+@pytest.mark.parametrize(
+    ("job", "route"),
+    [
+        ({"filename": "deck.pdf"}, "pdf"),
+        ({"filename": "notes", "content_type": "text/csv; charset=utf-8"}, "csv"),
+        ({"filename": "a.bin", "options": json.dumps({"format": "docx"})}, "docx"),
+        ({"filename": "call.vtt"}, ""),  # the server converts a transcript
+        ({"filename": "call.transcript.json"}, ""),
+        ({"filename": "old.doc"}, ""),  # refused by name: no route
+        ({"filename": "a.md", "options": json.dumps({"format": "nope"})}, ""),
+        ({"filename": "call.bin", "format": "audio", "content_type": "audio/mpeg"}, "audio"),
+        ({"filename": "deck.pdf", "format": "pdf"}, "pdf"),  # the format a run saved
+    ],
+)
+def test_a_job_s_route_format_is_what_its_run_routes_by(
+    job: dict[str, Any], route: str, settings_override: Any
+) -> None:
+    settings_override(
+        document_extractor_url="http://word",
+        document_extractors_json=json.dumps({"audio": "http://stt"}),
+    )
+    full = {"content_type": "", "options": "{}", "format": "", "transcript_sha256": "", **job}
+    assert job_routes.route_format(full) == route
+    expected = extractors.endpoint_for(route, full["content_type"]) if route else ""
+    assert ingest_run.route_of(full) == expected
+
+
+def test_a_pass_outcome_names_each_route_s_host_without_its_credentials() -> None:
+    passed = Counter({"http://user:secret@host:9000": 2, "https://stt.example/v1": 1})
+    assert ingest_jobs.held_outcome(passed) == {
+        "passed_over": 3,
+        "held_route": "host:9000,stt.example",
+    }
+    assert ingest_jobs.held_outcome(Counter()) == {"passed_over": 0, "held_route": ""}

@@ -7438,11 +7438,11 @@ the dependency stays down. An embedder or store hold stops the ingest worker unt
 ends, and the transcribe worker goes on. An extractor service that does not answer, a
 document extractor or a transcriber, holds only the jobs and sync files routed to it:
 every other job and sync goes on. The job whose call found it down waits with
-`dependency_hold`. The workers pass over the other jobs routed to it with no call and
-nothing written, so they stay `pending` as they were queued. A queue read that offers
-only such jobs is followed at once by another that leaves them out, so however many
-namespaces wait for the service, a due job routed elsewhere runs in the same pass. Once
-the hold ends, the next one asks the service again. A job held after its call reached
+`dependency_hold`. The other jobs routed to it stay `pending` as they were queued, with
+no call and nothing written: the queue leaves them out by the format and media type each
+job was queued with, so however many jobs wait for the service, in one namespace or
+many, a due job routed elsewhere runs at the next pass. Once the hold ends, one job asks
+the service again, and the others wait for its answer. A job held after its call reached
 the service keeps its attempt, since that call may be what knocked the service out, and
 a transcription's may be paid for whatever became of it, so
 `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` bounds such jobs; one whose service could not be

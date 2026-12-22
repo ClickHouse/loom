@@ -7,7 +7,6 @@ the Postgres ones are checked against the partial index they must match."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +16,7 @@ from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now
 from server.core.schema import pg_online_index
 from server.knowledge.app import ingest_jobs
-from server.knowledge.domain import media
+from server.knowledge.domain import job_routes, media
 from server.knowledge.store import ingestions, pg_jobs
 from server.knowledge.store.ingestions import Lane
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, run
@@ -113,116 +112,134 @@ def test_each_lane_turns_through_the_orgs_from_where_it_last_read(
     ]
 
 
-def test_a_job_passed_over_for_its_held_route_is_left_out_of_its_lane_s_queue_read(
-    monkeypatch: pytest.MonkeyPatch,
+def test_each_lane_s_queue_read_binds_the_routes_held_for_its_own_formats(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
-    """The queue read of the job's lane leaves it out while its route's hold runs, reading
-    one more candidate for its namespace, and offers it again once the hold ended. A job
-    whose route is not held, or that calls no service, is not passed over."""
+    """The ingest lane's read leaves out the document formats sent to a held service, the
+    transcribe lane's the media formats; once the service answered, neither leaves out
+    any."""
     from server.knowledge.app import dependency_holds
 
-    calls: list[tuple[Lane, int, list[str]]] = []
+    calls: list[tuple[Lane, Any]] = []
 
-    async def due(limit: int, *, lane: Lane, skip: Any, **_: Any) -> list[dict[str, Any]]:
-        calls.append((lane, limit, list(skip)))
+    async def due(limit: int, *, lane: Lane, held: Any, **_: Any) -> list[dict[str, Any]]:
+        calls.append((lane, held))
         return []
 
+    settings_override(
+        document_extractor_url="http://docs",
+        document_extractors_json='{"pdf": "http://pdf", "audio": "http://stt"}',
+    )
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_jobs, "due", due)
     monkeypatch.setattr(ingest_jobs, "_last_org", {})
-    monkeypatch.setattr(ingest_jobs, "_passed", {lane: {} for lane in Lane})
     dependency_holds.hold_service("http://stt")
-    job = {"org": "o", "namespace": "ns", "ingestion_id": "j1"}
-    assert ingest_jobs.pass_over(job, "http://stt", Lane.TRANSCRIBE)
-    assert not ingest_jobs.pass_over({**job, "ingestion_id": "j2"}, "http://docs", Lane.INGEST)
-    assert not ingest_jobs.pass_over({**job, "ingestion_id": "j3"}, "", Lane.INGEST)
+    dependency_holds.hold_service("http://pdf")
     for lane in (Lane.TRANSCRIBE, Lane.INGEST):
         asyncio.run(ingest_jobs.due(8, stale_after_s=120, refused=[], lane=lane))
     dependency_holds.service_answered("http://stt")
+    dependency_holds.service_answered("http://pdf")
     asyncio.run(ingest_jobs.due(8, stale_after_s=120, refused=[], lane=Lane.TRANSCRIBE))
-    assert calls == [
-        (Lane.TRANSCRIBE, 9, ["j1"]),
-        (Lane.INGEST, 8, []),
-        (Lane.TRANSCRIBE, 8, []),
+    assert [(lane, held.own, held.by_default) for lane, held in calls] == [
+        (Lane.TRANSCRIBE, ("audio",), ()),
+        (Lane.INGEST, ("pdf",), ()),
+        (Lane.TRANSCRIBE, (), ()),
     ]
 
 
-@pytest.mark.parametrize("up", [True, False])
-def test_a_postgres_queue_read_that_passes_over_every_job_reads_the_next_org_at_once(
-    monkeypatch: pytest.MonkeyPatch, up: bool
+def test_each_postgres_queue_leaves_out_a_held_route_s_jobs_after_their_source_s_pick() -> None:
+    """Both org picks and the org's read leave out the jobs routed to a held service
+    ($5 to $8), by `route_format` in the ingest lane and `format` in the transcribe lane,
+    outside the probe for an earlier job: such a job still holds its source's later jobs
+    back."""
+    for lane, sql in pg_jobs._DUE_SQL.items():
+        up = pg_jobs._up(lane)
+        column = "format" if lane is Lane.TRANSCRIBE else "route_format"
+        assert sql.count(up) == 3 and f"j.row->>'{column}'" in up
+        probe = sql.split("e.source_uri = j.source_uri AND ", 1)[1].split("LIMIT 1", 1)[0]
+        assert not any(f"${n}" in probe for n in (5, 6, 7, 8))
+
+
+@pytest.mark.parametrize("held_orgs", [3, 0])
+def test_a_postgres_queue_read_is_one_statement_whatever_the_orgs_hold(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any, held_orgs: int
 ) -> None:
-    """Postgres's queue reads one org a statement. Org a's three namespaces and org b's
-    twenty hold jobs waiting for the held transcriber, and b's last namespace, when `up`,
-    one for a transcriber that answers. A read that passes over every job is followed at
-    once by the next org's: b's first read offers as many new namespaces as it asked for,
-    so the next asks twice as many, and a's second offers no new namespace, so the reads
-    go on to b, which offers the job up. With none up, they end once the turn comes round
-    to b again with no namespace new since b's last read."""
-    from server.knowledge.app import dependency_holds
+    """Under Postgres an idle ingest pass reads the queue once: three orgs hold only Word
+    files routed to the held service, and the one statement, which leaves those out in
+    every org it reads, offers nothing. With a fourth org's PDF, routed to a service that
+    is up, that one statement offers the PDF, which runs."""
+    from server.knowledge.app import dependency_holds, ingest_run
+    from server.knowledge.workers import ingest as ingest_worker
+    from server.workers import pass_context
+    from tests.unit.held_routes_fake import held_out
 
-    jobs = {
-        "a": {f"a{n}": [_held("a", f"a{n}", i) for i in range(3)] for n in range(3)},
-        "b": {f"b{n}": [_held("b", f"b{n}", i) for i in range(3)] for n in range(20)},
-    }
-    if up:
-        jobs["b"]["b-up"] = [{**_held("b", "b-up", 0), "route": "http://up"}]
-    reads: list[tuple[str, int]] = []
+    settings_override(
+        document_extractor_url="http://word", document_extractors_json='{"pdf": "http://pdf"}'
+    )
+    jobs = [
+        {
+            "org": f"org{o}",
+            "namespace": f"ns{n}",
+            "ingestion_id": f"{o}-{n}-{i}",
+            "route_format": "docx",
+            "content_type": "",
+            "filename": f"f{i}.docx",
+            "options": "{}",
+            "format": "",
+            "transcript_sha256": "",
+        }
+        for o in range(3)
+        for n in range(4)
+        for i in range(5)
+    ]
+    if not held_orgs:
+        jobs.append(
+            {
+                **jobs[0],
+                "org": "org3",
+                "ingestion_id": "pdf",
+                "route_format": "pdf",
+                "filename": "deck.pdf",
+            }
+        )
+    statements: list[str] = []
 
-    def firsts(org: str, skip: Sequence[str]) -> list[dict[str, Any]]:
-        """Each of the org's namespaces' first job not skipped."""
-        left = ([j for j in queue if j["ingestion_id"] not in skip] for queue in jobs[org].values())
-        return [queue[0] for queue in left if queue]
-
-    async def due(limit: int, *, after: str, skip: Sequence[str], **_: Any) -> list[dict[str, Any]]:
-        """The first org past `after` with a job to offer, wrapping, as `pg_jobs.due`."""
-        orgs = sorted(jobs, key=lambda org: (org <= after, org))
-        org = next((o for o in orgs if firsts(o, skip)), None)
-        if org is None:
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        """`_DUE_SQL` over `jobs`: the first org past $4 with a job its held terms leave
+        in, each namespace's first."""
+        statements.append(sql)
+        held = job_routes.HeldRoutes(*(tuple(a) for a in args[4:8]))
+        up = [j for j in jobs if not held_out(held, j["route_format"], j["content_type"])]
+        orgs = sorted({j["org"] for j in up}, key=lambda org: (org <= args[3], org))
+        if not orgs:
             return []
-        reads.append((org, limit))
-        return firsts(org, skip)[:limit]
+        firsts = {j["namespace"]: j for j in reversed(up) if j["org"] == orgs[0]}
+        return [{"row": j} for j in list(firsts.values())[: args[1]]]
+
+    ran: list[str] = []
+
+    async def take_and_run(job: dict[str, Any]) -> str:
+        ran.append(job["ingestion_id"])
+        return "ready"
+
+    async def refused() -> frozenset[str]:
+        return frozenset()
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_jobs, "due", due)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_jobs, "_decode", lambda row: row)
     monkeypatch.setattr(ingest_jobs, "_last_org", {})
-    dependency_holds.hold_service("http://stt")
-    offer = asyncio.run(
-        ingest_jobs.offered(
-            8,
-            stale_after_s=120,
-            refused=[],
-            lane=Lane.TRANSCRIBE,
-            route_of=lambda job: str(job["route"]),
-        )
-    )
-    # Each read takes one more for each namespace passed over: 3 after a's first read, 14
-    # after b's.
-    first = [("a", 8), ("b", 8 + 3), ("a", 16 + 14), ("b", 16 + 14)]
-    if up:
-        assert reads == first
-        assert [j["ingestion_id"] for j in offer.jobs] == ["b/b-up/0"]
-        assert offer.passed == {"http://stt": 3 + 11 + 3 + 20}
-    else:
-        assert reads == [*first, ("a", 16 + 23), ("b", 16 + 23), ("b", 16 + 23)]
-        assert offer.jobs == [] and offer.passed == {"http://stt": 3 * 3 + 20 * 3}
-
-
-def _held(org: str, namespace: str, n: int) -> dict[str, Any]:
-    return {
-        "org": org,
-        "namespace": namespace,
-        "ingestion_id": f"{org}/{namespace}/{n}",
-        "route": "http://stt",
-    }
-
-
-def test_each_postgres_queue_leaves_out_the_jobs_passed_over_after_their_source_s_pick() -> None:
-    """Both org picks and the org's read leave out the jobs of $5, outside the probe for an
-    earlier job: a job passed over still holds its source's later jobs back."""
-    for sql in pg_jobs._DUE_SQL.values():
-        assert sql.count("j.ingestion_id <> ALL($5::text[])") == 3
-        probe = sql.split("e.source_uri = j.source_uri AND ", 1)[1].split("LIMIT 1", 1)[0]
-        assert "$5" not in probe
+    monkeypatch.setattr(ingest_run, "take_and_run", take_and_run)
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    dependency_holds.hold_service("http://word")
+    pass_context.begin("knowledge_ingest")
+    try:
+        for _ in range(3):
+            asyncio.run(ingest_worker.run_pass())
+    finally:
+        pass_context.clear()
+    assert statements == [pg_jobs._DUE_SQL[Lane.INGEST]] * 3
+    assert ran == ([] if held_orgs else ["pdf"] * 3)
 
 
 def _job(
@@ -271,24 +288,6 @@ def test_each_clickhouse_queue_offers_its_own_lane_and_keeps_a_sources_order() -
 
     assert due(Lane.INGEST) == [1, 3]
     assert due(Lane.TRANSCRIBE) == [2, 4]
-
-
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_a_clickhouse_queue_offers_the_next_job_of_a_namespace_whose_first_is_skipped() -> None:
-    """The caller passed job 1 over: its namespace offers job 3, of another source, and job
-    2 still waits behind job 1 in theirs."""
-    ch = LocalCH(
-        ddl("knowledge_ingestions"),
-        _job(1, uri="files/one", fmt="markdown", created="now64(3) - 90", due="now64(3) - 20"),
-        _job(2, uri="files/one", fmt="markdown", created="now64(3) - 60", due="now64(3) - 20"),
-        _job(3, uri="files/two", fmt="markdown", created="now64(3) - 30", due="now64(3) - 10"),
-    )
-
-    def due(skip: list[str]) -> list[int]:
-        return _ids(asyncio.run(ingestions.due(8, stale_after_s=120, refused=[], skip=skip, ch=ch)))
-
-    assert due([]) == [1]
-    assert due(["00000000-0000-0000-0000-000000000001"]) == [3]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

@@ -28,7 +28,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
-from server.knowledge.domain import failures
+from server.knowledge.domain import failures, job_routes
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     KnowledgeSource,
@@ -38,6 +38,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.workers import ingest as ingest_worker
 from server.workers import pass_context, registry, supervisor
+from tests.unit.held_routes_fake import held_out
 from tests.unit.test_embedding_worker_batching import _stubs as memory_stubs
 from tests.unit.test_embedding_worker_batching import _unavailable as memory_unavailable
 from tests.unit.test_embedding_worker_batching import stub_store as stub_store  # the fixture
@@ -1625,8 +1626,9 @@ def test_an_ingest_pass_takes_no_job_while_a_shared_dependency_is_held(
 
 
 def _queued(namespace: str, filename: str) -> dict[str, Any]:
-    """A pending job as the queue offers it, its route read from its name."""
-    return {
+    """A pending job as the queue offers it, its route format read from its name as
+    `ingest_jobs.submit` stores it."""
+    job = {
         "org": "o",
         "namespace": namespace,
         "ingestion_id": f"{namespace}/{filename}",
@@ -1636,18 +1638,44 @@ def _queued(namespace: str, filename: str) -> dict[str, Any]:
         "format": "",
         "transcript_sha256": "",
     }
+    return {**job, "route_format": job_routes.route_format(job)}
 
 
-def test_jobs_waiting_for_a_held_route_take_no_lease_and_no_turn_of_another_namespace(
-    monkeypatch: pytest.MonkeyPatch, settings_override: Any
-) -> None:
-    """Forty namespaces hold several Word files each, routed to the held service, and are
-    offered ahead of another's PDF, routed to another. No pass leases, reads or writes a
-    Word job: each is passed over in memory, and a read that offers only such jobs is
-    followed at once by another, which leaves them out, its fresh candidates doubled, so
-    the PDF runs at the first pass's third read. The pass's outcome counts the jobs passed
-    over and names the held route's host. Once the service answered, the queue offers the
-    Word jobs again in their order, and the first one runs."""
+class _Queue:
+    """The ingest queue by namespace, read as `ingestions.due` reads it: each namespace's
+    first job its held routes leave in, in the order the statement sorts them. Every job
+    is its own source. `take_and_run` runs a PDF to `ready`; a Word job asks the service
+    at `word`, which is down, so its run holds the service again and goes back to
+    pending."""
+
+    def __init__(self, jobs: dict[str, list[dict[str, Any]]], word: str) -> None:
+        self.jobs, self.word = jobs, word
+        self.reads: list[int] = []
+        self.taken: list[str] = []
+
+    async def due(self, limit: int, *, held: Any, **_: Any) -> list[dict[str, Any]]:
+        self.reads.append(limit)
+        firsts = [
+            next(
+                (j for j in jobs if not held_out(held, j["route_format"], j["content_type"])), None
+            )
+            for jobs in self.jobs.values()
+        ]
+        return [j for j in firsts if j is not None][:limit]
+
+    async def take_and_run(self, job: dict[str, Any]) -> str:
+        self.taken.append(job["ingestion_id"])
+        if job["route_format"] == "docx":
+            dependency_holds.hold_service(self.word)
+            return "pending"
+        self.jobs[job["namespace"]].remove(job)
+        return "ready"
+
+
+@pytest.fixture
+def word_queue(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> Any:
+    """Install a `_Queue` over the jobs given, Word files routed to the default service
+    and PDFs to another."""
     from server.core import org_registry
     from server.knowledge.app import ingest_run
     from server.knowledge.store import ingestions
@@ -1656,56 +1684,76 @@ def test_jobs_waiting_for_a_held_route_take_no_lease_and_no_turn_of_another_name
         document_extractor_url="http://word:9000",
         document_extractors_json='{"pdf": "http://pdf"}',
     )
-    queue = {f"ns{n}": [_queued(f"ns{n}", f"f{i}.docx") for i in range(4)] for n in range(40)}
-    queue["late"] = [_queued("late", "deck.pdf")]
-    reads: list[tuple[int, int]] = []
-
-    async def due(limit: int, *, skip: Any = (), **_: Any) -> list[dict[str, Any]]:
-        """Each namespace's first job not skipped, in the order the statement sorts them."""
-        reads.append((limit, len(skip)))
-        firsts = [
-            next((j for j in jobs if j["ingestion_id"] not in skip), None)
-            for jobs in queue.values()
-        ]
-        return [j for j in firsts if j is not None][:limit]
-
-    taken: list[str] = []
-
-    async def take_and_run(job: dict[str, Any]) -> str:
-        taken.append(job["ingestion_id"])
-        queue[job["namespace"]].remove(job)
-        return "ready"
 
     async def refused() -> frozenset[str]:
         return frozenset()
 
-    monkeypatch.setattr(ingestions, "due", due)
-    monkeypatch.setattr(ingest_run, "take_and_run", take_and_run)
-    monkeypatch.setattr(org_registry, "work_refused", refused)
+    def install(jobs: dict[str, list[dict[str, Any]]]) -> _Queue:
+        queue = _Queue(jobs, "http://word:9000")
+        monkeypatch.setattr(ingestions, "due", queue.due)
+        monkeypatch.setattr(ingest_run, "take_and_run", queue.take_and_run)
+        monkeypatch.setattr(org_registry, "work_refused", refused)
+        return queue
+
+    return install
+
+
+def _ingest_pass() -> dict[str, Any]:
+    ctx = pass_context.begin("knowledge_ingest")
+    try:
+        asyncio.run(ingest_worker.run_pass())
+    finally:
+        pass_context.clear()
+    return ctx.outcome
+
+
+def test_jobs_waiting_for_a_held_route_take_no_lease_and_no_turn_of_another_namespace(
+    word_queue: Any,
+) -> None:
+    """Forty namespaces hold several Word files each, routed to the held service, and come
+    ahead of another's PDF, routed to another. The pass's one queue read leaves the Word
+    files out, so the PDF runs at once, and no Word job is leased or read. Once the
+    service answered, the queue offers the Word jobs again in their order, and the first
+    one runs."""
+    jobs = {f"ns{n}": [_queued(f"ns{n}", f"f{i}.docx") for i in range(4)] for n in range(40)}
+    queue = word_queue({**jobs, "late": [_queued("late", "deck.pdf")]})
     dependency_holds.hold_service("http://word:9000")
 
-    def one_pass() -> dict[str, Any]:
-        ctx = pass_context.begin("knowledge_ingest")
-        try:
-            asyncio.run(ingest_worker.run_pass())
-        finally:
-            pass_context.clear()
-        return ctx.outcome
-
-    outcome = one_pass()
-    assert taken == ["late/deck.pdf"], "no Word job is leased or read"
-    # Each read takes one more for each namespace passed over: 8, then 8 + 16, then 24 + 32.
-    assert reads == [(8, 0), (8 + 16, 8), (24 + 32, 8 + 24)]
-    assert outcome == {
-        "ran": 1,
-        "state": "ready",
-        "passed_over": 8 + 24 + 40,
-        "held_route": "word:9000",
-    }
+    assert _ingest_pass() == {"ran": 1, "state": "ready", "passed_over": 0, "held_route": ""}
+    assert (queue.taken, queue.reads) == (["late/deck.pdf"], [8])
 
     dependency_holds.service_answered("http://word:9000")
-    assert one_pass() == {"ran": 1, "state": "ready", "passed_over": 0, "held_route": ""}
-    assert taken[-1] == "ns0/f0.docx" and reads[-1] == (8, 0)
+    _ingest_pass()
+    assert (queue.taken[-1], queue.reads[-1]) == ("ns0/f0.docx", 8)
+
+
+def test_a_namespace_s_pdf_behind_its_held_word_files_runs_while_the_hold_renews(
+    word_queue: Any, clock: _Clock
+) -> None:
+    """One namespace queues a hundred Word files, then a PDF; another, three Word files.
+    The Word files' service is down. The first pass runs the PDF. Each hold end lets one
+    Word job ask the service, whose failed call holds it again for twice as long: the
+    other namespace's first Word job, offered by the same read, is passed over; and every
+    pass while the hold runs reads the queue once and finds nothing to run."""
+    one = [_queued("one", f"f{i}.docx") for i in range(100)] + [_queued("one", "deck.pdf")]
+    queue = word_queue({"one": one, "two": [_queued("two", f"g{i}.docx") for i in range(3)]})
+    dependency_holds.hold_service("http://word:9000")
+
+    assert _ingest_pass()["state"] == "ready" and queue.taken == ["one/deck.pdf"]
+    probes: list[tuple[float, dict[str, Any]]] = []
+    for _ in range(4):
+        held = dependency_holds.service_held("http://word:9000")
+        assert held is not None
+        for _ in range(3):  # idle passes while the hold runs
+            clock.t += 5
+            assert _ingest_pass()["ran"] == 0
+        clock.t = (held.until - _EPOCH).total_seconds()
+        probes.append((held.backoff_s, _ingest_pass()))
+    assert queue.taken[1:] == ["one/f0.docx"] * 4
+    assert [b for b, _ in probes] == [30, 60, 120, 240]
+    probe = {"ran": 1, "state": "pending", "passed_over": 1, "held_route": "word:9000"}
+    assert [o for _, o in probes] == [probe] * 4
+    assert len(queue.reads) == 1 + 4 * 4, "each pass reads the queue once"
 
 
 def test_an_extractor_service_s_outage_holds_the_jobs_routed_to_it_alone(

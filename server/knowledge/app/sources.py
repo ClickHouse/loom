@@ -4229,13 +4229,12 @@ async def current_native_source(src: KnowledgeSource) -> KnowledgeSource | None:
 
 
 async def request_full_sync(src: KnowledgeSource) -> None:
-    """Record a full sync request for `src`, as `sync_now(full=true)` does, unless
-    one is already waiting: `loom knowledge sync --full` run again while a turn
-    has not finished the request goes on with it rather than starting over. A retry
-    request waiting is replaced, since it resets only its classes (`request_over`). A
-    recording walk by scope takes the requests made before it began: one made while it
-    runs is recorded and waits for the next walk, which starts where the running one
-    ends. It
+    """Record a full sync request for `src`, as `sync_now(full=true)` does, unless one
+    is already waiting: `loom knowledge sync --full` run again while a turn has not
+    finished the request goes on with it rather than starting over. A retry request
+    waiting is replaced, since it resets only its classes (`request_over`). A recording
+    walk by scope takes the requests made before it began: one made while it runs is
+    recorded and waits for the next walk, which starts where the running one ends. It
     records nothing when the source is gone, replaced or a worker source. Like every
     person's request it clears the hold an empty turn left: a plain `sync_now` over a
     waiting full request writes no state, so it could not clear the hold itself."""
