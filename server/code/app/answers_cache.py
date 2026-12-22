@@ -428,12 +428,14 @@ async def _check_stored(ctx: _AskCtx, row: dict[str, Any]) -> None:
 
     tombstoned = await _tombstone_entry(ctx.repo, row)
     try:
-        if memory_keys:
-            await delete_code_answers_quoting(ctx.org, memory_keys)
-        else:
-            await ctx.repo.delete_answer_entry(
-                str(row["org"]), str(row["namespace"]), str(row["question_id"])
-            )
+        # No record of its own: an erasure or a redact that passed the answer wrote one.
+        with governance_journal.not_journalled("code.answer_cache"):
+            if memory_keys:
+                await delete_code_answers_quoting(ctx.org, memory_keys)
+            else:
+                await ctx.repo.delete_answer_entry(
+                    str(row["org"]), str(row["namespace"]), str(row["question_id"])
+                )
     except Exception as e:  # noqa: BLE001 — the answer is served either way
         # a tombstone hides the row; its text stays in the part until a merge
         logger.error(

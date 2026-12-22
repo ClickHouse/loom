@@ -16,7 +16,7 @@ op, an HTTP route, a background worker or a CLI command.
 | Path | Class | Run by | Record kind | Tables | Why no record |
 | --- | --- | --- | --- | --- | --- |
 | `authority.copy_forget` | housekeeping | worker |  | `pg:loom.knowledge_datasets`, `pg:loom.knowledge_heads`, `pg:loom.memory_current` | takes namespaces out of an authority migration's pre-copy, which serves no reader, for its next pass to copy again, run by whichever op, worker or command makes the removal that reaches the copy |
-| `code.answer_cache` | housekeeping | op |  | `loom.code_answers` | invalidates a cached answer whose cited code changed; a restored stale entry fails the same hash check on its next read |
+| `code.answer_cache` | housekeeping | op |  | `loom.code_answers` | invalidates a cached answer whose cited code changed, which once restored fails the same hash check on its next read; and deletes an answer stored while an erasure or a redact may have passed it, with the answers quoting its memory keys, whose removal that erasure or redact recorded |
 | `conflict.unallow` | housekeeping | op |  | `pg:loom.conflict_allowlist` | takes a key pair off the conflict allow list: the pair names two keys and serves no memory, and a restore keeps the pair as the recovery point held it |
 | `context_offload.reconcile` | housekeeping | cli |  | `pg:loom.context_offloads` | deletes the offload heads whose bytes a restore left in no store; no reader is served them, run by `loom reconcile` once the erasures ran again |
 | `conversation.state_retention` | housekeeping | worker |  | `loom.conversation_states`, `loom.conversations`, `pg:loom.conversation_states` | removes message heads whose message has no row left; no reader is served them |

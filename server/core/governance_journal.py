@@ -607,13 +607,17 @@ _PATHS: dict[str, PathRule] = {
             "keeps the check as the recovery point held it"
         ),
     ),
+    # The check after a store cannot tell an erasure from a redact, nor from a mark it
+    # could not read, so its deletes are the cache's own and on neither removal's path.
     "code.answer_cache": PathRule(
         "housekeeping",
         frozenset({"loom.code_answers"}),
         "op",
         reason=(
-            "invalidates a cached answer whose cited code changed; a restored stale entry "
-            "fails the same hash check on its next read"
+            "invalidates a cached answer whose cited code changed, which once restored fails "
+            "the same hash check on its next read; and deletes an answer stored while an "
+            "erasure or a redact may have passed it, with the answers quoting its memory "
+            "keys, whose removal that erasure or redact recorded"
         ),
     ),
     "decision.purge": PathRule(

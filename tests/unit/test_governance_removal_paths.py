@@ -192,7 +192,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.pg_working_memory:write": "working_memory.delete",
     "server.memory.store.redaction:delete_ask_precedents_by_key": "memory.redact",
     "server.memory.store.redaction:delete_code_answers_by_key": "memory.redact",
-    "server.memory.store.redaction:delete_code_answers_quoting": "memory.redact",
+    "server.memory.store.redaction:delete_code_answers_quoting": "code.answer_cache",
     "server.memory.store.redaction:delete_llm_response_cache_by_key": "memory.redact",
     "server.memory.store.redaction:key_derivative_scrubs": "memory.redact",
     "server.memory.store.redaction:kind_record_scrubs": "memory.redact",
