@@ -380,16 +380,22 @@ async def _coverage(st: journal_store.JournalStore, ch: Any, out: _Out) -> None:
 
 async def _journal_rows(
     st: journal_store.JournalStore, rows: Sequence[Mapping[str, Any]], out: _Out
-) -> list[Mapping[str, Any]]:
-    """Append the rows the journal does not hold yet, in order; the rows this process
-    appended."""
+) -> None:
+    """Append the rows the journal does not hold yet, in order."""
     fresh = [r for r in rows if r["record_id"] not in _STATE.seen]
     held = await st.holds([r["record_id"] for r in fresh]) if fresh else set()
-    absent = [r for r in fresh if r["record_id"] not in held]
-    appended = {p.record_id for p in await _append(st, [Pending.from_row(r) for r in absent], out)}
+    await _append_absent(st, [r for r in fresh if r["record_id"] not in held], out)
     for r in rows:
         _STATE.seen[r["record_id"]] = r["committed_at"]
-    return [r for r in absent if r["record_id"] in appended]
+
+
+async def _append_absent(
+    st: journal_store.JournalStore, rows: Sequence[Mapping[str, Any]], out: _Out
+) -> list[Mapping[str, Any]]:
+    """Append `rows`, which the journal was just found not to hold, in order; the rows this
+    process appended."""
+    appended = {p.record_id for p in await _append(st, [Pending.from_row(r) for r in rows], out)}
+    return [r for r in rows if r["record_id"] in appended]
 
 
 async def _new_rows(
@@ -460,7 +466,7 @@ async def _window_page(
     if not absent:
         return
     rows = await outbox.rows_by_id(a, b, absent, in_pg=_in_pg(), ch=ch)
-    appended = await _journal_rows(st, rows, out)
+    appended = await _append_absent(st, rows, out)
     now = datetime.now(UTC)
     out.stragglers += len(appended)
     _STATE.stragglers_total += len(appended)
@@ -490,7 +496,7 @@ async def _drop(st: journal_store.JournalStore, ch: Any, out: _Out, hold: timede
         if absent:
             start = datetime.combine(day, clock.min, UTC)
             rows = await outbox.rows_by_id(start, day_end, absent, in_pg=_in_pg(), ch=ch)
-            await _journal_rows(st, rows, out)
+            await _append_absent(st, rows, out)
         # The page's last id, in the store's own order: ClickHouse orders a UUID by its
         # 128-bit value, not its text.
         _STATE.drop_after = ids[-1][0]

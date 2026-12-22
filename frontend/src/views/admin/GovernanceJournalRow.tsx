@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { getOpsHealth, type OpsHealthCheck } from "../../api";
+import { ListTime } from "../../components/ui/ListTime";
+import { parseChTime } from "../../lib/chTime";
 import { errorRequestId } from "../../lib/errors";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useStore } from "../../lib/state";
@@ -11,20 +13,24 @@ const BADGE: Record<OpsHealthCheck["status"], { state: BadgeState; text: string 
   fail: { state: "danger", text: "Journal failing" },
 };
 
+type Shown = "text" | "time" | "seconds";
+
 /** The `governance_journal` check's data keys the row lists, with how each reads. */
-const FIELDS: { key: string; label: string; seconds?: boolean }[] = [
-  { key: "store", label: "Store" },
-  { key: "failure_domain", label: "Failure domain" },
-  { key: "genesis_appended_at", label: "Genesis" },
-  { key: "coverage_start", label: "Coverage start" },
-  { key: "first_covered_point", label: "First covered restore point" },
-  { key: "oldest_undrained_seconds", label: "Oldest undrained row", seconds: true },
-  { key: "lag_seconds", label: "Lag", seconds: true },
+const FIELDS: { key: string; label: string; as: Shown }[] = [
+  { key: "store", label: "Store", as: "text" },
+  { key: "failure_domain", label: "Failure domain", as: "text" },
+  { key: "genesis_appended_at", label: "Genesis", as: "time" },
+  { key: "coverage_start", label: "Coverage start", as: "time" },
+  { key: "first_covered_point", label: "First covered restore point", as: "time" },
+  { key: "oldest_undrained_seconds", label: "Oldest undrained row", as: "seconds" },
+  { key: "lag_seconds", label: "Lag", as: "seconds" },
 ];
 
-function shown(value: unknown, seconds: boolean | undefined): string {
-  if (value === null || value === undefined || value === "") return "none";
-  return seconds ? `${String(value)} s` : String(value);
+/** A field's value: a server time as a list time with its UTC time in a tooltip. */
+function Value({ value, as }: { value: unknown; as: Shown }) {
+  if (value === null || value === undefined || value === "") return <>none</>;
+  if (as === "time" && parseChTime(String(value))) return <ListTime time={String(value)} />;
+  return <>{as === "seconds" ? `${String(value)} s` : String(value)}</>;
 }
 
 /**
@@ -74,7 +80,9 @@ export function GovernanceJournalRow() {
         {FIELDS.map((f) => (
           <div key={f.key} className="contents">
             <dt className="text-text-muted">{f.label}</dt>
-            <dd className="m-0 break-words">{shown(check.data[f.key], f.seconds)}</dd>
+            <dd className="m-0 break-words">
+              <Value value={check.data[f.key]} as={f.as} />
+            </dd>
           </div>
         ))}
       </dl>

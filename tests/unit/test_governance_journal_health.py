@@ -32,6 +32,7 @@ class StatusRows:
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
         self.fail = False
+        self.windows: list[int] = []  # each read's `within_s`
 
     def add(
         self, label: str, age_s: float, counts: dict[str, int] | None = None, **outcome: int
@@ -51,11 +52,14 @@ class StatusRows:
         assert sql == status_store.NEWEST_PASS_SQL
         if self.fail:
             raise ConnectionError("status store down")
+        self.windows.append(params["within_s"])
+        now = datetime.now(UTC)
         mine = [
             r
             for r in self.rows
             if status_store.is_deployment_label(r["instance_label"])
             and params["worker"] == health_mod.WORKER
+            and (now - r["pass_finished"]).total_seconds() <= params["within_s"]
             and (not params["counted"] or params["counted"] in json.loads(r["detail"]))
         ]
         if not mine:
@@ -148,6 +152,20 @@ def test_a_bench_servers_fresh_pass_never_keeps_a_stale_drainer_alive(
     h = _health()
     assert h.reason == "governance_journal_unavailable: no drainer pass in the last 60 s"
     assert "LOOM_BACKGROUND_WORKERS" in h.repair and ANCHOR.search(h.repair)
+
+
+def test_the_check_reads_only_the_drainers_recent_passes(
+    store: MemoryJournalStore, status: StatusRows
+) -> None:
+    """Fails when the read has no time bound: every readiness evaluation would scan each
+    pass the table keeps, about one per process every 5 s for 30 days."""
+    status.add("deploy:workers", 3, {"oldest_undrained_seconds": 0})
+    assert _health().ok
+    assert status.windows == [600]
+    assert (
+        "pass_started >= now64(3) - toIntervalSecond({within_s:UInt32})"
+        in status_store.NEWEST_PASS_SQL
+    )
 
 
 def test_a_pass_that_stood_aside_for_the_lease_never_keeps_a_stuck_holder_alive(

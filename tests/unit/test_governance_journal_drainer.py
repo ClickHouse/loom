@@ -222,11 +222,16 @@ def test_a_straggler_past_the_hold_is_found_by_the_window_count(env: Env) -> Non
     assert "window_ids" not in env.box.calls  # the counts agree: no id is read
 
     straggler = env.box.add(drainer.state().watermark - 3 * HOLD)
+    env.st.requests.clear()
     counts = env.run()
     assert straggler["record_id"] in env.journalled()
     assert counts["stragglers"] == 1
     assert drainer.state().stragglers_total == 1
     assert counts["oldest_undrained_seconds"] >= int(3 * HOLD.total_seconds())
+    # One existence check of its marker, before it was appended: the id found absent is
+    # not asked about again.
+    marker = f"id/{straggler['record_id']}"
+    assert env.st.requests.count(("head", marker)) == 1
 
 
 def test_an_outage_keeps_every_row_and_each_lands_once_on_return(env: Env) -> None:

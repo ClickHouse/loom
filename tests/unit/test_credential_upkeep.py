@@ -91,7 +91,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     kept: list[str] = []
     kept_kids: list[Any] = []
 
-    async def ensure(*, keep: Any = ()) -> None:
+    async def ensure(*, keep: Any) -> None:
         kept.append("audit_key")
         kept_kids.append(keep)
 

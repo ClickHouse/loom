@@ -953,6 +953,48 @@ is a turn's own:
 - A turn writes its listed items newest first, so a backfill's newest documents are
   searchable first and an item edited during it is stored at its new revision.
 
+## The governance journal on the document bucket
+
+From this release a deployment whose originals go to S3 (`document_object_store: s3`) keeps
+its [governance journal](./backup-and-recovery.md#governance-journal-store) on the document
+bucket, unless `governance_journal_store` names Postgres. The journal's objects are written
+under compliance-mode object lock, which a bucket without object lock refuses. On such a
+bucket the first append, the journal's genesis, is refused as soon as a workers process of
+this release takes the journal's lease, and until the bucket has object lock:
+
+- readiness lists `governance_journal` as failing, not required, so every replica stays in
+  rotation, and `ops.health` and `loom doctor` fail the check;
+- `LoomGovernanceJournalFailing` fires at once, since the oldest row the outbox has kept is
+  older than 60 seconds, and keeps firing;
+- the outbox keeps every row, as it did before this release, and the drainer journals each
+  one once the bucket takes its writes.
+
+Before the upgrade, give the document bucket object lock, with no default retention rule:
+
+1. Turn on versioning, which object lock needs, if the bucket does not have it:
+
+   ```bash
+   aws s3api put-bucket-versioning --bucket acme-loom-documents \
+     --versioning-configuration Status=Enabled
+   ```
+
+2. Enable object lock on the bucket, with no default rule:
+
+   ```bash
+   aws s3api put-object-lock-configuration --bucket acme-loom-documents \
+     --object-lock-configuration '{"ObjectLockEnabled": "Enabled"}'
+   ```
+
+3. Add the bucket policy and the noncurrent-version lifecycle [the store's
+   setup](./backup-and-recovery.md#governance-journal-store) lists, then check the bucket
+   with `loom doctor`, whose `governance_journal` line names each part.
+
+A store that cannot enable object lock on the bucket, or does not refuse a second
+create-if-absent write (`If-None-Match: *`), cannot hold the journal. Under the Postgres
+authority, set `governance_journal_store: postgres` to keep it in Postgres. With ClickHouse
+alone there is no other store for it: the alert keeps firing, and the outbox keeps every
+row, until the originals move to a bucket that can hold it.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is

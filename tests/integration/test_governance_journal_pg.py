@@ -57,7 +57,7 @@ async def db(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
         monkeypatch.setattr(machines, "fleet_at", fleet_at)
         for reset in (audit_keys, secrets_at_rest, journal_store, drainer):
             reset._reset_for_tests()
-        assert await audit_keys.ensure() is not None
+        assert await audit_keys.ensure(keep=()) is not None
         conn = await asyncpg.connect(dsn)
         try:
             yield conn

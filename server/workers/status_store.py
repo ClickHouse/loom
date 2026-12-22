@@ -25,8 +25,8 @@ import json
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
-from typing import Any, NamedTuple
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final, NamedTuple
 
 from server.core.datetimes import UNIX_EPOCH
 from server.core.errors import BackendTimeoutError
@@ -602,33 +602,50 @@ def _finished(value: Any) -> datetime | None:
 
 
 # The newest pass of one worker among the deployment's processes (no label, or one whose
-# first segment is DEPLOY_SEGMENT: `is_deployment_label`) that declared the count `counted`
-# ('' for any pass), with the detail it left.
+# first segment is DEPLOY_SEGMENT: `is_deployment_label`) that started in the last
+# `within_s` seconds and declared the count `counted` ('' for any pass), with the detail it
+# left. The bound keeps a frequent worker's read to its recent passes.
 NEWEST_PASS_SQL = f"""
 SELECT max(pass_finished) AS finished, argMax(detail, pass_finished) AS detail
 FROM {TABLE}
 WHERE worker = {{worker:String}}
   AND (instance_label = '' OR splitByChar(':', instance_label)[1] = '{DEPLOY_SEGMENT}')
+  AND pass_started >= now64(3) - toIntervalSecond({{within_s:UInt32}})
   AND ({{counted:String}} = '' OR JSONHas(detail, {{counted:String}}))
 """
+# The table's TTL: a read this far back sees every pass it keeps.
+KEPT: Final = timedelta(days=30)
 
 
 async def newest_pass(
-    worker: str, *, counted: str = "", ch: Any = None, timeout_s: float = 5.0
+    worker: str,
+    *,
+    within: timedelta,
+    counted: str = "",
+    ch: Any = None,
+    timeout_s: float = 5.0,
 ) -> tuple[datetime | None, str]:
-    """The newest `pass_finished` of `worker` among the deployment's processes, so an
-    isolated or bench server sharing the tables never makes it look alive, and the detail
-    that pass left (its public counts); (None, '') when it has none. With `counted`, only a
-    pass that declared that count: a pass that stood aside for another process's lease
-    declares none. Raises what the read raises, and TimeoutError after `timeout_s`, so a
-    caller tells "never ran" from "unread"."""
+    """The newest `pass_finished` of `worker` among the deployment's processes, of a pass
+    that started within `within`, so an isolated or bench server sharing the tables never
+    makes it look alive, and the detail that pass left (its public counts); (None, '') when
+    it has none. With `counted`, only a pass that declared that count: a pass that stood
+    aside for another process's lease declares none. Raises what the read raises, and
+    TimeoutError after `timeout_s`, so a caller tells "never ran" from "unread"."""
     client = ch if ch is not None else _client()
+    params = {"worker": worker, "counted": counted, "within_s": int(within.total_seconds())}
     async with asyncio.timeout(timeout_s):
-        row = await client.query_one(NEWEST_PASS_SQL, {"worker": worker, "counted": counted})
+        row = await client.query_one(NEWEST_PASS_SQL, params)
     value = (row or {}).get("finished")
     if not isinstance(value, datetime) or value.year < 2000:
         return None, ""
-    return (value if value.tzinfo else value.replace(tzinfo=UTC)), str(row.get("detail") or "")
+    return _utc(value), str(row.get("detail") or "")
+
+
+async def newest(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> datetime | None:
+    """The newest `pass_finished` of `worker` among the deployment's processes; None when
+    it has none. Raises what the read raises (`newest_pass`)."""
+    finished, _ = await newest_pass(worker, within=KEPT, ch=ch, timeout_s=timeout_s)
+    return finished
 
 
 async def read_resume_cursor(

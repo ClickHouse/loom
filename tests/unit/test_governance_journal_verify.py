@@ -10,9 +10,12 @@ import hashlib
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 import pytest
 
+from server.cli import governance_journal as journal_cli
 from server.core import audit_keys
 from server.core import governance_journal_store as journal_store
 from server.core.governance_journal_store import (
@@ -341,6 +344,69 @@ def test_an_append_of_held_records_appends_and_counts_none(
     assert [p.record_id for p in first.items] == [p.record_id for p in rows]
     again = asyncio.run(st.append(rows))
     assert again.items == () and again.head == first.head
+
+
+def test_a_writer_waiting_on_the_head_lock_signs_under_a_rotation_committed_before_it(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a Postgres append picks its key before it holds the head row: a writer
+    that lost the lease mid-pass would sign under the old key after the new holder's
+    rotation, and the chain would never verify again."""
+    JournalPg().install(monkeypatch)
+    holder, stale = PostgresStore(), PostgresStore()
+    asyncio.run(holder.append([genesis_pending(ring, store="postgres")]))
+    ring.add("ak-2", activate=False)
+    signing, release = asyncio.Event(), asyncio.Event()
+    sign = ring.sign_note
+
+    async def held_sign(body: str, *, kids: list[str] | None = None) -> str:
+        if kids == ["ak-1", "ak-2"]:  # the rotation, signed inside the holder's transaction
+            signing.set()
+            await release.wait()
+        return await sign(body, kids=kids)
+
+    monkeypatch.setattr(audit_keys, "sign_note", held_sign)
+
+    async def race() -> None:
+        rotation = asyncio.create_task(
+            holder.append([rotation_pending(ring, "ak-1", "ak-2")], kids=["ak-1", "ak-2"])
+        )
+        await signing.wait()
+        late = asyncio.create_task(stale.append(_rows(1)))
+        for _ in range(20):  # the stale writer reaches the head lock and waits on it
+            await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(rotation, late)
+
+    asyncio.run(race())
+    last = _read(stale)[-1]
+    assert parse_note(last.note.decode()).signers == (
+        audit_keys.key_hash(ring.keys["ak-2"].public_key),
+    )
+    assert asyncio.run(verify_range(stale)).ok
+
+
+def test_export_writes_the_records_it_verified_and_not_one_appended_since(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the export reads the journal again up to its head as it is then: a record
+    appended after the check would be written out unverified."""
+    st = _chain(ring, 3)
+    checked = verify_range
+
+    async def then_appended(store: journal_store.JournalStore, **kw: Any) -> Any:
+        result = await checked(store, **kw)
+        await st.append(_rows(1, start=T0 + timedelta(minutes=1)))
+        return result
+
+    monkeypatch.setattr(journal_store, "open_store", lambda *a, **k: st)
+    monkeypatch.setattr(journal_store, "verify_range", then_appended)
+    assert asyncio.run(journal_cli.export(tmp_path)) == 0
+    assert [p.name for p in sorted((tmp_path / "seq").iterdir())] == [
+        f"{n:020d}" for n in range(1, 5)
+    ]
+    assert asyncio.run(st.head()).seq == 5  # type: ignore[union-attr]
+    assert (tmp_path / "keys" / "ak-1.vkey").read_text() == ring.vkey("ak-1") + "\n"
 
 
 def test_a_journal_table_without_the_grants_is_named(monkeypatch: pytest.MonkeyPatch) -> None:

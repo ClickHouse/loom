@@ -422,12 +422,12 @@ async def _held(ch: Any, wait_s: float) -> AsyncIterator[None]:
             yield
 
 
-async def ensure(*, keep: Collection[str] | None = ()) -> str | None:
+async def ensure(*, keep: Collection[str] | None) -> str | None:
     """Make the first key when none is active or waits to activate, and blank the private
     part of every key past its grace but those of `keep`, the keys a signer still needs (the
     governance journal's current key), or of none when `keep` is None (a caller that could
-    not tell which); the kid made, or None. One process at a time: None while another holds
-    the lease."""
+    not tell which); the kid made, or None. `keep` has no default, so every caller says what
+    it keeps. One process at a time: None while another holds the lease."""
     if pg.enabled():
         made = await _pg_ensure(keep)
     else:

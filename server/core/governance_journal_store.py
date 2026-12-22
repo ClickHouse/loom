@@ -39,14 +39,14 @@ import os
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol
 
 from server.core import audit_keys, cell, object_store, pg
 from server.core import governance_journal as journal
-from server.core.datetimes import to_aware_utc
+from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError
 from server.core.secrets_at_rest import SealingUnavailable, seal, unseal
 from server.settings import settings
@@ -187,7 +187,7 @@ class Pending:
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> Pending:
         """An outbox row, as `governance_outbox.read_since` returns it."""
-        committed_at = to_aware_utc(row["committed_at"])
+        committed_at = as_aware_utc(row["committed_at"])
         record = {
             "record_id": str(row["record_id"]),
             "committed_at": format_time(committed_at),
@@ -225,7 +225,7 @@ def control(kind: str, record_id: str, committed_at: datetime, body: Mapping[str
         "session_id": "-",
         "body": dict(body),
     }
-    return Pending(record_id, to_aware_utc(committed_at), record)
+    return Pending(record_id, as_aware_utc(committed_at), record)
 
 
 def genesis_id() -> str:
@@ -264,7 +264,7 @@ class Verification:
 
 def format_time(value: datetime) -> str:
     """RFC 3339 in UTC with microseconds: 2026-03-01T10:00:00.000000Z."""
-    return to_aware_utc(value).strftime(_TIME_FORMAT)
+    return as_aware_utc(value).strftime(_TIME_FORMAT)
 
 
 def parse_time(text: str) -> datetime:
@@ -625,10 +625,10 @@ def reason(e: BaseException) -> str:
 @dataclass(frozen=True)
 class _Object:
     """One parsed `seq/` object: its records, and the latest committed_at of any record
-    up to its last (its `committed-max` header line)."""
+    up to its last (its `committed-max` header line; None when the line is not there)."""
 
     records: tuple[StoredRecord, ...]
-    committed_max: datetime
+    committed_max: datetime | None
 
 
 def _bounded_put[K, V](cache: dict[K, V], key: K, value: V, bound: int) -> None:
@@ -732,15 +732,16 @@ class BucketStore:
         header, _, rest = text.partition("\n\n")
         fields = dict(line.partition(" ")[::2] for line in header.split("\n"))
         first = fields.get("first-seq", "")
-        seq = int(first) if first.isdigit() else self._first.get(n - 1, 0)
+        # No first seq: seq 0, which `verify` reports, never a seq borrowed from elsewhere.
+        seq = int(first) if first.isdigit() else 0
         records = []
         for i, note in enumerate(split_notes(rest) or [rest]):
             record = _stored(note, seq=seq + i)
             records.append(replace(record, key_id=self._kid_of(record)))
         try:
-            committed_max = parse_time(fields.get("committed-max", ""))
+            committed_max: datetime | None = parse_time(fields.get("committed-max", ""))
         except ValueError:
-            committed_max = max(r.committed_at for r in records)
+            committed_max = None
         return _Object(tuple(records), committed_max)
 
     def _kid_of(self, record: StoredRecord) -> str:
@@ -1084,8 +1085,8 @@ def _pg_head(row: Mapping[str, Any] | None) -> Head | None:
         seq=int(row["seq"]),
         object=int(row["seq"]),
         record_hash=bytes(row["record_hash"]),
-        appended_at=to_aware_utc(row["appended_at"]),
-        committed_at=None if committed is None else to_aware_utc(committed),
+        appended_at=as_aware_utc(row["appended_at"]),
+        committed_at=None if committed is None else as_aware_utc(committed),
     )
 
 
@@ -1118,25 +1119,25 @@ class PostgresStore:
         if self.read_only:
             raise JournalReadOnly("the governance journal store is open read-only")
 
-    async def _call(self, method: str, sql: str, *args: Any) -> Any:
+    async def _call[T](self, run: Callable[..., Awaitable[T]], sql: str, *args: Any) -> T:
         try:
-            return await getattr(pg, method)(sql, *args)
+            return await run(sql, *args)
         except Exception as e:
             if (failure := _pg_failure(e)) is not None:
                 raise failure from e
             raise
 
     async def ping(self) -> None:
-        await self._call("fetchval", "SELECT seq FROM loom.governance_journal_head WHERE id = 1")
+        await self._call(pg.fetchval, "SELECT seq FROM loom.governance_journal_head WHERE id = 1")
 
     async def head(self) -> Head | None:
-        return _pg_head(await self._call("fetchrow", PG_HEAD))
+        return _pg_head(await self._call(pg.fetchrow, PG_HEAD))
 
     async def holds(self, record_ids: Collection[str]) -> set[str]:
         ids = list(dict.fromkeys(record_ids))
         if not ids:
             return set()
-        rows = await self._call("fetch", PG_HELD, ids)
+        rows = await self._call(pg.fetch, PG_HELD, ids)
         return {str(r["record_id"]) for r in rows}
 
     async def append(
@@ -1146,12 +1147,14 @@ class PostgresStore:
         unique = list(dict((p.record_id, p) for p in items).values())
         if not unique:
             return Appended(await self.head())
-        history = await self.key_history()
         month = _now().strftime("%Y-%m")
         keys = {month: await self.data_key_for_seal(month)}
         try:
             async with pg.transaction() as conn:
                 row = await conn.fetchrow(PG_HEAD_LOCK)
+                # Read under the lock: a rotation another writer committed before it is the
+                # key these records sign under.
+                history = history_of([self._record(r) for r in await conn.fetch(PG_CONTROL)])
                 seq0 = int(row["seq"])
                 held = {
                     str(r["record_id"])
@@ -1161,7 +1164,7 @@ class PostgresStore:
                 if not todo:
                     return Appended(_pg_head(await conn.fetchrow(PG_HEAD)))
                 now = _now()
-                appended_at = max(now, to_aware_utc(row["appended_at"])) if seq0 else now
+                appended_at = max(now, as_aware_utc(row["appended_at"])) if seq0 else now
                 period = appended_at.strftime("%Y-%m")
                 if period not in keys:
                     keys[period] = await self.data_key_for_seal(period)
@@ -1194,7 +1197,7 @@ class PostgresStore:
             if (failure := _pg_failure(e)) is not None:
                 raise failure from e
             raise
-        head = Head(last, last, hashes[-1], appended_at, to_aware_utc(latest))
+        head = Head(last, last, hashes[-1], appended_at, as_aware_utc(latest))
         return Appended(head, tuple(todo))
 
     async def repair(self) -> int:
@@ -1218,7 +1221,7 @@ class PostgresStore:
             last = head.seq
         at = first
         while at <= last:
-            rows = await self._call("fetch", PG_READ, at, last, VERIFY_PAGE)
+            rows = await self._call(pg.fetch, PG_READ, at, last, VERIFY_PAGE)
             if not rows:
                 return
             for row in rows:
@@ -1226,11 +1229,11 @@ class PostgresStore:
             at = int(rows[-1]["seq"]) + 1
 
     async def genesis(self) -> StoredRecord | None:
-        rows = await self._call("fetch", PG_READ, 1, 1, 1)
+        rows = await self._call(pg.fetch, PG_READ, 1, 1, 1)
         return self._record(rows[0]) if rows else None
 
     async def _control(self) -> list[StoredRecord]:
-        return [self._record(r) for r in await self._call("fetch", PG_CONTROL)]
+        return [self._record(r) for r in await self._call(pg.fetch, PG_CONTROL)]
 
     async def key_history(self) -> KeyHistory:
         return history_of(await self._control())
@@ -1241,15 +1244,15 @@ class PostgresStore:
     async def data_key_for_seal(self, period: str) -> bytes:
         self._writable()
         if period not in self._seal_keys:
-            await self._call("execute", PG_KEY_INSERT, period, new_data_key())
-            stored = await self._call("fetchval", PG_KEY_READ, period)
+            await self._call(pg.execute, PG_KEY_INSERT, period, new_data_key())
+            stored = await self._call(pg.fetchval, PG_KEY_READ, period)
             if stored is None:
                 raise JournalUnavailable("a journal data key was written and is not there")
             self._seal_keys = {period: opened_data_key(str(stored))}
         return self._seal_keys[period]
 
     async def existing_data_key(self, period: str) -> bytes | None:
-        stored = await self._call("fetchval", PG_KEY_READ, period)
+        stored = await self._call(pg.fetchval, PG_KEY_READ, period)
         return None if stored is None else opened_data_key(str(stored))
 
 
@@ -1445,7 +1448,7 @@ async def anchor_seq(st: JournalStore, replay_start: datetime) -> int:
     head = await st.head()
     if head is None:
         return 1
-    bound = to_aware_utc(replay_start) - ANCHOR_SLACK
+    bound = as_aware_utc(replay_start) - ANCHOR_SLACK
     if await _appended(st, 1) > bound:
         return 1
     lo, hi = 1, head.seq

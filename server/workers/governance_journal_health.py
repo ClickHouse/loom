@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
 
 from server.core import governance_journal_store as journal_store
@@ -18,6 +18,8 @@ from server.workers import status, status_store
 WORKER: Final = "governance_journal_drainer"
 # A drainer pass older than this, or an outbox row waiting longer, fails the check.
 STALE_S: Final = 60
+# The drainer passes the check reads: any older one is stale already.
+PASS_WINDOW: Final = timedelta(minutes=10)
 STORE_DOCS: Final = "docs/operations/backup-and-recovery.md#governance-journal-store"
 ALERT_DOCS: Final = "docs/operations/alerts.md#loomgovernancejournalfailing"
 UNAVAILABLE: Final = "governance_journal_unavailable"
@@ -194,7 +196,9 @@ async def health(*, ch: Any = None) -> JournalHealth:
         base["coverage_start"] = genesis.coverage_start
     try:
         # The lease holder's passes: one that stood aside for the lease declares no counts.
-        finished, detail = await status_store.newest_pass(WORKER, counted="configured", ch=ch)
+        finished, detail = await status_store.newest_pass(
+            WORKER, within=PASS_WINDOW, counted="configured", ch=ch
+        )
     except Exception:  # noqa: BLE001 — an unread status store fails closed
         return answer(False, UNREAD_PASS, REPAIRS["no_pass"])
     counts = status.stored_public_counts(WORKER, detail)

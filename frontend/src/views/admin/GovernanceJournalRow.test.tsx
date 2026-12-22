@@ -45,10 +45,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("GovernanceJournalRow", () => {
   it("shows a healthy journal with its store, coverage and drain", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-01T00:00:00Z") });
     answer(() =>
       json({
         overall: "ok",
@@ -70,15 +72,10 @@ describe("GovernanceJournalRow", () => {
       "Oldest undrained row",
       "Lag",
     ]);
-    expect(values).toEqual([
-      "bucket",
-      "zone-b",
-      "2026-03-01T00:00:00+00:00",
-      "2026-03-01T00:00:00+00:00",
-      "none",
-      "3 s",
-      "1 s",
-    ]);
+    // The server's times read as list times, never its raw ISO text.
+    expect(values).toEqual(["bucket", "zone-b", "Mar 1", "Mar 1", "none", "3 s", "1 s"]);
+    const times = Array.from(section.querySelectorAll("dd time")).map((t) => t.getAttribute("dateTime"));
+    expect(times).toEqual(["2026-03-01T00:00:00.000Z", "2026-03-01T00:00:00.000Z"]);
   });
 
   it("shows an unmet recovery target with its repair", async () => {

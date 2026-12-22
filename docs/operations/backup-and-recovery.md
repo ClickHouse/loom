@@ -1200,16 +1200,21 @@ ClickHouse loses, so it lives on the document bucket or in Postgres, never in Cl
 `governance_journal_store` names it (`bucket`, `postgres`, or `''` for the bucket when
 originals go to S3, else Postgres under the Postgres authority, else none), and
 `governance_journal_failure_domain` declares where it runs: another zone or account for
-the bucket, another cluster for Postgres. With no store, an empty failure domain or one
-named `clickhouse`, readiness and `loom doctor` report the recovery target as not met.
+the bucket, another cluster for Postgres. With an empty failure domain or one named
+`clickhouse`, `ops.health` and `loom doctor` warn that the recovery target is not met, and
+readiness passes. With no store (Loom Lite, or ClickHouse alone with originals outside S3),
+they warn the same way, and readiness lists `governance_journal` as failing, not required,
+which `ops.incidents` shows as a standing `warn` incident.
 
 On the document bucket the journal writes beside the originals, under
 `<LOOM_DOCUMENT_S3_PREFIX>-governance-journal/`: `seq/` holds the notes, 64 to an object,
 `id/` one marker per record, `control/` one per genesis, coverage or key rotation note, and
 `keys/data/` the month data keys. The bucket needs:
 
-- object lock, enabled when the bucket is created, and versioning, which object lock
-  turns on;
+- object lock and versioning, which object lock needs. A new bucket takes both at
+  creation (`--object-lock-enabled-for-bucket`, below). An existing bucket, such as one
+  that already holds the originals, takes versioning first and then object lock
+  ([upgrade step](upgrades.md#the-governance-journal-on-the-document-bucket));
 - no default retention rule, which would lock document originals an erasure must delete.
   Each object under `seq/`, `id/` and `control/` is written once, create-if-absent, under a
   compliance-mode retention of `governance_journal_object_lock_days` (400 by default; at
@@ -1227,6 +1232,15 @@ On the document bucket the journal writes beside the originals, under
 ```bash
 aws s3api create-bucket --bucket acme-loom-documents --object-lock-enabled-for-bucket
 ```
+
+A bucket without object lock refuses each locked write, the journal's first record
+included. Until it has object lock, `loom doctor` and `ops.health` fail the
+`governance_journal` check, and `LoomGovernanceJournalFailing` fires once the oldest
+outbox row is older than 60 seconds and keeps firing. The outbox keeps every row
+meanwhile, and the drainer journals each one once the bucket takes its writes. A store
+that cannot hold object lock, or does not refuse a second create-if-absent write, cannot
+hold the journal: under the Postgres authority, set `governance_journal_store` to
+`postgres`; with ClickHouse alone, move the originals to a bucket that can.
 
 In Postgres the journal is `loom.governance_journal`, with its head and the month data keys
 beside it. Triggers refuse every update, delete and truncate. An owner can disable them, so

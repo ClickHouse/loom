@@ -408,7 +408,8 @@ the export and the saga go on, and their records wait in the outbox.
 picks the bucket when originals go to S3, else Postgres under the Postgres authority,
 else none. A store the deployment lacks stops the process at startup. With none, no
 outbox row is written, and the write rule holds all the same: a removal's ClickHouse
-writes are quorum writes.
+writes are quorum writes. Readiness lists the `governance_journal` check as failing, not
+required, since the recovery target is not met ([verification](#verification)).
 
 ## The journal store
 
@@ -547,9 +548,12 @@ start through the head before any step, and exits 4 when it does not verify.
 with a standard signed-note verifier.
 
 Readiness lists `governance_journal` as not required: it fails when the store is
-unreachable, when no drainer pass finished in the last 60 seconds or when an outbox row
-has waited longer, and warns when the store's failure domain is undeclared or shared with
-ClickHouse. `ops.health` and `loom doctor` show the same, with the repair.
+unreachable, when no drainer pass finished in the last 60 seconds, when an outbox row has
+waited longer, and when the deployment has no journal store (Loom Lite, or ClickHouse
+alone with originals outside S3), which `ops.incidents` then shows as a standing `warn`
+incident. The store's failure domain undeclared or shared with ClickHouse passes readiness
+and warns. `ops.health` and `loom doctor` show the same, with the repair: `fail` for an
+unavailable journal, `warn` for a recovery target not met, no store included.
 
 ## Erasure
 

@@ -581,6 +581,37 @@ async def test_resume_cursor_is_empty_when_the_store_cannot_answer(ch: _FakeCH) 
     assert await store.resume_cursor("w") == ""
 
 
+async def test_newest_reads_every_kept_pass_and_raises_when_the_store_cannot_answer() -> None:
+    """`newest` is `newest_pass` over the table's whole TTL, its pass time as aware UTC; it
+    raises rather than answer None for an unread store."""
+    finished = datetime(2026, 3, 1, 10, 0)
+
+    class Answers:
+        params: dict[str, Any] = {}
+
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            assert sql == store.NEWEST_PASS_SQL
+            self.params = params
+            return {"finished": finished, "detail": '{"configured":1}'}
+
+    ch = Answers()
+    assert await store.newest("w", ch=ch) == finished.replace(tzinfo=UTC)
+    assert ch.params == {"worker": "w", "counted": "", "within_s": 30 * 86_400}
+    assert await store.newest_pass(
+        "w", within=timedelta(minutes=1), counted="configured", ch=ch
+    ) == (
+        finished.replace(tzinfo=UTC),
+        '{"configured":1}',
+    )
+
+    class Down:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> None:
+            raise ConnectionError("down")
+
+    with pytest.raises(ConnectionError):
+        await store.newest("w", ch=Down())
+
+
 async def test_admin_workers_status_returns_the_union_with_its_provenance(
     ch: _FakeCH,
     monkeypatch: pytest.MonkeyPatch,

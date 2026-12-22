@@ -134,11 +134,6 @@ def to_naive_utc(dt: datetime | None) -> datetime | None:
     return dt.astimezone(UTC).replace(tzinfo=None) if dt.tzinfo else dt
 
 
-def to_aware_utc(dt: datetime) -> datetime:
-    """`dt` as aware UTC: a naive one read as UTC, an aware one converted."""
-    return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
-
-
 def iso_utc_ms(value: Any) -> str:
     """A time as an answer carries it: ISO 8601 UTC to the millisecond with a trailing Z,
     an aware datetime converted and a naive one read as UTC; '' for None, and any other
@@ -167,8 +162,8 @@ def as_aware_utc(value: datetime) -> datetime: ...
 @overload
 def as_aware_utc(value: Any) -> datetime | None: ...
 def as_aware_utc(value: Any) -> datetime | None:
-    """A datetime read back from ClickHouse (naive UTC) as aware UTC; None for
-    anything that is not a datetime."""
+    """A datetime as aware UTC: a naive one (as ClickHouse reads it back) taken as UTC, an
+    aware one converted; None for anything that is not a datetime."""
     if not isinstance(value, datetime):
         return None
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)

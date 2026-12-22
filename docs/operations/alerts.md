@@ -1640,7 +1640,11 @@ store, the failure and its repair:
   (`LOOM_BACKGROUND_WORKERS`) and holds the workers lease, and the
   `governance_journal_drainer` row on Health → Workers;
 - `an outbox row has waited <n> s` with a reachable store: the drainer's last error is on
-  its row in `/v1/admin/workers.status`;
+  its row in `/v1/admin/workers.status`. On a bucket, the `loom doctor` line
+  `object lock is not enabled on the bucket` means the store refuses every locked write:
+  give the document bucket object lock
+  ([upgrade step](upgrades.md#the-governance-journal-on-the-document-bucket)); the alert
+  keeps firing until it has;
 - `the audit key the journal signs under has no private part`: the key was blanked after
   its retirement before the journal appended the record of its rotation, which that key
   co-signs. Restore the key's private part from a backup of `loom.audit_keys` taken before

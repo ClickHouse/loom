@@ -1,7 +1,8 @@
 """A cell's bucket prefix is refused at registration when it shares objects with another
 cell's (server/router/directory.py `_overlaps`; docs/architecture/cells.md, "Checked
 continuously, not only at attach"), every root a cell writes under counted: its prefix (the
-originals), its compiler-tier parts' root and its context offloads' root
+originals), its compiler-tier parts' root (`<prefix>-scip`), its context offloads' root
+(`<prefix>-offloads`) and its governance journal's root (`<prefix>-governance-journal`)
 (server/core/object_store.py `roots()`)."""
 
 from __future__ import annotations

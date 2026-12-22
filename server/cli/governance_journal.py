@@ -64,7 +64,8 @@ async def export(out: Path) -> int:
     (out / "seq").mkdir(parents=True, exist_ok=True)
     (out / "keys").mkdir(exist_ok=True)
     written = 0
-    async for record in st.read():
+    # The records verified above, never one appended since.
+    async for record in st.read(1, checked.last):
         (out / "seq" / f"{record.seq:020d}").write_bytes(record.note)
         written += 1
     history = await st.key_history()

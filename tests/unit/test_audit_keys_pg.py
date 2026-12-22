@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -116,7 +117,11 @@ def _run(coro: Any) -> Any:
 
 def test_before_the_copy_passed_nothing_reads_or_writes_the_table(store: Postgres) -> None:
     store.step_open = True
-    for call in (audit_keys.ensure, audit_keys.rotate, audit_keys.active):
+    for call in (
+        functools.partial(audit_keys.ensure, keep=()),
+        audit_keys.rotate,
+        audit_keys.active,
+    ):
         with pytest.raises(AuditKeyUnavailable):
             _run(call())
     with pytest.raises(AuditKeyUnavailable):
@@ -129,18 +134,18 @@ def test_ensure_makes_one_key_and_skips_while_another_transaction_holds_the_lock
     store: Postgres,
 ) -> None:
     store.lock_free.clear()
-    assert _run(audit_keys.ensure()) is None
+    assert _run(audit_keys.ensure(keep=())) is None
     assert store.rows == {}
     store.lock_free.set()
-    kid = _run(audit_keys.ensure())
+    kid = _run(audit_keys.ensure(keep=()))
     assert list(store.rows) == [kid]
-    assert _run(audit_keys.ensure()) is None
+    assert _run(audit_keys.ensure(keep=())) is None
     note = _run(audit_keys.sign_note("text\n"))
     assert audit_keys.verify_note(note, [dict(_run(audit_keys.public_keys()))[kid]])
 
 
 def test_a_rotation_retires_the_earlier_key_and_its_grace_ends_in_place(store: Postgres) -> None:
-    first = _run(audit_keys.ensure())
+    first = _run(audit_keys.ensure(keep=()))
     second = _run(audit_keys.rotate())
     rows = store.rows
     assert rows[second]["activate_at"] - rows[second]["created_at"] == timedelta(
@@ -156,7 +161,7 @@ def test_a_rotation_retires_the_earlier_key_and_its_grace_ends_in_place(store: P
         assert _run(audit_keys.ensure(keep=keep)) is None
         assert rows[first]["sealed_private"]
     store.statements.clear()
-    assert _run(audit_keys.ensure()) is None
+    assert _run(audit_keys.ensure(keep=())) is None
     assert store.statements == [
         "UPDATE loom.audit_keys SET sealed_private = '' WHERE kid = ANY($1::text[])"
     ]
@@ -167,7 +172,7 @@ def test_a_rotation_retires_the_earlier_key_and_its_grace_ends_in_place(store: P
 def test_a_rotation_waits_for_the_lock_an_ensure_skips_and_writes_once_it_is_free(
     store: Postgres,
 ) -> None:
-    first = _run(audit_keys.ensure())
+    first = _run(audit_keys.ensure(keep=()))
 
     async def held_elsewhere() -> None:
         # Bounded, so an `ensure` that waits for the held lock fails the test, not hangs it.
@@ -175,7 +180,7 @@ def test_a_rotation_waits_for_the_lock_an_ensure_skips_and_writes_once_it_is_fre
             store.lock_free.clear()
             rotation = asyncio.create_task(audit_keys.rotate())
             await asyncio.sleep(0)
-            assert await audit_keys.ensure() is None
+            assert await audit_keys.ensure(keep=()) is None
             assert store.waiting == 1
             assert list(store.rows) == [first] and store.rows[first]["retired_at"] is None
             store.lock_free.set()
@@ -187,7 +192,7 @@ def test_a_rotation_waits_for_the_lock_an_ensure_skips_and_writes_once_it_is_fre
 
 def test_a_rotation_before_the_first_key_leaves_ensure_nothing_to_make(store: Postgres) -> None:
     kid = _run(audit_keys.rotate())
-    assert _run(audit_keys.ensure()) is None
+    assert _run(audit_keys.ensure(keep=())) is None
     assert list(store.rows) == [kid]
     store.ahead = timedelta(seconds=2 * REFRESH_S + 1)
     assert _run(audit_keys.active()).kid == kid

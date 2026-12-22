@@ -18,7 +18,7 @@ import asyncio
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -49,6 +49,7 @@ from server.code.app.index import registry as code_registry
 from server.code.store.index import code_repo_audience
 from server.core import ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
+from server.core.store import governance_outbox
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import HeldScope, include
 from server.erasure.domain.speaker_match import HashedPerson
@@ -1297,6 +1298,29 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         ["team", "acl-" + "0" * 24],
         lane=Lane.TRANSCRIBE,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The governance journal's drainer drops an outbox day once these ids are all held,
+    # and reads a straggler window's ids only when its count differs.
+    "outbox day ids before the day is dropped": lambda c: governance_outbox.day_ids(
+        date(2026, 3, 1),
+        governance_outbox.FIRST_ID,
+        10,
+        in_pg=False,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "outbox straggler window count": lambda c: governance_outbox.window_count(
+        datetime(2026, 3, 1),
+        datetime(2026, 3, 2),
+        in_pg=False,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "outbox straggler window ids": lambda c: governance_outbox.window_ids(
+        datetime(2026, 3, 1),
+        datetime(2026, 3, 2),
+        (datetime(2026, 3, 1), governance_outbox.FIRST_ID),
+        10,
+        in_pg=False,
         ch=c,  # type: ignore[arg-type]
     ),
 }
