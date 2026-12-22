@@ -401,6 +401,32 @@ def _field_rows(model: type, with_default: bool) -> list[str]:
     return rows
 
 
+# The op whose options each search op's parity lists compare with
+# (`tests/unit/test_search_option_parity.py`).
+_PARITY_WITH = {"search.query": "knowledge.search", "knowledge.search": "search.query"}
+
+
+def _parity_rows(op: Operation) -> list[str]:
+    """The options of `op` that differ from its counterpart's (`_PARITY_WITH`): those
+    only `op` takes (`parity_exceptions` on its input model), and those both take that
+    `op` reads otherwise (`parity_differences`), each with its reason. None for an op
+    with no counterpart."""
+    other = _PARITY_WITH.get(op.name)
+    if other is None:
+        return []
+    exceptions: dict[str, str] = dict(getattr(op.input_model, "parity_exceptions", {}))
+    differences: dict[str, str] = dict(getattr(op.input_model, "parity_differences", {}))
+    link = f"[`{other}`]({other.split('.')[0]}.md#{_op_anchor(other)})"
+    out = [f"Options this op takes and {link} does not:\n"]
+    out += ["| Option | Why |", "| --- | --- |"]
+    out += [f"| `{k}` | {_cell(v)} |" for k, v in sorted(exceptions.items())]
+    if differences:
+        out += ["", f"Options both take that this op reads otherwise than {link}:\n"]
+        out += ["| Option | How |", "| --- | --- |"]
+        out += [f"| `{k}` | {_cell(v)} |" for k, v in sorted(differences.items())]
+    return [*out, ""]
+
+
 def render_group(group: str, ops: list[Operation]) -> str:
     from server.transport.mcp_tools import _TOOL_DESCRIPTIONS
 
@@ -443,6 +469,7 @@ def render_group(group: str, ops: list[Operation]) -> str:
         out.append("| --- | --- | --- | --- |")
         out += _field_rows(op.input_model, with_default=True)
         out.append("")
+        out += _parity_rows(op)
         out.append("| Output field | Type | Meaning |")
         out.append("| --- | --- | --- |")
         out += _field_rows(op.output_model, with_default=False)

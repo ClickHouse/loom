@@ -13905,7 +13905,25 @@ in ClickHouse as before.
      `tests/unit/test_account_admin.py` and `tests/unit/test_delegation_page.py` check N's
      side; the mixed-version gate does not check this rule.
 
-622. **A recheck time on a memory** (migration `336_memory_recheck.sql`: `recheck_at` and
+622. **Named namespaces, the knowledge options and documents at a record time on
+     `search.query`** (no migration; wire change). N's `search.query` takes
+     `namespaces`, answers `namespaces_unread_count` beside it, and takes
+     `knowledge.search`'s `search_mode`, `lexical_weight`, `narrow_spans`,
+     `collapse_sections`, `session_ids`, `source_classes`, `formats`, `block_types` and
+     `brute_force`. N-1 names them in `ignored_args`, searches its default scope without
+     the document filters and answers no count; the SDKs raise their not-applied error
+     for `namespaces` and the four document filters (`APPLIED_FIELDS`), and none checks
+     the ranking options, which change the order, not what is read. N-1 answers
+     `known_as_of` from memory alone, its coverage naming documents as not read then,
+     where N also searches the addressed namespace's documents; the coverage block says
+     which. A memory page's `cut.next` that names `namespaces`, read by N-1, continues
+     over its default scope, and so does the next page of a listing by date that N
+     parked over a named set, without the document filters; that page's `set_changed`
+     is true when the scope it reads is not the set. Nothing is stored. The
+     mixed-version gate checks the named set and the document filters across both
+     builds (`named_namespaces_across`).
+
+623. **A recheck time on a memory** (migration `336_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -13995,7 +14013,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 622);
+  recheck columns (rule 623);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);
@@ -14152,6 +14170,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `page_expired` with no hits, and refuses its page of a listing with no word on `query`
   (`search_filters_across`, rule 604; a base build that knows the fields answers as this
   build does);
+- `search.query` over a named set with the document filters is served by this build,
+  which counts the name the caller cannot read in `namespaces_unread_count`; a base
+  build that does not know them names them in `ignored_args`, on which the Python SDK
+  raises `NotAppliedError`, and answers no count (`named_namespaces_across`, rule 622);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,

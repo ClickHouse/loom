@@ -156,7 +156,7 @@ Each source's card in the namespaces you read: what it holds, its items, how it 
 | `truncated` | `bool` |  |
 | `cut` | `Cut \| None` |  |
 | `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
-| `namespaces_unread_count` | `int \| None` | How many namespaces the caller may read that the read did not. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
 | `sources` | `list[CatalogCard]` | One card a source, then a registration, in namespace and name order. |
 | `repository_sets` | `list[CatalogCard]` | One card a repository's document set, in namespace and name order; [] when `sources` names any, `kinds` names kinds but not `repository`, or `fields` leaves `items` out. |
@@ -1462,6 +1462,19 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `include_hidden` | `bool` | `False` | Hidden text Also return text the original file hid (white text, hidden runs, invisible PDF text), each hit saying why. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
+Options this op takes and [`search.query`](search.md#searchquery) does not:
+
+| Option | Why |
+| --- | --- |
+| `cursor` | The date-order continuation; search.query continues a listing by the page in its cut.next. |
+| `glossary` | A block of definitions after the hits, which a fused answer has no place for. |
+| `glossary_namespaces` | The namespaces the glossary compares. |
+| `include_hidden` | A person's HTTP-only option, refused to agents and over MCP. |
+| `live_sources` | The connected-source search; search.query asks connected sources with live. |
+| `machine_authored` | search.query ranks passages bots or agents wrote after the rest. |
+| `rerank` | search.query reranks its documents by the deployment's default. |
+| `since_seconds` | The relative form of since; search.query takes the instant. |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `results` | `list[_SearchHit]` | Hits best first (empty when nothing matched): when `reranked_by` is set, the reranked head in the reranker's order, then the rest by `score`; else by `score` (then similarity). |
@@ -1774,7 +1787,7 @@ Every source of the org, a page at a time, for an org admin.
 | `truncated` | `bool` |  |
 | `cut` | `Cut \| None` |  |
 | `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
-| `namespaces_unread_count` | `int \| None` | How many namespaces the caller may read that the read did not. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
 | `sources` | `list[OrgSourceRow]` | The document sources, by namespace and name (rows=synced). |
 | `live` | `list[OrgLiveRow]` | The live registrations, by namespace and name (rows=live). |

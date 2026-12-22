@@ -91,7 +91,13 @@ model one fixed roster of read operations, whatever its question (`ROSTER` in
 statement runs as its own database user). Each comes with a bounded schema, without
 provider overrides, and with one sentence on what the tool does that names no other
 tool, since a deployment may not offer that other tool.
-Tool results and history are untrusted data and confer no authority.
+Tool results and history are untrusted data and confer no authority. The roster is
+fixed before any tool result exists, and no tool on it takes an address argument
+(`operation`, `spec`, `endpoint`, `url`). A model call to a tool outside it, one with an
+address argument, one naming an org or namespace other than the answer's own, or one
+with an input the tool's schema does not offer, ends the answer with
+`tool_outside_plan`, and nothing is sent for it
+([injected instructions](security.md#injected-instructions-and-the-red-team-gate)).
 
 ### Support
 
@@ -446,7 +452,7 @@ text, statement or path reaches a client.
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `step_budget`, `tool_budget`, `cost_ceiling`, `token_budget`, `context_bound`, `output_bound`, `output_token_cap`, `result_bound` | `too_broad`     | This question needs more reading than one answer allows; narrow it to a source, channel or date range. | no              |
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `deadline`                                                                                                                        | `timeout`       | This answer took too long; narrow the question or try again.                                           | yes             |
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `provider_refused`                                                                                                                | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
-| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `tool_failed`, `model_failed` or any other                                                                                        | `error`         | A search or the model failed; try again in a minute.                                                   | yes             |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `tool_failed`, `model_failed`, `tool_outside_plan` or any other                                                                   | `error`         | A search or the model failed; try again in a minute.                                                   | yes             |
 | `ASSISTANT_UNAVAILABLE`, `BACKEND_UNAVAILABLE`, `SCHEMA_PENDING`                                           | any, such as `not_configured` or `spend_unread`                                                                                   | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
 | `AUTH_INSUFFICIENT`                                                                                        | `subject_refused`                                                                                                                 | `refused`       | You don't have access to these sources.                                                                | no              |
 | `MODEL_CALLS_DISABLED`                                                                                     | any                                                                                                                               | `disabled`      | Answers are switched off right now.                                                                    | no              |
