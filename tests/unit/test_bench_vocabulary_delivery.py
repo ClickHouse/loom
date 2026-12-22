@@ -7,6 +7,7 @@ the erasure of a live run's namespaces over a fake client."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import json
 import math
@@ -664,7 +665,15 @@ def test_a_calibration_the_gate_cannot_read_is_a_usage_error_naming_the_flag_onc
     for spec, why in (
         ("0.9,0.1", "'0.9,0.1' is neither a file nor tpr,fpr,n_pos,n_neg"),
         ("nope", "'nope' is neither a file nor tpr,fpr,n_pos,n_neg"),
-        ("0.9,x,50,50", "could not convert string to float: 'x'"),
+        (
+            "0.9,x,50,50",
+            "'0.9,x,50,50' is not tpr,fpr,n_pos,n_neg: could not convert string to float: 'x'",
+        ),
+        (
+            "0.9,0.1,50.5,50",
+            "'0.9,0.1,50.5,50' is not tpr,fpr,n_pos,n_neg: "
+            "invalid literal for int() with base 10: '50.5'",
+        ),
         (str(no_tpr), f"{no_tpr} {unread} no 'tpr'"),
         (
             str(null_tpr),
@@ -683,6 +692,24 @@ def test_a_calibration_the_gate_cannot_read_is_a_usage_error_naming_the_flag_onc
         assert said == f"bench.vocabulary_delivery: error: --judge-calibration: {why}"
         # One flag name and no exception class in a usage message.
         assert said.count("--judge-calibration") == 1 and "Error" not in said
+
+
+def test_a_calibration_path_it_cannot_stat_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `Path.exists` raises for a path in a directory the user may not enter. A patch stands
+    # in for chmod, which a test run as root would not feel.
+    def denied(self: Path, *, follow_symlinks: bool = True) -> bool:
+        raise PermissionError(errno.EACCES, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "exists", denied)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--dry", "--judge-calibration", "/locked/cal.json"])
+    assert e.value.code == 2
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "bench.vocabulary_delivery: error: --judge-calibration: /locked/cal.json cannot be "
+        "read as a calibration file (tpr, fpr, n_pos, n_neg): Permission denied"
+    )
 
 
 def test_the_paid_arm_plans_without_a_server(capsys: pytest.CaptureFixture[str]) -> None:

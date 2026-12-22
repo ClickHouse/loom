@@ -300,10 +300,11 @@ def parse_calibration(spec: str) -> JudgeCalibration | None:
     if not s:
         return None
     p = Path(s)
-    if p.exists():
-        # Python's own text for a directory, a JSON array, a missing or null field or an
-        # `n_pos` of 1e999 names neither the file nor the fields it wants.
-        try:
+    # Python's own text for a path `exists()` cannot stat (one in a directory the user may
+    # not enter, or a name too long), a directory, a JSON array, a missing or null field or
+    # an `n_pos` of 1e999 names neither the file nor the fields it wants.
+    try:
+        if p.exists():
             obj = json.loads(p.read_text())
             return JudgeCalibration(
                 tpr=float(obj["tpr"]),
@@ -312,21 +313,25 @@ def parse_calibration(spec: str) -> JudgeCalibration | None:
                 n_neg=int(obj["n_neg"]),
                 judge_model=str(obj.get("judge_model", "")),
             )
-        except (OSError, KeyError, TypeError, ValueError, OverflowError) as e:
-            # An OSError's text repeats the path, and a KeyError's is only the quoted key.
-            if isinstance(e, OSError):
-                cause = e.strerror or str(e)
-            elif isinstance(e, KeyError):
-                cause = f"no {e}"
-            else:
-                cause = str(e)
-            raise ValueError(
-                f"{s} cannot be read as a calibration file (tpr, fpr, n_pos, n_neg): {cause}"
-            ) from e
+    except (OSError, KeyError, TypeError, ValueError, OverflowError) as e:
+        # An OSError's text repeats the path, and a KeyError's is only the quoted key.
+        if isinstance(e, OSError):
+            cause = e.strerror or str(e)
+        elif isinstance(e, KeyError):
+            cause = f"no {e}"
+        else:
+            cause = str(e)
+        raise ValueError(
+            f"{s} cannot be read as a calibration file (tpr, fpr, n_pos, n_neg): {cause}"
+        ) from e
     parts = [x.strip() for x in s.split(",")]
     if len(parts) != 4:
         raise ValueError(f"{s!r} is neither a file nor tpr,fpr,n_pos,n_neg")
-    return JudgeCalibration(float(parts[0]), float(parts[1]), int(parts[2]), int(parts[3]))
+    # Python's text for `50.5` or `x` names neither the spec nor the form it wants.
+    try:
+        return JudgeCalibration(float(parts[0]), float(parts[1]), int(parts[2]), int(parts[3]))
+    except ValueError as e:
+        raise ValueError(f"{s!r} is not tpr,fpr,n_pos,n_neg: {e}") from e
 
 
 # ---------------------------------------------------------------- the gate
@@ -998,7 +1003,8 @@ def add_gate_arguments(
     """The shared flags. `repeats=False` for a bench that already has
     `--repeats` with its own help text, or a command that asks nothing again;
     `credit=False` for a command that reads no memory; `verdict=False` for a
-    command that prints the verdict block on every run, so `--gate` would change nothing."""
+    command that prints the verdict block of every published pair, so `--gate` would
+    change nothing."""
     p.add_argument(
         f"--{prefix}-failure-limit",
         type=float,

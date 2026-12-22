@@ -39,8 +39,9 @@ manifest caps, the hooks' parse and match cost at the caps, and, with `--drift`,
 drift lane's precision and recall. Exit 2 is a usage error. `--agent` starts only when
 every gate passed: a run that exits 1 is not one to publish, so its paid comparison
 would buy nothing. The exit code then follows the paid arm's paired verdict: 1 on fail,
-3 when withheld or unresolved. The verdict's block, with its reason, prints on every
-paid run, so the harness takes no `--gate`.
+3 when withheld or unresolved. That verdict prints on every paid run, as the block for
+a published pair and as the reason for a withheld one, so the harness takes no
+`--gate`.
 
 Tiers. `--dry` needs no server and no node: synthetic results run through the scoring
 and the gates. The live run is free: it needs a loopback server you started for it with

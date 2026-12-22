@@ -216,5 +216,6 @@ def run(
         "reader tokens: "
         + "; ".join(f"{arm} {t['in']} in, {t['out']} out" for arm, t in tokens.items())
     )
-    # The verdict sets the run's exit code, so its block and reason print on every run.
+    # The verdict sets the run's exit code, so a published pair prints its block on every
+    # run, as a withheld one prints its reason.
     return summary, lines + result.lines()
