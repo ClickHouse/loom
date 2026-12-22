@@ -73,7 +73,7 @@ def env(monkeypatch: pytest.MonkeyPatch):
         return state["admin"]  # None: the grant read failed
 
     async def directory(org, subject, ch, *, verified=True, conn=None, with_aliases=False):
-        # the accounts alone: an alias row would widen whose labels a writer cancels
+        # The accounts alone: an alias row would widen whose labels a writer cancels.
         assert not with_aliases
         if isinstance(state["directory"], Exception):
             raise state["directory"]
@@ -198,7 +198,7 @@ async def test_a_callers_spellings_that_could_not_be_read_refuse_with_a_503(env,
     with pytest.raises(BackendUnavailableError) as refused:
         await h.handle_run_retract_credit(inp)
     assert refused.value.message == "the caller's spellings could not be read; retry"
-    # the directory's own failure, not a fake the reader could not call
+    # The directory's own failure, not a fake the reader could not call.
     assert refused.value.__cause__ is state["directory"]
     assert calls == []
 
