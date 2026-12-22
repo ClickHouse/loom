@@ -410,7 +410,6 @@ async def handle_grants_pending_for_me(
     own requests are not approvals. A delegation token is shown only the requests on the
     namespaces its role map names at admin, the only ones read for it."""
     from server.auth.aliases import subject_aliases
-    from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is None or not auth.subject:
@@ -644,7 +643,6 @@ async def audit_stored_row(
     takes under another spelling, or one of several, gets one of its own as its
     write lands, so the log shows whose grant went. `unconfirmed`: its insert
     raised, and it may not have landed."""
-    from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.observability import audit
 
@@ -872,8 +870,6 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
     await _enforce_code_ceiling(input.org, input.namespace, str(target_role))
     # granted_by on the new row is the approver, not the requester — the
     # audit trail and the "approved by …" notification need the right person.
-    from server.auth.context import current_auth
-
     auth = current_auth()
     approver = auth.subject if auth is not None and auth.subject else row.granted_by or "admin"
     if input.decision == "approve":

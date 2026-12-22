@@ -385,6 +385,16 @@ class RecentNote(NamedTuple):
     repo: str = ""
 
 
+class PageFilters(NamedTuple):
+    """The filters a parked `memory.search` page's rows were kept by, which every later page
+    of the list checks again: `reviewed_only`, the date window and the hard tag filter, as
+    the page stores them."""
+
+    reviewed_only: bool
+    date_window: list[str | None] | None
+    tag_filter: list[Any] | None
+
+
 class RowKey(NamedTuple):
     """One stored row: it binds as a tuple of the five columns."""
 

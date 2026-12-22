@@ -40,6 +40,7 @@ export type { CredentialOptions, LoginOptions, WhoAmI } from "./credentials.js";
 export { accessToken, defaultProfile, login, logout, StoredLogin, sameServer, whoami } from "./credentials.js";
 export type { ErrorCategory, LoomErrorDetail, LoomErrorOptions } from "./errors.js";
 export {
+  AnswerAlreadyStarted,
   AuthError,
   BackendUnavailable,
   errorFromResponse,

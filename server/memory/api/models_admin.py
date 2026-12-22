@@ -12,7 +12,7 @@ from server.code.domain.event_coverage import EventCoverage
 from server.core.content_tag import CONTENT
 from server.memory.api.models_common import IdentityName, _Identity
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
 class MemoryConsolidateInput(_Identity, PerItemInput):
@@ -194,7 +194,7 @@ class MemoryConsolidateApplyOutput(BaseModel):
 # ============================================================
 
 
-class ConsolidationsListInput(_Identity, ReplyChars):
+class ConsolidationsListInput(_Identity, ReplyResume):
     """Namespace-scoped consolidation-run history. agent + user_id are
     optional — runs aggregate across them when omitted."""
 
@@ -233,7 +233,7 @@ class ConsolidationsListOutput(BaseModel):
 # ============================================================
 
 
-class MemoryAgentsListInput(_Identity, ReplyChars):
+class MemoryAgentsListInput(_Identity, ReplyResume):
     """Distinct agent names that have ever written into (org, namespace).
     agent + user_id are forced sentinels — we aggregate ACROSS them to discover
     which agents exist."""
@@ -247,7 +247,7 @@ class MemoryAgentsListOutput(BaseModel):
     agents: list[str]
 
 
-class MemoryHealthInput(_Identity, ReplyChars, PerItemInput):
+class MemoryHealthInput(_Identity, ReplyResume, PerItemInput):
     """Knowledge-base health for (org, namespace): how much of what is stored
     is ever recalled, what is silent, what earns its keep. agent + user_id are
     sentinels — the report aggregates across them."""

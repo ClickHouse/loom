@@ -13,12 +13,18 @@
  *   (ACTIONS_ID_TOKEN_REQUEST_URL) for LOOM_WORKLOAD_AUDIENCE,
  *
  * and gets a token of an hour (less when the bot's maximum is shorter) from
- * /oauth/token, renewed before it runs out and kept in memory only. Node-only:
+ * /oauth/token, renewed before it runs out and kept in memory only. With `dpop: true`
+ * (or LOOM_DPOP=1) the bot also proves a key of its own (`ProofKey`) at /oauth/token; a
+ * server that binds tokens answers `token_type: DPoP`, and every request then sends
+ * `Authorization: DPoP <token>` and a fresh proof signed for the URL the server's
+ * metadata names (its `issuer` origin). A `Bearer` answer is sent as a bearer token.
+ * Node-only:
  * `node:crypto` and `node:fs` are loaded when a token is first fetched, so a
  * browser bundle never pulls them.
  */
 
 import { checkBaseUrl } from "./address.js";
+import { ProofKey } from "./dpop.js";
 import { AuthError, BackendUnavailable, busy, classed, LoomError, NETWORK_ERROR_CODE } from "./errors.js";
 import { envVar, HEADER_TEXT } from "./runtime.js";
 import { trimTrailingSlashes } from "./slashes.js";
@@ -34,6 +40,12 @@ export interface TokenProvider {
   readonly label?: string;
   /** When set, the transport sends the token to this origin only. */
   readonly origin?: string;
+  /**
+   * The headers that carry `token` on a `method` request to `url` when it is not sent as
+   * `Bearer <token>`: a token bound to a key the provider holds goes under the DPoP scheme
+   * with a proof signed for that request. Undefined sends it as a bearer token.
+   */
+  authorization?(token: string, method: string, url: string): Promise<Record<string, string> | undefined>;
 }
 
 export const ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
@@ -54,6 +66,8 @@ export interface MachineLoginOptions {
   key?: { source: KeySource; value: string };
   /** The audience a GitHub Actions OIDC token is asked for. */
   audience?: string;
+  /** Prove a key of this process's own, so a server that binds tokens binds this one to it. */
+  dpop?: boolean;
   /** Injected fetch (tests). Default: globalThis.fetch. It must honour `redirect: "manual"`, which every request asks it for. */
   fetch?: FetchFn;
   /** Injected clock in ms (tests). */
@@ -65,7 +79,7 @@ export interface MachineLoginOptions {
 /** The bot login the environment describes, or undefined without LOOM_CLIENT_ID. */
 export function machineLogin(
   baseUrl: string,
-  opts: Omit<MachineLoginOptions, "baseUrl" | "clientId" | "key" | "audience"> = {},
+  opts: Omit<MachineLoginOptions, "baseUrl" | "clientId" | "key" | "audience" | "dpop"> = {},
 ): MachineLogin | undefined {
   const clientId = envVar("LOOM_CLIENT_ID")?.trim();
   if (!clientId) return undefined;
@@ -78,6 +92,7 @@ export function machineLogin(
     clientId,
     key: source ? { source, value: envVar(source)?.trim() ?? "" } : undefined,
     audience: envVar("LOOM_WORKLOAD_AUDIENCE")?.trim() ?? "",
+    dpop: /^(1|on|true|yes)$/i.test(envVar("LOOM_DPOP")?.trim() ?? ""),
   });
 }
 
@@ -92,7 +107,17 @@ export class MachineLogin implements TokenProvider {
   readonly #fetch: FetchFn;
   readonly #now: () => number;
   readonly #import: (name: string) => Promise<unknown>;
+  /** The proof key, made at the first token request with `dpop`. */
+  readonly #dpop: boolean;
+  #proofKey: Promise<ProofKey> | undefined;
+  /** The origin the server's metadata names, which proofs are signed for. */
+  #proofOrigin = "";
   #token = "";
+  /**
+   * Whether the token in hand, and the one it replaced (a request may still be sending it),
+   * are bound to the proof key: a request signs as its own token was issued.
+   */
+  #bound = new Map<string, boolean>();
   #expiresAt = 0;
   #renewAt = 0;
   #tokenEndpoint = "";
@@ -108,6 +133,7 @@ export class MachineLogin implements TokenProvider {
     this.origin = new URL(this.baseUrl).origin;
     this.#key = opts.key;
     this.#audience = opts.audience ?? "";
+    this.#dpop = opts.dpop === true;
     const f = opts.fetch ?? (globalThis.fetch as FetchFn | undefined);
     if (!f) throw new LoomError("no fetch available: pass `fetch`");
     this.#fetch = f;
@@ -133,7 +159,11 @@ export class MachineLogin implements TokenProvider {
   async #tokenNow(refused: string): Promise<string> {
     if (this.#token && this.#token !== refused && this.#now() <= this.#renewAt) return this.#token;
     try {
-      const [token, expiresAt] = await this.#fetchToken();
+      const [token, expiresAt, bound] = await this.#fetchToken();
+      this.#bound = new Map([
+        [this.#token, this.#bound.get(this.#token) === true],
+        [token, bound],
+      ]);
       this.#token = token;
       this.#expiresAt = expiresAt;
       // Five minutes before it runs out, or halfway for a token a short-lived CI proof capped.
@@ -148,7 +178,19 @@ export class MachineLogin implements TokenProvider {
     return this.#token;
   }
 
-  async #fetchToken(): Promise<[string, number]> {
+  /** The headers of a request that sends `token`: under the DPoP scheme with a fresh proof when the token is bound. */
+  async authorization(token: string, method: string, url: string): Promise<Record<string, string> | undefined> {
+    if (!this.#bound.get(token) || !this.#proofKey) return undefined;
+    const proof = await (await this.#proofKey).proof(method, this.#proofUrl(url), token, this.#now());
+    return { Authorization: `DPoP ${token}`, DPoP: proof };
+  }
+
+  /** `url` at the origin the server's metadata names, which its proof check compares with. */
+  #proofUrl(url: string): string {
+    return this.#proofOrigin ? `${this.#proofOrigin}${new URL(url).pathname}` : url;
+  }
+
+  async #fetchToken(): Promise<[string, number, boolean]> {
     const form: Record<string, string> = this.#key
       ? {
           grant_type: "client_credentials",
@@ -166,9 +208,19 @@ export class MachineLogin implements TokenProvider {
           subject_token: await this.#workloadToken(),
           subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
         };
-    const res = await this.#get(`${this.baseUrl}/oauth/token`, {
+    const endpoint = `${this.baseUrl}/oauth/token`;
+    const headers: Record<string, string> = {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    };
+    if (this.#dpop) {
+      await this.#assertionAudience(); // the origin the proof is signed for
+      this.#proofKey ??= ProofKey.generate();
+      headers.DPoP = await (await this.#proofKey).proof("POST", this.#proofUrl(endpoint), undefined, this.#now());
+    }
+    const res = await this.#get(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      headers,
       body: new URLSearchParams(form).toString(),
     });
     const body = await bodyObject(res, `bot ${this.clientId}`);
@@ -183,7 +235,10 @@ export class MachineLogin implements TokenProvider {
       });
     }
     const expiresIn = Number(body.expires_in ?? 3600);
-    return [body.access_token, this.#now() + (Number.isFinite(expiresIn) ? expiresIn : 3600) * 1000];
+    const bound = String(body.token_type ?? "").toLowerCase() === "dpop";
+    if (bound && !this.#dpop)
+      throw new AuthError(`bot ${this.clientId}: a DPoP token answered a request without a proof`);
+    return [body.access_token, this.#now() + (Number.isFinite(expiresIn) ? expiresIn : 3600) * 1000, bound];
   }
 
   /** The token endpoint the server names itself by, which a bot reaching it by another URL must still sign for. */
@@ -204,6 +259,9 @@ export class MachineLogin implements TokenProvider {
         const meta = await bodyObject(res, what);
         if (typeof meta.token_endpoint !== "string") throw new AuthError(`${what} names no token_endpoint`);
         this.#tokenEndpoint = meta.token_endpoint;
+        // The origin this host signs its own URLs with; an org host that hands sign-in
+        // elsewhere checks the URL the bot calls.
+        if (typeof meta.issuer === "string") this.#proofOrigin = trimTrailingSlashes(meta.issuer);
       }
     }
     return this.#tokenEndpoint;

@@ -99,14 +99,16 @@ class ValidationError(LoomServerError):
     `return_url` and `reason` `link_too_long` for a `platform_user_hint`, return URL and
     client state that make a link longer than a sign-in carries.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
-    answers it with `reason` `description_lint` for a description that instructs agents,
-    names an operation or a `loom_` word, links to another origin or holds a hidden or
-    control character, `reserved_prefix` for a tag of a prefix Loom sets itself and
-    `tag_syntax` for a tag not of the form `<prefix>:<value>` or with a hidden or control
-    character, these with `findings` naming every refusing finding, `item_not_taggable`
-    for item tags on an item whose copies carry no item key, and `too_many_items`;
-    nothing was written. A card field sent beside another change answers `BAD_CONFIG`
-    with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`.
+    answers it with `reason` `description_lint` for a description or a text of an example
+    that instructs agents, names an operation or a `loom_` word, links to another origin
+    or holds a hidden or control character, `reserved_prefix` for a tag of a prefix Loom
+    sets itself and `tag_syntax` for a tag not of the form `<prefix>:<value>` or with a
+    hidden or control character, these with `findings` naming every refusing finding,
+    `item_not_taggable` for item tags on an item whose copies carry no item key, and
+    `too_many_items`; nothing was written. A card field sent beside another change
+    answers `BAD_CONFIG` with `reason` `card_alone`, and one sent to a connected or crawl
+    add `card_after_add`; an example's expected call whose arguments its op does not take
+    or refuses answers `BAD_CONFIG` with `reason` `example_call_arguments` and `field`.
     A source's declared rate sent beside another change answers `reason` `rate_alone`,
     and one the source does not take (a crawl source's, a method class its client never
     sends) `rate_budget`; `discover_org_wide` sent beside another change answers
@@ -173,7 +175,7 @@ class ValidationError(LoomServerError):
     read: the same answer whether the source does not exist or sits where the caller
     cannot read. `search.query` answers it with `reason` `sources_without_section` and
     `field` for `sources` or `kinds` sent with `sections` that hold no section they
-    filter (`knowledge`, or the live sources).
+    filter (`knowledge`, `catalog`, or the live sources).
     `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
     more document sets than `insights_doc_sets_max`, and with a search's refusals of a
     set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
@@ -293,9 +295,10 @@ class DateRangeEmptyError(ValidationError):
 
 
 class PastTimeUnsupportedError(ValidationError):
-    """422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the
-    op cannot honour, or combines one with an argument that only today's state answers.
-    The message names the field and the op. Nothing was read at another time."""
+    """422 — a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or
+    one sent with an argument only today's state answers (`lines` or `chars` on a passages
+    answer of `knowledge.get`). The message names the field and the op. Nothing was read
+    at another time."""
 
     code = "PAST_TIME_UNSUPPORTED"
     status_code = 422
@@ -1712,8 +1715,10 @@ class ModelEndpointInsecure(ModelCallRefused):
     whose host is neither loopback nor listed with a reason in
     `model_endpoint_insecure_allowed`; nothing was sent. The message names the endpoint's
     setting, and its host only to a platform admin. A setting to fix: never retried. A
-    background job leaves the scope's calls for `hold_s`, no attempt spent; a reranker or
-    a classifier keeps its input order or the caller's type."""
+    background job leaves the scope's calls for `hold_s`, no attempt spent; a call the
+    answer can do without, such as a reranker, a classifier, the duplicate check's judge,
+    or a tracker search's or the bisect fusion's vector leg, falls back as for any failure
+    of that call."""
 
     code = "MODEL_ENDPOINT_INSECURE"
     status_code = 503
@@ -2163,6 +2168,25 @@ class AssistantUpstreamError(LoomServerError):
             super().__init__(message, reason=reason, retry_after_s=5)
 
 
+class AnswerAlreadyStartedError(LoomServerError):
+    """An answer with this request's turn key is running (`detail.reason` `running`) or
+    completed within the turn-key window (`completed`), on any replica; `detail.run_id`
+    names that answer ('' when the server cannot tell). Nothing ran and nothing was spent:
+    use that answer rather than asking again (docs/architecture/assistant.md, "Turn
+    keys")."""
+
+    code = "ANSWER_ALREADY_STARTED"
+    status_code = 409
+
+    def __init__(self, *, reason: Literal["running", "completed"], run_id: str) -> None:
+        message = (
+            "an answer with this turn key is running"
+            if reason == "running"
+            else "an answer with this turn key completed"
+        )
+        super().__init__(message, reason=reason, run_id=run_id)
+
+
 # How a caller acts on an error without knowing its code: `category` says whose move it
 # is, `retryable` whether resending the same request unchanged can succeed later (after
 # `retry_after_s` when the error names one). The status decides unless the code is listed;
@@ -2216,6 +2240,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "IMPORT_IN_PROGRESS": ("capacity", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
+    # The same key answers the same way until its window ends: use the run id.
+    "ANSWER_ALREADY_STARTED": ("input", False),
     "GATEWAY_REQUIRED": ("configuration", False),
     "MODEL_ENDPOINT_INSECURE": ("configuration", False),
     "EGRESS_REFUSED": ("configuration", False),

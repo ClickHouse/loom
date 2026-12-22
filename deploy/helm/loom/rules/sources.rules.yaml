@@ -6,7 +6,7 @@
 # a namespace admin), never as a label.
 #
 # The knowledge_source_governance pass counts the active sources whose card's examples last
-# found nothing, or rely on a field the source's last complete listing lacked. Its process
+# failed, or rely on a field the source's last complete listing lacked. Its process
 # reports the count for an hour after each pass.
 #
 # The census holder counts the active worker sources whose newest catalogue contract row
@@ -36,8 +36,8 @@ groups:
           severity: warning
           job: __JOB__
         annotations:
-          summary: "A source card's examples find nothing, or name a field its source lacks"
-          description: "{{ $value }} active sources have a card whose last probe found nothing for an example, or whose examples rely on a field the source's last complete listing did not provide. ops.incidents names each as a source_contract incident with the reason card_probe_failing."
+          summary: "A source card's examples fail, or name a field its source lacks"
+          description: "{{ $value }} active sources have a card whose last probe failed an example, or whose examples rely on a field the source's last complete listing did not provide. ops.incidents names each as a source_contract incident with the reason card_probe_failing."
           runbook_url: __RUNBOOK_URL__#loomcatalogcardprobefailing
       # A qualification run lost a word an earlier run proved: the source's computed rung
       # dropped with it.

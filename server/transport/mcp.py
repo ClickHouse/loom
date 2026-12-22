@@ -557,6 +557,8 @@ async def _dispatch_batch(
                 if marked:
                     if resp is not None and len(payload) > 1:
                         resp = _err(resp.get("id"), INVALID_REQUEST, _SEND_ALONE)
+                        # Its result never goes out, whatever the response's status.
+                        request_work.withhold_answer()
                     await request_tail.drain_required()
                 if resp is not None:
                     if not marked or len(payload) == 1:

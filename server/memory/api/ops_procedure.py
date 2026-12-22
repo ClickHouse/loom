@@ -35,6 +35,7 @@ from server.memory.app.procedure_evolve import (
 from server.memory.app.read_receipts import memory_rows, records_receipts
 from server.memory.app.served_reads import procedure_keys, records_served
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 procedure_add = Operation(
     name="procedure.add",
@@ -56,6 +57,10 @@ procedure_match = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # Cut where the reply is largest, with no continuation: a call ranks its procedures
+    # through a memory search, which may rerank them with the namespace's reranker model,
+    # as a replay would again.
+    reply_shape=ReplyShape(kind="items", narrow=("top_k",)),
 )
 
 procedure_list = Operation(

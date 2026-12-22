@@ -163,6 +163,9 @@ export interface AssistantCompletion {
   model: string;
   requestId: string;
   outcome: string;
+  /** Whether the request's turn key was checked: false when the server could not check it
+   *  and answered anyway; absent when the request sent no key or the server reads none. */
+  turnKeyChecked?: boolean;
 }
 
 /** The whole answer; `runId` is the `run_id` of its ledger rows. */
@@ -212,6 +215,10 @@ export interface AskInput {
   history?: AssistantTurn[];
   /** About how many characters the answer should be: a hint the model is told, never a cut. */
   answerChars?: number;
+  /** The client's key for this question, 1 to 128 of A-Z, a-z, 0-9, `.`, `_`, `:` and `-`. A
+   *  second request with it while the answer runs, or within the server's window after it
+   *  completed, throws `AnswerAlreadyStarted` with that answer's `runId`. */
+  turnKey?: string;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -227,10 +234,14 @@ export interface AssistantChat {
 
 export function assistantChat(transport: Transport): AssistantChat {
   async function* stream(input: AskInput): AsyncGenerator<AssistantEvent, void, undefined> {
+    const options = {
+      ...(input.answerChars === undefined ? {} : { answer_chars: input.answerChars }),
+      ...(input.turnKey === undefined ? {} : { turn_key: input.turnKey }),
+    };
     const body = {
       stream: true,
       messages: [...(input.history ?? []), { role: "user", content: input.question }],
-      ...(input.answerChars === undefined ? {} : { loom: { answer_chars: input.answerChars } }),
+      ...(Object.keys(options).length === 0 ? {} : { loom: options }),
     };
     const headers: Record<string, string> = input.namespace ? { "X-Loom-Namespace": input.namespace } : {};
     // One signal for the request: the caller's abort, or no data for `ms`.
@@ -518,6 +529,7 @@ function completionOf(raw: unknown): AssistantCompletion | null {
     model: String(raw.model ?? ""),
     requestId: String(raw.request_id ?? ""),
     outcome: String(raw.outcome ?? ""),
+    ...(typeof raw.turn_key_checked === "boolean" ? { turnKeyChecked: raw.turn_key_checked } : {}),
   };
 }
 

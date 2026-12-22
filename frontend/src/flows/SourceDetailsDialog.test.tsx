@@ -567,6 +567,7 @@ describe("SourceDetailsDialog", () => {
       items: [
         { type: "folder", id: "abc", recursive: true },
         { type: "filter", name_contains: "Roadmap" },
+        { type: "filter", kinds: ["sheets", "docs"] },
         { type: "shared_drive", id: "0AbC" },
       ],
       include: ["docs", "pdf"],
@@ -584,8 +585,12 @@ describe("SourceDetailsDialog", () => {
     );
     expect(await screen.findByText("Folder abc (with subfolders)")).toBeInTheDocument();
     expect(screen.getByText("Files matching name contains: Roadmap")).toBeInTheDocument();
+    // A filter's kinds read as the add form's patterns, as the source's file types do.
+    expect(screen.getByText("Files matching file types: *.gdoc, *.gsheet")).toBeInTheDocument();
     expect(screen.getByText("Shared drive 0AbC")).toBeInTheDocument();
-    expect(screen.getByText("docs, pdf")).toBeInTheDocument();
+    // The file types read as the add form names them.
+    expect(screen.getByText("*.gdoc, *.pdf")).toBeInTheDocument();
+    expect(screen.getByText("File types")).toBeInTheDocument();
   });
 
   it("shows a recording source's config, which answers no items", async () => {
