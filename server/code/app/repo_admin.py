@@ -907,7 +907,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     who may call. Needs `confirm` equal to the namespace, so a mis-clicked op cannot purge an
     index. An entry is retired whichever way it was added (`_deactivate_branch`), unless
     `_require_retirable` refuses it. A document set card left in a collection comes back
-    first, to be erased with the namespace (`_take_back_card`)."""
+    first, to be erased with the namespace (`_take_back_card`), under its claim."""
     # Not behind the code switch: a retirement only deletes, so a maintainer can
     # remove an index on a deployment that has code intelligence off.
     from server.code.app.index import erasing, retire
@@ -947,7 +947,6 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
             )
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
     await _require_retirable(cfg)
-    await _take_back_card(cfg)
     requester = current_caller()[0] or "code.repo.remove"
     tables = await retire.code_tables_keyed_by_namespace(get_client())
     async with AsyncExitStack() as recorded:
@@ -1050,7 +1049,6 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
         for branch in mine:
             try:
                 await _require_retirable(branch)
-                await _take_back_card(branch)
                 registry_off, sources_off = await _deactivate_branch(
                     branch,
                     requester=requester,
@@ -1261,11 +1259,13 @@ async def _deactivate_branch(
     sources_off: list[str] = []
     try:
         # set_access's account claim: it cannot write the row back to life; busy refuses.
-        async with (
-            copy_claim(org, namespace),  # a copy into the store holds it: BUSY before any change
-            sources_lease(org, namespace),
-            account_change(org, namespace),
-        ):
+        async with AsyncExitStack() as claims:
+            # A copy into the store holds the first: BUSY before any change. The card moves
+            # under it, before the lease the move itself takes.
+            await claims.enter_async_context(copy_claim(org, namespace))
+            await _take_back_card(cfg)
+            await claims.enter_async_context(sources_lease(org, namespace))
+            await claims.enter_async_context(account_change(org, namespace))
             # First, under the lock a placement writes under: a namespace under legal hold
             # keeps its links, sources and registry row, so a retry after the release
             # still finds the repository.
