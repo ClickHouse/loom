@@ -112,6 +112,7 @@
  "cost_unit_price_cpu_s",
  "cost_unit_price_index_memory_gib_month",
  "cost_unit_price_storage_gib_month",
+ "credential_max_age_days",
  "curator_cadence_seconds",
  "curator_cap_share",
  "decision_cascade_enabled",

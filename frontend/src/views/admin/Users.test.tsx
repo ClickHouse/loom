@@ -21,6 +21,8 @@ vi.mock("../../api/aliases", () => ({
   removeAlias: (...a: unknown[]) => removeAlias(...a),
 }));
 const adminListUsers = vi.fn();
+const listCredentials = vi.fn();
+vi.mock("../../api/credentials", () => ({ listCredentials: (...a: unknown[]) => listCredentials(...a) }));
 const changeOrgAdmin = vi.fn();
 const listBots = vi.fn();
 const confirmAction = vi.fn();
@@ -69,6 +71,7 @@ const bodyRows = () =>
     .slice(1);
 
 beforeEach(() => {
+  listCredentials.mockReset();
   adminListUsers.mockReset();
   changeOrgAdmin.mockReset();
   listBots.mockReset();
@@ -927,5 +930,36 @@ describe("Users bot quotas", () => {
     await waitFor(() => expect(adminListUsers).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("sa:b1")).toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "Quota" })).toBeNull();
+  });
+});
+
+describe("Users tabs", () => {
+  // Fails when the Credentials tab reads on the page's first paint, or not once opened.
+  it("reads credentials only once their tab opens", async () => {
+    adminListUsers.mockResolvedValue(result([user(1)]));
+    listCredentials.mockResolvedValue({
+      credentials: [],
+      next_cursor: null,
+      max_age_days: 0,
+      uses_note: "Uses are shown only within your view.",
+      as_of: "2026-01-03T00:00:00Z",
+    });
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(listCredentials).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Credentials" }));
+    expect(await screen.findByText("No stored credentials")).toBeInTheDocument();
+    expect(listCredentials).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a caller without the org admin claim is offered the Credentials tab.
+  it("offers no Credentials tab without the org admin claim", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["ADMIN"], namespaces: [] },
+    });
+    render(<Users />);
+    expect(screen.queryByRole("tab", { name: "Credentials" })).toBeNull();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(listCredentials).not.toHaveBeenCalled();
   });
 });

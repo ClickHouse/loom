@@ -107,23 +107,36 @@ CARDS_RUN_STEPS: Final = 33
 VALUES_S: Final = 20.0
 # not a setting: the rows a value read scans at most, far below a pinned max_rows_to_read
 VALUE_SCAN_ROWS: Final = 100_000
-# not a setting: tries to take the live.cards claim after a change, and the wait between
+# not a setting: tries to take the live.cards claim after a change; a change missed by
+# the run that holds it waits for the next change
 CARDS_LEASE_TRIES: Final = 3
+# not a setting: the wait between those tries, and the `retry_after_s` of a remove refused
+# while the claim is held
 CARDS_LEASE_WAIT_S: Final = 10.0
-# not a setting: a run's waits in a row for a card owed to ClickHouse, and each one's length
+# not a setting: a run's waits in a row for a card owed to ClickHouse; how long a card
+# takes to publish follows the delivery worker's settings, not a second knob here
 OWED_WAITS: Final = 3
+# not a setting: each of those waits, as long as the knowledge delivery worker's default
+# idle interval (`pg_delivery_idle_interval_seconds`) without reading it, and the
+# `retry_after_s` of a remove refused while a card waits to be published
 OWED_WAIT_S: Final = 10.0
 # not a setting: cards steps, a run's value reads among them, one process makes at once; a
 # burst of schema changes queues
 CARDS_STEPS_AT_ONCE: Final = 2
-# not a setting: an applied remove's inline retirement of every schema card, below the
-# op's client timeout, and its wait for a cards step that holds the claim
+# not a setting: an applied remove's inline retirement of every schema card, which with
+# RETIRE_WAIT_S stays under the op's client timeout
 RETIRE_S: Final = 150.0
+# not a setting: an applied remove's wait for the claim; the `_removing` mark's lease is
+# derived from it and RETIRE_S, which together stay under `live.source.remove`'s
+# `client_timeout_s`
 RETIRE_WAIT_S: Final = 20.0
 # not a setting: schema cards one retirement deletes at once
 RETIRE_AT_ONCE: Final = 4
-# not a setting: a page of the stored cards under a source's prefix, and the pages read
+# not a setting: a page of the stored cards under a source's prefix; _PAGES_MAX is sized
+# from it
 _PAGE: Final = 500
+# not a setting: its pages of _PAGE hold the cards of OBJECTS_MAX tables, with room for
+# cards still waiting to be retired
 _PAGES_MAX: Final = 4
 # not a setting: the catalogue's spec reads are kept as long as a registration head
 _OPS_TTL_S: Final = 5.0

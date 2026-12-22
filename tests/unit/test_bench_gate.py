@@ -568,7 +568,7 @@ def test_add_gate_arguments_and_gate_from_args() -> None:
     add_gate_arguments(r, repeats=False, credit=False)
     assert {"gate", "gate_failure_limit"} <= set(vars(r.parse_args([])))
     assert not {"credit", "repeats"} & set(vars(r.parse_args([])))
-    # a command that prints the verdict block on every run takes no --gate
+    # a command that prints the verdict block of every published pair takes no --gate
     v = argparse.ArgumentParser()
     add_gate_arguments(v, repeats=False, credit=False, verdict=False)
     assert "gate" not in vars(v.parse_args([])) and "gate_band" in vars(v.parse_args([]))
