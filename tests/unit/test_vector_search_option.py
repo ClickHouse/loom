@@ -893,6 +893,23 @@ async def test_an_ivf_build_says_why_it_failed_or_what_it_waits_for(
     assert said in block.detail and bool(block.detail) == bool(said)
 
 
+async def test_a_failed_ivf_build_says_what_its_searches_read(world: _World) -> None:
+    """A failed retrain leaves the generation that served: the sentence names it, and a
+    namespace that served none is read as one cluster."""
+    failed = {"method": vi.IVF, "reason": vi.RECALL_CHECK_FAILED}
+    world.row.update(method=vi.IVF, build=vi.FAILED, build_detail=json.dumps(failed))
+    block = (await _status()).ivf
+    assert block is not None and block.detail.endswith(rules.IVF_FAILED_ONE_CLUSTER)
+
+    world.generation = [{"slot": "generation", "value": "3:a1", "detail": {"clusters": 220}}]
+    block = (await _status()).ivf
+    assert block is not None and block.generation == 3
+    assert block.detail == (
+        f"{rules.IVF_FAILED_DETAIL[vi.RECALL_CHECK_FAILED]} "
+        "Searches read the clusters of generation 3."
+    )
+
+
 async def test_a_namespace_of_another_method_has_no_ivf_block(world: _World) -> None:
     world.row["method"] = vi.BRUTE_FORCE
     assert (await _status()).ivf is None

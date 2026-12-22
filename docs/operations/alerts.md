@@ -747,10 +747,11 @@ In the last hour a vector index build wrote `failed`, for the `reason` the alert
 `recall_check_failed`: on 30 of its namespace's own chunks the build's read found fewer
 of the exact neighbours than its floor. An `hnsw` index stays unread, and its
 namespace's searches scan. An `ivf` namespace's build raised the codes multiplier and
-then the probes up to the scan threshold first; its searches read the whole coded copy
-as one cluster. `deletes_unapplied`: an `ivf` build waited an hour for ClickHouse to
-apply the deletes of the rows its rewrite moved; its searches read the whole coded copy
-as one cluster.
+then the probes up to the scan threshold first. `deletes_unapplied`: an `ivf` build
+waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved. A
+failed `ivf` build leaves the namespace's serving clusters as they were: its searches
+read the generation it served before, or the whole coded copy as one cluster when it
+served none.
 
 First step: `loom knowledge vector-search status` for the namespaces of the index the
 alert names: the failed one reports its state and checked recall. Data whose vectors

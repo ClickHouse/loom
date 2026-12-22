@@ -9,9 +9,11 @@ end; a row of another width read as one of the layout's; a sample that holds the
 of its response as Python objects or keeps more rows than asked; a rewrite batch that
 reads the copy from its start; a rewrite that loses a row's set or label columns; a
 group of moved rows deleted in more than one statement, cut short of its bound or past
-it, or by a delete system.mutations does not name by its namespace's tag; a recall
-sample that keeps the rows first in key order of those it picked; and a generation read
-back in another order or with another value.
+it, or by a delete system.mutations does not name by its namespace's tag; a rewrite
+batch's keys held in a cluster already missed, or matched by another set's row or a row
+outside the generation's ids; a recall sample that keeps the rows first in key order of
+those it picked; a generation read back in another order or with another value; and a
+delete of the generations below one that deletes the serving one.
 """
 
 from __future__ import annotations
@@ -278,6 +280,71 @@ async def test_a_rewrite_batch_reads_from_its_cursor_in_key_order(tmp_path: Path
     # the read starts at the cursor and stops at its limit, not at the namespace's end
     read = kept.rows_read(copy_repo.REWRITE_ROWS, params, settings=copy_repo.REWRITE_SETTINGS)
     assert read <= 4 * 256
+
+
+@local
+async def test_a_batchs_keys_held_in_a_cluster_already_are_found(tmp_path: Path) -> None:
+    """A row a stopped turn moved is held under a cluster of the generation; the same
+    key under another set, or in a cluster outside the ids, is no such row."""
+    kept = KeptCH(tmp_path, *SETUP)
+    await kept.insert(
+        "loom.chunk_ivf",
+        [
+            _copy_row("doc://moved"),
+            _copy_row("doc://moved", cid=3),
+            _copy_row("doc://fresh"),
+            _copy_row("doc://other-set", set_id=9),
+            _copy_row("doc://other-set", cid=3),
+            _copy_row("doc://old-ids"),
+            _copy_row("doc://old-ids", cid=12),
+        ],
+    )
+    batch = [
+        (0, 0, "doc://fresh", 0, 1),
+        (0, 0, "doc://moved", 0, 1),
+        (0, 0, "doc://old-ids", 0, 1),
+        (9, 0, "doc://other-set", 0, 1),
+    ]
+
+    held = await copy_repo.rewritten_keys(ORG, NS, model=MODEL, ids=(1, 4), keys=batch, ch=kept)
+
+    assert held == {(0, 0, "doc://moved", 0, 1)}
+    # a batch whose keys more than one parameter carries
+    many = [(0, 0, f"doc://{'x' * 80}/{i:05d}", 0, 1) for i in range(4096)]
+    assert not ch_params.fits(many)
+    found = await copy_repo.rewritten_keys(
+        ORG, NS, model=MODEL, ids=(1, 4), keys=[*many, *batch], ch=kept
+    )
+    assert found == held
+    assert (
+        await copy_repo.rewritten_keys(ORG, NS, model=MODEL, ids=(1, 4), keys=[], ch=kept) == set()
+    )
+
+
+@local
+async def test_the_generations_below_one_are_deleted_but_the_serving_one(tmp_path: Path) -> None:
+    kept = KeptCH(tmp_path, *SETUP)
+    for g in (1, 2, 3):
+        await vector_centroids.write_generation(
+            ORG,
+            NS,
+            "documents",
+            "",
+            model=MODEL,
+            generation=g,
+            ids=[1],
+            matrix=ivf.unit_rows(np.ones((1, 4))),
+            rows=[1],
+            seed=g,
+            ch=kept,
+        )
+
+    await vector_centroids.delete_generations_below(
+        ORG, NS, "documents", "", generation=3, keep=1, ch=kept
+    )
+
+    held = await kept.query_all("SELECT generation FROM loom.vector_centroids ORDER BY generation")
+    assert held == [{"generation": 1}, {"generation": 3}]
 
 
 async def test_a_groups_moved_rows_go_in_one_statement() -> None:

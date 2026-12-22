@@ -35,9 +35,10 @@ index is empty or being filled again, and the scan answers.
 **A namespace is read through its clusters** when its `method` row says `ivf`, its coded
 copy is complete (its `copy/documents` row says `ready`) and the request may read an
 index. The class default enters no namespace: one with no row is scanned, as no build
-clusters it. One candidate statement per namespace reads the copy, codes first: the
-clusters nearest the query, the clusters the build emptied and the fresh tier, or the
-whole copy as one cluster while the namespace has no serving centroids. A probe set
+clusters it. One candidate statement per namespace reads the copy, codes first,
+NAMESPACES_AT_ONCE of them at once: the clusters nearest the query, the clusters the
+build emptied and the fresh tier, or the whole copy as one cluster while the namespace
+has no serving centroids. A probe set
 whose rows would pass the scan threshold is clamped (`ivf.clamp`), and the answer's
 `applied` names it. The keyed read of the hits is the index read's. A failed statement,
 or a page short of rows the probed clusters still held, is answered by the scan. An
@@ -55,13 +56,14 @@ import asyncio
 import contextvars
 import dataclasses
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from server.core import label_scope
+from server.core.background import bounded_gather
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.read_envelope import Applied
@@ -86,6 +88,8 @@ from server.settings import settings
 # clustered read's probes, which no input field sets.
 CLAMP_SETTING = thresholds.setting("documents")
 PROBES_FIELD = "probes"
+# not a setting: one search's clustered reads at once; the ClickHouse pool bounds the total
+NAMESPACES_AT_ONCE: Final = 4
 
 log = logging.getLogger(__name__)
 
@@ -205,7 +209,8 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     either."""
     asked = await index_state.indexed_namespaces(DOCUMENT_INDEX, q.org)
     asked = asked.intersection(q.namespaces)
-    served = await _served_ivf(q, asked)
+    values = await index_state.slot_values(DOCUMENT_INDEX, q.org)
+    served = _served_ivf(q, asked, values)
     if not asked and not served:
         return Plan((), {})
     refusal = _request_refusal(q)
@@ -220,7 +225,7 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     label = await label_scope.scope(q.org, q.namespaces)
     narrowed = set(held.namespaces)
     narrowed.update(namespace for namespace in q.namespaces if label.leaves_out(namespace))
-    clustered, skipped = await _clustered(q, served, narrowed)
+    clustered, skipped = _clustered(q, served, narrowed, values or {})
     if not asked:
         return Plan((), skipped, ivf=clustered)
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
@@ -248,11 +253,15 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     return Plan(tuple(indexed), skipped, rows, clustered)
 
 
-async def _served_ivf(q: search.HybridSearchQuery, indexed: AbstractSet[str]) -> list[str]:
+def _served_ivf(
+    q: search.HybridSearchQuery,
+    indexed: AbstractSet[str],
+    values: Mapping[tuple[str, str], str] | None,
+) -> list[str]:
     """The request's namespaces outside `indexed` whose `method` row says `ivf`, by the
-    org's cached state; none when it cannot be read. The build takes the same rows, so
-    every namespace read through clusters has a build that keeps them."""
-    values = await index_state.slot_values(DOCUMENT_INDEX, q.org)
+    org's cached state `values` (`index_state.slot_values`); none when it cannot be
+    read. The build takes the same rows, so every namespace read through clusters has a
+    build that keeps them."""
     if values is None:
         return []
     return [
@@ -262,13 +271,16 @@ async def _served_ivf(q: search.HybridSearchQuery, indexed: AbstractSet[str]) ->
     ]
 
 
-async def _clustered(
-    q: search.HybridSearchQuery, served: list[str], narrowed: set[str]
+def _clustered(
+    q: search.HybridSearchQuery,
+    served: list[str],
+    narrowed: set[str],
+    values: Mapping[tuple[str, str], str],
 ) -> tuple[tuple[str, ...], dict[str, str]]:
     """Those of `served` read through their clusters, and why the scan ranks each other
-    one: its coded copy is not complete (`building`), it holds a withheld copy
-    (`filtered`), or this process skips its clustered read after a failure (`failed`)."""
-    values = await index_state.slot_values(DOCUMENT_INDEX, q.org) or {}
+    one, by the state `_served_ivf` read: its coded copy is not complete (`building`),
+    it holds a withheld copy (`filtered`), or this process skips its clustered read
+    after a failure (`failed`)."""
     clustered: list[str] = []
     skipped: dict[str, str] = {}
     for namespace in served:
@@ -484,7 +496,9 @@ async def _ivf_whole_page(
     namespaces whose probes were clamped go into `clamped`."""
     limit = int(q.top_k)
     count = vi.candidate_count(limit)
-    read = await asyncio.gather(*(_clustered_candidates(q, ns, count, ch) for ns in namespaces))
+    read = await bounded_gather(
+        NAMESPACES_AT_ONCE, [_clustered_candidates(q, ns, count, ch) for ns in namespaces]
+    )
     merged: list[dict[str, Any]] = []
     for namespace, (rows, cut) in zip(namespaces, read, strict=True):
         merged += rows

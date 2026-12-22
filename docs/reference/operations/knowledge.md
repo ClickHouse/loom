@@ -3162,7 +3162,7 @@ Set a namespace's document vector search method.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
+| `method` | `Literal['brute_force', 'hnsw']` | What knowledge.vector_search_set chose; 'brute_force' for a namespace that never set it, and for one whose method row says 'ivf', which that op does not write: its `ivf` block holds that method's state. |
 | `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
 | `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
 | `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'queued', 'held', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free… |
@@ -3205,7 +3205,7 @@ Read a namespace's document vector search method and the status of its index.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
+| `method` | `Literal['brute_force', 'hnsw']` | What knowledge.vector_search_set chose; 'brute_force' for a namespace that never set it, and for one whose method row says 'ivf', which that op does not write: its `ivf` block holds that method's state. |
 | `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
 | `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
 | `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'queued', 'held', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free… |

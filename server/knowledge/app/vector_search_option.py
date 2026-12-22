@@ -21,7 +21,9 @@ index now by asking the read path's own plan (`vector_index_read.default_search_
 It reports the graphs' loaded bytes the namespace's `build` row records as its own,
 else the block model of the namespace's parts: a row the release before this one wrote
 as failed for the index cache sums every org's graphs. It also reports the default
-method of every vector class (`class_defaults`), which no namespace's rows enter.
+method of every vector class (`class_defaults`), which no namespace's rows enter. Its
+`method` is the set's choice: a namespace whose `method` row says `ivf`, which the set
+does not write, reports `brute_force`, and its `ivf` block holds that method's state.
 
 A set compares the request with the method the row stores, whatever it says: a
 `brute_force` set over a row that holds another value (a method a newer build wrote)
@@ -254,8 +256,13 @@ async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatu
         detail = rules.ONE_CLUSTER_DETAIL.format(
             rows=f"{thresholds.scan_rows('documents'):,}", setting=thresholds.setting("documents")
         )
-    elif phase == vi.FAILED:
-        detail = rules.IVF_FAILED_DETAIL.get(str(built.get("reason") or ""), "")
+    elif phase == vi.FAILED and built.get("reason") in rules.IVF_FAILED_DETAIL:
+        read = (
+            rules.IVF_FAILED_SERVING.format(generation=generation)
+            if generation
+            else rules.IVF_FAILED_ONE_CLUSTER
+        )
+        detail = f"{rules.IVF_FAILED_DETAIL[str(built['reason'])]} {read}"
     elif phase in (vi.CLUSTERING, vi.VERIFYING) and built.get(vector_ivf_build.WAITING):
         detail = rules.IVF_DELETES_DETAIL.format(n=f"{int(built[vector_ivf_build.WAITING]):,}")
     checked = served or built

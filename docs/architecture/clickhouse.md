@@ -1963,25 +1963,32 @@ waits `queued` for a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`. Its phases:
 | Phase     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `train`   | Mini-batch spherical k-means, in a thread, on a hash sample of 76 rows a cluster read as RowBinary into float16 rows, for `rows / LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` clusters, at most 32,768 (`router`) and at most what a 1 GiB float16 sample holds (`sample_memory`). It begins with at least 60 s of the pass's budget left. Its k-means++ seeds take at most half the time left, its first step runs whatever the time, and its other steps stop at the pass's deadline; the exact last step runs only when it ends before the deadline. The sample and the seeds are drawn under the generation's number. A first training numbers its clusters above every id the copy holds; a namespace clustered already keeps its ids and moves each centroid to the mean of the rows left in it, and one with no rows left is read as one cluster. |
-| `fill`    | Completes the copy for chunk rows written before the copy's gate opened, by address along a cursor, each row with its cluster (`vector_copy_fill.walk`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `fill`    | Completes the copy for chunk rows written before the copy's gate opened, by address along a cursor, each row with its cluster (`vector_copy_fill.walk`). A batch reads as many rows as a rewrite batch at most, and the cursor stays on its addresses until a read comes back short, so an address of more rows is copied over several batches.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `rewrite` | Moves the rows of no cluster of the generation (the fresh tier, and the ids of a generation that failed) into their cluster, a batch along a cursor in the table's key order (set, cluster, address, chunk, version), so a batch reads about its own rows of each part: 4,096 rows, fewer past 1,024 dimensions so a batch holds at most 4,194,304 vector values. It inserts each again, then deletes the former rows of consecutive batches together, by literal key and former `cid`, each delete as full as 512 KiB of keys sent as form fields allows, which ClickHouse applies after it answers: each delete is a mutation every part of the table takes. No batch begins while 8 of the namespace's deletes are unapplied: `system.mutations` finds them by a tag term each one carries.                                                    |
 | `verify`  | Begins once every delete of the rewrite is applied: until then a moved row is read under both clusters. Then recall@10 of the clustered read, routed and clamped as a search reads it (`ivf.probe_ids`) and asking for the candidates a search of the default page asks for (160), on 30 stored vectors, picked by their key's hash, against an exact scan of the copy. A check the pass's budget cuts keeps its keys and the exact neighbours it scanned in the `build` row and goes on in the next pass. Below 0.95 it doubles the codes multiplier up to 100, then the probes while the fresh tier and the largest clusters of twice the probes stay within the threshold; past both it fails.                                                                                                                                                 |
 
-A turn reads the unapplied deletes once and never waits on them: a build that waits for
-them keeps its row, the count in its detail and the status's `detail` sentence, and
-fails (`deletes_unapplied`, counted in `loom_vector_index_failed_builds_total` for
-`LoomVectorBuildFailed`) once it has waited an hour. A training stamps its start on the
-`build` row and reads the state again before its sample and before its writes, as a fill
-batch does, so an erasure of the namespace waits it out and a reset since drops what it
-trained.
+The rewrite reads the unapplied deletes before each batch, and the check once a turn,
+and neither waits on them: a build that waits for them keeps its row, the count in its
+detail and the status's `detail` sentence, and fails (`deletes_unapplied`, counted in
+`loom_vector_index_failed_builds_total` for `LoomVectorBuildFailed`) once it has waited
+an hour. A turn stopped between a batch's insert and the delete of its former rows, or
+before ClickHouse applied that delete, leaves its saved cursor behind rows it moved: the
+next turn reads them again, inserts none whose key the generation's clusters hold
+already, and deletes their former rows. A training stamps its start on the `build` row
+and reads the state again before its sample and before its writes, as a fill batch
+does, and so do the writes that serve or fail a build and the fill's writes of its
+`copy/documents` row that follow no batch, so an erasure of the namespace waits them out
+and a reset since drops what they would write.
 
 A check that passes names the generation in the `generation` row and writes the build
 `ready`; the generations below are deleted once no search can still route by them
-(`SEARCH_HOLD_SECONDS` after the row). A check that fails clears the `generation` row,
-writes `failed` (`recall_check_failed`, counted in
-`loom_vector_index_failed_builds_total` for `LoomVectorBuildFailed`) and the namespace
-is read as one cluster; a failed build begins again a day after its last write, on a new
-sample. A namespace below the threshold is `ready` with
+(`SEARCH_HOLD_SECONDS` after the row). A check that fails writes `failed`
+(`recall_check_failed`, counted in `loom_vector_index_failed_builds_total` for
+`LoomVectorBuildFailed`) and leaves the `generation` row as it was: a namespace that
+served a generation, which passed its own check, keeps it, and one that served none is
+read as one cluster. The failed generation is deleted once no search can still route
+by it, and the serving one never is; a failed build begins again a day after its last
+write, on a new sample. A namespace below the threshold is `ready` with
 `reason: one_cluster` once its copy is complete, and an hourly look begins the build
 again once it has grown past it. No build runs while a process below migration 344 is
 live, nor with the memory budget at `0`.

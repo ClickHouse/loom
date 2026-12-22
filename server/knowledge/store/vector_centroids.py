@@ -6,7 +6,8 @@ the serving one deleted. The namespace erasure's delete is the erasure's own
 A generation is never changed once written: reads move to it through the scope's
 `generation` state row, so a generation is deleted only once that row names a later one
 and no read can still route by it (`build.unread_after_ms`). The delete is the writer's
-own request: a lightweight `DELETE` of whole generations, which no read waits for.
+own request: a lightweight `DELETE` of whole generations, which no read waits for, that
+never names the serving one.
 """
 
 from __future__ import annotations
@@ -42,9 +43,11 @@ _ROW: Final = (("cid", "<u4"), ("rows", "<u8"), ("centroid", ch_stream.VECTOR))
 # The newest generation the scope holds, of any model: a build numbers its own above it,
 # so a generation written by a build that failed is never written over.
 LATEST_GENERATION: Final = f"SELECT max(generation) AS g FROM {TABLE} WHERE {_SCOPE}"
+# The generations below `g` but `keep`, the serving one (0, which no generation is, for
+# none).
 DELETE_GENERATIONS_BELOW: Final = (
     f"DELETE FROM {TABLE} WHERE {_SCOPE} AND generation < {{g:UInt32}} "
-    "SETTINGS lightweight_deletes_sync = 0"
+    "AND generation != {keep:UInt32} SETTINGS lightweight_deletes_sync = 0"
 )
 
 
@@ -157,9 +160,12 @@ async def delete_generations_below(
     scope: str,
     *,
     generation: int,
+    keep: int = 0,
     ch: _CHClient | None = None,
 ) -> None:
-    """Delete every generation of the scope below `generation`, of any model."""
+    """Delete every generation of the scope below `generation` but `keep`, of any
+    model."""
     await (ch or _default_client()).execute(
-        DELETE_GENERATIONS_BELOW, params={**_scope(org, namespace, cls, scope), "g": generation}
+        DELETE_GENERATIONS_BELOW,
+        params={**_scope(org, namespace, cls, scope), "g": generation, "keep": keep},
     )

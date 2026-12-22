@@ -138,6 +138,7 @@ async def test_an_ivf_namespace_below_the_threshold_reads_its_whole_copy(
     assert chunks and [{**r, "cid": 0, "set_id": 0} for r in chunks] == copied
 
     status = await op("knowledge.vector_search_status")
+    # `method` is what the set op chose, which writes no `ivf`; the block holds the method
     assert status["method"] == "brute_force", status
     block = status["ivf"]
     assert (block["generation"], block["clusters"], block["phase"]) == (0, None, vi.READY), block

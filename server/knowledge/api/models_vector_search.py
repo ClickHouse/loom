@@ -117,7 +117,9 @@ class VectorIvfStatus(BaseModel):
 
 
 class VectorSearchStatusOutput(BaseModel):
-    # What was chosen; 'brute_force' for a namespace that never set it.
+    # What knowledge.vector_search_set chose; 'brute_force' for a namespace that never
+    # set it, and for one whose method row says 'ivf', which that op does not write: its
+    # `ivf` block holds that method's state.
     method: Method
     # 'off': no index. 'ready': the index a search reads is built. 'failed': the build
     # failed. 'building': the index is not built yet, or is of another model or width.

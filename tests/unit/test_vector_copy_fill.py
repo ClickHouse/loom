@@ -5,9 +5,11 @@ statements on clickhouse-local against the tables of schemas/schema.sql.
 A defect these fail on: a walk that skips or repeats an address, one that writes
 `ready` before a write that read the gate shut could have ended, a catch-up that misses
 a row such a write left out, a batch past the address bound, a clustered batch that
-stores its rows in the fresh tier, a batch that copies after its `before` refused it, a
-clustered batch that inserts after its fill limit, a copy row without its chunk row's
-label columns, and a copy insert that names other columns than a chunk write's.
+stores its rows in the fresh tier, reads an address's rows whole past its row bound or
+leaves the rest of them behind, a batch or a write of the state row that follows no
+batch going on after its `before` refused it, a clustered batch that inserts after its
+fill limit, a copy row without its chunk row's label columns, and a copy insert that
+names other columns than a chunk write's.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ class _World:
     def __init__(self, chunks: dict[str, int]) -> None:
         self.chunks = dict(chunks)
         self.copied: dict[str, int] = {}  # address -> cluster id of its rows
+        self.rows_copied: set[tuple[str, int]] = set()  # (address, chunk)
         self.state: dict[str, Any] | None = None
         self.age_ms = 0
         self.batches: list[list[str]] = []
@@ -57,20 +60,21 @@ class _World:
         self.batches.append(list(uris))
         for u in uris:
             self.copied.setdefault(u, 0)
+            self.rows_copied.update((u, i) for i in range(self.chunks[u]))
 
     async def missing_copy(self, org, namespace, *, model, uris):
         return sum(self.chunks[u] for u in uris if u not in self.copied)
 
-    async def fill_rows(self, org, namespace, *, model, uris):
+    async def fill_rows(self, org, namespace, *, model, uris, rows):
         self.batches.append(list(uris))
-        return [
-            _chunk(u, i, model) for u in uris if u not in self.copied for i in range(self.chunks[u])
-        ]
+        lacking = [(u, i) for u in uris for i in range(self.chunks[u])]
+        return [_chunk(u, i, model) for u, i in lacking if (u, i) not in self.rows_copied][:rows]
 
     async def insert_copy_rows(self, rows):
         self.inserted.extend(rows)
         for r in rows:
             self.copied[r["source_uri"]] = r["cid"]
+            self.rows_copied.add((r["source_uri"], r["chunk_idx"]))
 
     async def cluster_sizes(self, org, namespace, *, model):
         return {0: sum(self.chunks[u] for u in self.copied)}
@@ -243,6 +247,38 @@ def test_a_clustered_batch_holds_about_its_row_bound_and_one_address_at_least() 
     assert fill._batch_uris(found, rows=0) == ["a", "b", "c", "d"]
 
 
+async def test_an_address_of_more_rows_than_a_batch_is_read_a_batch_at_a_time(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clustered batch reads at most its row bound: the cursor stays on the address
+    until a read comes back short, so each of its rows is copied once."""
+    monkeypatch.setattr(fill, "FILL_ROWS_CLUSTERED", 4)
+    w = world({"xa": 10, "yb": 1})
+    cents = ivf.Centroids(
+        generation=1,
+        matrix=ivf.unit_rows(np.asarray([[1, 0, 0, 0], [0, 1, 0, 0]], dtype=np.float32)),
+        ids=np.asarray([1, 2], dtype=np.uint32),
+        sizes={1: 1, 2: 1},
+        band=0,
+    )
+    cursors: list[str] = []
+    write = w.write
+
+    async def written(*args: Any, **kwargs: Any) -> None:
+        await write(*args, **kwargs)
+        cursors.append(w.state["detail"]["cursor"])
+
+    monkeypatch.setattr(fill, "_write", written)
+
+    assert await _walk(cents) == vi.BACKFILLING
+
+    assert w.batches == [["xa"], ["xa"], ["xa"], ["yb"]]
+    assert cursors == ["", "", "", "xa", "yb", ""]  # the start, each batch, the settle
+    keys = [(r["source_uri"], r["chunk_idx"]) for r in w.inserted]
+    assert len(keys) == len(set(keys)) == 11
+    assert w.state["detail"]["copied"] == 11
+
+
 def test_a_batch_of_wide_vectors_holds_fewer_rows() -> None:
     """A batch's vectors are Python floats until its insert: past 1,024 values a
     vector, a batch holds as many values as 4,096 rows of 1,024."""
@@ -259,8 +295,33 @@ async def test_a_batch_its_before_refuses_copies_nothing(world: Any) -> None:
         return False
 
     assert await _walk(before=refuse) == "waiting"
-    assert w.batches == [] and w.copied == {}
-    assert w.state["detail"]["cursor"] == ""
+    assert w.batches == [] and w.copied == {} and w.state is None
+
+    # a walk under way: its batch copies nothing and moves no cursor
+    w.state = {"value": vi.BACKFILLING, "detail": {"phase": fill.PHASE_WALK, "model": MODEL}}
+    assert await _walk(before=refuse) == "waiting"
+    assert w.batches == [] and w.copied == {} and "cursor" not in w.state["detail"]
+
+
+async def test_the_walks_last_write_waits_for_its_before(world: Any) -> None:
+    """The write that ends a walk follows no batch: it begins as a batch does, so a
+    reset since leaves the row as it was, never `ready` after an erasure deleted it."""
+    w = world({"a": 1})
+    w.state = {
+        "value": vi.BACKFILLING,
+        "detail": {"phase": fill.PHASE_CATCH_UP, "cursor": "a", "caught": 0, "model": MODEL},
+    }
+    asked: list[str] = []
+
+    async def refuse() -> bool:
+        asked.append("before")
+        return False
+
+    held = dict(w.state)
+    assert await _walk(before=refuse) == "waiting"
+    assert asked == ["before"] and w.state == held and w.batches == []
+
+    assert await _walk() == vi.READY
 
 
 async def test_a_clustered_batch_past_its_insert_bound_inserts_nothing(

@@ -50,29 +50,29 @@ hnsw may be set.
 Class defaults: documents hnsw; memory codes_first; code codes_first (exact: code_chunks_prefix); conversations codes_first; entities codes_first; tracker codes_first; other codes_first (exact: events, query_nodes)
 ```
 
-| Field               | Holds                                                                                                                                                                                                    |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `method`            | `brute_force` or `hnsw`: what was chosen.                                                                                                                                                                |
-| `state`             | `off` (no index), `building` (a queued or held build among them), `ready` or `failed`.                                                                                                                   |
-| `serving`           | Whether a search of the namespace that sets only its query reads the index now. The search's own plan decides it, for the rows that search asks its vector leg for, so the status and that search agree. |
-| `reason`, `detail`  | Why not, for a namespace whose method is `hnsw`: a word from the table below and one sentence.                                                                                                           |
-| `chunks_live`       | The namespace's live chunks under the serving embedding model.                                                                                                                                           |
-| `chunks_indexed`    | The rows the index holds.                                                                                                                                                                                |
-| `dead_share`        | The share of index rows whose chunk is no longer live. The index is built again when it passes 20%.                                                                                                      |
-| `parts`             | The parts the index is in. ClickHouse's merges reduce them.                                                                                                                                              |
-| `checked_recall`    | The recall@10 the build measured on this namespace's own chunks against the exact ranking, before a search read the index.                                                                               |
-| `built_at`          | When the index first was ready.                                                                                                                                                                          |
-| `verified_at`       | When the index build last verified the index. A search reads an index verified in the last ten minutes.                                                                                                  |
-| `index_bytes`       | The index's bytes on disk.                                                                                                                                                                               |
-| `memory_bytes`      | The bytes its graphs take loaded in ClickHouse's vector index cache, as the build counted them for the memory budget, or the block model of their parts before it has.                                   |
-| `memory_counted_by` | How: `observed`, the cache's growth when the build loaded the graphs, or `block_capacity`, the allocator's block model of their parts.                                                                   |
-| `budget_limit`      | The setting that queues or holds the build (`reason` `queued` or `held`); empty otherwise.                                                                                                               |
-| `estimate`          | For an index of `chunks_live` chunks: `storage_bytes`, `memory_bytes` and `build_seconds`.                                                                                                               |
-| `reference`         | The benchmark row nearest the namespace's size at the deployment's vector width: recall@10 and p95 of both methods for the default search. Null when it has no row.                                      |
-| `eligible`          | Whether `hnsw` may be set now.                                                                                                                                                                           |
-| `refusal`           | The sentence a set to `hnsw` would be refused with; empty when `eligible`.                                                                                                                               |
-| `class_defaults`    | Every vector class with its default method ([vector classes](#vector-classes-and-their-default-method)).                                                                                                 |
-| `ivf`               | For a namespace whose method row says `ivf`: its clusters ([below](#namespaces-read-through-clusters)); null otherwise.                                                                                  |
+| Field               | Holds                                                                                                                                                                                                                                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `method`            | `brute_force` or `hnsw`: what `knowledge.vector_search_set` chose. A namespace whose method row says `ivf`, which that op does not write, answers `brute_force` and `state` `off`: its `ivf` block holds its method's state, and the command prints `Method: ivf` and that block. |
+| `state`             | `off` (no index), `building` (a queued or held build among them), `ready` or `failed`.                                                                                                                                                                                            |
+| `serving`           | Whether a search of the namespace that sets only its query reads the index now. The search's own plan decides it, for the rows that search asks its vector leg for, so the status and that search agree.                                                                          |
+| `reason`, `detail`  | Why not, for a namespace whose method is `hnsw`: a word from the table below and one sentence.                                                                                                                                                                                    |
+| `chunks_live`       | The namespace's live chunks under the serving embedding model.                                                                                                                                                                                                                    |
+| `chunks_indexed`    | The rows the index holds.                                                                                                                                                                                                                                                         |
+| `dead_share`        | The share of index rows whose chunk is no longer live. The index is built again when it passes 20%.                                                                                                                                                                               |
+| `parts`             | The parts the index is in. ClickHouse's merges reduce them.                                                                                                                                                                                                                       |
+| `checked_recall`    | The recall@10 the build measured on this namespace's own chunks against the exact ranking, before a search read the index.                                                                                                                                                        |
+| `built_at`          | When the index first was ready.                                                                                                                                                                                                                                                   |
+| `verified_at`       | When the index build last verified the index. A search reads an index verified in the last ten minutes.                                                                                                                                                                           |
+| `index_bytes`       | The index's bytes on disk.                                                                                                                                                                                                                                                        |
+| `memory_bytes`      | The bytes its graphs take loaded in ClickHouse's vector index cache, as the build counted them for the memory budget, or the block model of their parts before it has.                                                                                                            |
+| `memory_counted_by` | How: `observed`, the cache's growth when the build loaded the graphs, or `block_capacity`, the allocator's block model of their parts.                                                                                                                                            |
+| `budget_limit`      | The setting that queues or holds the build (`reason` `queued` or `held`); empty otherwise.                                                                                                                                                                                        |
+| `estimate`          | For an index of `chunks_live` chunks: `storage_bytes`, `memory_bytes` and `build_seconds`.                                                                                                                                                                                        |
+| `reference`         | The benchmark row nearest the namespace's size at the deployment's vector width: recall@10 and p95 of both methods for the default search. Null when it has no row.                                                                                                               |
+| `eligible`          | Whether `hnsw` may be set now.                                                                                                                                                                                                                                                    |
+| `refusal`           | The sentence a set to `hnsw` would be refused with; empty when `eligible`.                                                                                                                                                                                                        |
+| `class_defaults`    | Every vector class with its default method ([vector classes](#vector-classes-and-their-default-method)).                                                                                                                                                                          |
+| `ivf`               | For a namespace whose method row says `ivf`: its clusters ([below](#namespaces-read-through-clusters)); null otherwise.                                                                                                                                                           |
 
 Recall is shown beside time: `reference` carries both methods' recall and both
 methods' p95, on synthetic vectors, and the command prints them in one sentence. At a
@@ -250,8 +250,9 @@ A namespace whose method row says `ivf` is read through its coded copy, which th
   every copy row into its nearest cluster, and checks recall@10 of the clustered read
   against an exact scan of the copy on the namespace's own vectors. Below 0.95 it raises
   the codes multiplier, then the probes; when neither can rise the build is `failed`
-  (`recall_check_failed`, alert `LoomVectorBuildFailed`) and searches read the copy as
-  one cluster until the build begins again, a day later, on a new sample.
+  (`recall_check_failed`, alert `LoomVectorBuildFailed`) and searches read the clusters
+  the namespace served before, or the copy as one cluster when it served none, until
+  the build begins again, a day later, on a new sample.
 - A search reads the clusters nearest the query
   (`max(LOOM_VECTOR_IVF_PROBES, the build's probes)`), the clusters the build emptied,
   and the fresh tier of rows written since. Probes whose rows would pass the threshold
@@ -265,9 +266,11 @@ clusters are fewer than the rows ask for), `probes`, `codes_multiplier`, `fresh_
 the last check's `checked_recall` and `checked_recall_strict` (ties not counted), the
 build's `phase` and a `detail` sentence when the copy is read as one cluster, when the
 build failed, or while it waits for ClickHouse to apply the deletes of the rows it
-moved. The command prints it on one line:
+moved. The command names the method `ivf` and prints the block on one line in place of
+the index's state:
 
 ```text
+Method: ivf (Clusters of the coded copy)
 ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 0.975), fresh tier 1,200 rows; build ready.
 ```
 

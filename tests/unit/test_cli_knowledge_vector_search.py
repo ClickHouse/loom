@@ -5,9 +5,10 @@ A defect these fail on: a `set` without `--apply` that changes the method, a sta
 that prints the index's time without its recall, a reference line invented where the
 benchmark has no row, a method outside the closed set sent to the server, a
 `set --json` that words the answer or drops a field of it, a `--json` that turns a
-dry run into a write, a status that leaves out a vector class's default, and an `ivf`
+dry run into a write, a status that leaves out a vector class's default, an `ivf`
 line that fails on a generation whose cluster count is not recorded or that the feature
-page shows otherwise.
+page shows otherwise, and an `ivf` namespace's status that names another method or an
+index state.
 """
 
 from __future__ import annotations
@@ -395,3 +396,20 @@ def test_the_ivf_line_names_what_the_generation_records() -> None:
     whole = _ivf_block(generation=0, clusters=None, detail="Read as one cluster.")
     assert cli._ivf({"ivf": whole})[0].startswith("ivf: read as one cluster, probes 64")
     assert cli._ivf({"ivf": None}) == [] and cli._ivf({}) == []
+
+
+def test_status_of_an_ivf_namespace_names_the_method_and_no_index_state(
+    calls: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The op answers `brute_force` and `off` for a namespace whose method row says
+    `ivf`, which `set` does not write: the command names `ivf` and prints its line,
+    which holds the build's phase, in place of an index state."""
+    calls.answer = _answer(ivf=_ivf_block())
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:2] == [
+        "Method: ivf (Clusters of the coded copy)",
+        cli._ivf({"ivf": _ivf_block()})[0],
+    ]
+    assert not any(line.startswith("State:") for line in lines)

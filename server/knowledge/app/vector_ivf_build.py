@@ -22,28 +22,32 @@ the build:
   ids of a generation that failed) into their cluster, in key order, a batch at a time.
   The moved rows of consecutive batches are deleted together, by deletes ClickHouse
   applies after it answers, each as full as one statement holds; no batch begins while
-  `REWRITE_DELETES_AHEAD` of them are unapplied.
+  `REWRITE_DELETES_AHEAD` of them are unapplied. A row a stopped turn moved before its
+  delete was sent or applied is read again, and not inserted again.
 - `verify` begins once every one is applied, then checks recall@10 of the clustered
   read (the one a search reads, `ivf.probe_ids`) against an exact scan of the copy,
   raising the codes multiplier, then the probes, until it reaches
   `vi.RECALL_FLOOR_METHOD` or the clamp would cut the probes. Then the `generation`
   row names the generation and the build is `ready`; below the floor it is `failed`,
-  counted for `LoomVectorBuildFailed`, and the namespace is read as one cluster until
-  the build begins again a day later, numbered above it on a new sample. The
-  generations below are deleted once no read can still route by them.
-- A turn reads the unapplied deletes once and never sleeps on them: a build that waits
-  for them holds its row, the count in its detail, and fails (`deletes_unapplied`, also
-  counted for `LoomVectorBuildFailed`) once it has waited `DELETES_WAIT_SECONDS`.
+  counted for `LoomVectorBuildFailed`, and the namespace keeps the generation it
+  serves, or is read as one cluster when it serves none, until the build begins again
+  a day later, numbered above it on a new sample. The generations below, but the
+  serving one, are deleted once no read can still route by them.
+- The rewrite reads the unapplied deletes before each batch, and the check once a turn,
+  and neither sleeps on them: a build that waits for them holds its row, the count in
+  its detail, and fails (`deletes_unapplied`, also counted for `LoomVectorBuildFailed`)
+  once it has waited `DELETES_WAIT_SECONDS`.
 - A namespace below the threshold is `ready` at generation 0 (`one_cluster`) once its
   copy is complete: its reads scan the whole copy. An hourly look begins the build again
   once it has grown past the threshold. So is a clustered namespace a retrain finds no
   row left in the clusters of.
 
-Each batch that writes copy rows, and a training before its sample and again before its
-writes, first stamps its start on the build row and reads the state again, and stops at
-a reset newer than its build's: an erasure writes one, then waits out every batch begun
-inside the fill limit before it deletes copy rows, centroids and state rows, so no
-batch writes back a row it deleted.
+Each batch that writes copy rows, a training before its sample and again before its
+writes, the serve and the failure of a build, and each write of the copy fill's state
+row that follows no batch first stamp their start on the build row and read the state
+again, and stop at a reset newer than their build's: an erasure writes one, then waits
+out every start inside the fill limit before it deletes copy rows, centroids and state
+rows, so none writes back a row it deleted.
 
 Nothing runs while a process below the centroids' migration is live, or with every
 index turned off for the deployment (the memory budget at 0).
@@ -185,11 +189,13 @@ class _Turn:
         )
         return value
 
-    async def batch_begins(self) -> bool:
-        """Stamp a batch's start on the build row, where an erasure waits it out, then
-        read the state now: False when a newer reset, or another method, asks for no
-        more of this build."""
-        await self.write(vi.CLUSTERING, vi.FILL_STARTED_AT)
+    async def batch_begins(self, value: str = vi.CLUSTERING) -> bool:
+        """Stamp a batch's start on the build row, left as `value`, where an erasure
+        waits it out, then read the state now: False when a newer reset, or another
+        method, asks for no more of this build. A write of another of the namespace's
+        rows, or one that settles the build, begins so too: an erasure deletes the
+        state rows once every start inside the fill limit is waited out."""
+        await self.write(value, vi.FILL_STARTED_AT)
         with own_write_reads():
             now = await index_state.build_state(DOCUMENT_INDEX, self.org, self.namespace)
         return (
@@ -486,7 +492,12 @@ async def _rewrite(t: _Turn) -> str | None:
     `copy_repo.rewrite_groups`, and the cursor in the detail passes rows only once
     their delete is sent: a group not yet full is deleted when the turn ends. A batch
     begins only while fewer than REWRITE_DELETES_AHEAD of the namespace's deletes are
-    unapplied, and holds the rows of `vector_copy_fill.batch_rows`."""
+    unapplied, and holds the rows of `vector_copy_fill.batch_rows`.
+
+    A turn stopped between a batch's insert and its delete, or before ClickHouse applied
+    the delete, leaves the saved cursor behind rows it moved, and the next turn reads
+    them again: a row whose key a cluster of the generation already holds is not
+    inserted again (`copy_repo.rewritten_keys`), only its former row deleted."""
     env, d = t.env, t.detail
     cents = await t.generation()
     lo, hi = (int(i) for i in d["ids"])
@@ -513,13 +524,7 @@ async def _rewrite(t: _Turn) -> str | None:
             d["phase"] = vi.PHASE_VERIFY
             await t.write(vi.VERIFYING)
             return None
-        cids = await asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in rows], cents)
-        if time.monotonic() - began > vector_copy_fill.INSERT_BY_SECONDS:
-            break  # too late to commit inside the fill limit: read again
-        await copy_repo.insert_copy_rows(
-            [vector_copy.rewritten(r, cid, cents.band) for r, cid in zip(rows, cids, strict=True)]
-        )
-        moved += [
+        keys = [
             (
                 int(r["set_id"]),
                 int(r["cid"]),
@@ -529,7 +534,21 @@ async def _rewrite(t: _Turn) -> str | None:
             )
             for r in rows
         ]
-        after = moved[-1]
+        cids, held = await asyncio.gather(
+            asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in rows], cents),
+            copy_repo.rewritten_keys(t.org, t.namespace, model=env.model, ids=(lo, hi), keys=keys),
+        )
+        if time.monotonic() - began > vector_copy_fill.INSERT_BY_SECONDS:
+            break  # too late to commit inside the fill limit: read again
+        await copy_repo.insert_copy_rows(
+            [
+                vector_copy.rewritten(r, cid, cents.band)
+                for r, cid, key in zip(rows, cids, keys, strict=True)
+                if key not in held
+            ]
+        )
+        moved += keys
+        after = keys[-1]
         *full, moved = copy_repo.rewrite_groups(moved)
         for group in full:
             await _delete_moved(t, group)
@@ -552,14 +571,15 @@ async def _waits(t: _Turn, unapplied: int, value: str) -> str:
     """The build, as `value`, waits for ClickHouse to apply `unapplied` deletes of the
     rows its rewrite moved: the count goes into its detail once, when the wait begins,
     so the row's age is the wait's, and the build fails once it has waited
-    DELETES_WAIT_SECONDS. A turn reads them once and never sleeps on them, so a build
-    that waits takes no other namespace's time."""
+    DELETES_WAIT_SECONDS. The rewrite reads them before each batch and the check once a
+    turn, and neither sleeps on them, so a build that waits takes no other namespace's
+    time."""
     if WAITING not in t.detail:
         t.detail[WAITING] = unapplied
         t.log("waits for its deletes", unapplied=unapplied)
         return await t.write(value)
     if t.state.build_age_ms >= DELETES_WAIT_SECONDS * 1000:
-        return await _fail(t, vi.DELETES_UNAPPLIED)
+        return await _fail(t, vi.DELETES_UNAPPLIED, value)
     return value
 
 
@@ -594,7 +614,7 @@ async def _verify(t: _Turn) -> str:
         elif _widens(cents, probes):
             probes = min(len(cents.ids), probes * 2)
         else:
-            return await _fail(t, vi.RECALL_CHECK_FAILED)
+            return await _fail(t, vi.RECALL_CHECK_FAILED, vi.VERIFYING)
 
 
 Reference = tuple[list[tuple[copy_repo.Key, list[float]]], list[dict[copy_repo.Key, float]]]
@@ -654,9 +674,10 @@ def _kept_reference(held: object) -> tuple[list[copy_repo.Key], list[dict[copy_r
 
 def _widens(cents: ivf.Centroids, probes: int) -> bool:
     """Whether twice the probes are more clusters that the clamp would not cut: the
-    fresh tier and the largest clusters of that many stay within the scan threshold."""
+    fresh tier and the largest clusters of that many stay within the scan threshold.
+    Probes that cover every cluster already widen nothing."""
     wider = min(len(cents.ids), probes * 2)
-    if wider == probes:
+    if wider == min(len(cents.ids), probes):
         return False
     largest = sorted((cents.sizes.get(int(c), 0) for c in cents.ids), reverse=True)[:wider]
     return cents.sizes.get(0, 0) + sum(largest) <= thresholds.scan_rows(_CLASS)
@@ -720,8 +741,11 @@ async def read_candidates(
 
 async def _serve(t: _Turn, sizes: dict[int, int]) -> str:
     """Name the generation in the namespace's `generation` row and write the build
-    `ready`; the generations below it are deleted once no read routes by them."""
+    `ready`, or `waiting` when a reset since the check began asks for no more of it;
+    the generations below it are deleted once no read routes by them."""
     d = t.detail
+    if not await t.batch_begins(vi.VERIFYING):
+        return "waiting"
     g = int(d["generation"])
     record = {
         key: d.get(key)
@@ -755,12 +779,16 @@ async def _serve(t: _Turn, sizes: dict[int, int]) -> str:
     return await t.write(vi.READY, vi.READY_AT)
 
 
-async def _fail(t: _Turn, reason: str) -> str:
-    """Write the build failed for `reason`, counted for its index: the namespace is read
-    as one cluster, and every generation it holds is deleted once no read routes by
+async def _fail(t: _Turn, reason: str, value: str) -> str:
+    """Write the build, held as `value`, failed for `reason`, counted for its index, or
+    `waiting` when a newer reset asks for no more of it: a namespace that serves a
+    generation, which passed its check, keeps it, and one that serves none is read as
+    one cluster. Every other generation it holds is deleted once no read routes by
     one."""
     d = t.detail
-    await _unserve(t, below=int(d["generation"]) + 1)
+    if not await t.batch_begins(value):
+        return "waiting"
+    d[_PRUNE] = int(d["generation"]) + 1
     d.pop("phase", None)
     d.pop(_RECALL, None)
     d["reason"] = reason
@@ -771,14 +799,15 @@ async def _fail(t: _Turn, reason: str) -> str:
 
 
 async def _settled(t: _Turn) -> str:
-    """A ready or failed build: delete the generations below the one it served once
-    no read can route by them, begin a failed build again FAILED_RETRY_SECONDS after
-    its last write, and hourly look again at a namespace read as one cluster, which
-    begins to train once it has grown past the threshold."""
+    """A ready or failed build: delete the generations below the one it served, or
+    the one it failed, but the serving one, once no read can route by them; begin a
+    failed build again FAILED_RETRY_SECONDS after its last write, and hourly look again
+    at a namespace read as one cluster, which begins to train once it has grown past
+    the threshold."""
     state, d = t.state, t.detail
     if _PRUNE in d and state.build_age_ms >= build.unread_after_ms():
         await vector_centroids.delete_generations_below(
-            t.org, t.namespace, _CLASS, "", generation=int(d.pop(_PRUNE))
+            t.org, t.namespace, _CLASS, "", generation=int(d.pop(_PRUNE)), keep=t.serving
         )
         return await t.write(state.build)
     if state.build == vi.FAILED:

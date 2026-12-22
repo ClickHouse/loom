@@ -14,16 +14,19 @@ the copy holds (`total`) once it is complete.
 - `catch_up` walks again from the first address, copying what such a write left out. A
   catch-up that copies nothing writes `ready`; one that copies something walks again.
 
-A clustered namespace's rows are copied with their cluster: each batch is read into the
-process, assigned against the namespace's centroids off the event loop, and inserted;
-any other namespace's rows are copied inside ClickHouse with `cid` 0. Every statement
+A clustered namespace's rows are copied with their cluster: each batch reads at most
+`batch_rows` of them into the process, assigns them against the namespace's centroids
+off the event loop, and inserts them; the cursor stays on the batch's addresses until a
+read comes back short, so an address of more rows is copied over several batches. Any
+other namespace's rows are copied inside ClickHouse with `cid` 0. Every statement
 copies only rows the copy lacks, so a batch run twice copies nothing more. The cursor
 lives in the row, so another process continues the walk where it stopped. A walk of
 another model starts again from the first address.
 
-An erasure deletes copy rows a batch may have read before it: each batch records its
-start first (the caller's `before`), and the erasure waits out every batch begun inside
-the fill limit, so none writes a deleted row back.
+An erasure deletes copy rows a batch may have read before it, and then the namespace's
+state rows: each batch records its start first (the caller's `before`), and so does a
+write of the `copy/documents` row that follows no batch, and the erasure waits out
+every start inside the fill limit, so none writes a deleted row back.
 """
 
 from __future__ import annotations
@@ -110,22 +113,24 @@ async def _batch(
     model: str,
     cents: ivf.Centroids | None,
     count: bool,
+    rows: int,
 ) -> int | None:
     """Copy the rows of `uris` the copy lacks, and how many; None when not counted. A
-    clustered batch reads them, so it counts them, and copies none (None) when its
-    assignment ended too late to commit inside the fill limit. An unclustered one counts
-    them first when `count` asks, and then copies only when some are missing."""
+    clustered batch reads at most `rows` of them, so it counts them, and copies none
+    (None) when its assignment ended too late to commit inside the fill limit. An
+    unclustered one counts them first when `count` asks, and then copies only when some
+    are missing."""
     if cents is not None:
         began = time.monotonic()
-        rows = await copy_repo.fill_rows(org, namespace, model=model, uris=uris)
-        if not rows:
+        read = await copy_repo.fill_rows(org, namespace, model=model, uris=uris, rows=rows)
+        if not read:
             return 0
-        cids = await asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in rows], cents)
+        cids = await asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in read], cents)
         if time.monotonic() - began > INSERT_BY_SECONDS:
             return None  # too late to commit inside the fill limit: the next batch reads them again
         assigned = {(org, namespace, model): ivf.Assigned(cids, cents.band)}
-        await copy_repo.insert_copy_rows(vector_copy.copy_rows(rows, clusters=assigned))
-        return len(rows)
+        await copy_repo.insert_copy_rows(vector_copy.copy_rows(read, clusters=assigned))
+        return len(read)
     if not count:
         await copy_repo.fill_copy(org, namespace, model=model, uris=uris)
         return None
@@ -147,12 +152,16 @@ async def walk(
 ) -> str:
     """Advance the namespace's copy fill by batches until `spent()`, or until it is
     complete. Each batch first awaits `before()`, which records the batch's start where
-    an erasure waits it out, and stops the walk when False. The `copy/documents` value
-    it leaves: `ready`, `backfilling`, or `waiting` while it settles or is stopped."""
+    an erasure waits it out, and stops the walk when False; so does a write of the
+    `copy/documents` row that follows no batch: the walk's first, and its last. The
+    value it leaves: `ready`, `backfilling`, or `waiting` while it settles or is
+    stopped."""
     value, detail, age_ms = await copy_state(org, namespace)
     if value == vi.READY and detail.get("model") == model:
         return vi.READY
     if value != vi.BACKFILLING or detail.get("model") != model:
+        if not await before():
+            return "waiting"
         detail = {"phase": PHASE_WALK, "cursor": "", "copied": 0, "model": model}
         await _write(org, namespace, vi.BACKFILLING, detail, actor=actor, start=True)
     elif detail.get("phase") == PHASE_SETTLE:
@@ -174,17 +183,23 @@ async def walk(
         uris = ch_params.fitting(_batch_uris(found, rows=rows))
         if not await before():
             return "waiting"
-        copied = await _batch(org, namespace, uris, model=model, cents=cents, count=catching_up)
+        copied = await _batch(
+            org, namespace, uris, model=model, cents=cents, count=catching_up, rows=rows
+        )
         if copied is None and cents is not None:
             return vi.BACKFILLING
         if copied is None:  # an upper bound: the rows of the addresses walked
             copied = sum(n for _, n in found[: len(uris)])
-        detail |= {"cursor": uris[-1], "copied": int(detail.get("copied") or 0) + copied}
+        if not rows or copied < rows:  # a full read may have left rows of its addresses
+            detail["cursor"] = uris[-1]
+        detail["copied"] = int(detail.get("copied") or 0) + copied
         if catching_up:
             detail["caught"] = int(detail.get("caught") or 0) + copied
         await _write(org, namespace, vi.BACKFILLING, detail, actor=actor)
     if not passed_last:
         return vi.BACKFILLING
+    if not await before():
+        return "waiting"
     if not catching_up:
         detail |= {"phase": PHASE_SETTLE, "cursor": ""}
     elif int(detail.get("caught") or 0):
@@ -204,7 +219,8 @@ async def walk(
 
 def _batch_uris(found: list[tuple[str, int]], *, rows: int) -> list[str]:
     """The addresses of one batch, in order: every one found for an unclustered batch
-    (`rows` 0), else the first ones that hold about `rows` rows, one at least."""
+    (`rows` 0), else the first ones that hold about `rows` rows, one at least, whose
+    rows the batch reads `rows` at a time."""
     if not rows:
         return [uri for uri, _ in found]
     out: list[str] = []

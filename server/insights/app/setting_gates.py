@@ -78,8 +78,9 @@ FLEET_GATED: dict[str, Gate] = {
     AUDIT_READS_REQUIRED_SETTING: Gate(
         lambda: RECEIPT_COMMIT_MIGRATION, lambda required: required == "off"
     ),
-    # A process before the centroids' migration reads `ivf` as a method it does not serve
-    # and scans, but neither assigns clusters nor erases centroids.
+    # A process before the centroids' migration has no `ivf` in its field, so it ignores
+    # the override and keeps its own default: the processes would hold two documents
+    # defaults until the rollout ends.
     DOCUMENTS_METHOD_DEFAULT_SETTING: Gate(
         lambda: CENTROIDS_MIGRATION, lambda method: method != "ivf"
     ),

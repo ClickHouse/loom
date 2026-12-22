@@ -14,6 +14,9 @@ from server.cli.knowledge_source import _call, _common
 from server.knowledge.domain.vector_search_option import size
 
 _LABELS = {"brute_force": "Brute force (full scan)", "hnsw": "HNSW index"}
+# A namespace whose method row says `ivf`, which `set` does not write: the op answers
+# `brute_force` and its `ivf` block holds the method's state.
+_IVF_LABEL = "Clusters of the coded copy"
 _NO_REFERENCE = (
     "The benchmark has no row at this vector width. Each build checks recall on the "
     "namespace's own chunks before a search uses the index."
@@ -96,6 +99,13 @@ _COUNTED_BY = {"observed": " (observed)", "block_capacity": " (block model)"}
 
 
 def _show_status(out: dict[str, Any]) -> None:
+    # An `ivf` namespace's `ivf` line holds its build's phase, in place of the index state.
+    head = [f"Method: ivf ({_IVF_LABEL})"] if out.get("ivf") else _method(out)
+    print("\n".join(head + _ivf(out) + _trade(out) + _class_defaults(out)))
+
+
+def _method(out: dict[str, Any]) -> list[str]:
+    """The method, the state of its index and, for `hnsw`, the index's figures."""
     lines = [f"Method: {out['method']} ({_LABELS.get(out['method'], out['method'])})"]
     state = f"State: {out['state']}"
     limit = out.get("budget_limit") or ""
@@ -121,7 +131,7 @@ def _show_status(out: dict[str, Any]) -> None:
                 f"Checked recall@10 on this namespace's own chunks: {out['checked_recall']:.3f} "
                 f"(built {out['built_at'] or 'never'}, verified {out['verified_at'] or 'never'})."
             )
-    print("\n".join(lines + _ivf(out) + _trade(out) + _class_defaults(out)))
+    return lines
 
 
 def _ivf(out: dict[str, Any]) -> list[str]:

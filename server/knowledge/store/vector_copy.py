@@ -21,7 +21,7 @@ from typing import Any, Final
 import numpy as np
 
 from server.core import ch_params, ch_stream, label_scope
-from server.core.ch import CHClient, get_client, statement_timeout
+from server.core.ch import CHClient, get_client, own_write_reads, statement_timeout
 from server.core.ch_names import split_table
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client, _Reads
@@ -179,13 +179,15 @@ FILL_COPY: Final = (
     "embedding, created_at, retention_days, org_retention_days, warm_days "
     f"{_FILL_PICK}"
 )
-# The same rows read into the process, for a clustered namespace: each is assigned its
-# cluster before its insert (`vector_copy.copy_rows`).
+# The same rows read into the process, for a clustered namespace, at most `n` a read:
+# one address can hold any number of rows, and the next read of its addresses reads
+# the rows the copy still lacks. Each is assigned its cluster before its insert
+# (`vector_copy.copy_rows`).
 FILL_ROWS: Final = (
     "SELECT org, namespace, embedding_model, source_uri, chunk_idx, doc_version, hidden, "
     "agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, "
     "CAST(embedding AS Array(Float32)) AS embedding, embedding_dim, created_at "
-    f"{_FILL_PICK}"
+    f"{_FILL_PICK} LIMIT {{n:UInt32}}"
 )
 # The copy rows of no cluster of a generation, whose ids run from `lo` to `hi`: the
 # fresh tier, and the ids of a generation trained before. Every set, in the table's key
@@ -229,6 +231,14 @@ REWRITES_UNAPPLIED: Final = (
 )
 _REWRITTEN_KEY = "(set_id, cid, source_uri, chunk_idx, doc_version)"
 _REWRITTEN_TYPE = "Tuple(UInt64, UInt32, String, UInt32, UInt64)"
+# The keys of a rewrite batch that already hold a row in a generation's clusters: rows a
+# stopped turn inserted there before the delete of their former rows was sent, or
+# applied, so the cursor it saved is behind them. `<uris>` and `<keys>` are the batch's
+# addresses and keys over as many parameters as they need (`ch_params.one_of`).
+REWRITTEN_KEYS: Final = (
+    f"SELECT set_id, source_uri, chunk_idx, doc_version FROM {COPY_TABLE} WHERE {_NS} "
+    "AND cid BETWEEN {lo:UInt32} AND {hi:UInt32} AND <uris> AND <keys>"
+)
 # The keys one delete of rewritten rows names, in bytes as they are bound: the moved
 # rows of as many rewrite batches as fit, since each delete is a mutation every part of
 # the table takes, and a statement within what a replicated table's mutation entry
@@ -339,13 +349,21 @@ async def fill_copy(
 
 
 async def fill_rows(
-    org: str, namespace: str, *, model: str, uris: Sequence[str], ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    uris: Sequence[str],
+    rows: int,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The chunk rows of `uris` the copy lacks, read into the process."""
-    with statement_timeout(FILL_SECONDS):
+    """At most `rows` of the chunk rows of `uris` the copy lacks, read into the process.
+    Read with sequential consistency: the read of the same addresses after a full one
+    must see the rows its insert copied."""
+    with own_write_reads(), statement_timeout(FILL_SECONDS):
         return await (ch or _default_client()).query_all(
             FILL_ROWS,
-            params={**_ns(org, namespace, model), "uris": list(uris)},
+            params={**_ns(org, namespace, model), "uris": list(uris), "n": rows},
             settings={"max_execution_time": FILL_SECONDS},
         )
 
@@ -416,6 +434,46 @@ async def delete_rewritten(
             params={**_ns(org, namespace, model), "tag": tag, **params},
             form_params=True,
         )
+
+
+async def rewritten_keys(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    ids: tuple[int, int],
+    keys: Sequence[RewriteKey],
+    ch: _CHClient | None = None,
+) -> set[RewriteKey]:
+    """Those of a rewrite batch's `keys` (set, former cluster, address, chunk, version)
+    whose row the id range `ids` (first, last) already holds (`REWRITTEN_KEYS`). Read
+    with sequential consistency: the turn that inserted them may have written to
+    another replica."""
+    if not keys:
+        return set()
+    moved = list(dict.fromkeys((s, u, i, v) for s, _c, u, i, v in keys))
+    uri_term, uri_params = ch_params.one_of(
+        "source_uri", list(dict.fromkeys(m[1] for m in moved)), "uris"
+    )
+    key_term, key_params = ch_params.one_of(
+        "(set_id, source_uri, chunk_idx, doc_version)",
+        moved,
+        "keys",
+        of="Tuple(UInt64, String, UInt32, UInt64)",
+    )
+    with own_write_reads(), statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            REWRITTEN_KEYS.replace("<uris>", uri_term).replace("<keys>", key_term),
+            params={**_ns(org, namespace, model), "lo": ids[0], "hi": ids[1]}
+            | uri_params
+            | key_params,
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    found = {
+        (int(r["set_id"]), str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"]))
+        for r in rows
+    }
+    return {k for k in keys if (k[0], k[2], k[3], k[4]) in found}
 
 
 async def rewrites_unapplied(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
