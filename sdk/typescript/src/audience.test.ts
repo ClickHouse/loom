@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "./agent.js";
 import {
   askerNote,
@@ -34,6 +34,10 @@ function agent(answer: Answer, opts: { audience?: string; membershipCacheS?: num
 }
 
 const echo: Answer = (_path, _body, audience) => ({ results: [], audience });
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("chooseAudience", () => {
   it.each([
@@ -94,8 +98,46 @@ describe("withAudience", () => {
     expect((err as NotAppliedError).fields).toEqual(["audience"]);
   });
 
-  it.each(["", "  ", "group:a\nX: y"])("refuses the audience %j", async (bad) => {
-    await expect(agent(echo).a.withAudience(bad, () => undefined)).rejects.toThrow(TypeError);
+  it("names it on the calls of the sessions, tools and publications the scoped Agent makes", async () => {
+    const published = { outcome: "published", doc_id: "d-guide/a", revision: 1 };
+    const { a, sent } = agent((path, body, audience) =>
+      path === "/v1/knowledge.add" ? { ...published, audience } : echo(path, body, audience),
+    );
+    await a.withAudience(GROUP, async (scoped) => {
+      await scoped.session("t", { flushEvery: 0 }).resume({ history: 0 });
+      const tools = scoped.tools(
+        { userId: "u1" },
+        { only: ["loom_update", "loom_code_lookup"], codeNamespace: "code-repo" },
+      );
+      await tools.execute("loom_update", { memory_key: "k", value: "v" });
+      await tools.execute("loom_code_lookup", { kind: "symbol", target: "pkg.fn" });
+      await scoped.publication("p1").add("guide/a", "alpha");
+    });
+    await a.tools({}, { only: ["loom_code_lookup"], codeNamespace: "code-repo" }).execute("loom_code_lookup", {
+      kind: "symbol",
+      target: "pkg.fn",
+    });
+    expect(sent.map((s) => [s.path, s.audience])).toEqual([
+      ["/v1/context.pack", GROUP],
+      ["/v1/memory.update", GROUP],
+      ["/v1/code.symbol", GROUP],
+      ["/v1/knowledge.add", GROUP],
+      ["/v1/code.symbol", undefined],
+    ]);
+  });
+
+  it("starts one mentor brief however many scoped Agents make calls", async () => {
+    vi.stubEnv("LOOM_MENTOR_BRIEF", "on");
+    const { a, sent } = agent(echo);
+    for (let i = 0; i < 3; i++) await a.withAudience(GROUP, (scoped) => scoped.recall("q"));
+    await a.recall("q");
+    // The background brief is on its way to fetch: give it its turns.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sent.filter((s) => s.path === "/v1/mentor.brief")).toHaveLength(1);
+  });
+
+  it.each(["", "  ", "group:a\nX: y", null])("refuses the audience %j", async (bad) => {
+    await expect(agent(echo).a.withAudience(bad as string, () => undefined)).rejects.toThrow(TypeError);
   });
 });
 

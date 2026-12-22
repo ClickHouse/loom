@@ -1,10 +1,11 @@
 """A bot registered with audience groups asks `identity.members_in` whether everyone in a
 list is a member of the one it names, on the stores a server uses, through the real routes
-in this process. The answer is one boolean and how many persons named no identity, not who
-is in or out, and the call's one ledger row is the bot's own. A bot that may also read as
-people with their consent checks with its own token alike. A group the bot is not
-registered for answers as a group nobody created, and a bot with no groups and a person's
-token get that same refusal. Past the bot's per-minute budget the check is told to wait."""
+in this process, with a token shaped as the bot exchange mints one. The answer is one
+boolean and how many persons named no identity, not who is in or out, and the call's one
+ledger row is the bot's own. A bot that may also read as people with their consent checks
+with its own token alike. A group the bot is not registered for answers as a group nobody
+created, and a bot with no groups and a person's token get that same refusal. Past the
+bot's per-minute budget the check is told to wait."""
 
 from __future__ import annotations
 
@@ -82,14 +83,20 @@ class World:
     def sales(self) -> str:
         return f"group:sales{self.tag}"
 
-    def bot_token(self, bot: str = "", org: str = "") -> str:
-        return str(
-            self.mint(
-                org=org or self.org,
-                namespaces=[self.support],
-                roles=["viewer"],
-                subject=f"sa:{bot or self.bot}",
-            )
+    def bot_token(self, bot: str = "", org: str = "", namespace: str = "") -> str:
+        """A token as the bot exchange mints one for a bot registered `<namespace>=viewer`:
+        its namespace roles and no other, which the gate must admit with no namespace named."""
+        from server.auth.jwt import mint_token
+
+        namespace = namespace or self.support
+        return mint_token(
+            subject=f"sa:{bot or self.bot}",
+            org=org or self.org,
+            namespaces=[namespace],
+            roles=[],
+            ns_roles={namespace: "viewer"},
+            ttl_seconds=600,
+            is_service_account=True,
         )
 
     def person_token(self, person: str) -> str:
@@ -279,7 +286,7 @@ async def test_identity_members_in_out_of_reach_answers_as_missing(world: World)
     elsewhere, ns = f"chat{uuid.uuid4().hex[:6]}", f"support-{uuid.uuid4().hex[:6]}"
     await _namespace(other, ns)
     await _bot(w, elsewhere, other, ns, [w.eng])
-    assert _answer(await w.ask(w.bot_token(elsewhere, other), w.eng, [w.ada, w.bob])) == (
+    assert _answer(await w.ask(w.bot_token(elsewhere, other, ns), w.eng, [w.ada, w.bob])) == (
         False,
         2,
     )

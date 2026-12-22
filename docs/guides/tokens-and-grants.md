@@ -1105,10 +1105,8 @@ every token it gets, at `loom bot create` or `/v1/admin/bots.create`:
 | `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its reads are answered as for a namespace that does not exist; every other call is refused 403 `grants_only`.                                                    |
 | `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                                                                      |
 | `--require-audience`             | `require_audience`                    | Name who will read the answer on every call that answers content (a write such as `memory.set` included), by the `audience` argument, the `X-Loom-Audience` header or a token bound to an audience ([reading for an audience](./audience-scoped-retrieval.md)). One that names none is refused 400 `audience_required`, and the watch stream, which takes no audience, 403 `audience_unsupported`. |
-| `--audience-groups <group>`      | `audience_groups`                     | Check, with its own token, whether everyone in a conversation is a member of the group (`identity.members_in`, [choosing an audience](./audience-scoped-retrieval.md#choosing-an-audience)). Repeatable, up to 64 `group:<id>` principals. It narrows nothing and is never in a token: each call reads it from the bot's row.                            |
 
-A bot is read-only or grants-only, not both, and a platform-admin bot takes none of them
-(nor audience groups, which a trust whose agents each get their own subject takes neither).
+A bot is read-only or grants-only, not both, and a platform-admin bot takes none of them.
 A grants-only bot reads no content, so it cannot also read as consenting people
 (`--delegation consented`, [below](#letting-a-bot-read-as-a-person)).
 The flags are set only once every replica enforces them: until then `ops.capabilities`
@@ -1116,6 +1114,14 @@ and `/v1/whoami` report `bot_flags: pending`, and a registration that sets one i
 (422, or exit 2 from the CLI) naming the migration every replica must run.
 `--require-audience` waits for a later migration of its own, named the same way. The bot's flags
 show in `loom bot list`, `/v1/admin/bots.list` and the bot's own `/v1/whoami`.
+
+A bot can also be registered with audience groups, `--audience-groups <group>`
+(`audience_groups`), repeatable, up to 64 `group:<id>` principals: the groups whose members
+it may check with its own token (`identity.members_in`,
+[choosing an audience](./audience-scoped-retrieval.md#choosing-an-audience)). They narrow
+nothing and are never in a token: each call reads them from the bot's row, so a
+registration that sets them waits for no migration. Neither a platform-admin bot nor an
+`--agent-claim` trust takes audience groups.
 
 A change of flags is a replace (`--replace`, `replace: true`), which ends the bot's earlier
 tokens, its delegation tokens included. A replace names every flag the bot keeps: one that

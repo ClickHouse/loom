@@ -184,11 +184,12 @@ async def test_one_scope_entered_by_concurrent_tasks_ends_in_each(
     assert [r.headers.get("X-Loom-Audience") for r in seen] == [None, GROUP, None]
 
 
-def test_a_blank_or_unprintable_audience_is_refused() -> None:
+def test_a_blank_unprintable_or_missing_audience_is_refused() -> None:
     a = _agent()
-    for bad in ("", "  ", "group:a\nX: y"):
-        with pytest.raises(ValueError):
-            a.with_audience(bad)
+    # None is what `choose_audience` answers when the asker is answered alone.
+    for bad in ("", "  ", "group:a\nX: y", None):
+        with pytest.raises(ValueError, match="with_audience"):
+            a.with_audience(bad)  # type: ignore[arg-type]
 
 
 async def test_check_members_is_kept_for_the_exact_member_set(

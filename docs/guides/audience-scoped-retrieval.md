@@ -228,8 +228,9 @@ same 403 `AUTH_INSUFFICIENT` (`group_not_registered`), so a check never tells wh
 group exists. Each caller makes at most `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` checks a
 minute across the deployment (default 60), refused ones included; past it 429. A
 membership, the bot's row or the limiter that cannot be read answers 503, never an
-answer. A check reads the directory once for the whole list, so a long list costs about
-what a short one does.
+answer. A person matches under any verified spelling of their account: the handle, or any
+verified email of it. A check reads the directory in two statements for the whole list, so
+a long list costs about what a short one does.
 
 The SDKs do the rest:
 
@@ -249,10 +250,11 @@ audience = choose_audience(
 )
 if audience is None:
     ...  # no open principal: answer the asker alone, in private
-async with reader.with_audience(audience):
-    reply = await reader.call("context.pack", query=question)
-if note := reader.coverage.asker_note(reply):
-    ...  # tell the asker, in private, that sources were left out
+else:
+    async with reader.with_audience(audience):
+        reply = await reader.call("context.pack", query=question)
+    if note := reader.coverage.asker_note(reply):
+        ...  # tell the asker, in private, that sources were left out
 ```
 
 - `check_members` keeps an answer for `membership_cache_s` (an Agent option, 0 to 600

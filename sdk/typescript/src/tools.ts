@@ -352,7 +352,11 @@ export class AgentTools {
       });
       const input = { ...this.agent.identity(this.scope), ...body, namespace: this.codeNamespace } as OpInput<CodeOp>;
       // A code op's input declares no run_id: the header is what names the scope's run.
-      const response = await this.agent.client.callWithResponse(op, input, { runId: this.scope.runId });
+      const response = await this.agent.client.callWithResponse(
+        op,
+        input,
+        this.agent.callOptions({ runId: this.scope.runId }),
+      );
       return fitCodeResult(
         {
           op,
@@ -422,7 +426,7 @@ export class AgentTools {
             value: text(a, "value"),
             ...(expected ? { if_match_sha256: expected } : {}),
           },
-          { runId: this.scope.runId },
+          this.agent.callOptions({ runId: this.scope.runId }),
         );
       }
       case "loom_recall": {

@@ -13,7 +13,9 @@ from server.operations.base import Operation, Role
 
 OPERATIONS: list[Operation] = [
     # Any member of the org reaches the handler, which answers only a bot's own token and
-    # only for the groups the bot is registered for.
+    # only for the groups the bot is registered for. The call names no namespace, and a
+    # bot's token holds namespace roles alone, so the gate admits it on its best role in its
+    # own org (`deployment_scoped`) rather than refusing it IDENTITY_INCOMPLETE.
     Operation(
         name="identity.members_in",
         input_model=IdentityMembersInInput,
@@ -21,6 +23,7 @@ OPERATIONS: list[Operation] = [
         handler=h.handle_members_in,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
+        deployment_scoped=True,
         maturity="experimental",
         idempotent=True,
     ),

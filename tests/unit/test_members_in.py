@@ -1,6 +1,6 @@
 """identity.members_in: a bot registered with audience groups learns whether everyone in a
-list is a member of the one it names, and nothing else, for one directory read and one group
-read; every other caller, and every group outside the registration, gets one refusal,
+list is a member of the one it names, and nothing else, for one directory lookup and one
+group read; every other caller, and every group outside the registration, gets one refusal,
 decided before anything keyed by the group is read."""
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.auth import aliases, bot_flags, machines, sharing
+from server.auth.authz import check_authorized, scope_flags
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import (
@@ -27,7 +28,7 @@ from server.identity.api.models_members_in import (
     IdentityMembersInInput,
 )
 from server.identity.app import account_admin, members_in
-from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
 ORG = "acme"
@@ -52,11 +53,13 @@ GROUPS = {
 
 
 def _bot_auth(**over: Any) -> AuthInfo:
+    """A token as the bot exchange mints one: the bot's namespace roles and no other."""
     base: dict[str, Any] = {
         "subject": f"sa:{BOT}",
         "org": ORG,
         "namespaces": ("support",),
-        "roles": (Role.VIEWER,),
+        "roles": (),
+        "ns_roles": (("support", "viewer"),),
         "is_service_account": True,
     }
     return AuthInfo(**{**base, **over})
@@ -118,6 +121,18 @@ async def _refusal(persons: list[str], group: str = GROUP, **over: Any) -> dict[
     return {"status": e.value.status_code, **e.value.to_detail()}
 
 
+async def test_the_gate_admits_the_bots_own_token_in_its_own_org() -> None:
+    """The call names no namespace, and the bot's token holds namespace roles alone: the
+    gate admits it on its best role in its own org, so the handler decides, and refuses it
+    in another org."""
+    op = OPERATIONS_BY_NAME["identity.members_in"]
+    # What both transports pass the gate for the op.
+    assert scope_flags(op) == {"deployment_scoped": True, "row_scoped": False}
+    await check_authorized(_bot_auth(), op.required_role, ORG, None, deployment_scoped=True)
+    with pytest.raises(PermissionError, match="another org"):
+        await check_authorized(_bot_auth(), op.required_role, "other", None, deployment_scoped=True)
+
+
 async def test_one_person_outside_the_group_makes_the_answer_false_and_names_nobody(
     rows: _Rows,
 ) -> None:
@@ -142,11 +157,11 @@ async def test_a_person_with_no_loom_identity_is_counted_and_makes_it_false(rows
     assert rows.listed == []
 
 
-async def test_a_whole_list_costs_one_directory_read_and_one_group_read(
+async def test_a_whole_list_costs_one_directory_lookup_and_one_group_read(
     rows: _Rows, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """However long the list, the persons not named as `user:<id>` are read in one
-    directory statement, and the group once for every spelling found."""
+    """However long the list, the persons not named as `user:<id>` are looked up together
+    (`aliases.verified_ties`), and the group read once for every spelling found."""
     persons = [f"p{i}@example.com" for i in range(MAX_MEMBERS_PER_CHECK - 2)]
     here = sys.modules[__name__]
     monkeypatch.setattr(here, "SPELLINGS", SPELLINGS | {p: [p] for p in persons})

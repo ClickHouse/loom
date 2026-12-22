@@ -136,14 +136,26 @@ async def test_only_a_verified_email_is_a_spelling(
     assert await aliases.read_aliases(ORG, subject, ch) == spellings
 
 
+# An SSO account with a second verified email, on another of its namespaces.
+_HANA = (
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, password_hash,"
+    f" active, created_at, updated_at) VALUES ('{ORG}', 'u-hana', 'u-hana',"
+    f" 'hana@corp.example', '', 1, now(), now()), ('{ORG}', 'hana-k', 'u-hana',"
+    " 'hana.k@corp.example', '', 1, now(), now())"
+)
+
+
 @pytest.mark.asyncio
-async def test_one_statement_ties_a_whole_list_as_each_subjects_own_read_does(
-    ch: _CH, monkeypatch: pytest.MonkeyPatch
+async def test_two_statements_tie_a_whole_list_to_every_verified_spelling(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`verified_ties` answers what `verified_tie` answers subject by subject, in any case,
-    for a list longer than one form field carries, in one statement."""
+    for a list longer than one form field carries, and through each account found its
+    other verified emails: one statement for the list, one for the handles not asked."""
     from server.core import ch_params
 
+    ch = _CH(*SETUP, _HANA)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     named = ["mallory", "bob@corp.example", "u-carol", "Carol@Corp.example", "carol@corp.example"]
     named += ["DAVE", "dave@corp.example", "erin", "u-frank", "frank@corp.example", "sa:bot"]
     strangers = [f"stranger-{i:04}@corp.example" for i in range(3000)]
@@ -157,6 +169,11 @@ async def test_one_statement_ties_a_whole_list_as_each_subjects_own_read_does(
         "DAVE",
         "dave@corp.example",
     }
+    # Her address alone ties her handle; the list's read reaches her other address too.
+    assert await aliases.verified_tie(ORG, "hana@corp.example", with_aliases=False) == (
+        ["hana@corp.example", "u-hana"],
+        True,
+    )
     sent: list[str] = []
     query_all = ch.query_all
 
@@ -165,8 +182,14 @@ async def test_one_statement_ties_a_whole_list_as_each_subjects_own_read_does(
         return await query_all(sql, params, **kw)
 
     monkeypatch.setattr(ch, "query_all", counted)
-    assert await aliases.verified_ties(ORG, [*named, *strangers]) == one_by_one
-    assert len(sent) == 1
+    tied = await aliases.verified_ties(ORG, [*named, *strangers, "hana@corp.example"])
+    assert tied == one_by_one | {
+        "hana@corp.example": ["hana@corp.example", "u-hana", "hana.k@corp.example"]
+    }
+    assert len(sent) == 2
+    sent.clear()
+    assert await aliases.verified_ties(ORG, named) == one_by_one
+    assert len(sent) == 1  # every handle found was asked
 
 
 @pytest.mark.asyncio

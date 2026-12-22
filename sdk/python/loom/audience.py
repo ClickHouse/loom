@@ -57,7 +57,8 @@ class AudienceScope:
     tasks at once: each block opens and ends in its own task's scopes."""
 
     def __init__(self, transport: object, audience: str) -> None:
-        audience = audience.strip()
+        # None too: `choose_audience` answers it when the asker is answered alone.
+        audience = audience.strip() if isinstance(audience, str) else ""
         if not audience or not _header_text(audience):
             raise ValueError(
                 "with_audience: the audience is group:<id>, everyone, public or "

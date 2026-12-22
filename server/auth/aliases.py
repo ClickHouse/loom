@@ -38,8 +38,8 @@ login widening and the restricted gate each ask once per request. A change to a
 row's spellings calls `invalidate`, and a link or an unlink of an email
 `invalidate_org`; each clears this process's entries only.
 `canonical_subject`, which picks the subject a grant is written under, reads
-the directory itself, and `verified_ties` reads the accounts' tie of a whole list of
-subjects in one statement.
+the directory itself, and `verified_ties` reads the spellings of a whole list of
+subjects in two statements.
 """
 
 from __future__ import annotations
@@ -406,13 +406,15 @@ def tie_key(subject: str) -> str:
 async def verified_ties(
     org: str, subjects: Collection[str], *, ch: object | None = None
 ) -> dict[str, list[str]]:
-    """`verified_tie(org, s, with_aliases=False)` of each of `subjects`, in one decision
-    statement for them all: each subject an active account is by its handle or its
-    verified email, as given, mapped to its spellings (itself first). A subject no account
-    is, one with no aliases and one no store holds are left out. Read past a link or
-    release another process just made; raises when the directory cannot be read."""
+    """Each of `subjects` an active account is by its handle or its verified email, as
+    given, mapped to the person's spellings (itself first): what
+    `verified_tie(org, s, with_aliases=False)` reads, and what it reads for each handle
+    found, so one verified email names the account's other verified emails too. Two
+    decision statements for the whole list, the second for the handles found that were not
+    asked. A subject no account is, one with no aliases and one no store holds are left
+    out. Read past a link or release another process just made; raises when the directory
+    cannot be read."""
     from server.core import pg
-    from server.core.ch import decision_reads, own_write_reads
 
     asked: dict[str, list[str]] = {}
     for s in subjects:
@@ -420,20 +422,42 @@ async def verified_ties(
             asked.setdefault(tie_key(s), []).append(s)
     if not asked:
         return {}
-    keys, limit = list(asked), TIE_ROWS * len(asked)
+    tied = await _tie_rows(org, list(asked), ch)
+    owners = {tie_key(str(r.get("owner_email") or "")) for rows in tied.values() for r in rows}
+    if unasked := sorted(o for o in owners - tied.keys() if has_aliases(o)):
+        tied |= await _tie_rows(org, unasked, ch)
+    out: dict[str, list[str]] = {}
+    for key, spelled in asked.items():
+        if own := tied.get(key):
+            handles = {tie_key(str(r.get("owner_email") or "")) for r in own}
+            rows = own + [r for h in sorted(handles - {key}) for r in tied.get(h, ())]
+            out |= {s: _tied(s, rows) for s in spelled}
+    return out
+
+
+async def _tie_rows(
+    org: str, keys: list[str], ch: object | None
+) -> dict[str, list[dict[str, Any]]]:
+    """The accounts tying each of `keys` (each a `tie_key`) by a verified email, as `_rows`
+    reads them, in one decision statement: each key that has one mapped to its rows."""
+    from server.core import pg
+    from server.core.ch import decision_reads, own_write_reads
+
+    limit = TIE_ROWS * len(keys)
     with own_write_reads(), decision_reads():
         if pg.enabled():
             rows = await _ties_in_postgres(org, keys, limit)
         else:
             rows = await _ties_in_clickhouse(org, keys, limit, ch)
+    wanted = set(keys)
     found: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         owner, address = str(r.get("owner_email") or ""), str(r.get("contact_email") or "")
         if account_address_refusal(address.strip()):
             continue  # a stored address that spells another subject, as `_rows` drops it
-        for key in {tie_key(owner), tie_key(address)} & asked.keys():
+        for key in {tie_key(owner), tie_key(address)} & wanted:
             found.setdefault(key, []).append(r)
-    return {s: _tied(s, found[k]) for k, spelled in asked.items() if k in found for s in spelled}
+    return found
 
 
 async def _ties_in_clickhouse(

@@ -315,6 +315,40 @@ async def test_under_postgres_a_lists_ties_are_one_head_statement(monkeypatch) -
     assert asked == []
 
 
+@pytest.mark.asyncio
+async def test_under_postgres_an_email_reaches_its_accounts_other_verified_emails(
+    monkeypatch,
+) -> None:
+    """An email's account may hold the person's other verified emails: the handles found
+    that were not asked are read in one more statement, and each email gets them all."""
+    from server.core import pg
+
+    rows = [
+        {"owner_email": "jdoe", "contact_email": "avery@example.com"},
+        {"owner_email": "jdoe", "contact_email": "a.doe@example.com"},
+        {"owner_email": "kim", "contact_email": "kim@example.com"},
+    ]
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, org: str, keys: list[str], limit: int) -> list[dict[str, Any]]:
+        asked.append((" ".join(sql.split()), (org, keys, limit)))
+        return [r for r in rows if {r["owner_email"], r["contact_email"]} & set(keys)]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    subjects = ["Avery@example.com", "kim@example.com", "kim"]
+    assert await al.verified_ties("acme", subjects) == {
+        "Avery@example.com": ["Avery@example.com", "jdoe", "a.doe@example.com"],
+        "kim@example.com": ["kim@example.com", "kim"],
+        "kim": ["kim", "kim@example.com"],
+    }
+    # kim was asked already: only jdoe's other emails take the second statement.
+    assert asked == [
+        (_LIST_TIES, ("acme", ["avery@example.com", "kim@example.com", "kim"], 24)),
+        (_LIST_TIES, ("acme", ["jdoe"], 8)),
+    ]
+
+
 # ---- every grant read the dashboard and the MCP identity make ----------------
 
 

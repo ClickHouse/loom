@@ -139,16 +139,26 @@ export class Agent {
    * nested, the innermost wins. Calls through `client` directly are not scoped.
    */
   async withAudience<T>(audience: string, fn: (scoped: Agent) => T | Promise<T>): Promise<T> {
-    const named = audience.trim();
+    const named = typeof audience === "string" ? audience.trim() : "";
     if (!named || !HEADER_TEXT.test(named))
       throw new TypeError(
         "withAudience: the audience is group:<id>, everyone, public or user:<person>, in printable ASCII",
       );
+    // One brief for this Agent and every scoped one: started here, never by the copy.
+    this.startMentorBrief();
     const scoped = new Agent(this.org, this.namespace, this.agent, this.client);
     scoped.#membership = this.#membership;
     scoped.#audience = named;
-    scoped.mentorBriefStarted = this.mentorBriefStarted;
+    scoped.mentorBriefStarted = true;
     return await fn(scoped);
+  }
+
+  /**
+   * `opts` with this Agent's audience (`withAudience`) when the call names none: what each
+   * call of this Agent, and of the sessions, tools and publications it makes, sends.
+   */
+  callOptions(opts?: CallOptions): CallOptions | undefined {
+    return this.#audience === undefined || opts?.audience !== undefined ? opts : { ...opts, audience: this.#audience };
   }
 
   /**
@@ -245,9 +255,7 @@ export class Agent {
     const ids = OP_BY_NAME[name]?.everyAgent && !scope.agentId ? { ...scope, agentId: "*" } : scope;
     const input = { ...this.identity(ids), ...(body as object) } as OpInput<K>;
     const runId = opts?.runId ?? scope.runId;
-    const audience = opts?.audience ?? this.#audience;
-    const sent = runId === undefined && audience === opts?.audience ? opts : { ...opts, runId, audience };
-    return this.client.call(name, input, sent);
+    return this.client.call(name, input, this.callOptions(runId === undefined ? opts : { ...opts, runId }));
   }
 
   // ---- the memory verbs an agent loop uses -----------------------------------
