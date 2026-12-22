@@ -145,7 +145,8 @@ place of the one before. The card reads the stored report fail closed:
 - an offline report proves none (`live_pending`);
 - a `document_permissions` pass is stored as the [leak probe](#the-leak-probe) of the
   turn judged it, and as failed, `leak_probe_pending`, when no probe ran, since the
-  worker alone never proves who may read a copy.
+  worker alone never proves who may read a copy. A commit whose report names a reason
+  that starts with `leak_probe` is refused: those reasons are the probe's alone.
 
 A worker of the release before reads no `qualify` and sends no report, so the source's
 words stay unproven until the worker is upgraded.
@@ -162,10 +163,11 @@ found within a day. A qualification turn is an ordinary turn: the worker runs th
 harness, then lists, so no source loses a turn to it. The request waits in the source's
 sync state as `qualify_requested_at`, and the contract view shows it to a namespace admin
 until a turn claimed after it reports, whose last commit removes it. A worker that runs
-no qualification turns leaves it there until it is upgraded. `sync_now` with `qualify` also asks for a turn, as a plain
-`sync_now` does, so the worker's next claim runs it. It refuses a source no worker is
-assigned (`qualify_not_applicable`: a native kind's release proves its words), a call
-that also sends `full` or `accept_absent` (`qualify_alone`), and a paused source.
+no qualification turns leaves it there until it is upgraded. `sync_now` with `qualify`
+also asks for a turn, as a plain `sync_now` does, so the worker's next claim runs it. It
+refuses a source no worker is assigned (`qualify_not_applicable`: a native kind's
+release proves its words), a call that also sends `full` or `accept_absent`
+(`qualify_alone`), and a paused source.
 
 **A native kind.** A native kind runs no turn of its own, so its release proves its
 words: CI runs the same harness over each kind's recorded client fixtures
@@ -209,16 +211,20 @@ read that bound no source, held no bound for it or failed, a read of the probe's
 that raised included (`unread`), since its refusals prove nothing, or a commit without
 `canary_put` (`not_put`). The probe replaces only the worker's pass: a word the worker
 failed stays failed. The server retires the copy once the commit's state write lands, so
-a last commit sent again after a failure reads the same copy; a turn that ends with no
-last commit has its copy retired at the source's next claim. A probe that fails logs
-`source leak probe failed` with its case, under the query tag `source_leak_probe`.
+a last commit sent again after a failure reads the same copy. That write keeps the copy
+named in `qualify_turn`, and the source's next claim retires it again and drops the
+entry, so a retirement that fails, or a replica that stops before it runs, leaves no
+copy behind; a turn that ends with no last commit has its copy retired at that claim
+too. A probe that fails logs `source leak probe failed` with its case, under the query
+tag `source_leak_probe`.
 
 The claim records the canary in the sync state (`qualify_turn`), one write under the
 namespace's sources lease. A spec that runs no qualification sends no report, so while
 the digest has no stored report, two turns in a row that named a canary and ended with
 no report stop the claims naming one (`qualify_unreported`); the second turn retries a
 put that was paced or not answered. Once the digest has a stored report, claims name
-one again.
+one again, and a namespace admin's request clears the count, so the turns it asks name
+one for up to two more turns.
 
 A claim answered `none` lists, among its attention, each mirrored source whose
 `document_permissions` the probe failed, or that no probe has proven while the worker
@@ -236,10 +242,12 @@ as for a source whose access was widened to the namespace or a turn whose claim 
 older build answered. It stores the word unproven and owes nothing for it, but the
 earlier proof stands (`qualify_proven`), so a later run that fails the word owes it. A
 later report keeps `requalify`, adding any word it lost too, until one proves every owed
-word, which clears it; a report of another digest owes nothing. `capabilities_for` reads
-the newest report, so a lost word is unproven at once and the mode it held drops with
-it. A change logs `source requalify failed` with the words at warning, and
-`source requalify passed` at info once it clears.
+word, which clears it; a report of another digest owes nothing. A source read
+namespace-wide owes no `document_permissions`, even after a probe failed it while the
+source was mirrored: no probe judges a copy read namespace-wide, so no run could clear
+it. `capabilities_for` reads the newest report, so a lost word is unproven at once and
+the mode it held drops with it. A change logs `source requalify failed` with the words
+at warning, and `source requalify passed` at info once it clears.
 
 The contract view shows a namespace admin `requalify` on the stored report. The
 catalogue leg copies it into a `contract` row of `loom.knowledge_source_stats` for each

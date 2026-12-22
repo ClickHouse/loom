@@ -13407,12 +13407,16 @@ in ClickHouse as before.
      it answers the probe's put `over_cap` and the commit reads `not_put`; N-1 stores
      the report with the pass held `leak_probe_pending`, neither probes nor retires the
      access probe, and leaves `qualify_turn`; N's next claim of the source finds that
-     entry stale, retires its access probe and records its own. Every N-1 writer of a
-     source's sync state carries the keys it does not know, as rule 575 says, so a
-     request N recorded waits through N-1's turns. N-1 never reads a `contract` row: its
-     catalogue reads the kinds it knows, and its namespace erasure deletes the rows with
-     the namespace's others. A rollback leaves the keys and rows, which the reverted
-     build never reads; the table's TTL removes the rows.
+     entry stale, retires its access probe and records its own. A last commit of N
+     keeps a `qualify_turn` that names only its turn's access probe, which that commit
+     retired unless the retirement failed; a claim N-1 answers leaves the entry, and
+     counts such a copy toward the cap, until N's next claim retires the copy and drops
+     the entry. Every N-1 writer of a source's sync state carries the keys it does not
+     know, as rule 575 says, so a request N recorded waits through N-1's turns. N-1
+     never reads a `contract` row: its catalogue reads the kinds it knows, and its
+     namespace erasure deletes the rows with the namespace's others. A rollback leaves
+     the keys and rows, which the reverted build never reads; the table's TTL removes
+     the rows.
      `tests/unit/test_claim_qualify_turn.py`, `tests/unit/test_leak_probe.py`,
      `tests/unit/test_requalify.py` and `tests/unit/test_sync_now_qualify.py` check N's
      side, and `tests/unit/test_source_state_round_trip.py` classifies the new write;

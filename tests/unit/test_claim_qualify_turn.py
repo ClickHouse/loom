@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import LoomServerError
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimInput,
     KnowledgeSourceWorkerCommitInput,
@@ -30,6 +31,7 @@ from tests.unit.test_source_worker_mirrored import _list, _mirrored
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
+from tests.unit.test_sync_now_qualify import _ask
 
 CANARY = ["qualify_canary"]
 _PERMISSIONS = source_contract.WORDS.index("document_permissions")
@@ -121,8 +123,8 @@ def test_the_last_commit_probes_the_access_probe_and_retires_it(
 ) -> None:
     """Fails when the probe does not read the copy the claim named, when its outcome is
     not the stored `document_permissions`, when the probe is not retired, or when the
-    record of the turn's probe outlives its last commit. A commit that does not end the
-    turn probes nothing."""
+    turn's last commit keeps more of its record than the probe's copy, which the next
+    claim retires again and drops. A commit that does not end the turn probes nothing."""
     src = _mirrored(world)
     answer = ops._claim(features=CANARY)
     canary = answer.source.qualify.canary  # type: ignore[union-attr]
@@ -133,6 +135,10 @@ def test_the_last_commit_probes_the_access_probe_and_retires_it(
     assert probe.probed == [(src.name, uri, canary.model_dump())]
     assert probe.retired == [[uri]]
     assert _permissions(world) == ("proven", "")
+    assert world.detail()[conformance.TURN_KEY] == {"canary": canary.model_dump()}
+    world.tick(ops.INTERVAL)
+    assert ops._claim().status == "claimed"
+    assert probe.retired == [[uri], [uri]]
     assert conformance.TURN_KEY not in world.detail()
 
 
@@ -271,6 +277,59 @@ def test_a_widened_source_owes_no_word_a_probe_proved_while_no_probe_runs(
     assert conformance.REQUALIFY_KEY not in world.detail()
 
 
+def test_a_widened_source_no_longer_owes_a_word_its_probe_failed(
+    world: ops._World, mirror: Any, probe: _Probe
+) -> None:
+    """Fails when a source that owes `document_permissions` after a failed probe still
+    owes it once its access is widened to the namespace, where no turn names a probe,
+    so its `requalify` and the alert on it would hold until the spec changes."""
+    _mirrored(world)
+    ops._done(ops._claim(features=CANARY).claim, qualification=_passing(), canary_put=True)
+    world.tick(2 * 86_400)
+    probe.outcome = WordResult("document_permissions", "failed", "leak_probe:non_member", "")
+    failed = ops._claim(features=CANARY)
+    ops._done(failed.claim, qualification=_passing(), canary_put=True)
+    assert conformance.requalify_of(world.detail(), ops.DIGEST) is not None
+    world.assign()  # the same spec, read namespace-wide
+    world.tick(2 * 86_400)
+    nightly = ops._claim(features=CANARY)
+    assert nightly.source.qualify.canary is None  # type: ignore[union-attr]
+    ops._done(nightly.claim, qualification=_passing())
+    assert _permissions(world) == ("failed", conformance.LEAK_PROBE_PENDING)
+    assert conformance.REQUALIFY_KEY not in world.detail()
+
+
+@pytest.mark.parametrize(
+    "reason", [conformance.LEAK_PROBE_PENDING, conformance.PROBE_UNREAD, "leak_probe:member"]
+)
+def test_a_report_naming_a_leak_probe_reason_is_refused(
+    world: ops._World, mirror: Any, probe: _Probe, reason: str
+) -> None:
+    """Fails when a worker's report may fail `document_permissions` with a reason only
+    the leak probe gives: read as no probe judging the word, it would owe nothing after
+    a proof and keep the alert quiet. The same failure under the worker's own reason
+    owes the word."""
+    _mirrored(world)
+    ops._done(ops._claim(features=CANARY).claim, qualification=_passing(), canary_put=True)
+    world.tick(2 * 86_400)
+    nightly = ops._claim(features=CANARY)
+    own = _passing()
+    own["results"][_PERMISSIONS] = {
+        "word": "document_permissions",
+        "outcome": "failed",
+        "reason": reason,
+    }
+    writes = world.state_writes
+    with pytest.raises(LoomServerError) as refused:
+        ops._done(nightly.claim, qualification=own, canary_put=True)
+    assert refused.value.status_code == 422
+    assert world.state_writes == writes and _permissions(world) == ("proven", "")
+    own["results"][_PERMISSIONS]["reason"] = "grant_missing"
+    ops._done(nightly.claim, qualification=own, canary_put=True)
+    owed = conformance.requalify_of(world.detail(), ops.DIGEST)
+    assert owed is not None and owed["words"] == ["document_permissions"]
+
+
 def test_a_spec_that_sends_no_report_stops_naming_a_probe_until_it_sends_one(
     world: ops._World, mirror: Any, probe: _Probe
 ) -> None:
@@ -285,6 +344,11 @@ def test_a_spec_that_sends_no_report_stops_naming_a_probe_until_it_sends_one(
         held = world.detail()[conformance.UNREPORTED_KEY]
         assert held == {"digest": ops.DIGEST, "turns": turns_unreported}
         world.tick(ops.INTERVAL)
+    dropped = ops._claim(features=CANARY)  # drops the copy the last probed turn kept named
+    assert dropped.source.qualify.canary is None  # type: ignore[union-attr]
+    assert conformance.TURN_KEY not in world.detail()
+    ops._done(dropped.claim)
+    world.tick(ops.INTERVAL)
     writes = world.state_writes
     quiet = ops._claim(features=CANARY)
     qualify = quiet.source.qualify
@@ -295,6 +359,29 @@ def test_a_spec_that_sends_no_report_stops_naming_a_probe_until_it_sends_one(
     world.tick(86_400)
     nightly = ops._claim(features=CANARY)
     assert nightly.source.qualify.canary is not None  # type: ignore[union-attr]
+
+
+def test_an_admins_request_names_the_probe_again_after_turns_with_no_report(
+    world: ops._World, mirror: Any, probe: _Probe
+) -> None:
+    """Fails when a namespace admin's request leaves the access probe off after two
+    probed turns ended with no report, as two puts in a row that were paced would, so the
+    requested run holds `document_permissions` pending until a nightly run; or when a
+    spec that still sends no report gets a probe on more turns than the count allows."""
+    _mirrored(world)
+    for _ in range(conformance.UNREPORTED_TURNS):
+        ops._done(ops._claim(features=CANARY).claim)
+        world.tick(ops.INTERVAL)
+    _ask(qualify=True)
+    for _ in range(conformance.UNREPORTED_TURNS):
+        asked = ops._claim(features=CANARY)
+        qualify = asked.source.qualify
+        assert qualify is not None and qualify.reason == "request" and qualify.canary is not None
+        ops._done(asked.claim)
+        world.tick(ops.INTERVAL)
+    still = ops._claim(features=CANARY)
+    qualify = still.source.qualify
+    assert qualify is not None and qualify.reason == "request" and qualify.canary is None
 
 
 def test_a_last_commit_sent_again_after_a_failed_write_probes_the_same_copy(
@@ -327,19 +414,28 @@ def test_a_probe_retirement_that_fails_leaves_the_last_commit_standing(
     world: ops._World, mirror: Any, probe: _Probe, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the access probe's retirement, which runs once the state write landed,
-    fails the commit or keeps the turn's lease: the probe's list admits no reader."""
-    _mirrored(world)
+    fails the commit or keeps the turn's lease, or when nothing retires the copy later:
+    a `selected` source's listing runs no absence check."""
+    src = _mirrored(world)
     answer = ops._claim(features=CANARY)
+    canary = answer.source.qualify.canary  # type: ignore[union-attr]
 
     async def unreadable(turn: Any, uris: list[str]) -> int:
         if uris:
             raise OSError("copies unreadable")
         return 0
 
+    retire = turns._retire_uris
     monkeypatch.setattr(turns, "_retire_uris", unreadable)
     done = ops._done(answer.claim, qualification=_passing(), canary_put=True)
     assert done.qualification == "stored" and _permissions(world) == ("proven", "")
     assert world.leases == {}
+    # The commit's write keeps the copy named: the next claim retires it and drops it.
+    monkeypatch.setattr(turns, "_retire_uris", retire)
+    world.tick(ops.INTERVAL)
+    assert ops._claim().status == "claimed"
+    assert probe.retired == [[copy_uri(world.rows[src.name], canary.document_id)]]
+    assert conformance.TURN_KEY not in world.detail()
 
 
 def test_a_lost_turns_probe_is_retired_at_the_next_claim(

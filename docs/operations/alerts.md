@@ -397,10 +397,12 @@ Causes and remedies:
     list does not admit, as a reader of the member's domain or one named like its group;
     `stale_served`: it served the probe past the source's bound on a list's age. Report
     it as a defect with the case.
-  - `member`: the read path refused the one reader the list admits. A worker whose clock
-    is behind by more than the source's bound puts a list the server reads as too old,
-    and one whose clock is ahead by any amount puts a list from the future: check the
-    worker host's clock, then report it as a defect if it holds.
+  - `member`: the read path refused the one reader the list admits. The probe reads the
+    list at the turn's last commit, so a worker whose clock is behind by more than the
+    source's bound, less the time from the probe's put to that commit, puts a list the
+    server reads as too old, and one whose clock is ahead by more than that time puts a
+    list the server reads as from the future: check the worker host's clock, then
+    report it as a defect if it holds.
   - `not_stored`: the worker said its put was stored, but at the last commit the
     source's mirror held no probe copy, or the source names no mirror. Check that the
     source is still assigned with mirrored access to the same mirror, and whether a
@@ -416,8 +418,10 @@ A pass no probe judged stores the word unproven and owes nothing, so it raises n
 incident of its own: a probe that read nothing (`leak_probe:unread`: its registry, lease
 or copy read failed), and a run with no probe (`leak_probe_pending`: the source reads
 namespace-wide, its worker puts no probe, or a replica of the release before answered
-the claim). A later run that fails the word where an earlier run proved it owes it. Each
-probe failure logs `source leak probe failed` with its case.
+the claim). A later run that fails the word where an earlier run proved it owes it. A
+source whose access is widened to the namespace owes `document_permissions` no longer,
+so the next report it stores clears an incident that word alone held. Each probe
+failure logs `source leak probe failed` with its case.
 
 Once fixed, run the qualification again with `knowledge.source.sync_now` and
 `qualify: true`. A run that proves every lost word clears the incident at the

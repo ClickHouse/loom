@@ -13,7 +13,8 @@ digest, and once a day after a live one (`qualify_due`). A `document_permissions
 held until the server's leak probe of the turn's access probe confirms it
 (`leak_probe`). A run that no longer proves a word the last run that read it under the
 same digest proved sets `requalify` until a later run proves it again; a pass no probe
-judged reads nothing of the upstream and owes nothing.
+judged reads nothing of the upstream and owes nothing, and a source read namespace-wide,
+which no probe judges, owes no `document_permissions`.
 
 A worker's done commit also carries the contract its spec declares (data sets, lag bounds,
 terms, credential mode), stored for the assigned digest beside the report. A contract of
@@ -97,6 +98,9 @@ _TIMED_OUT: Final = frozenset(
 # not a setting: the stored reports in a row that ran out of time after which the digest
 # is not asked for again until the spec changes: one retry for a run a slow upstream cut.
 TIMED_OUT_RUNS: Final = 2
+# The start of every reason the server's leak probe gives `document_permissions`; a
+# worker's report that names one is refused, so a stored one is always the probe's.
+PROBE_REASON: Final = "leak_probe"
 # The rule a `document_permissions` pass is held on until the server's leak probe confirms
 # it: the worker alone never proves the word.
 LEAK_PROBE_PENDING: Final = "leak_probe_pending"
@@ -106,7 +110,8 @@ PROBE_UNREAD: Final = "leak_probe:unread"
 # own reads failed. Neither says anything of the upstream.
 _UNJUDGED: Final = frozenset({LEAK_PROBE_PENDING, PROBE_UNREAD})
 # {holder, reason, canary, issued_at}: the qualification a claim handed out, until that
-# turn's last commit or the source's next claim, which retires the canary it names.
+# turn's last commit, which keeps only {canary}; the source's next claim retires the
+# canary a record names and drops it.
 TURN_KEY: Final = "qualify_turn"
 # {digest, words, at, reason}: the words the stored report no longer proves that an
 # earlier report under the same digest proved.
@@ -301,18 +306,22 @@ def _requalified(
     *,
     now: datetime,
     reason: str,
+    mirrored: bool,
 ) -> None:
     """Set `after`'s `requalify` to the words the new report does not prove that the last
     run that read them proved (`_last_proven`), but for one no leak probe judged
     (`_unjudged`), or that a `requalify` of the digest still owed; drop it once the new
-    report proves them all. A `requalify` that still owes a word keeps when it was set
-    and why. A word no probe judged stays among the words last proven."""
+    report proves them all. A source not `mirrored` owes no `document_permissions`: no
+    probe judges a copy read namespace-wide. A `requalify` that still owes a word keeps
+    when it was set and why. A word no probe judged stays among the words last proven."""
     held = requalify_of(before, profile_digest)
     owed = set(held.get("words") or ()) if held is not None else set()
     proven = proven_words(after[REPORT_KEY], profile_digest)
     last, unjudged = _last_proven(before, profile_digest), _unjudged(after[REPORT_KEY])
     owed |= last - unjudged
     owed -= proven
+    if not mirrored:
+        owed.discard(PERMISSIONS)
     after[PROVEN_KEY] = {"digest": profile_digest, "words": sorted(proven | (last & unjudged))}
     if not owed:
         after.pop(REQUALIFY_KEY, None)
@@ -333,6 +342,7 @@ def recorded(
     claimed_at: datetime,
     probe: WordResult | None = None,
     reason: str = "",
+    mirrored: bool = True,
 ) -> tuple[dict[str, Any], Status]:
     """The sync detail with the report a commit of the turn claimed at `claimed_at`
     carried applied, and the commit answer's status: stored for the assigned digest on
@@ -342,8 +352,9 @@ def recorded(
     claim, which it removes: a try the build before records names no claim, and would
     ask it again. A stored report whose run ran out of time extends the digest's run of
     such reports; any other report ends it. A stored report also sets or clears
-    `requalify`, naming the qualification's `reason`, records the words last proven and
-    ends the digest's turns with no report."""
+    `requalify`, naming the qualification's `reason`, where a source not `mirrored` owes
+    no `document_permissions`, records the words last proven and ends the digest's turns
+    with no report."""
     if not done:
         return detail, "not_last_commit"
     stored = report.spec_digest == profile_digest
@@ -362,7 +373,7 @@ def recorded(
         return after, "other_digest"
     after.pop(UNREPORTED_KEY, None)
     after[REPORT_KEY] = report_json(report, now=now, probe=probe)
-    _requalified(detail, after, profile_digest, now=now, reason=reason)
+    _requalified(detail, after, profile_digest, now=now, reason=reason, mirrored=mirrored)
     return after, "stored"
 
 

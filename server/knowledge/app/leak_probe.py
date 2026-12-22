@@ -26,7 +26,7 @@ from server.core.ch import query_tag, sequential_reads
 from server.core.logging_config import log_value
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCanary
 from server.knowledge.app import source_access
-from server.knowledge.app.conformance import PERMISSIONS
+from server.knowledge.app.conformance import PERMISSIONS, PROBE_REASON
 from server.knowledge.domain import access_list
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_contract import WordResult
@@ -59,7 +59,7 @@ def candidate_of(namespace: str, uri: str) -> dict[str, str]:
 
 def failed(case: str) -> WordResult:
     """A `document_permissions` result the probe failed, naming its `case`."""
-    return WordResult(PERMISSIONS, "failed", f"leak_probe:{case}", "")
+    return WordResult(PERMISSIONS, "failed", f"{PROBE_REASON}:{case}", "")
 
 
 def _readers(
@@ -100,7 +100,7 @@ async def probe(src: KnowledgeSource, uri: str, canary: Mapping[str, str]) -> Wo
             log_value(src.org),
             log_value(src.namespace),
             log_value(src.name),
-            result.reason.removeprefix("leak_probe:"),
+            result.reason.removeprefix(f"{PROBE_REASON}:"),
         )
     return result
 

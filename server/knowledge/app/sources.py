@@ -119,6 +119,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog_admin,
+    conformance,
     contract_admin,
     contract_view,
     copy_bounds,
@@ -3835,9 +3836,12 @@ async def _request_qualification(
     waits until a turn claimed after it reports on the assigned digest. A plain sync
     request is recorded beside it when none waits, and a turn that ends with the one that
     waits records another (`schedule.ended`), so the worker's next claim starts that
-    turn. A resend records the qualification again. Refused for anyone but a namespace admin,
-    for any other source, which no qualification turn reaches, beside `full` or
-    `accept_absent`, and for a paused source, which no turn reaches."""
+    turn. It clears the count of probed turns that sent no report
+    (`conformance.UNREPORTED_KEY`), so the turns it asks name the access probe again, as
+    many as that count allows. A resend records the qualification again. Refused for
+    anyone but a namespace admin, for any other source, which no qualification turn
+    reaches, beside `full` or `accept_absent`, and for a paused source, which no turn
+    reaches."""
     await _require_source_admin(
         input.org, input.namespace, "a namespace administrator asks for a qualification"
     )
@@ -3858,7 +3862,10 @@ async def _request_qualification(
             raise _paused(fresh)
         state = await _read_state(fresh)
         stamp = _request_stamp()
-        asked: dict[str, Any] = {schedule.QUALIFY_REQUESTED_KEY: stamp}
+        asked: dict[str, Any] = {
+            schedule.QUALIFY_REQUESTED_KEY: stamp,
+            conformance.UNREPORTED_KEY: None,
+        }
         if not domain.json_object(state.get("detail", "")).get("requested_at"):
             asked |= {"requested_at": stamp, "full": False}
         await _update_state(fresh, state, asked)

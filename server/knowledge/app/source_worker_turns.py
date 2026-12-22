@@ -669,11 +669,11 @@ async def _qualify_noted(
     qualify: KnowledgeSourceWorkerQualify | None,
 ) -> None:
     """Record in the sync state the qualification `qualify` the new turn `claim` runs when
-    it names an access probe, in place of the `stale` one an earlier claim recorded and
-    no last commit cleared, whose access probe is retired first: a claim that was lost,
-    or a turn that timed out. One write under the sources lease, on the state read again
-    there, which a commit writes under the same lease, so neither loses the other's
-    keys."""
+    it names an access probe, in place of the `stale` record an earlier turn left, whose
+    access probe is retired first: the copy a last commit keeps named, or the probe of a
+    claim that was lost or a turn that timed out. One write under the sources lease, on
+    the state read again there, which a commit writes under the same lease, so neither
+    loses the other's keys."""
     if stale_id := _canary_id(stale):
         turn = await current(src.org, src.namespace, src.name, claim)
         await _retire_uris(turn, [copy_uri(turn.src, stale_id)])
@@ -908,9 +908,18 @@ async def handle_knowledge_source_worker_commit(
 
 def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
     """Refuse a commit whose error code, checkpoint or count of observations is out of
-    bounds, before any read."""
+    bounds, or whose report names a reason only the server's leak probe gives, before any
+    read."""
     if input.error and input.error not in schedule.ERROR_CODES:
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
+    report = input.qualification
+    if report is not None and any(
+        r.reason.startswith(conformance.PROBE_REASON) for r in report.results
+    ):
+        # Read as no probe judging the word, it would owe nothing and keep the last proof.
+        raise ValidationError(
+            f"qualification: a reason starting '{conformance.PROBE_REASON}' is the server's"
+        )
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
     # The setting has no ceiling, and one bulk delete retires a commit's observations.
@@ -1012,7 +1021,13 @@ async def _commit(
             **report,
         )
         after, answer.qualification = _record_qualification(
-            turn, input, after, now=now, qualified=qualified, probe=probe
+            turn,
+            input,
+            after,
+            now=now,
+            claimed_at=turn.claimed_at,
+            qualified=qualified,
+            probe=probe,
         )
         await store.write_state(
             src.org,
@@ -1063,8 +1078,8 @@ async def _probe_retired(turn: Turn, qualified: Mapping[str, Any]) -> None:
     """Retire the access probe the turn's claim recorded (`qualified`) once the state
     write of the last commit that judged it landed, through the steps that retire an
     observed copy: a last commit that failed before that write is sent again, and its
-    probe reads the same copy. A retirement that fails leaves the copy, whose list admits
-    no reader, to a full listing's absence check."""
+    probe reads the same copy. That write keeps the copy named, so a retirement that
+    fails leaves it, whose list admits no reader, to the source's next claim."""
     document_id = _canary_id(qualified)
     if not document_id:
         return
@@ -1082,16 +1097,17 @@ def _record_qualification(
     after: dict[str, Any],
     *,
     now: datetime,
+    claimed_at: datetime,
     qualified: Mapping[str, Any],
     probe: WordResult | None,
 ) -> tuple[dict[str, Any], conformance.Status | Literal[""]]:
-    """`after` with the qualification report and the declared contract the turn's commit
-    carries recorded for the assigned digest, the report's `document_permissions` pass
-    the leak `probe`'s outcome, and without the record of the turn's access probe
-    `qualified`, which its last commit ends, counted as a turn with no report when that
-    commit carries none; and what became of the report ('' for none)."""
-    claimed_at = turn.claimed_at
-    assert claimed_at is not None  # the retry of an ended turn records nothing
+    """`after` with the qualification report and the declared contract the commit of the
+    turn claimed at `claimed_at` carries recorded for the assigned digest, the report's
+    `document_permissions` pass the leak `probe`'s outcome; and what became of the
+    report ('' for none). The turn's last commit ends its record of the access probe
+    (`qualified`), counted as a turn with no report when it carries none, and keeps the
+    probe's copy named for the source's next claim to retire and drop: the retirement
+    after this write may fail or never run."""
     digest = turn.config.profile_digest
     status: conformance.Status | Literal[""] = ""
     if input.qualification is not None:
@@ -1105,12 +1121,13 @@ def _record_qualification(
             claimed_at=claimed_at,
             probe=probe,
             reason=reason,
+            mirrored=turn.src.access == MIRRORED_ACCESS,
         )
     after = conformance.contract_recorded(
         after, input.contract, profile_digest=digest, done=input.done
     )
     if qualified:
-        after.pop(conformance.TURN_KEY, None)
+        after[conformance.TURN_KEY] = {"canary": qualified["canary"]}
         if input.qualification is None:
             after = conformance.unreported(after, digest)
     return after, status
