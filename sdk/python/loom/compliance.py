@@ -114,12 +114,17 @@ class ComplianceClient:
     ) -> dict[str, Any]:
         """The pack `plan` names (an answer of `plan()`), or else the pack of the plan of
         [since, until), streamed into `<path>.partial` and renamed to `path` once the stream
-        ended cleanly. A stream cut short raises PackIncomplete and deletes the partial
-        file; a local write that fails raises as itself. Answers the plan with `path` and
-        the `bytes` written."""
-        if plan is None:
-            if since is None or until is None:
-                raise TypeError("export() takes a plan, or since and until")
+        ended cleanly. A plan holds its own window, so it is refused (TypeError) beside
+        `org`, `since`, `until`, `sections` or `read_rows`. A stream cut short raises
+        PackIncomplete and deletes the partial file; a local write that fails raises as
+        itself. Answers the plan with `path` and the `bytes` written."""
+        window = (org, since, until, sections)
+        if plan is not None:
+            if read_rows or any(arg is not None for arg in window):
+                raise TypeError("export() takes a plan or a window to plan, not both")
+        elif since is None or until is None:
+            raise TypeError("export() takes a plan, or since and until")
+        else:
             plan = await self.plan(
                 org=org, since=since, until=until, sections=sections, read_rows=read_rows
             )
@@ -137,7 +142,10 @@ class ComplianceClient:
         try:
             with out:
                 async with self._agent.transport.stream(
-                    stream["path"], json=stream["body"], read_timeout_s=STREAM_READ_TIMEOUT_S
+                    stream["path"],
+                    json=stream["body"],
+                    read_timeout_s=STREAM_READ_TIMEOUT_S,
+                    accept="application/zip",
                 ) as resp:
                     chunks = resp.aiter_bytes()
                     while True:

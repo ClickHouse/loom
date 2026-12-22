@@ -1976,8 +1976,9 @@ class BackendUnavailableError(LoomServerError):
     a 5 s wait when the bot's spend could not be read: nothing ran.
     `compliance.export` and its pack route answer it with `reason: "evidence_unavailable"`
     and a 5 s wait when no audit key is active, a section's estimate or first read failed
-    (`section` names it), the export's audit row could not be written, or the export
-    lease could not be taken: no pack was written; resend the call.
+    (`section` names it), the export lease could not be read, or, on the route, the
+    export's audit row could not be written, the lease was lost or the steps before the
+    stream ran out of time: no pack was written; resend the call.
 
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be

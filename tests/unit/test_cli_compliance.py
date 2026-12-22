@@ -239,6 +239,53 @@ async def test_export_plans_the_window_when_it_is_given_no_plan(env, monkeypatch
     assert (env / "pack.zip").read_bytes() == PACK
 
 
+async def test_a_plan_beside_a_window_is_refused_before_anything_is_sent(env, monkeypatch):
+    """A plan holds its own window: one sent beside another would be dropped unseen."""
+    seen = _serve(monkeypatch, PACK)
+    since, until = window_of("2026-01-01", "2026-01-31")
+    async with Agent("acme", base_url=SERVER, api_key=_jwt("acme")) as agent:
+        plan = await agent.compliance.plan(since=since, until=until)
+        for extra in (
+            {"since": since},
+            {"until": until},
+            {"org": "globex"},
+            {"sections": ["audit"]},
+            {"read_rows": True},
+        ):
+            with pytest.raises(TypeError, match="not both"):
+                await agent.compliance.export("pack.zip", plan=plan, **extra)
+    assert [path for path, _ in seen] == ["/v1/compliance.export"]
+    assert not (env / "pack.zip").exists()
+
+
+async def test_a_pack_is_written_under_session_protection(env, monkeypatch, tmp_path) -> None:
+    """The zip is asked for as a zip and read as bytes: no event-stream observer refuses
+    it, and no session family is marked protected for it."""
+    from loom.session_protection import SessionProtection
+
+    accepted: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent = json.loads(request.content) if request.content else {}
+        if request.url.path == "/v1/compliance.export":
+            return httpx.Response(200, json=_plan(sent))
+        if request.url.path == "/v1/compliance/pack":
+            accepted.append(request.headers["Accept"])
+            return httpx.Response(200, content=PACK, headers={"content-type": "application/zip"})
+        return httpx.Response(404, json={})
+
+    family = SessionProtection.create(base=tmp_path / "family")
+    since, until = window_of("2026-01-01", "2026-01-31")
+    async with Agent(
+        "acme", base_url=SERVER, api_key=_jwt("acme"), session_protection=family
+    ) as agent:
+        agent.transport._client._transport = httpx.MockTransport(respond)
+        out = await agent.compliance.export("pack.zip", since=since, until=until)
+    assert accepted == ["application/zip"]
+    assert out["bytes"] == len(PACK) and (env / "pack.zip").read_bytes() == PACK
+    assert not family.protected
+
+
 def test_a_file_that_cannot_be_written_exits_1_saying_so(env, monkeypatch, capsys) -> None:
     """A full disk is the local file's failure, not a cut stream."""
 

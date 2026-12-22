@@ -60,6 +60,7 @@ from server.settings import settings
 KEY_TEXT: Final = "The audit key could not be opened; no pack was exported."
 SECTION_TEXT: Final = "The {section} section could not be read; no pack was exported."
 AUDIT_TEXT: Final = "The export could not be audited; no pack was exported."
+LEASE_TEXT: Final = "The export lease could not be read; no pack was exported."
 RUNNING_TEXT: Final = (
     "An evidence pack of org {org} is being exported; one export per org runs at a time."
     " Try again when it ends."
@@ -169,19 +170,30 @@ async def prepare(auth: AuthInfo | None, input: ComplianceExportInput, *, now: d
     return await plan_window(auth, input, await check_request(input, now=now))
 
 
+async def _export_running(org: str) -> bool:
+    """Whether an export of `org` holds its lease; a lease store that cannot answer is the
+    503 the stream route answers for it."""
+    try:
+        return await leases.has_live_holder(lease_name(org))
+    except Exception as e:  # a lease nobody could read refuses the plan, as the route
+        raise BackendUnavailableError(
+            LEASE_TEXT, reason="evidence_unavailable", retry_after_s=5
+        ) from e
+
+
 async def handle_compliance_export(input: ComplianceExportInput) -> ComplianceExportOutput:
     try:
         window = await check_request(input, now=utc_now())
         # Read before the counts, so a running export is answered without them; the route
         # takes the org's lease after its own counts instead.
-        if await leases.has_live_holder(lease_name(input.org)):
+        if await _export_running(input.org):
             raise PreconditionFailedError(
                 RUNNING_TEXT.format(org=input.org), reason="export_running"
             )
         plan = await plan_window(current_auth(), input, window)
     except LoomServerError as e:
-        if 400 <= e.status_code < 500:
-            record_compliance_export("refused", 0, 0.0)
+        result = "refused" if 400 <= e.status_code < 500 else "failed"
+        record_compliance_export(result, 0, 0.0)
         raise
     return ComplianceExportOutput(
         org=plan.org,

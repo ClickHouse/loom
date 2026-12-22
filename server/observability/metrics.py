@@ -1066,8 +1066,8 @@ def _init_compliance_instruments(meter: Any) -> None:
     _compliance_exports = meter.create_counter(
         name="loom.compliance.exports",
         description="Evidence pack exports by result: ok (the pack was sent whole), refused (a "
-        "4xx before the stream) or failed (a section, the key or the audit row failed, or the "
-        "stream was cut)",
+        "4xx before the stream) or failed (a 5xx before the stream, or a stream that stopped "
+        "short)",
         unit="1",
     )
     _compliance_export_bytes = meter.create_histogram(

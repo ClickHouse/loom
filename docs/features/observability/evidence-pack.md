@@ -98,7 +98,11 @@ Each export writes a `compliance.export` audit row when it starts and a
 stream stopped before that row, for a failed read, the size limit, a lost lease, a client
 that left or an audit row that could not be written, holds no signature and never
 verifies, even with its central directory rebuilt from the entries it holds; its export
-row is `failed` and a `compliance.export_failed` audit row names the reason.
+row is `failed` and a `compliance.export_failed` audit row names the reason. An export
+refused once its row is written ends the same way: its `compliance.export` audit row
+could not be written, its lease was lost, or the steps before the stream ran out of time
+(`prepare_timeout`). The export lease is given back before a whole pack's response ends,
+so the org's next export can start at once.
 
 ## Verifying
 
@@ -112,11 +116,11 @@ SHA-256 against the signed note, then each listed file's SHA-256 and size, read 
 a time, and refuses a file the manifest does not list or a name the zip holds twice. It
 needs the `cryptography` package (`pip install 'clickhouse-loom[compliance]'`).
 
-| Exit | Meaning                                                                                                                                     |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | verified                                                                                                                                    |
-| 1    | a file or the manifest was changed, a file is missing, unlisted or in the zip twice, or the signature is by no key of the history or pinned |
-| 2    | incomplete or unreadable: no central directory (an export cut short), no manifest or signature, or no `cryptography`                        |
+| Exit | Meaning                                                                                                                                                                             |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | verified                                                                                                                                                                            |
+| 1    | a file or the manifest was changed, a file is missing, unlisted or in the zip twice, or the signature is by no key of the history or pinned                                         |
+| 2    | incomplete or unreadable: no central directory (an export cut short), no manifest or signature, a file encrypted or compressed by a method the verifier lacks, or no `cryptography` |
 
 A pack signed before a key rotation verifies after it: the manifest carries every key's
 public half. The key history travels with the pack, so whoever rewrites the history and

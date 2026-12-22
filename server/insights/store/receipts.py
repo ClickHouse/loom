@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from server.core.ch import CHClient
+from server.core.ch import STOPS_WHEN_CUT, CHClient
 from server.core.ch_stream import stream_rows
 from server.core.naming import mirror_name_sql, reserved_name_sql
 from server.core.repo_base import _CHClient
@@ -357,8 +357,10 @@ async def summary_page(
     for lo, hi in months(since, until):
         params = {**scope.params, "org": org, "lo": lo, "hi": hi}
         page: list[dict[str, Any]] = []
-        # Closed with this generator, so a reader that stops mid-month ends the response.
-        async with aclosing(stream_rows(ch, summary_sql(scope), params)) as groups:
+        # Closed with this generator, so a reader that stops mid-month ends the response,
+        # and sent read-only, so ClickHouse then stops the month's statement too.
+        month = stream_rows(ch, summary_sql(scope), params, settings=STOPS_WHEN_CUT)
+        async with aclosing(month) as groups:
             async for group in groups:
                 page.append(group)
                 if len(page) >= limit:

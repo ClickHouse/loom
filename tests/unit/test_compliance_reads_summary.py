@@ -102,11 +102,13 @@ async def test_one_statement_a_month_each_paged_as_it_streams() -> None:
         assert SCOPE.where in sql and params["ns_list"] == ["team"] and params["org"] == "acme"
         assert sql.endswith("FORMAT JSONEachRow")
         assert "GROUP BY day, namespace, operation, bot, leg, person" in sql
-    # Counts are numbers, as in the rows file, and a month streams with no time limit.
+    # Counts are numbers, as in the rows file, and a month streams with no time limit,
+    # read-only, so ClickHouse stops a month's statement whose stream the pack closed.
     assert all(isinstance(g["receipts"], int) for p in pages for g in p)
     for settings in ch.settings:
         assert settings["max_execution_time"] == 0
         assert settings["output_format_json_quote_64bit_integers"] == 0
+        assert settings["readonly"] == 2
 
 
 async def test_a_summary_closed_mid_month_gives_its_response_back_at_once() -> None:

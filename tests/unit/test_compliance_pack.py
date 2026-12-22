@@ -141,6 +141,24 @@ async def test_a_read_that_fails_on_a_later_page_leaves_no_manifest(monkeypatch,
     assert result.code == 2 and "incomplete" in result.message
     assert got.audit == [] and got.rows == []
     assert not hold.finished
+    assert not hold.lease.released  # the stream's own failure path gives it back
+
+
+async def test_the_lease_is_given_back_after_the_done_row_before_the_body_ends(monkeypatch):
+    """A client reads the response's end only once the body has ended, so the org is free
+    for its next export by then; the done row is written while the lease still holds."""
+    fake_audit_key(monkeypatch)
+    got = capture(monkeypatch)
+    hold = hold_of(plan_of(["audit"]), {"audit": [AUDIT]})
+    rows_at_release: list[list[str]] = []
+
+    async def release() -> None:
+        rows_at_release.append([r["state"] for r in got.rows])
+
+    monkeypatch.setattr(hold.lease, "release", release)
+    data, error = await stream(hold)
+    assert error is None and data
+    assert rows_at_release == [["done"]]
 
 
 async def test_a_pack_that_grows_past_max_bytes_stops(monkeypatch, tmp_path):

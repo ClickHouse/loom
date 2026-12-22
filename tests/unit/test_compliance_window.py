@@ -159,6 +159,30 @@ async def test_an_export_running_refuses_the_plan(ready, monkeypatch) -> None:
     assert all(reader.counted == 0 for reader in ready.values())
 
 
+async def test_a_lease_store_that_cannot_answer_refuses_the_plan_as_the_route(
+    ready, monkeypatch
+) -> None:
+    """The plan's 503 is the stream route's for the same outage, with its wait, and is
+    counted `failed` as the route counts it."""
+    recorded: list[str] = []
+
+    async def down(name: str) -> bool:
+        raise ConnectionError("lease store down")
+
+    monkeypatch.setattr(pack.leases, "has_live_holder", down)
+    monkeypatch.setattr(
+        pack, "record_compliance_export", lambda result, *_: recorded.append(result)
+    )
+    with pytest.raises(BackendUnavailableError) as refused:
+        await pack.handle_compliance_export(_input())
+    detail = refused.value.to_detail()
+    assert (detail["reason"], detail["retry_after_s"]) == ("evidence_unavailable", 5)
+    assert refused.value.message == pack.LEASE_TEXT
+    assert isinstance(refused.value.__cause__, ConnectionError)
+    assert recorded == ["failed"]
+    assert all(reader.counted == 0 for reader in ready.values())
+
+
 async def test_a_pack_over_max_bytes_is_refused_with_each_files_estimate(ready, monkeypatch):
     monkeypatch.setattr(pack.settings, "compliance_export_max_bytes", 67_108_864)
     ready["audit"].size = 80 * 1024 * 1024

@@ -16,13 +16,14 @@ imported only when a signature is checked.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import zipfile
 import zlib
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import IO, Any, Final
 
 EXIT_VERIFIED, EXIT_INVALID, EXIT_UNREADABLE = 0, 1, 2
 FORMAT: Final = "loom-evidence-pack/1"
@@ -114,33 +115,64 @@ def _signer(body: str, lines: list[str], history: list[tuple[str, str]]) -> tupl
     return signed
 
 
-class _Altered(Exception):
-    """A member that does not read back as it was written (its CRC or its deflate
-    stream is broken): it was changed inside the archive."""
+class _Unchecked(Exception):
+    """A member that could not be checked, and the pack's result for it."""
 
-    def __init__(self, name: str) -> None:
-        super().__init__(name)
-        self.name = name
+    def __init__(self, result: Result) -> None:
+        super().__init__(result.message)
+        self.result = result
+
+
+# Members whose decoders raise only on bytes that do not read back as written: the
+# method of every member an export writes (deflate), and of a member stored as is.
+_METHODS: Final = (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED)
+# A broken CRC or stream: the member was changed inside the archive.
+_BROKEN: Final = (zipfile.BadZipFile, zlib.error, EOFError)
+# An encrypted member (RuntimeError) or a flag this reader lacks (NotImplementedError).
+_SEALED: Final = (RuntimeError, NotImplementedError)
+
+
+def _unreadable(name: str) -> _Unchecked:
+    return _Unchecked(
+        Result(
+            EXIT_UNREADABLE,
+            f"{name} cannot be read here: it is encrypted or compressed by a method this"
+            " reader lacks",
+            name,
+        )
+    )
+
+
+@contextlib.contextmanager
+def _member(pack: zipfile.ZipFile, name: str) -> Iterator[IO[bytes]]:
+    """The member opened for reading; _Unchecked when it is changed or cannot be read. No
+    decoder but deflate's and a stored member's runs on a pack someone hands over."""
+    if pack.getinfo(name).compress_type not in _METHODS:
+        raise _unreadable(name)
+    try:
+        with pack.open(name) as member:
+            yield member
+    except _BROKEN as e:
+        raise _Unchecked(
+            Result(EXIT_INVALID, f"{name} was changed: it does not read back", name)
+        ) from e
+    except _SEALED as e:
+        raise _unreadable(name) from e
 
 
 def _read(pack: zipfile.ZipFile, name: str) -> bytes:
-    try:
-        return pack.read(name)
-    except (zipfile.BadZipFile, zlib.error, EOFError) as e:
-        raise _Altered(name) from e
+    with _member(pack, name) as member:
+        return member.read()
 
 
 def _digest(pack: zipfile.ZipFile, name: str) -> tuple[str, int]:
     """The member's sha256 and size, read in chunks: a section file can be larger than
     memory."""
     digest, size = hashlib.sha256(), 0
-    try:
-        with pack.open(name) as member:
-            while chunk := member.read(_CHUNK):
-                digest.update(chunk)
-                size += len(chunk)
-    except (zipfile.BadZipFile, zlib.error, EOFError) as e:
-        raise _Altered(name) from e
+    with _member(pack, name) as member:
+        while chunk := member.read(_CHUNK):
+            digest.update(chunk)
+            size += len(chunk)
     return digest.hexdigest(), size
 
 
@@ -158,8 +190,8 @@ def verify_pack(path: str, *, trusted_keys: Sequence[str] = ()) -> Result:
     try:
         with zipfile.ZipFile(path) as pack:
             return _verify(pack, trusted_keys)
-    except _Altered as e:
-        return Result(EXIT_INVALID, f"{e.name} was changed: it does not read back", e.name)
+    except _Unchecked as e:
+        return e.result
     except (zipfile.BadZipFile, OSError, EOFError):
         return Result(
             EXIT_UNREADABLE,

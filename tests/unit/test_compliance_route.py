@@ -7,6 +7,7 @@ stopped process written `failed` with a version above their own."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
 from collections.abc import AsyncIterator, Sequence
@@ -205,6 +206,47 @@ async def test_a_lease_lost_before_the_stream_refuses_and_records_why(monkeypatc
     assert [e for e, _ in world.got.audit] == ["compliance.export", "compliance.export_failed"]
     assert world.got.audit[1][1]["reason"] == "lease_lost"
     assert world.metrics == ["failed"]
+
+
+async def test_an_export_that_cannot_be_audited_is_written_failed(monkeypatch) -> None:
+    """The `compliance.export` row is not written: the export's row, `running` by then,
+    is written `failed` with the `compliance.export_failed` row, and the lease given back."""
+    world = World(monkeypatch, ["audit"])
+    world.got = capture(monkeypatch, audit_fails=True)
+    with pytest.raises(BackendUnavailableError) as refused:
+        await world.post()
+    assert refused.value.message == routes.pack.AUDIT_TEXT
+    assert [(r["state"], r["error"]) for r in world.got.rows] == [
+        ("running", ""),
+        ("failed", "audit_failed"),
+    ]
+    assert [e for e, _ in world.got.audit] == ["compliance.export_failed"]
+    assert world.lease is not None and world.lease.released
+    assert world.metrics == ["failed"]
+
+
+async def test_steps_that_run_out_of_time_leave_the_export_failed(monkeypatch) -> None:
+    """The prepare timeout cancels the renewal after the `compliance.export` row: the
+    export's row and the trail say it failed before the timeout's 503 is answered."""
+
+    class Hung(FakeLease):
+        async def renew(self) -> bool:
+            await asyncio.Event().wait()  # a renewal that never answers
+            return True
+
+    world = World(monkeypatch, ["audit"])
+    world.lease = Hung()
+    monkeypatch.setattr(routes, "PREPARE_TIMEOUT_S", 0.05)
+    with pytest.raises(BackendUnavailableError) as late:
+        await world.post()
+    assert late.value.message == routes.TIMEOUT_TEXT
+    assert [(r["state"], r["error"]) for r in world.got.rows] == [
+        ("running", ""),
+        ("failed", "prepare_timeout"),
+    ]
+    assert [e for e, _ in world.got.audit] == ["compliance.export", "compliance.export_failed"]
+    assert world.got.audit[1][1]["reason"] == "prepare_timeout"
+    assert world.lease.released and world.metrics == ["failed"]
 
 
 async def test_a_lease_taken_long_before_the_stream_starts_it_with_a_whole_half_ttl(

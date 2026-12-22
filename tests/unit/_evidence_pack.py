@@ -83,9 +83,18 @@ def capture(monkeypatch: pytest.MonkeyPatch, *, audit_fails: bool = False) -> Ca
     return got
 
 
+class BodyLease:
+    """The org's lease as the body sees it: given back once the done row is written."""
+
+    released = False
+
+    async def release(self) -> None:
+        self.released = True
+
+
 def hold_of(plan: pack.Plan, pages: Pages) -> routes._Hold:
     return routes._Hold(
-        lease=None,  # type: ignore[arg-type]  # the body never touches the lease
+        lease=BodyLease(),  # type: ignore[arg-type]  # the body only releases it
         plan=plan,
         opened=opened_of(pages),
         export_id="e-1",

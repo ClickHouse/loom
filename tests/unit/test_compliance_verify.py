@@ -127,14 +127,78 @@ async def test_a_member_named_twice_exits_1_naming_it(monkeypatch, tmp_path):
 
 async def test_a_section_file_is_hashed_in_chunks_never_read_whole(monkeypatch, tmp_path):
     data = await _pack(monkeypatch)
-    read = zipfile.ZipFile.read
+    read = zipfile.ZipExtFile.read
 
-    def manifest_only(self: zipfile.ZipFile, name: str, pwd: bytes | None = None) -> bytes:
-        assert name in ("manifest.json", "manifest.sig"), name
-        return read(self, name, pwd)
+    def chunked(self: zipfile.ZipExtFile, n: int | None = -1) -> bytes:
+        assert (n or -1) > 0 or self.name in ("manifest.json", "manifest.sig"), self.name
+        return read(self, n)
 
-    monkeypatch.setattr(zipfile.ZipFile, "read", manifest_only)
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", chunked)
     assert _check(tmp_path, data)[0] == 0
+
+
+def _flagged(data: bytes, name: str, flags: int) -> bytes:
+    """The pack with `flags` set on member `name` in its central directory entry, where
+    the reader takes them from."""
+    out = bytearray(data)
+    entry = data.find(b"PK\x01\x02")
+    while True:
+        length = int.from_bytes(data[entry + 28 : entry + 30], "little")
+        if data[entry + 46 : entry + 46 + length] == name.encode():
+            break
+        entry = data.find(b"PK\x01\x02", entry + 4)
+    out[entry + 8] |= flags
+    return bytes(out)
+
+
+@pytest.mark.parametrize(
+    ("name", "flags"),
+    [("audit.jsonl", 0x01), ("audit.jsonl", 0x20), ("manifest.json", 0x01)],
+    ids=["encrypted", "a flag the reader lacks", "an encrypted manifest"],
+)
+async def test_a_member_this_reader_cannot_open_exits_2_naming_it(
+    monkeypatch, tmp_path, name, flags
+):
+    """A handed-over pack is untrusted: a member flagged encrypted or carrying a flag the
+    reader lacks gives the one-line result, never a traceback."""
+    data = _flagged(await _pack(monkeypatch), name, flags)
+    assert _check(tmp_path, data) == (
+        2,
+        f"{name} cannot be read here: it is encrypted or compressed by a method this reader lacks",
+    )
+
+
+async def test_a_member_of_another_method_is_never_decoded(monkeypatch, tmp_path):
+    """Only deflate and stored members are opened: another method's decoder, whose errors
+    are its own, never runs on a pack someone hands over."""
+    members = _members(await _pack(monkeypatch))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        for name, data in members.items():
+            method = zipfile.ZIP_BZIP2 if name == "audit.jsonl" else zipfile.ZIP_DEFLATED
+            z.writestr(name, data, compress_type=method)
+    opened = zipfile.ZipFile.open
+
+    def never_bzip2(self: zipfile.ZipFile, name, *args, **kwargs):
+        assert name != "audit.jsonl", "a bzip2 member was decoded"
+        return opened(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", never_bzip2)
+    assert _check(tmp_path, out.getvalue()) == (
+        2,
+        "audit.jsonl cannot be read here: it is encrypted or compressed by a method this"
+        " reader lacks",
+    )
+
+
+async def test_a_stored_member_with_the_same_bytes_verifies(monkeypatch, tmp_path):
+    """A pack zipped again with its files stored as is still holds the bytes signed."""
+    members = _members(await _pack(monkeypatch))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as z:
+        for name, data in members.items():
+            z.writestr(name, data)
+    assert _check(tmp_path, out.getvalue())[0] == 0
 
 
 async def test_an_altered_manifest_exits_1(monkeypatch, tmp_path):
