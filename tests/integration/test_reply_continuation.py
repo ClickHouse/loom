@@ -343,6 +343,22 @@ def _served(pages: list[dict[str, Any]], shape: ReplyShape) -> Units:
     return _digested(Units(whole.field, text, items), shape)
 
 
+def _unpaired(pages: list[dict[str, Any]], full: dict[str, Any], shape: ReplyShape) -> str | None:
+    """How the pages part a list paired with one the shape cuts from that list's items
+    (`ReplyShape.paired`): the first page whose entries are not those of the items it holds,
+    in order; None when every page keeps each entry beside its item. An item clipped across
+    pages holds its entry on each of them."""
+    for path, twin in shape.paired:
+        held = value_at(full, twin)
+        at = 0
+        for n, page in enumerate(pages if isinstance(held, list) else []):
+            items = value_at(page, path) or []
+            if value_at(page, twin) != held[at : at + len(items)]:
+                return f"page {n} holds {twin} entries apart from the {path} it holds"
+            at += len(items) - (1 if items and _clipped_field(items[-1]) else 0)
+    return None
+
+
 def _budget_that_cuts(least: int, size: int) -> int | None:
     """A budget that cuts an answer of `size` into a few pages: a third of it, or halfway
     from the least budget the server serves it in to its size when that least is more;
@@ -453,6 +469,10 @@ def _walk_one(t: Tenant, op: Operation, seed: _Seed, walked: Walked) -> None:
             f"{len(pages)} pages served {len(served.text)} of {len(units.text)} characters "
             f"and {len(served.items)} of {len(units.items)} items, or not as the uncut answer"
         )
+        return
+    apart = _unpaired(pages, full, shape)
+    if apart is not None:
+        walked.failures[op.name] = apart
         return
     walked.cut.append(op.name)
 

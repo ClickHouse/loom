@@ -572,11 +572,13 @@ def _resumed(
 ) -> tuple[ReplyShape, _Offset]:
     """`payload`, an answer of an `OFFSET` shape, served from `at`: the shape resolved on
     the uncut answer, so every page counts the same positions (`resolved_shape`), and the
-    page (`read_envelope.skip_served`), which says `set_changed` when the uncut answer
-    digests otherwise than the page `at` continues."""
+    page (`read_envelope.skip_served`), with the entries of a paired list past those of the
+    items earlier pages served (`ReplyShape.paired`), which says `set_changed` when the
+    uncut answer digests otherwise than the page `at` continues."""
     shape = resolved_shape(payload, shape, measure)
     units = serve_units(payload, kind=shape.kind, paths=shape.paths, lead=shape.lead_of(payload))
-    digest = reply_digest(units, shape.per_call)
+    twins = _twins(payload, shape)
+    digest = reply_digest(units, shape.per_call, [held for _, _, held in twins])
     resumed = skip_served(
         payload,
         units,
@@ -585,9 +587,37 @@ def _resumed(
         item_offset=at.item_offset,
         clip=shape.clip if shape.kind == "items" else (),
     )
+    page = with_values(
+        resumed.payload,
+        {twin: held[resumed.skipped_by_path.get(path, 0) :] for path, twin, held in twins},
+    )
     if at.digest is not None and at.digest != digest:
-        resumed = dataclasses.replace(resumed, payload={**resumed.payload, "set_changed": True})
+        page["set_changed"] = True
+    resumed = dataclasses.replace(resumed, payload=page)
     return shape, _Offset(at.offset, resumed, at.digest or digest)
+
+
+def _twins(payload: Mapping[str, Any], shape: ReplyShape) -> list[tuple[str, str, list[Any]]]:
+    """The lists `shape` pairs with one of its lists (`ReplyShape.paired`), as (that list's
+    path, the paired list's, the paired list), each one `payload` holds."""
+    return [
+        (path, twin, held)
+        for path, twin in shape.paired
+        if isinstance(held := value_at(payload, twin), list)
+    ]
+
+
+def _with_lists(
+    payload: dict[str, Any], shape: ReplyShape, lists: Mapping[str, list[Any]]
+) -> dict[str, Any]:
+    """`payload` with the list at each path of `lists` replaced by a prefix of it, and each
+    list paired with one of them (`ReplyShape.paired`) cut to that prefix's length."""
+    twins = {
+        twin: held[: len(lists[path])]
+        for path, twin, held in _twins(payload, shape)
+        if path in lists
+    }
+    return with_values(payload, {**lists, **twins})
 
 
 def _served(payload: dict[str, Any], shape: ReplyShape, offset: _Offset | None) -> Fitted:
@@ -607,7 +637,7 @@ def _lead_overflows(fit: _Fit) -> bool:
         return False
     lists = lists_at(fit.payload, fit.shape.paths)
     held = sum(len(items) for _, items in lists)
-    empty = with_values(fit.payload, {path: [] for path, _ in lists})
+    empty = _with_lists(fit.payload, fit.shape, {path: [] for path, _ in lists})
     skeleton = fit.with_cut(empty, Cut(reason=fit.reason, dropped=held), fit.placeholder())
     return fit.measure.whole(skeleton) > fit.chars
 
@@ -670,11 +700,12 @@ async def _fit_items(fit: _Fit) -> Fitted:
     key = fit.first_clip(flat[0]) if flat else None
     if base > fit.chars:
         raise fit.refuse(base + (_least(flat[0], key, fit) if flat else 0))
-    # A list's derived fields ride with its last item: the skeleton left them out.
-    derived = _derived_sizes(fit, lists)
+    # A list's paired entries ride with their items, and its derived fields with its last
+    # item: the skeleton left them out.
+    riding = _riding_sizes(fit, lists)
     k, used = 0, base
     for item in flat:
-        used += fit.measure.item(item) + derived.get(k, 0)
+        used += fit.measure.item(item) + riding.get(k, 0)
         if used > fit.chars:
             break
         k += 1
@@ -725,17 +756,23 @@ async def _lead_alone(
     return Fitted(payload, [*fit.skipped, *flat], cut, _kept_counts(lists, 0, fit.offset))
 
 
-def _derived_sizes(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> dict[int, int]:
-    """For the serve-order index of each list's last item, the room the fields rendered
-    from the list take (`ReplyShape.derived`), which a reply keeping that item carries."""
+def _riding_sizes(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> dict[int, int]:
+    """For the serve-order index of an item, the room a reply keeping it takes beside it:
+    its entry in each list paired with its list (`ReplyShape.paired`) and, for a list's
+    last item, the fields rendered from the list (`ReplyShape.derived`)."""
     sizes: dict[int, int] = {}
+    twins = _twins(fit.payload, fit.shape)
     end = 0
     for path, items in lists:
+        for of, _, held in twins:
+            if of == path:
+                for i, entry in enumerate(held[: len(items)], start=end):
+                    sizes[i] = sizes.get(i, 0) + fit.measure.item(entry)
         end += len(items)
         fields = [(f, value_at(fit.payload, f)) for f in derived_of(fit.shape, (path,))]
         size = sum(fit.measure.item({f: v}) for f, v in fields if v is not None)
         if items and size:
-            sizes[end - 1] = size
+            sizes[end - 1] = sizes.get(end - 1, 0) + size
     return sizes
 
 
@@ -772,7 +809,9 @@ def _shortened(
         if len(by_path[path]) < len(held) or (clipped and held and at == 0):
             cut_paths.append(path)
         at += len(held)
-    payload = without(with_values(fit.payload, by_path), derived_of(fit.shape, cut_paths))
+    payload = without(
+        _with_lists(fit.payload, fit.shape, by_path), derived_of(fit.shape, cut_paths)
+    )
     if fit.shape.kind == "rows" and "row_count" in payload:
         payload["row_count"] = k
     return payload
@@ -856,7 +895,7 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
     lists = lists_at(fit.payload, fit.shape.paths) if lead else []
     flat = [item for _, items in lists for item in items]
     rest = without(
-        with_values(fit.payload, {path: [] for path, _ in lists}),
+        _with_lists(fit.payload, fit.shape, {path: [] for path, _ in lists}),
         derived_of(fit.shape, (key, *(path for path, _ in lists))),
     )
 

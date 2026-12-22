@@ -378,6 +378,15 @@ knowledge_query = Operation(
     required_role=Role.VIEWER,
     audit=False,
     maturity="experimental",
+    # The rows are cut, and each page holds the row ids of the rows it holds; a cut
+    # continues by replay.
+    reply_shape=ReplyShape(
+        kind="items",
+        paths=("rows",),
+        paired=(("rows", "row_ids"),),
+        narrow=("limit",),
+        resume=OFFSET,
+    ),
 )
 
 knowledge_inspect = Operation(

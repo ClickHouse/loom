@@ -216,6 +216,7 @@ DECLARED = {
     "insights.query": ("rows", ("rows",), ("limit", "sql")),
     "context.fetch": ("ranges", ("content",), ("limit", "pattern")),
     "knowledge.source.live": ("ranges", ("document.text",), ()),
+    "knowledge.query": ("items", ("rows",), ("limit",)),
     "ops.incidents": ("items", ("incidents", "objectives"), ()),
     "session.brief_list": ("items", ("briefs",), ()),
     "knowledge.get": ("self", ("content",), ("chars", "lines")),
@@ -371,6 +372,28 @@ def test_a_field_the_digest_leaves_out_is_an_item_field_of_a_replay():
         assert shape.kind == "items" and shape.resume == OFFSET, name
         models = [model for path in shape.paths for model in _item_models(op, path)]
         assert all(any(f in m.model_fields for m in models) for f in fields), name
+
+
+# The lists that hold one entry per item of a list the shape cuts, by op.
+PAIRED = {"knowledge.query": (("rows", "row_ids"),)}
+
+
+def test_a_paired_list_is_one_of_the_answer_beside_a_list_the_shape_cuts():
+    """A list that holds an entry per item of another (a query's row ids) is paired with it
+    on a shape that cuts that list, so no page parts an entry from its item."""
+    declared = {
+        op.name: op.reply_shape.paired
+        for op in ALL_OPERATIONS
+        if op.reply_shape and op.reply_shape.paired
+    }
+    assert declared == PAIRED
+    for name, pairs in declared.items():
+        op = BY_NAME[name]
+        fields = op.output_model.model_fields
+        for path, twin in pairs:
+            assert op.reply_shape.kind == "items" and path in op.reply_shape.paths, name
+            assert twin not in op.reply_shape.paths, name
+            assert typing.get_origin(fields[twin].annotation) is list, name
 
 
 def test_a_span_field_is_one_a_cut_of_the_paged_text_leaves_out():

@@ -93,6 +93,10 @@ class ReplyShape:
     # of an answer continued by `OFFSET` leaves out, so a replay says `set_changed` only
     # when what it serves changed.
     per_call: tuple[str, ...] = ()
+    # items: (path, the dotted path of a list holding one entry per item there, in order):
+    # every page holds the second list's entries for the items it holds of the first, so
+    # each entry stays beside its item (a query's rows and each row's ids).
+    paired: tuple[tuple[str, str], ...] = ()
 
     def lead_of(self, payload: Mapping[str, Any]) -> str | None:
         """The field of `payload` that leads: the first of `lead` that holds text there;

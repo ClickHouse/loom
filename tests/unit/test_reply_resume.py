@@ -343,6 +343,35 @@ async def test_an_age_counted_to_the_call_is_no_change_between_pages():
     assert moved.payload["set_changed"] is True
 
 
+async def test_a_paired_list_keeps_each_entry_beside_its_item_on_every_page():
+    """`knowledge.query`'s `row_ids` holds each row's ids: every page holds the ids of the
+    rows it holds, in order, and a replay whose ids alone changed says `set_changed`."""
+    shape = BY_NAME["knowledge.query"].reply_shape
+    assert shape is not None and shape.paired == (("rows", "row_ids"),)
+    rows = [[f"r{i:02d}", "x" * 200] for i in range(30)]
+    payload = {"rows": rows, "row_ids": [[i, 100 + i] for i in range(30)], "complete": True}
+    pages = await _walk(payload, shape, 2_000)
+    assert len(pages) >= 3
+    for page in pages:
+        assert [ids[0] for ids in page.payload["row_ids"]] == [
+            int(row[0][1:]) for row in page.payload["rows"]
+        ]
+    assert [row for page in pages for row in page.payload["rows"]] == rows
+    assert [ids for page in pages for ids in page.payload["row_ids"]] == payload["row_ids"]
+    arguments = pages[0].payload["cut"]["next"]["arguments"]
+    renumbered = {**payload, "row_ids": [[i, 200 + i] for i in range(30)]}
+    moved = await _page(renumbered, shape, 2_000, args=arguments, at=_at(arguments))
+    assert moved.payload["set_changed"] is True
+    assert moved.payload["row_ids"][0] == [
+        arguments["reply_offset"],
+        200 + arguments["reply_offset"],
+    ]
+    # An aggregate's answer holds no ids, and its rows page as any list does.
+    totals = await _walk({**payload, "row_ids": []}, shape, 2_000)
+    assert [row for page in totals for row in page.payload["rows"]] == rows
+    assert all(page.payload["row_ids"] == [] for page in totals)
+
+
 async def test_an_offset_past_the_end_serves_nothing_and_names_no_next():
     page = await _page({"rows": _rows(5)}, DEFAULT_SHAPE, 4_000, at=ResumeAt(99))
     assert page.payload["rows"] == [] and "cut" not in page.payload
@@ -454,3 +483,6 @@ def test_the_digest_names_the_field_the_text_and_the_items():
     aged = Units("body", "text", [{"a": 1, "age_s": 3.5}])
     assert reply_digest(aged, ("age_s",)) == reply_digest(items)
     assert reply_digest(aged) != reply_digest(items)
+    # A paired list is named with the items, and an answer with none digests as before.
+    assert reply_digest(items, (), [[[7]]]) != reply_digest(items, (), [[[8]]])
+    assert reply_digest(items, (), []) == reply_digest(items)

@@ -1064,10 +1064,11 @@ def serve_units(
     return Units(field, text if isinstance(text, str) else "", items)
 
 
-def reply_digest(units: Units, per_call: Sequence[str] = ()) -> str:
-    """32 hex characters naming `units`: a replay whose answer digests otherwise reads
-    something other than the page it continues. The item fields `per_call` names, which
-    each call counts anew (an age in seconds), are left out."""
+def reply_digest(units: Units, per_call: Sequence[str] = (), paired: Sequence[Any] = ()) -> str:
+    """32 hex characters naming `units`, and `paired`, the lists that hold an entry per
+    item: a replay whose answer digests otherwise reads something other than the page it
+    continues. The item fields `per_call` names, which each call counts anew (an age in
+    seconds), are left out."""
     items = units.items
     if per_call:
         items = [
@@ -1077,7 +1078,7 @@ def reply_digest(units: Units, per_call: Sequence[str] = ()) -> str:
             for item in items
         ]
     canonical = json.dumps(
-        [units.field, units.text, items],
+        [units.field, units.text, items, *paired],
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
