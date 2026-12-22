@@ -58,12 +58,14 @@ UNPROJECTED: dict[str, str] = {
     "CodeSymbolHistoryInput": "a per-symbol history read whole",
     "ConflictsAllowlistListInput": "a short admin list",
     "ConversationListInput": "messages carry content; a caller reads them whole",
+    "DelegationListInput": (
+        "at most 200 consents a page, eight short fields each, none of them text"
+    ),
     "ErasureListInput": "an admin history list read whole",
     "ErasureSuppressionsListInput": (
         "an admin list of short count entries, one per erased person, read whole"
     ),
     "FactsListInput": "graph rows read whole by the explorer",
-    "DelegationListInput": "at most 200 consents a page, eight short fields each, none of them text",
     "GrantsListInvitesInput": "seven short fields per open invitation, none of them text",
     "KnowledgeDedupListInput": "an admin list read whole",
     "LearningsListInput": "SDK-only",
@@ -95,8 +97,9 @@ PROJECTED = {
 def _list_inputs() -> dict[str, str]:
     """{class name: body} for every list-shaped input model on the wire."""
     out: dict[str, str] = {}
-    # A list input's bases: a plain model, the code identity or a mixin, then any further
-    # bases.
+    # A list input's bases: a plain model, the code identity or one of the reply and
+    # per-item mixins first, then any further bases; an input led by another base is
+    # outside the census.
     pat = re.compile(
         r"^class (\w*(?:List|Threads|Repos|History|Search)\w*Input)"
         r"\((?:BaseModel|_CodeIdentity|ReplyChars|ReplyResume|PerItemInput)(?:, \w+)*\):\n"

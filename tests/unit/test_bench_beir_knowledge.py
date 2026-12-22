@@ -278,13 +278,14 @@ def test_a_search_query_arm_scores_its_knowledge_section_at_the_op_defaults() ->
     literal = "dropped"
     with pytest.raises(SystemExit, match="literal passes failed"):
         bk.search(post, "o", "beir-x", {"q1": "x"}, {"q1": {"d1": 1}}, params, "search.query")
-    with pytest.raises(SystemExit, match="collapse_sections is refused"):
+    with pytest.raises(SystemExit, match="the harness holds it at its own default"):
         bk.arm_params(["collapse_sections=true"], "search.query")
 
 
-def test_a_search_query_arm_whose_named_reranker_never_ran_fails() -> None:
+def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
     """Fails when a `search.query` arm that names a reranker writes a report though no
-    answer's knowledge section names one: the treatment did not run."""
+    answer's knowledge section names one: the treatment did not run. An answer whose
+    section names the reranker is counted in `reranked`."""
     hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
     leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
     answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
@@ -301,7 +302,7 @@ def test_a_rerank_arm_is_a_search_field_the_harness_takes() -> None:
 
 
 def test_a_collapse_arm_is_refused() -> None:
-    with pytest.raises(SystemExit, match="collapse_sections is refused"):
+    with pytest.raises(SystemExit, match="the harness holds it at false"):
         bk.arm_params(["collapse_sections=true"])
     assert bk.arm_params(["search_mode=semantic"]) == {"search_mode": "semantic"}
 

@@ -258,8 +258,8 @@ def search(
     rows = []
     reranked = lexical_fired = literal_ran = 0
     sent = sent_params(op, params)
-    # Each document is scored once already. `search.query` keeps its default, so a
-    # default of that op is judged as an agent gets the section.
+    # Each document is scored once already. `search.query` keeps its own default: that op
+    # is judged as an agent gets the section.
     fixed = {"collapse_sections": False} if op == "knowledge.search" else {}
     for qid, text in queries.items():
         body = {

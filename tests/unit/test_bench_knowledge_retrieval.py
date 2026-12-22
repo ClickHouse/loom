@@ -509,11 +509,12 @@ def test_an_arm_may_not_send_an_empty_reranker(op: str) -> None:
     """Fails when an arm may send a `rerank` that names nothing: the server reads it as
     its default, which an arm on `knowledge.search` never runs with, so the same arm would
     mean `none` on one op and the default on the other, and a report would hold the arm to
-    a reranker it never named."""
-    for value in ("rerank=", 'rerank=""', "rerank=null"):
+    a reranker it never named. A value is stripped first, as the server reads it."""
+    for value in ("rerank=", 'rerank=""', "rerank=null", "rerank= ", 'rerank=" "'):
         with pytest.raises(SystemExit, match="rerank is refused empty"):
             parse_params([value], op)
     assert parse_params(["rerank=none"], op) == {"rerank": "none"}
+    assert parse_params(["rerank= none"], op) == {"rerank": "none"}
 
 
 @pytest.mark.parametrize(
