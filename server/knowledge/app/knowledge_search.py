@@ -1180,18 +1180,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     query_vec, rewrite = await gather_or_cancel(*reads)
     # Read once: every pass of the search fuses by it, and its preferences weigh by it.
     fusion = read_fusion(input.lexical_weight)
-    # Decided once: the legs fetch rows for them, the render applies them and `applied`
-    # names the rest (`hit_priors.unapplied`). A source filter that selects nothing ranks
-    # no hit, over which every preference is served as asked: the answer names none
-    # served otherwise, as it names no rewrite. A search whose hits are served as text
-    # (`document_fields` off) serves none: they weigh documents it does not read.
-    preferred: list[str]
-    if nothing:
-        preferred = list(input.prefer)
-    elif request.document_fields:
-        preferred = served_preferences(input, rewrite=bool(rewrite.vec))
-    else:
-        preferred = []
+    preferred = _search_preferences(request, nothing=nothing, rewrite=bool(rewrite.vec))
     endpoint = "" if recent else _rerank_endpoint(input)
     pool = _rerank_pool(endpoint)
     dropped = _Dropped()
@@ -1617,6 +1606,16 @@ async def _unanswered(org: str, legs: LegPools, hits: list[ChunkHit]) -> list[Ch
         for leg, pool in legs.pools.items()
     }
     return [h for h in hits if (h.namespace, h.source_uri) not in answered]
+
+
+def _search_preferences(request: SearchRequest, *, nothing: bool, rewrite: bool) -> list[str]:
+    # An empty selection has no hits to rank, so no preference went unserved.
+    if nothing:
+        return list(request.input.prefer)
+    # Text-only results omit the document fields that preferences weigh.
+    if not request.document_fields:
+        return []
+    return served_preferences(request.input, rewrite=rewrite)
 
 
 def served_preferences(input: KnowledgeSearchInput, *, rewrite: bool) -> list[str]:
