@@ -18,6 +18,7 @@ from server.memory.app import facts as facts_handlers
 from server.memory.app import facts_closure
 from server.memory.app import identity as identity_app
 from server.memory.app.facts_closure import not_transitive_text
+from tests.unit.ch_fake import identity_has_time
 
 SCOPE: dict[str, Any] = {"org": "o", "namespace": "n"}
 T0 = datetime(2026, 3, 1, tzinfo=UTC)
@@ -314,6 +315,7 @@ async def test_the_walks_statements_carry_the_requests_tag_and_memory_facts_clos
     # longer names the request; or when a read before or after the walk carries the
     # closure's tag. The identity's reads go through `ch`, so the names each statement
     # binds show which tag each read carries.
+    identity_has_time(monkeypatch)
     ch = ClosureCH(GRAPH)
     with query_tag("facts.traverse r1"):
         await _closure(monkeypatch, ch)
