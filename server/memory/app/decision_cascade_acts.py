@@ -193,7 +193,7 @@ async def _tombstone(head: MemoryRow, trace: str, *, keep_runs: bool = False) ->
         head, version=version, trace=trace, refuse_value=False, exact=True
     )
     try:
-        # A head that holds a procedure loses its run ledger with it.
+        # A head that holds a procedure loses its run ledger with it, unless `keep_runs`.
         with governance_journal.not_journalled("decision.cascade"):
             await handlers._retire_derived(
                 head, version=version, op="decision.cascade", keep_runs=keep_runs

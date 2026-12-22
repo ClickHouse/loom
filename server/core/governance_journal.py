@@ -669,7 +669,7 @@ _PATHS: dict[str, PathRule] = {
             "invalidates a cached answer whose cited code changed, which once restored fails "
             "the same hash check on its next read; and deletes an answer stored while an "
             "erasure or a redact may have passed it, with the answers quoting its memory "
-            "keys, whose removal that erasure or redact recorded"
+            "keys: a cached answer, which the next ask stores again"
         ),
     ),
     # A writer can store a procedure under a mined decision's key: `memory.set` keeps the
@@ -742,7 +742,11 @@ _PATHS: dict[str, PathRule] = {
         "housekeeping",
         _EVERY,
         "op",
-        reason="deletes a row a running or recent erasure raced or left; the erasure recorded it",
+        reason=(
+            "deletes a row a running or recent erasure raced or left, which the erasure "
+            "recorded; and, where the waiting erasures cannot be read and one is presumed, "
+            "the index copies of a namespace with no index, which no search reads"
+        ),
         governance=GOVERNANCE_TABLES,
     ),
     "pg.delivery": PathRule(

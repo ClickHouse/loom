@@ -458,12 +458,15 @@ def census_guard(strict_guard: None, monkeypatch: pytest.MonkeyPatch) -> Callabl
 
 
 @pytest.fixture
-def pooled_guard(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], Any]:
+def pooled_guard(
+    census_guard: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch
+) -> Callable[[Any], Any]:
     """The helper it returns makes a stand-in for pooled Postgres hand each statement to
     the governance guard first, as the pool's query logger does, and answers the stand-in:
     a function that takes the statement first, or an object, whose `fetch`, `fetchrow`,
     `fetchval` and `execute` it wraps. A stand-in for a dedicated connection takes no
-    helper: the guard is not shown that connection's statements."""
+    helper: the guard is not shown that connection's statements. It takes the strict guard
+    over the census with it: without the census the guard reads no Postgres table."""
     import inspect
 
     from server.core import governance_journal
