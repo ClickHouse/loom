@@ -27,6 +27,7 @@ Record that two names are the same entity, that they are not, or that a name is 
 | `dry_run` | `bool` | `True` | Preview what the decision changes and write nothing (default); send false to record it. |
 | `allow_identifier_mismatch` | `bool` | `False` | Record a `same` on two names that look like different identifiers (digit runs, file paths, URLs, error names), which `identifier_mismatch` refuses without it. |
 | `allow_unknown` | `bool` | `False` | Decide on a name no write has stored yet (a directory sync). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -56,6 +57,9 @@ A name's cluster, the decisions people made and the automatic joins: by name (`e
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entity` | `str \| None` | `None` | The name whose cluster, decisions and joins to list. |
@@ -68,6 +72,7 @@ A name's cluster, the decisions people made and the automatic joins: by name (`e
 | `only` | `Literal['decisions', 'automatic_joins', 'upgrade_separated', 'matches'] \| None` | `None` | Answer that one list, not with `entity`: `decisions`, `automatic_joins` (not with `prefix`), `upgrade_separated`, or `matches` (needs `prefix`, takes no `decided_by`). |
 | `limit` | `int` | `50` | At most this many entries per list. |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page, sent with the same filters. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

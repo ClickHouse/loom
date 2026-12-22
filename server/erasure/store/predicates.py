@@ -319,6 +319,10 @@ CORRECTION_IDS = "(namespace, correction_id) IN {pairs:Array(Tuple(String, Strin
 CORRECTION_DECIDED = "has({spellings:Array(String)}, lowerUTF8(decided_by))"
 CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 
+# A consent that names the namespace, written around `namespace = {ns:String}` so a list
+# scope's rewrite (`ns_list_predicate`) applies to it too.
+CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, arrayMap(pair -> pair.1, ns_roles))"
+
 
 # The kinds of principal that stand for a user, as `label_actors` lists them: a person,
 # an end user (`human:user:<id>`) and a service account; a pattern ClickHouse and
@@ -333,6 +337,24 @@ def names_user(column: str) -> str:
         "has({spellings:Array(String)},"
         f" lowerUTF8(replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')))"
     )
+
+
+# What a consent column puts before the user's spelling, beyond `names_user`'s kinds. The
+# person, who approves their own consent, is stored as a sign-in names them, bare or as the
+# `user:` principal; the revoker after `admin:` from the admin routes (a bot's disable revokes its
+# consents), where the operator's subject may itself be `user:<id>`, or after `human:` or
+# `process:` from an op (`trust.actor_for`).
+CONSENT_PREFIXES = f"^(admin:)?({USER})?"
+# A consent the user gave a bot, approved or revoked, under any of their spellings, as
+# `names_user` compares them.
+CONSENT_PERSON = (
+    "("
+    + " OR ".join(
+        names_user(f"replaceRegexpOne({c}, '{CONSENT_PREFIXES}', '')")
+        for c in ("person_id", "revoked_by")
+    )
+    + ")"
+)
 
 
 # A suggestion naming a row of the user at either end.
@@ -357,6 +379,11 @@ DRAFT_PERSON = (
 )
 # A document naming the user in one of `PERSON_COLUMNS`, under any of their spellings.
 DOCUMENT_PERSON = "(" + " OR ".join(names_user(c) for c in PERSON_COLUMNS) + ")"
+# A memory version of any writer whose attestation names the user as its verifier, under
+# any of their spellings: a person's confirmation, or a check by a token of their spelling.
+VERIFIED_BY_USER = names_user("verified_by")
+# The same, for an attestation made before the time bound as `{cut}`.
+VERIFIED_BY_USER_BEFORE = f"({VERIFIED_BY_USER} AND verified_at < {{cut:DateTime}})"
 # A receipt naming the user: as the end user the read ran as, the token's subject, the
 # person the read was made for, or a `user:` member of its audience, under any of the
 # user's spellings (`spellings`, as for `MISS_ASKER`). The columns keep the case the token

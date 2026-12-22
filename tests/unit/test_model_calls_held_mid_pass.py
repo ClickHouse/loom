@@ -793,7 +793,7 @@ def test_a_held_reconcile_heal_records_no_reconcile(monkeypatch, error) -> None:
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
     monkeypatch.setattr(reconcile, "find_stale_paths", stale)
-    monkeypatch.setattr(ip, "_scope_of", scope)
+    monkeypatch.setattr(ip, "scope_at", scope)
     cfg = SimpleNamespace(
         org="acme", namespace="code-a", git_dir="/g", label="r", embed_reuse_from=""
     )

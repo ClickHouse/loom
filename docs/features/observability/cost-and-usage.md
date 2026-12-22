@@ -79,9 +79,13 @@ flowchart LR
 | `measures`                                   | any of `storage`, `index_memory`, `compute`, read beside the ledger's sums ([storage, index memory and compute](#storage-index-memory-and-compute)); none by turn, run or session                                                                                                                  |
 
 Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_tokens`,
-`cost_usd`, `unpriced_ops`, `latency_p50_ms` / `p95` / `p99`, `response_tokens` and
-`response_tokens_basis`. `response_tokens` is what the row's ops handed back to the
-agent, in estimated tokens: UTF-8 bytes divided by four, by content class
+`cost_usd`, `unpriced_ops`, `latency_p50_ms` / `p95` / `p99`, `response_tokens`,
+`response_tokens_basis`, `cache_read_tokens` and `cache_write_tokens`.
+`cache_read_tokens` and `cache_write_tokens` are the prompt tokens the row's model calls
+read from and wrote to a provider's prompt cache, both lifetimes summed, from the ledger
+row's `cost_by_model`; they are not the response cache's `cache_hits`. `response_tokens`
+is what the row's ops handed back to the agent, in estimated tokens: UTF-8 bytes divided
+by four, by content class
 ([telemetry](telemetry.md#the-ledger)). `response_tokens_basis` names that basis,
 `estimated_bytes_by_class`; the figure is never a provider's count. Rows an older build
 wrote count JSON characters divided by four, so a window that spans an upgrade mixes
@@ -101,9 +105,10 @@ restrictions, since its model is shown to nobody else.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
 `traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `idp_group`) switches
-to a scan of `agent_events`: same shape, more reads. Per-row `cache_hits` and
-`response_tokens` are filled only on the scan path; a roll-up row reads `response_tokens`
-as `null`.
+to a scan of `agent_events`: same shape, more reads. Per-row `cache_hits`,
+`cache_read_tokens`, `cache_write_tokens` and `response_tokens` are filled only on the
+scan path and on turn, run and session rows; a roll-up row reads `response_tokens` as
+`null` and the two prompt-cache fields as 0. `include_cache` changes neither of them.
 
 Grouped by `model`, each model an op called gets its own spend and tokens, read from the
 ledger row's `cost_by_model`: an op that answers on a cheap model and escalates to a
@@ -112,7 +117,9 @@ the embedding model, whose `embed_tokens` they fill. An op of two models counts 
 rows' `ops` and `errors`, and once in `total_ops` and `total_errors`, under its costliest
 model, which also carries its `cache_hits`, its `response_tokens` and its count in
 `total_unpriced_ops`. A model row's `unpriced_ops` counts the ops whose calls of that
-model had no price. An op that called no model reads under `''`.
+model had no price, and its `cache_read_tokens` and `cache_write_tokens` are that model's
+own, so an op's model rows add up to its figures, not to a multiple of them. An op that
+called no model reads under `''`.
 A row without `cost_by_model` (written by a build that does not fill it) books its whole
 spend, embedding included, under the row's `model`, the LLM model it spent most on.
 
@@ -139,11 +146,12 @@ bench by label.
   the row's `error_code`; one that raised, with the exception's name. Mining books
   to the source too: one `worker.knowledge_source_sync` row for each document whose
   mining spent. A call by a source worker that proves a source's turn, and a push setup
-  call, book to that source. `source_name` is the registry's name for the source, a
-  removed source's included, or `''` when the registry no longer holds the id (its
-  namespace was erased, or a newer source took its name), never held it, or the source
-  lives in a namespace the summary does not read. A row of no source reads `source`
-  `''`. Rows written before a build that records the source read `''`.
+  call, book to that source, as does a `loom rechunk --source` run: one `cli.rechunk`
+  row for each document whose rewrite spent. `source_name` is the registry's name for
+  the source, a removed source's included, or `''` when the registry no longer holds the
+  id (its namespace was erased, or a newer source took its name), never held it, or the
+  source lives in a namespace the summary does not read. A row of no source reads
+  `source` `''`. Rows written before a build that records the source read `''`.
 - **`idp_group`** is each identity-provider group (`group:<id>`) the calling subject is a
   member of when the summary runs, as grants read them. Group history is not kept, so
   a member who left a group no longer counts in it, back to the start of the window.
@@ -159,6 +167,23 @@ bench by label.
   (`reason` `group_reads_org_busy`, `retry_after_s` 2); when every one is busy it waits
   while its op's budget lasts, then answers 503 `OVERLOADED` (`reason` `group_reads_busy`,
   `retry_after_s` 1).
+
+### Spend per source
+
+A namespace admin reads each source's spend over the last 30 days on its catalogue card
+(`knowledge.catalog`'s `cost_30d`, the dashboard's Catalogue tab and
+`loom sources catalog`): the sum of the ledger rows of the source's namespace that its
+turns and its own operations book to it (`args['source_id']`, as the
+[`source` dimension](#by-bot-by-source-and-by-identity-provider-group) reads it), that is
+its sync turns' and mining's worker rows, the rows of a `loom rechunk --source` run, and
+the calls of `knowledge.source.*` operations, such as a source worker's calls that prove
+its turns. A search or another call that only names the source is not its spend.
+`embedding_usd` is the rows' `embedding` entries of `cost_by_model` (a row with no
+breakdown counts whole when it made no model call), and `extraction_usd` the rest, the
+model calls'. A mirrored source's turns and a rechunk run of its copies write their spend
+to its mirror's private ledger (`loom.agent_events_private`), booked to the source as
+well; only a platform admin's card counts those rows (`includes_mirrors`), since they
+follow items a namespace admin may not be admitted to.
 
 ### Storage, index memory and compute
 
@@ -208,8 +233,9 @@ What the measures leave out:
   row. Storage apportions each part's own bytes by its rows over fewer tables, so the two
   differ for the same org.
 - **Compute** counts statements tagged `<op> <request id>`: requests, a registered
-  source's sync turn (`worker.<name>.turn st_<id>`) and its mining leg
-  (`worker.knowledge_source_sync st_<id>`) once a document of it spent. A mining leg that
+  source's sync turn (`worker.<name>.turn st_<id>`), and its mining leg
+  (`worker.knowledge_source_sync st_<id>`) and `loom rechunk --source` run
+  (`cli.rechunk st_<id>`) once a document of it spent. A mining leg or rechunk run that
   spent nothing, a removed source's retirement, other worker passes, private work (whose
   statements carry an empty `log_comment`) and statements already rotated out of
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
@@ -249,6 +275,10 @@ read that returned items, and where its time and money went.
   ([the ledger](./telemetry.md#the-ledger)). An id labels the call's row and grants
   nothing.
 - **Run**: the run the call named ([how a call names its run](../runs.md#how-a-call-names-its-run)).
+  An assistant answer's run holds the answer's own row and the rows of its tool calls;
+  `operation: assistant.ask` keeps the answer's own, whose `cache_read_tokens` and
+  `cache_write_tokens` are those of its completion
+  ([how an answer ran](../../architecture/assistant.md#how-an-answer-ran)).
 - **Session**: the `session_id` of the call's identity.
 
 A turn dimension is the only dimension of the call, the call reads no `measures`, and the
@@ -260,7 +290,7 @@ those calls. Marked requests count only for a platform admin, as on every groupi
 than a namespace's days.
 
 Each row carries the summary's columns (`ops`, `errors`, `cost_usd`, `unpriced_ops`, the
-latencies, `response_tokens`) and these:
+latencies, `response_tokens`, `cache_read_tokens`, `cache_write_tokens`) and these:
 
 | Field                               | Meaning                                                                                                             |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -614,7 +644,7 @@ What does move:
 | --------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
 | `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`   | per-namespace daily cap when the namespace sets none; 0 = uncapped                                           |
 | `LOOM_BUDGET_SPEND_CACHE_SECONDS`             | `60`    | how long a process answers cost checks from one read of a namespace's caps and spend; 0 reads on every check |
-| `LOOM_BUDGET_SPEND_STALE_SECONDS`             | `600`   | how long that read still answers a fail-open check while the next reads fail                                 |
+| `LOOM_BUDGET_SPEND_STALE_SECONDS`             | `600`   | how long that read still answers a fail-open check or a bot's daily cost quota while reads run or fail       |
 | `LOOM_WORKER_LEDGER_ROWS`                     | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed                                              |
 | `LOOM_COST_UNIT_PRICE_STORAGE_GIB_MONTH`      | unset   | estimated USD per GiB-month of storage, for `cost.summary`'s `estimated_cost_usd`                            |
 | `LOOM_COST_UNIT_PRICE_INDEX_MEMORY_GIB_MONTH` | unset   | estimated USD per GiB-month of loaded vector index memory                                                    |

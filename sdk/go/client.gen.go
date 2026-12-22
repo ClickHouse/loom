@@ -56,6 +56,9 @@ type AliasRemoveOutput = wire.AliasRemoveOutput
 // AllowlistRow is a model used by Loom operations.
 type AllowlistRow = wire.AllowlistRow
 
+// Alternate is a model used by Loom operations.
+type Alternate = wire.Alternate
+
 // AnalysisColumn is a model used by Loom operations.
 type AnalysisColumn = wire.AnalysisColumn
 
@@ -131,8 +134,14 @@ type AssistantAskOutput = wire.AssistantAskOutput
 // AssistantCitation is a model used by Loom operations.
 type AssistantCitation = wire.AssistantCitation
 
+// AssistantCompletion is a model used by Loom operations.
+type AssistantCompletion = wire.AssistantCompletion
+
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage = wire.AssistantMessage
+
+// WireAssistantUsage is a model used by Loom operations.
+type WireAssistantUsage = wire.AssistantUsage
 
 // AttributionPreview is a model used by Loom operations.
 type AttributionPreview = wire.AttributionPreview
@@ -296,6 +305,12 @@ type CatalogColumn = wire.CatalogColumn
 // CatalogItem is a model used by Loom operations.
 type CatalogItem = wire.CatalogItem
 
+// CatalogSearchHit is a model used by Loom operations.
+type CatalogSearchHit = wire.CatalogSearchHit
+
+// CatalogSearchSection is a model used by Loom operations.
+type CatalogSearchSection = wire.CatalogSearchSection
+
 // CatalogTable is a model used by Loom operations.
 type CatalogTable = wire.CatalogTable
 
@@ -394,6 +409,9 @@ type Citation = wire.Citation
 
 // CitationAnswer is a model used by Loom operations.
 type CitationAnswer = wire.CitationAnswer
+
+// CitationDocSet is a model used by Loom operations.
+type CitationDocSet = wire.CitationDocSet
 
 // CitationRef is a model used by Loom operations.
 type CitationRef = wire.CitationRef
@@ -1148,6 +1166,9 @@ type ContextPackOutput = wire.ContextPackOutput
 // ContextUseGuidance is a model used by Loom operations.
 type ContextUseGuidance = wire.ContextUseGuidance
 
+// ContractView is a model used by Loom operations.
+type ContractView = wire.ContractView
+
 // ConversationAppendInput is the request to conversation.append.
 type ConversationAppendInput = wire.ConversationAppendInput
 
@@ -1259,6 +1280,9 @@ type ConversationUpdateInput = wire.ConversationUpdateInput
 // ConversationUpdateOutput is the response from conversation.update.
 type ConversationUpdateOutput = wire.ConversationUpdateOutput
 
+// CopyReachedOut is a model used by Loom operations.
+type CopyReachedOut = wire.CopyReachedOut
+
 // CopyRule is a model used by Loom operations.
 type CopyRule = wire.CopyRule
 
@@ -1366,6 +1390,9 @@ type CostSummaryOutput = wire.CostSummaryOutput
 
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow = wire.CostSummaryRow
+
+// CostView is a model used by Loom operations.
+type CostView = wire.CostView
 
 // CountBlock is a model used by Loom operations.
 type CountBlock = wire.CountBlock
@@ -1565,6 +1592,12 @@ type DecisionWarningOut = wire.DecisionWarningOut
 // DecisionsNotRestored is a model used by Loom operations.
 type DecisionsNotRestored = wire.DecisionsNotRestored
 
+// DeclaredContract is a model used by Loom operations.
+type DeclaredContract = wire.DeclaredContract
+
+// DeclaredDataSet is a model used by Loom operations.
+type DeclaredDataSet = wire.DeclaredDataSet
+
 // DedupCluster is a model used by Loom operations.
 type DedupCluster = wire.DedupCluster
 
@@ -1595,8 +1628,38 @@ type DefinitionEntry = wire.DefinitionEntry
 // DefinitionException is a model used by Loom operations.
 type DefinitionException = wire.DefinitionException
 
+// DelegationConsentLinkInput is the request to delegation.consent_link.
+type DelegationConsentLinkInput = wire.DelegationConsentLinkInput
+
+// DelegationConsentLinkOutput is the response from delegation.consent_link.
+type DelegationConsentLinkOutput = wire.DelegationConsentLinkOutput
+
+// DelegationGrantInput is the request to delegation.grant.
+type DelegationGrantInput = wire.DelegationGrantInput
+
+// DelegationGrantOutput is the response from delegation.grant.
+type DelegationGrantOutput = wire.DelegationGrantOutput
+
+// DelegationListInput is the request to delegation.list.
+type DelegationListInput = wire.DelegationListInput
+
+// DelegationListOutput is the response from delegation.list.
+type DelegationListOutput = wire.DelegationListOutput
+
+// DelegationRevokeInput is the request to delegation.revoke.
+type DelegationRevokeInput = wire.DelegationRevokeInput
+
+// DelegationRevokeOutput is the response from delegation.revoke.
+type DelegationRevokeOutput = wire.DelegationRevokeOutput
+
+// DelegationRow is a model used by Loom operations.
+type DelegationRow = wire.DelegationRow
+
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
+
+// DependencyHoldOut is a model used by Loom operations.
+type DependencyHoldOut = wire.DependencyHoldOut
 
 // DerivedFromIn is a model used by Loom operations.
 type DerivedFromIn = wire.DerivedFromIn
@@ -1624,6 +1687,18 @@ type DiscussionHit = wire.DiscussionHit
 
 // DiscussionParticipant is a model used by Loom operations.
 type DiscussionParticipant = wire.DiscussionParticipant
+
+// DocSetCut is a model used by Loom operations.
+type DocSetCut = wire.DocSetCut
+
+// DocSetReport is a model used by Loom operations.
+type DocSetReport = wire.DocSetReport
+
+// DocSetSpec is a model used by Loom operations.
+type DocSetSpec = wire.DocSetSpec
+
+// DocSetWindow is a model used by Loom operations.
+type DocSetWindow = wire.DocSetWindow
 
 // DocumentChecksHeld is a model used by Loom operations.
 type DocumentChecksHeld = wire.DocumentChecksHeld
@@ -1684,6 +1759,9 @@ type EntityHistoryInput = wire.EntityHistoryInput
 
 // EntityHistoryOutput is the response from entity.history.
 type EntityHistoryOutput = wire.EntityHistoryOutput
+
+// EntitySpec is a model used by Loom operations.
+type EntitySpec = wire.EntitySpec
 
 // EntityView is a model used by Loom operations.
 type EntityView = wire.EntityView
@@ -1762,6 +1840,12 @@ type EvidenceEdge = wire.EvidenceEdge
 
 // ExampleResult is a model used by Loom operations.
 type ExampleResult = wire.ExampleResult
+
+// ExpectedCall is a model used by Loom operations.
+type ExpectedCall = wire.ExpectedCall
+
+// ExpectedProperty is a model used by Loom operations.
+type ExpectedProperty = wire.ExpectedProperty
 
 // ExperimentRecordInput is the request to experiment.record.
 type ExperimentRecordInput = wire.ExperimentRecordInput
@@ -1846,6 +1930,9 @@ type FactsTraverseInput = wire.FactsTraverseInput
 
 // FactsTraverseOutput is the response from facts.traverse.
 type FactsTraverseOutput = wire.FactsTraverseOutput
+
+// FailedCountsOut is a model used by Loom operations.
+type FailedCountsOut = wire.FailedCountsOut
 
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
@@ -2062,6 +2149,9 @@ type IngestJob = wire.IngestJob
 
 // IngestionTotals is a model used by Loom operations.
 type IngestionTotals = wire.IngestionTotals
+
+// InheritancePreview is a model used by Loom operations.
+type InheritancePreview = wire.InheritancePreview
 
 // InsightsCatalogInput is the request to insights.catalog.
 type InsightsCatalogInput = wire.InsightsCatalogInput
@@ -2414,6 +2504,12 @@ type KnowledgeIngestOptions = wire.KnowledgeIngestOptions
 // KnowledgeIngestOutput is the response from knowledge.ingest.
 type KnowledgeIngestOutput = wire.KnowledgeIngestOutput
 
+// KnowledgeIngestRetryInput is the request to knowledge.ingest_retry.
+type KnowledgeIngestRetryInput = wire.KnowledgeIngestRetryInput
+
+// KnowledgeIngestRetryOutput is the response from knowledge.ingest_retry.
+type KnowledgeIngestRetryOutput = wire.KnowledgeIngestRetryOutput
+
 // KnowledgeIngestStatusInput is the request to knowledge.ingest_status.
 type KnowledgeIngestStatusInput = wire.KnowledgeIngestStatusInput
 
@@ -2654,6 +2750,9 @@ type KnowledgeSourceCrawlProof = wire.KnowledgeSourceCrawlProof
 // KnowledgeSourceCrawlSubject is a model used by Loom operations.
 type KnowledgeSourceCrawlSubject = wire.KnowledgeSourceCrawlSubject
 
+// KnowledgeSourceDisabled is a model used by Loom operations.
+type KnowledgeSourceDisabled = wire.KnowledgeSourceDisabled
+
 // KnowledgeSourceDocument is a model used by Loom operations.
 type KnowledgeSourceDocument = wire.KnowledgeSourceDocument
 
@@ -2828,6 +2927,9 @@ type KnowledgeSourceWorkerAttention = wire.KnowledgeSourceWorkerAttention
 // KnowledgeSourceWorkerBudget is a model used by Loom operations.
 type KnowledgeSourceWorkerBudget = wire.KnowledgeSourceWorkerBudget
 
+// KnowledgeSourceWorkerCanary is a model used by Loom operations.
+type KnowledgeSourceWorkerCanary = wire.KnowledgeSourceWorkerCanary
+
 // KnowledgeSourceWorkerCapabilitiesInput is the request to knowledge.source.worker_capabilities.
 type KnowledgeSourceWorkerCapabilitiesInput = wire.KnowledgeSourceWorkerCapabilitiesInput
 
@@ -2872,6 +2974,9 @@ type KnowledgeSourceWorkerLinkInput = wire.KnowledgeSourceWorkerLinkInput
 
 // KnowledgeSourceWorkerLinkOutput is the response from knowledge.source.worker_link.
 type KnowledgeSourceWorkerLinkOutput = wire.KnowledgeSourceWorkerLinkOutput
+
+// KnowledgeSourceWorkerLinkPatternCheck is a model used by Loom operations.
+type KnowledgeSourceWorkerLinkPatternCheck = wire.KnowledgeSourceWorkerLinkPatternCheck
 
 // KnowledgeSourceWorkerObservation is a model used by Loom operations.
 type KnowledgeSourceWorkerObservation = wire.KnowledgeSourceWorkerObservation
@@ -3014,6 +3119,12 @@ type KnowledgeVectorSearchStatusInput = wire.KnowledgeVectorSearchStatusInput
 // KnowledgeVectorSearchStatusOutput is the response from knowledge.vector_search_status.
 type KnowledgeVectorSearchStatusOutput = wire.KnowledgeVectorSearchStatusOutput
 
+// LagBoundsInput is a model used by Loom operations.
+type LagBoundsInput = wire.LagBoundsInput
+
+// LagBoundsView is a model used by Loom operations.
+type LagBoundsView = wire.LagBoundsView
+
 // LastDecisionOut is a model used by Loom operations.
 type LastDecisionOut = wire.LastDecisionOut
 
@@ -3056,6 +3167,9 @@ type LineageCandidate = wire.LineageCandidate
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter = wire.LineageSupporter
 
+// LinkPatternView is a model used by Loom operations.
+type LinkPatternView = wire.LinkPatternView
+
 // LinkWarningOut is a model used by Loom operations.
 type LinkWarningOut = wire.LinkWarningOut
 
@@ -3083,6 +3197,9 @@ type LiveCallSource = wire.LiveCallSource
 // LiveCallStats is a model used by Loom operations.
 type LiveCallStats = wire.LiveCallStats
 
+// LiveCardView is a model used by Loom operations.
+type LiveCardView = wire.LiveCardView
+
 // LiveCheckItem is a model used by Loom operations.
 type LiveCheckItem = wire.LiveCheckItem
 
@@ -3104,8 +3221,17 @@ type LiveOpChange = wire.LiveOpChange
 // LiveOperationCard is a model used by Loom operations.
 type LiveOperationCard = wire.LiveOperationCard
 
+// LiveOperationView is a model used by Loom operations.
+type LiveOperationView = wire.LiveOperationView
+
 // LiveParamIn is a model used by Loom operations.
 type LiveParamIn = wire.LiveParamIn
+
+// LiveParamView is a model used by Loom operations.
+type LiveParamView = wire.LiveParamView
+
+// LivePendingSpec is a model used by Loom operations.
+type LivePendingSpec = wire.LivePendingSpec
 
 // LiveQueryInput is the request to live.query.
 type LiveQueryInput = wire.LiveQueryInput
@@ -3115,6 +3241,9 @@ type LiveQueryOutput = wire.LiveQueryOutput
 
 // LiveReceipt is a model used by Loom operations.
 type LiveReceipt = wire.LiveReceipt
+
+// LiveRowHit is a model used by Loom operations.
+type LiveRowHit = wire.LiveRowHit
 
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
@@ -3176,6 +3305,9 @@ type LiveSourceSetSpecInput = wire.LiveSourceSetSpecInput
 // LiveSourceSetSpecOutput is the response from live.source.set_spec.
 type LiveSourceSetSpecOutput = wire.LiveSourceSetSpecOutput
 
+// LiveSpecDiff is a model used by Loom operations.
+type LiveSpecDiff = wire.LiveSpecDiff
+
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
 
@@ -3199,6 +3331,9 @@ type MarkTrendDay = wire.MarkTrendDay
 
 // MarkedWrong is a model used by Loom operations.
 type MarkedWrong = wire.MarkedWrong
+
+// MatchKeySpec is a model used by Loom operations.
+type MatchKeySpec = wire.MatchKeySpec
 
 // MemoriesWrittenLeft is a model used by Loom operations.
 type MemoriesWrittenLeft = wire.MemoriesWrittenLeft
@@ -4811,6 +4946,9 @@ type PushStatusOutput = wire.PushStatusOutput
 // PushedSet is a model used by Loom operations.
 type PushedSet = wire.PushedSet
 
+// QualificationView is a model used by Loom operations.
+type QualificationView = wire.QualificationView
+
 // QueryAggregate is a model used by Loom operations.
 type QueryAggregate = wire.QueryAggregate
 
@@ -5039,6 +5177,9 @@ type RetirementCount = wire.RetirementCount
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry = wire.ReviewEntry
 
+// RevisionView is a model used by Loom operations.
+type RevisionView = wire.RevisionView
+
 // RuleInput is a model used by Loom operations.
 type RuleInput = wire.RuleInput
 
@@ -5209,6 +5350,9 @@ type RunStateView = wire.RunStateView
 
 // RunSummary is a model used by Loom operations.
 type RunSummary = wire.RunSummary
+
+// RungChoice is a model used by Loom operations.
+type RungChoice = wire.RungChoice
 
 // RungView is a model used by Loom operations.
 type RungView = wire.RungView
@@ -5552,6 +5696,12 @@ type SpeakerPreviewNamespace = wire.SpeakerPreviewNamespace
 // SpeakerQuotingDecision is a model used by Loom operations.
 type SpeakerQuotingDecision = wire.SpeakerQuotingDecision
 
+// SpeakerReceiptID is a model used by Loom operations.
+type SpeakerReceiptID = wire.SpeakerReceiptID
+
+// SpeakerReceiptMirror is a model used by Loom operations.
+type SpeakerReceiptMirror = wire.SpeakerReceiptMirror
+
 // SpeakerResolved is a model used by Loom operations.
 type SpeakerResolved = wire.SpeakerResolved
 
@@ -5825,6 +5975,12 @@ type TaxonomyEntry = wire.TaxonomyEntry
 // TemplateReadiness is a model used by Loom operations.
 type TemplateReadiness = wire.TemplateReadiness
 
+// TermsInput is a model used by Loom operations.
+type TermsInput = wire.TermsInput
+
+// TermsView is a model used by Loom operations.
+type TermsView = wire.TermsView
+
 // TestedHypothesis is a model used by Loom operations.
 type TestedHypothesis = wire.TestedHypothesis
 
@@ -5833,6 +5989,9 @@ type TextOwner = wire.TextOwner
 
 // TextRange is a model used by Loom operations.
 type TextRange = wire.TextRange
+
+// TieRule is a model used by Loom operations.
+type TieRule = wire.TieRule
 
 // TierFilter is a model used by Loom operations.
 type TierFilter = wire.TierFilter
@@ -6375,6 +6534,7 @@ type Client struct {
 	Cost             CostService
 	Curator          CuratorService
 	Decision         DecisionService
+	Delegation       DelegationService
 	Entity           EntityService
 	Erasure          ErasureService
 	Experiment       ExperimentService
@@ -6435,6 +6595,7 @@ func (c *Client) initServices() {
 	c.Cost = CostService{client: c.clientTransport}
 	c.Curator = CuratorService{client: c.clientTransport}
 	c.Decision = DecisionService{client: c.clientTransport}
+	c.Delegation = DelegationService{client: c.clientTransport}
 	c.Entity = EntityService{client: c.clientTransport}
 	c.Erasure = ErasureService{client: c.clientTransport}
 	c.Experiment = ExperimentService{client: c.clientTransport}
@@ -6523,6 +6684,9 @@ type CuratorService struct{ client *clientTransport }
 
 // DecisionService provides the operations on Client.Decision.
 type DecisionService struct{ client *clientTransport }
+
+// DelegationService provides the operations on Client.Delegation.
+type DelegationService struct{ client *clientTransport }
 
 // EntityService provides the operations on Client.Entity.
 type EntityService struct{ client *clientTransport }
@@ -7531,7 +7695,9 @@ func (s CodeService) RepoRemoveAll(ctx context.Context, in CodeRepoRemoveAllInpu
 }
 
 // RepoSetAccess calls code.repo.set_access.
-func (s CodeService) RepoSetAccess(ctx context.Context, in CodeRepoSetAccessInput) (*CodeRepoSetAccessOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoSetAccess(ctx context.Context, opts ...Option[CodeRepoSetAccessInput]) (*CodeRepoSetAccessOutput, error) {
+	in := applyOptions(opts)
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -8546,6 +8712,43 @@ func (s DecisionService) ReviewQueue(ctx context.Context, opts ...Option[Decisio
 	return callOperation[DecisionReviewQueueOutput](s.client, ctx, "decision.review_queue", in)
 }
 
+// ConsentLink calls delegation.consent_link.
+func (s DelegationService) ConsentLink(ctx context.Context, in DelegationConsentLinkInput) (*DelegationConsentLinkOutput, error) {
+	if len(in.Org) == 0 && s.client.identity.Org != "" {
+		in.Org = Some(s.client.identity.Org)
+	}
+	return callOperation[DelegationConsentLinkOutput](s.client, ctx, "delegation.consent_link", in)
+}
+
+// Grant calls delegation.grant.
+// Use WithInput to supply additional request fields.
+func (s DelegationService) Grant(ctx context.Context, state string, opts ...Option[DelegationGrantInput]) (*DelegationGrantOutput, error) {
+	in := applyOptions(opts)
+	in.State = state
+	return callOperation[DelegationGrantOutput](s.client, ctx, "delegation.grant", in)
+}
+
+// List calls delegation.list.
+// Use WithInput to supply additional request fields.
+func (s DelegationService) List(ctx context.Context, opts ...Option[DelegationListInput]) (*DelegationListOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationListOutput](s.client, ctx, "delegation.list", in)
+}
+
+// Revoke calls delegation.revoke.
+// Use WithInput to supply additional request fields.
+func (s DelegationService) Revoke(ctx context.Context, consentID string, opts ...Option[DelegationRevokeInput]) (*DelegationRevokeOutput, error) {
+	in := applyOptions(opts)
+	in.ConsentID = consentID
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationRevokeOutput](s.client, ctx, "delegation.revoke", in)
+}
+
 // Decide calls entity.decide.
 // Use WithInput to supply additional request fields.
 func (s EntityService) Decide(ctx context.Context, decision string, opts ...Option[EntityDecideInput]) (*EntityDecideOutput, error) {
@@ -9453,6 +9656,20 @@ func (s KnowledgeService) IngestCancel(ctx context.Context, ingestionID string, 
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeIngestCancelOutput](s.client, ctx, "knowledge.ingest_cancel", in)
+}
+
+// IngestRetry calls knowledge.ingest_retry.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) IngestRetry(ctx context.Context, ingestionID string, opts ...Option[KnowledgeIngestRetryInput]) (*KnowledgeIngestRetryOutput, error) {
+	in := applyOptions(opts)
+	in.IngestionID = ingestionID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeIngestRetryOutput](s.client, ctx, "knowledge.ingest_retry", in)
 }
 
 // IngestStatus calls knowledge.ingest_status.
@@ -14492,6 +14709,10 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.record":                        {idempotent: true, readOnly: false, replays: true},
 	"decision.review":                        {idempotent: true, readOnly: false, replays: true},
 	"decision.review_queue":                  {idempotent: true, readOnly: true, replays: true},
+	"delegation.consent_link":                {idempotent: true, readOnly: false, replays: false},
+	"delegation.grant":                       {idempotent: false, readOnly: false, replays: false},
+	"delegation.list":                        {idempotent: true, readOnly: true, replays: true},
+	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: true},
 	"entity.decide":                          {idempotent: true, readOnly: false, replays: true},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},
 	"erasure.export":                         {idempotent: true, readOnly: false, replays: true},
@@ -14566,6 +14787,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.grep":                         {idempotent: true, readOnly: true, replays: true},
 	"knowledge.ingest":                       {idempotent: false, readOnly: false, replays: true},
 	"knowledge.ingest_cancel":                {idempotent: true, readOnly: false, replays: true},
+	"knowledge.ingest_retry":                 {idempotent: true, readOnly: false, replays: true},
 	"knowledge.ingest_status":                {idempotent: true, readOnly: true, replays: true},
 	"knowledge.inspect":                      {idempotent: true, readOnly: true, replays: true},
 	"knowledge.legal_hold.get":               {idempotent: true, readOnly: false, replays: true},
@@ -15014,51 +15236,243 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
-	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}},
-	"code.review_brief":                      {{"order", ""}},
+	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"reply_offset", ""}},
+	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
 	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}},
-	"cost.summary":                           {{"measures", ""}},
+	"conversation.search":                    {{"page", ""}},
+	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"namespaces", ""}},
 	"decision.record":                        {{"depends_on", ""}, {"supersedes", ""}},
-	"erasure.list":                           {{"person_email", ""}},
-	"facts.traverse":                         {{"closure", ""}},
+	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
+	"facts.traverse":                         {{"closure", ""}, {"reply_offset", ""}},
+	"insights.query":                         {{"doc_sets", "doc_sets"}},
 	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"link_suggestions", ""}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
-	"namespace.list_mine":                    {{"include_review_counts", ""}},
+	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"transitive", ""}, {"usage_notes", ""}},
-	"namespace.list_ontology":                {{"names", ""}},
+	"namespace.list_ontology":                {{"names", ""}, {"reply_offset", ""}},
 	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}},
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}},
-	"knowledge.source.update":                {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}},
+	"knowledge.source.sync_now":              {{"qualify", ""}, {"profile_digest", ""}},
+	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"reads_as", "reads_as"}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}},
-	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lines", ""}, {"reply_offset", ""}, {"turns_cursor", ""}},
+	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lines", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}},
 	"knowledge.catalog":                      {{"cursor", ""}},
-	"knowledge.citations.check":              {{"include_turns", ""}},
-	"knowledge.grep":                         {{"include_hidden", ""}},
-	"knowledge.inspect":                      {{"check_texts", ""}, {"decisions_of", ""}, {"document_budget_bytes", ""}, {"finding", ""}, {"sample_cursor", ""}, {"section_budget_bytes", ""}},
+	"knowledge.citations.check":              {{"include_turns", ""}, {"reply_offset", ""}},
+	"knowledge.grep":                         {{"include_hidden", ""}, {"reply_offset", ""}},
+	"knowledge.inspect":                      {{"check_texts", ""}, {"decisions_of", ""}, {"document_budget_bytes", ""}, {"finding", ""}, {"sample_cursor", ""}, {"section_budget_bytes", ""}, {"reply_offset", ""}},
 	"knowledge.list":                         {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}},
 	"knowledge.ingest":                       {{"recheck_hidden", ""}, {"transcription", ""}},
-	"knowledge.outline":                      {{"include_hidden", ""}},
-	"knowledge.search":                       {{"contains_whole", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"page", ""}, {"reply_chars", ""}},
-	"knowledge.source.worker_assign":         {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}},
-	"knowledge.source.worker_assign_preview": {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}},
+	"knowledge.outline":                      {{"include_hidden", ""}, {"reply_offset", ""}},
+	"knowledge.search":                       {{"collapse_documents", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"machine_authored", ""}, {"page", ""}, {"reply_chars", ""}, {"sources", ""}},
+	"knowledge.source.worker_assign":         {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}},
+	"knowledge.source.worker_assign_preview": {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}, {"modes", ""}, {"lag_bounds", ""}, {"terms", ""}, {"deletion_lag_action", ""}},
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}},
 	"knowledge.update_metadata":              {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}},
 	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
-	"memory.for_file":                        {{"include_documents", ""}},
+	"memory.export_evidence":                 {{"own", "own"}, {"reply_offset", ""}},
+	"memory.for_file":                        {{"include_documents", ""}, {"reply_offset", ""}},
 	"memory.search":                          {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}},
-	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}},
+	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}},
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
 	"memory.set_from_messages":               {{"source_class", ""}},
-	"namespace.worklist":                     {{"upstream_key", ""}},
+	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}},
 	"ops.capabilities":                       {{"cursor", ""}},
-	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}},
-	"search.query":                           {{"contains", ""}, {"contains_whole", ""}, {"exclude_tags", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"reply_chars", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}},
-	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}},
+	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}, {"reply_offset", ""}},
+	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"order", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}},
+	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}, {"reply_offset", ""}},
 	"skill.decide":                           {{"dry_run", "dry_run"}},
-	"task.counts":                            {{"question_namespaces", ""}},
-	"task.list":                              {{"for_me", ""}},
+	"task.counts":                            {{"question_namespaces", ""}, {"reply_offset", ""}},
+	"task.list":                              {{"for_me", ""}, {"reply_offset", ""}},
+	"agents.connected":                       {{"reply_offset", ""}},
+	"blacklist.list":                         {{"reply_offset", ""}},
+	"calibration.get":                        {{"reply_offset", ""}},
+	"code.agent_sessions":                    {{"reply_offset", ""}},
+	"code.agent_use":                         {{"reply_offset", ""}},
+	"code.backport_gap":                      {{"reply_offset", ""}},
+	"code.backport_gaps":                     {{"reply_offset", ""}},
+	"code.blame_range":                       {{"reply_offset", ""}},
+	"code.branch.diff":                       {{"reply_offset", ""}},
+	"code.callees":                           {{"reply_offset", ""}},
+	"code.callers":                           {{"reply_offset", ""}},
+	"code.catch_up":                          {{"reply_offset", ""}},
+	"code.changed_paths":                     {{"reply_offset", ""}},
+	"code.context_packs":                     {{"reply_offset", ""}},
+	"code.conventions":                       {{"reply_offset", ""}},
+	"code.coverage":                          {{"reply_offset", ""}},
+	"code.coverage_claim":                    {{"reply_offset", ""}},
+	"code.draft_targets":                     {{"reply_offset", ""}},
+	"code.edit_context":                      {{"reply_offset", ""}},
+	"code.enclosing":                         {{"reply_offset", ""}},
+	"code.examples":                          {{"reply_offset", ""}},
+	"code.files":                             {{"reply_offset", ""}},
+	"code.first_build":                       {{"reply_offset", ""}},
+	"code.grep":                              {{"reply_offset", ""}},
+	"code.history":                           {{"reply_offset", ""}},
+	"code.impact":                            {{"reply_offset", ""}},
+	"code.index_errors":                      {{"reply_offset", ""}},
+	"code.index_status":                      {{"reply_offset", ""}},
+	"code.map":                               {{"reply_offset", ""}},
+	"code.outline":                           {{"reply_offset", ""}},
+	"code.path_guards":                       {{"reply_offset", ""}},
+	"code.paths_status":                      {{"reply_offset", ""}},
+	"code.pr_check":                          {{"reply_offset", ""}},
+	"code.recent_commits":                    {{"reply_offset", ""}},
+	"code.repo_group.list":                   {{"reply_offset", ""}},
+	"code.repos":                             {{"reply_offset", ""}},
+	"code.scip_status":                       {{"reply_offset", ""}},
+	"code.session_timeline":                  {{"reply_offset", ""}},
+	"code.setting_facts":                     {{"reply_offset", ""}},
+	"code.symbol":                            {{"reply_offset", ""}},
+	"code.symbol_history":                    {{"reply_offset", ""}},
+	"code.test_gate":                         {{"reply_offset", ""}},
+	"code.test_home":                         {{"reply_offset", ""}},
+	"code.tests_for":                         {{"reply_offset", ""}},
+	"code.trace":                             {{"reply_offset", ""}},
+	"code.verify":                            {{"reply_offset", ""}},
+	"code.verify_citations":                  {{"reply_offset", ""}},
+	"code.why":                               {{"reply_offset", ""}},
+	"collection.list":                        {{"reply_offset", ""}},
+	"conflicts.allowlist_list":               {{"reply_offset", ""}},
+	"conflicts.list":                         {{"reply_offset", ""}},
+	"conflicts.propose_revision":             {{"reply_offset", ""}},
+	"connection.list":                        {{"reply_offset", ""}},
+	"consolidations.list":                    {{"reply_offset", ""}},
+	"conversation.get":                       {{"reply_offset", ""}},
+	"conversation.list":                      {{"reply_offset", ""}},
+	"conversation.list_saved_messages":       {{"reply_offset", ""}},
+	"conversation.saved_status":              {{"reply_offset", ""}},
+	"conversation.search_saved_messages":     {{"reply_offset", ""}},
+	"conversation.threads":                   {{"reply_offset", ""}},
+	"cost.agent_summary":                     {{"reply_offset", ""}},
+	"cost.budget_status":                     {{"reply_offset", ""}},
+	"decision.pr_block":                      {{"reply_offset", ""}},
+	"decision.review_queue":                  {{"reply_offset", ""}},
+	"entity.history":                         {{"reply_offset", ""}},
+	"erasure.status":                         {{"reply_offset", ""}},
+	"extraction_policy.get":                  {{"reply_offset", ""}},
+	"facts.list":                             {{"reply_offset", ""}},
+	"facts.path":                             {{"reply_offset", ""}},
+	"facts.related":                          {{"reply_offset", ""}},
+	"grants.list":                            {{"reply_offset", ""}},
+	"grants.pending_for_me":                  {{"reply_offset", ""}},
+	"help.get":                               {{"reply_offset", ""}},
+	"help.search":                            {{"reply_offset", ""}},
+	"inbox.list":                             {{"reply_offset", ""}},
+	"inbox.policy_list":                      {{"reply_offset", ""}},
+	"insights.catalog":                       {{"reply_offset", ""}},
+	"insights.sql_access":                    {{"reply_offset", ""}},
+	"knowledge.covering":                     {{"reply_offset", ""}},
+	"knowledge.dataset_get":                  {{"reply_offset", ""}},
+	"knowledge.formats":                      {{"reply_offset", ""}},
+	"knowledge.ingest_status":                {{"reply_offset", ""}},
+	"knowledge.query":                        {{"reply_offset", ""}},
+	"knowledge.reads":                        {{"reply_offset", ""}},
+	"knowledge.reports.get":                  {{"reply_offset", ""}},
+	"knowledge.reports.list":                 {{"reply_offset", ""}},
+	"knowledge.schema_checks.get":            {{"reply_offset", ""}},
+	"knowledge.schema_checks.list":           {{"reply_offset", ""}},
+	"knowledge.source.inspect":               {{"reply_offset", ""}},
+	"knowledge.source.list":                  {{"reply_offset", ""}},
+	"knowledge.source.live":                  {{"reply_offset", ""}},
+	"knowledge.source.parse_links":           {{"reply_offset", ""}},
+	"knowledge.source.worker_accounts":       {{"reply_offset", ""}},
+	"knowledge.source.worker_capabilities":   {{"reply_offset", ""}},
+	"knowledge.vector_search_status":         {{"reply_offset", ""}},
+	"learnings.list":                         {{"reply_offset", ""}},
+	"learnings.quality":                      {{"reply_offset", ""}},
+	"live.source.list":                       {{"reply_offset", ""}},
+	"memory.agents_list":                     {{"reply_offset", ""}},
+	"memory.aggregate":                       {{"reply_offset", ""}},
+	"memory.auto_retirements":                {{"reply_offset", ""}},
+	"memory.backlinks":                       {{"reply_offset", ""}},
+	"memory.bulk_get":                        {{"reply_offset", ""}},
+	"memory.changes":                         {{"reply_offset", ""}},
+	"memory.copy_rule.list":                  {{"reply_offset", ""}},
+	"memory.definitions.disputes":            {{"reply_offset", ""}},
+	"memory.digests":                         {{"reply_offset", ""}},
+	"memory.evidence":                        {{"reply_offset", ""}},
+	"memory.extraction_status":               {{"reply_offset", ""}},
+	"memory.extraction_status_mine":          {{"reply_offset", ""}},
+	"memory.get":                             {{"reply_offset", ""}},
+	"memory.get_by_id":                       {{"reply_offset", ""}},
+	"memory.health":                          {{"reply_offset", ""}},
+	"memory.history":                         {{"reply_offset", ""}},
+	"memory.inspect":                         {{"reply_offset", ""}},
+	"memory.keys":                            {{"reply_offset", ""}},
+	"memory.lineage":                         {{"reply_offset", ""}},
+	"memory.list":                            {{"reply_offset", ""}},
+	"memory.outline":                         {{"reply_offset", ""}},
+	"memory.owner_report":                    {{"reply_offset", ""}},
+	"memory.proposals":                       {{"reply_offset", ""}},
+	"memory.provenance":                      {{"reply_offset", ""}},
+	"memory.recall":                          {{"reply_offset", ""}},
+	"memory.record.conflicts":                {{"reply_offset", ""}},
+	"memory.record.history":                  {{"reply_offset", ""}},
+	"memory.record.query":                    {{"reply_offset", ""}},
+	"memory.related":                         {{"reply_offset", ""}},
+	"memory.search_trace_log":                {{"reply_offset", ""}},
+	"memory.statuses":                        {{"reply_offset", ""}},
+	"memory.suggestions":                     {{"reply_offset", ""}},
+	"memory.timeline":                        {{"reply_offset", ""}},
+	"memory.user_corrections.list":           {{"reply_offset", ""}},
+	"memory_schema.list":                     {{"reply_offset", ""}},
+	"mentor.brief":                           {{"reply_offset", ""}},
+	"mentor.guide":                           {{"reply_offset", ""}},
+	"namespace.audit":                        {{"reply_offset", ""}},
+	"namespace.browse":                       {{"reply_offset", ""}},
+	"namespace.findings_history":             {{"reply_offset", ""}},
+	"namespace.get":                          {{"reply_offset", ""}},
+	"namespace.guide_get":                    {{"reply_offset", ""}},
+	"namespace.guide_history":                {{"reply_offset", ""}},
+	"namespace.history_coverage":             {{"reply_offset", ""}},
+	"namespace.inventory":                    {{"reply_offset", ""}},
+	"namespace.list_accessible":              {{"reply_offset", ""}},
+	"namespace.list_categories":              {{"reply_offset", ""}},
+	"namespace.search_categories":            {{"reply_offset", ""}},
+	"namespace.summary":                      {{"reply_offset", ""}},
+	"namespace.taxonomy":                     {{"reply_offset", ""}},
+	"namespace.try_ontology":                 {{"reply_offset", ""}},
+	"namespace.validate":                     {{"reply_offset", ""}},
+	"ops.incidents":                          {{"reply_offset", ""}},
+	"policy.check":                           {{"reply_offset", ""}},
+	"policy.decisions":                       {{"reply_offset", ""}},
+	"policy.list":                            {{"reply_offset", ""}},
+	"procedure.list":                         {{"reply_offset", ""}},
+	"procedure.locate":                       {{"reply_offset", ""}},
+	"profile.activity":                       {{"reply_offset", ""}},
+	"profile.render":                         {{"reply_offset", ""}},
+	"profile.structured":                     {{"reply_offset", ""}},
+	"profile_schema.get":                     {{"reply_offset", ""}},
+	"run.compare_revisions":                  {{"reply_offset", ""}},
+	"run.get":                                {{"reply_offset", ""}},
+	"run.list":                               {{"reply_offset", ""}},
+	"run.reliance":                           {{"reply_offset", ""}},
+	"run.revision_runs":                      {{"reply_offset", ""}},
+	"session.brief_get":                      {{"reply_offset", ""}},
+	"skill.get":                              {{"reply_offset", ""}},
+	"skill.list":                             {{"reply_offset", ""}},
+	"skill.usage":                            {{"reply_offset", ""}},
+	"stewardship.get":                        {{"reply_offset", ""}},
+	"stewardship.list":                       {{"reply_offset", ""}},
+	"task.get":                               {{"reply_offset", ""}},
+	"task.history":                           {{"reply_offset", ""}},
+	"task.updates":                           {{"reply_offset", ""}},
+	"tracker.answer":                         {{"reply_offset", ""}},
+	"tracker.binding":                        {{"reply_offset", ""}},
+	"tracker.component":                      {{"reply_offset", ""}},
+	"tracker.contract":                       {{"reply_offset", ""}},
+	"tracker.flaky":                          {{"reply_offset", ""}},
+	"tracker.item":                           {{"reply_offset", ""}},
+	"tracker.links":                          {{"reply_offset", ""}},
+	"tracker.release":                        {{"reply_offset", ""}},
+	"tracker.similar":                        {{"reply_offset", ""}},
+	"tracker.source.check":                   {{"reply_offset", ""}},
+	"tracker.source.list":                    {{"reply_offset", ""}},
+	"tracker.test_signal":                    {{"reply_offset", ""}},
+	"working_memory.get":                     {{"reply_offset", ""}},
+	"working_memory.render":                  {{"reply_offset", ""}},
 }

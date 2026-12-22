@@ -30,6 +30,7 @@ from server.clients._vendor import (
     Unreachable,
     VendorError,
     draw,
+    error_reasons,
     raise_for_status,
 )
 from server.core.capped_body import read_capped
@@ -115,19 +116,7 @@ async def _directory_forbidden(response: httpx.Response, max_bytes: int, deadlin
     error = value.get("error") if isinstance(value, dict) else None
     if not isinstance(error, dict):
         raise VendorError("delegated read unavailable", status=403)
-    entries = error.get("errors")
-    reasons = (
-        [
-            entry["reason"]
-            for entry in entries
-            if isinstance(entry, dict) and isinstance(entry.get("reason"), str) and entry["reason"]
-        ]
-        if isinstance(entries, list)
-        else []
-    )
-    status = error.get("status")
-    if isinstance(status, str) and status:
-        reasons.append(status)
+    reasons = sorted(error_reasons(error))
     if not reasons:
         # A 403 with no readable reason proves neither a rate limit nor a revoked
         # credential; it refuses without naming either, as any unclassified answer does.

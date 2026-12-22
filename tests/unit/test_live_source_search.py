@@ -325,9 +325,10 @@ def _indexed():
 
 @pytest.fixture
 def indexed(monkeypatch):
-    """`search.query`'s handler with every indexed section answering empty, so the live
-    section is the one under test."""
+    """`search.query`'s handler with every indexed section answering empty and no live
+    source registered, so the connected sources are the live section under test."""
     from server.auth import fanout as auth_fanout
+    from server.knowledge.app import catalog_section, knowledge_search
     from server.knowledge.app.source_access import ReadPlan
     from server.memory.api.models_search import MemorySearchOutput
     from server.memory.app.loom_search import fanout, handler
@@ -336,7 +337,7 @@ def indexed(monkeypatch):
 
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
 
-    async def namespaces(*args):
+    async def namespaces(*args, **kwargs):
         return ["allowed"], []
 
     async def nothing(*args, **kwargs):
@@ -347,7 +348,7 @@ def indexed(monkeypatch):
         out._settled_input = inp
         return out
 
-    async def knowledge_scope(input, repo_namespace):
+    async def knowledge_scope(input, repo_namespace, _scope=None):
         return "knowledge", ReadPlan(input.org)
 
     async def knowledge(*args):
@@ -362,7 +363,18 @@ def indexed(monkeypatch):
     async def no_turns(*args, **kwargs):
         return turns_found()
 
+    async def no_cards(*args, **kwargs):
+        return [], None
+
+    async def catalog_lines(org, namespaces):
+        return dict.fromkeys(namespaces, 1)
+
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
+    # The catalogue section resolves the knowledge scope itself: the `_prepare_knowledge`
+    # stub (`knowledge_scope`) hands it no resolved request.
+    monkeypatch.setattr(knowledge_search, "namespaces_to_search", namespaces)
+    monkeypatch.setattr(catalog_section.catalog_store, "live_lines", catalog_lines)
+    monkeypatch.setattr(catalog_section, "search", no_cards)
     monkeypatch.setattr("server.memory.app.loom_search.plan.repo_namespace_in_scope", nothing)
     monkeypatch.setattr("server.memory.app.loom_search.plan.prepare_tracker_search", nothing)
     monkeypatch.setattr(capture_consent, "narrow_to", nothing)
@@ -373,6 +385,7 @@ def indexed(monkeypatch):
     monkeypatch.setattr(fanout, "_published_knowledge", published)
     monkeypatch.setattr(fanout, "search_profile", no_rows)
     monkeypatch.setattr(fanout, "_conversation_leg", no_turns)
+    monkeypatch.setattr(fanout.search_ops.registrations, "rows", no_rows)
     return handler
 
 
@@ -472,6 +485,7 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
         request_id="req-live",
         listing=lambda: mcp_listing(None, None),
         reads_by_address=lambda: True,
+        fenced_structured=False,
     )
     family = SessionProtection.create(base=tmp_path / "protection")
     assert not family.protected
@@ -678,10 +692,11 @@ def _outcomes(result):
 def named(native, monkeypatch):
     """Several scripted sources on the `native` request. `add(name, hits=n, **change)`
     registers one; `listed=False` keeps it out of the caller's connected registrations,
-    so the leg reaches it by the point read. `answers[name]` is the hits a source
+    so the leg reaches it by the registry read. `answers[name]` is the hits a source
     returns, an exception it raises, or `_BLOCK` for one that never answers."""
     native.sources, native.registry, native.answers = [], {}, {}
-    native.asked, native.point_reads, native.valid = [], [], True
+    native.asked, native.registry_reads, native.registry_names = [], [], []
+    native.valid = True
     native.provider_calls = SimpleNamespace(started=0, closed=0)
 
     def add(name, *, hits=1, listed=True, **change):
@@ -705,13 +720,14 @@ def named(native, monkeypatch):
         async def run(self, callback):
             return await callback(native.access)
 
-    async def get_source(org, namespace, name):
-        native.events.append("point")
-        native.point_reads.append((org, namespace, name))
-        source = native.registry.get((namespace, name))
-        if isinstance(source, Exception):
-            raise source
-        return source if source is not None and source.active else None
+    async def selectable_sources_in(org, namespaces, *, names=(), kinds=()):
+        native.events.append("registry")
+        native.registry_reads.append((org, list(namespaces)))
+        native.registry_names.append(list(names))
+        found = [s for (ns, n), s in native.registry.items() if ns in namespaces and n in names]
+        if failed := next((s for s in found if isinstance(s, Exception)), None):
+            raise failed
+        return [s for s in found if s.active]
 
     async def resolve(org, namespace, name, *, deadline, expected_source_id):
         native.events.append("resolve")
@@ -737,7 +753,7 @@ def named(native, monkeypatch):
     async def revalidate(selected, access, hit, *, deadline):
         return native.valid
 
-    monkeypatch.setattr(live_search.source_store, "get_source", get_source)
+    monkeypatch.setattr(live_search.source_store, "selectable_sources_in", selectable_sources_in)
     monkeypatch.setattr(live_search.connected_accounts, "resolve", resolve)
     monkeypatch.setattr(live_search.live_provider_search, "search", search)
     monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
@@ -810,7 +826,7 @@ async def test_a_missing_name_and_an_unread_namespace_answer_alike(named):
     assert [(o.namespace, o.name) for o in result.outcomes] == selection
     assert {(o.status, o.hits, o.reason) for o in result.outcomes} == {("not_found", 0, "")}
     # Only the namespace the request reads is looked into.
-    assert named.point_reads == [("org", "allowed", "absent")]
+    assert named.registry_reads == [("org", ["allowed"])]
     assert named.asked == [] and result.contributions == ()
 
 
@@ -829,7 +845,9 @@ async def test_a_source_the_caller_can_list_but_not_search_is_skipped_with_kind_
         ("theirs", "skipped", 0, "owner"),
         ("removed", "not_found", 0, ""),
     ]
-    assert named.asked == [] and len(named.point_reads) == 5
+    # The five names cost one read of the registry, of those names alone.
+    assert named.asked == [] and named.registry_reads == [("org", ["allowed"])]
+    assert named.registry_names == [["assigned", "crawl", "registered", "removed", "theirs"]]
 
 
 async def test_each_skip_predicate_has_its_reason(named, monkeypatch):
@@ -852,8 +870,8 @@ async def test_each_skip_predicate_has_its_reason(named, monkeypatch):
         ("searchable", "searched", 1, ""),
         ("past-the-ceiling", "skipped", 0, "limit"),
     ]
-    # Every one is the caller's registration: none costs a point read.
-    assert named.point_reads == [] and [asked[0] for asked in named.asked] == ["searchable"]
+    # Every one is the caller's registration: none costs a registry read.
+    assert named.registry_reads == [] and [asked[0] for asked in named.asked] == ["searchable"]
 
 
 async def test_one_failing_provider_is_unavailable_and_the_next_source_is_searched(named):
@@ -934,7 +952,7 @@ async def test_refused_gates_answer_unavailable_with_the_request_reason_and_read
         ("foreign", "second", "unavailable", 0, ""),
     ]
     assert result.reason == reason and result.contributions == ()
-    assert named.events == [] and named.point_reads == [] and named.asked == []
+    assert named.events == [] and named.registry_reads == [] and named.asked == []
 
 
 @pytest.mark.parametrize("failure", ["owner_bound", "other_org", "admission"])
@@ -969,7 +987,7 @@ async def test_a_failed_shared_read_answers_every_source_unavailable(named, monk
         assert bag.mirror_marked
     assert [(o.status, o.hits, o.reason) for o in result.outcomes] == [("unavailable", 0, "")] * 3
     assert result.reason == "" and result.contributions == ()
-    assert named.point_reads == [] and named.asked == []
+    assert named.registry_reads == [] and named.asked == []
 
 
 @pytest_asyncio.fixture(loop_scope="function")
@@ -1097,7 +1115,7 @@ async def test_no_selection_tells_a_failure_from_nothing_to_search(named):
         assert result is not None and result.outcomes is None and result.reason == ""
         assert [part.named for part in result.contributions] == [None]
         assert [hit.id for hit in result.hits] == ["alpha-0"]
-        assert named.point_reads == []
+        assert named.registry_reads == []
     async with _request(named.auth, protected=False):
         refused = await live_search.search("org", ["allowed"], "question", top_k=2)
         assert refused is not None and refused.hits == () and refused.reason == "not_declared"

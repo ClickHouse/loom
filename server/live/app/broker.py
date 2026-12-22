@@ -5,7 +5,7 @@ budget, span and one audit row each.
 namespace and the operation's audience, the caller's identity, whether the registration
 serves: `registrations.serving_state`, which refuses a registered upstream whose last
 passing check is past its maximum age), all reads at once, then starts every admitted leg
-in the same loop turn, so their starts differ by less than 50 ms. Each leg then:
+in the same loop turn. Each leg then:
 
 - answers from this process's cache when its operation has a cache time and an entry of
   the same call, by the same principal set, is younger than the leg's serve bound (the
@@ -21,9 +21,10 @@ in the same loop turn, so their starts differ by less than 50 ms. Each leg then:
   when it refuses;
 - runs under its own deadline, the request's cut less a cancel window for a ClickHouse
   leg, inside a span named after its operation (`live <operation>`, `live search
-  <source>`) whose `traceparent` the runner sends upstream, and inside the upstream budget
-  scope of its credential (`budget_scope`), at the limits an admin declared for its
-  source (`Leg.declared`), which every call the runner sends draws from:
+  <source>`, `live adhoc <source>`) whose `traceparent` the runner sends upstream, and
+  inside the upstream budget scope of its credential (`budget_scope`), at the limits an
+  admin declared for its source (`Leg.declared`), which every call the runner sends
+  draws from:
   a budget that refuses reads `rate_limited` with the wait, a budget store that cannot
   answer reads `unavailable`, and neither sends anything;
 - runs once more after a transient failure, a runner's or a dropped connection under
@@ -64,7 +65,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import httpx
 
 from server.auth.context import principal_of
-from server.auth.reader_identity import reader_subject
+from server.auth.reader_identity import bot_name, reader_subject
 from server.clients import _vendor, github, linear, upstream_draw
 from server.core import (
     admission,
@@ -88,6 +89,7 @@ from server.live.app.reach import LiveReach
 from server.live.domain import digests, outcomes
 from server.live.domain import spec as spec_domain
 from server.live.domain.model import (
+    ADHOC_OPERATION,
     CANCEL_WAIT_S,
     SYSTEM_ACTOR,
     Engine,
@@ -461,6 +463,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         principal=principal,
         headless=bool(auth.is_service_account and not auth.reads_as_creator),
         reader=reader_subject(auth),
+        bot=bot_name(auth),
     )
 
 
@@ -477,7 +480,7 @@ async def run(legs: Sequence[Leg], deadline: float, reach: LiveReach) -> list[Le
 async def run_service_legs(legs: Sequence[Leg], deadline: float) -> list[LegResult]:
     """`run` for Loom's own legs, under no caller's reach: audited as `live.service_run`,
     and kept out of the request's record, since their results never reach a caller
-    unfiltered."""
+    unfiltered, and out of `loom.live.legs`, which counts callers' legs."""
     with result_lease():
         return await _run(legs, deadline, _SERVICE_REACH, event="live.service_run")
 
@@ -601,14 +604,15 @@ async def _run(
             r = task.result() if task in done else _ended(legs[i], started, "cut_off", "deadline")
         finished.append(r)
     if not service:
+        # Loom's own legs (a probe) stay out of the callers' shares the leg alerts read.
         request_work.note_live_legs(finished)
-    for leg, r in zip(legs, finished, strict=True):
-        metrics.record_live_leg(
-            kind=_metric_kind(leg),
-            state=r.state,
-            reason=outcomes.metric_reason(r.reason),
-            seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
-        )
+        for leg, r in zip(legs, finished, strict=True):
+            metrics.record_live_leg(
+                kind=_metric_kind(leg),
+                state=r.state,
+                reason=outcomes.metric_reason(r.reason),
+                seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
+            )
     await asyncio.shield(_TASKS.spawn(audit_rows(finished), name=f"{event}.audit"))
     return finished
 
@@ -816,7 +820,11 @@ async def _upstream(
         limit = now + reg.limits.max_execution_s
         leg_deadline = min(limit, cut - window)
         request_deadline = min(leg_deadline + window, cut)
-        name = f"live {leg.operation.id}" if leg.operation else f"live search {reg.source_name}"
+        name = (
+            f"live {leg.operation.id}"
+            if leg.operation
+            else f"live {ADHOC_OPERATION if leg.kind == 'sql' else 'search'} {reg.source_name}"
+        )
         attrs = {"loom.live.engine": reg.engine, "loom.live.registration": reg.source_id}
         with otel.traced(name, **attrs) as span:
             ctx = LegContext(
@@ -923,17 +931,22 @@ def _transient(e: Exception) -> bool:
     return upstream_draw.raised_from(e, _DROPPED) is not None
 
 
+def _sent_before(e: Exception) -> int:
+    """The statements an attempt that raised `e` sent before the one that failed."""
+    return e.sent_before if isinstance(e, LegFailure) else 0
+
+
 def _answered(answer: EngineAnswer, retried: int) -> _Outcome:
     """The outcome of a runner that answered, after `retried` calls of a failed attempt.
-    An answer that sent nothing upstream says nothing of its health: the breaker's probe
-    is freed."""
+    An answer that sent nothing upstream says nothing of its health, and the runner may
+    say its answer says nothing (`breaker` False): either frees the breaker's probe."""
     detail = dict(answer.detail)
     sent = answer.stats.upstream_calls if answer.stats is not None else 1
     verdict = outcomes.breaker_verdict(answer.state, answer.reason, detail.get("class", ""))
     return _Outcome(
         answer.state,
         answer.reason,
-        verdict if sent else "none",
+        verdict if sent and answer.breaker is not False else "none",
         retried + sent,
         answer=answer,
         detail=detail,
@@ -942,18 +955,18 @@ def _answered(answer: EngineAnswer, retried: int) -> _Outcome:
 
 def _sent(e: Exception) -> int:
     """The upstream calls of an attempt that raised `e`: its failed call unless its budget
-    refused it, and the estimate statement that answered before it."""
-    estimated = isinstance(e, LegFailure) and e.estimate is not None
-    return int(upstream_draw.denial(e) is None) + int(estimated)
+    refused it, and the statements it sent before that call."""
+    return int(upstream_draw.denial(e) is None) + _sent_before(e)
 
 
 def _failed(leg: Leg, e: Exception, retried: int, budget: upstream_draw.DrawScope) -> _Outcome:
     """The outcome of a runner whose last attempt raised `e`, after `retried` calls of a
     failed attempt. A budget store that did not answer, and a budget that refused, sent
-    nothing; a rate limit, the upstream's or its budget's, waits until the pause the scope
-    recorded ends and says nothing of the upstream's health."""
+    nothing past the attempt's statements before it; a rate limit, the upstream's or its
+    budget's, waits until the pause the scope recorded ends and says nothing of the
+    upstream's health."""
     if upstream_draw.raised_from(e, upstream_budget.Unavailable) is not None:
-        return _Outcome("unavailable", None, "none", retried)
+        return _Outcome("unavailable", None, "none", retried + _sent_before(e))
     calls = retried + _sent(e)
     if isinstance(e, LegFailure):
         detail = dict(e.detail)
@@ -1013,7 +1026,7 @@ def _ended(
     if op is not None:
         operation_id, digest = op.id, digests.op_digest(op.id, leg.params)
     elif leg.statement is not None:
-        operation_id, digest = "adhoc", digests.statement_digest(leg.statement)
+        operation_id, digest = ADHOC_OPERATION, digests.statement_digest(leg.statement)
     else:
         operation_id, digest = "", ""
     elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -1212,6 +1225,8 @@ class LiveLegState:
     """A registration's live legs across the deployment, from their audit rows."""
 
     namespace: str
+    # The registration's id: a source removed and added again under its name has another.
+    source_id: str
     source_name: str
     engine: Engine
     # Open when any live process's last transition opened it, half open when any is
@@ -1256,6 +1271,7 @@ async def leg_states(org: str, namespaces: Sequence[str] | None) -> list[LiveLeg
     return [
         LiveLegState(
             namespace=namespace,
+            source_id=source_id,
             source_name=e["name"],
             engine=e["engine"],
             breaker=_replica_breaker([state for state, _ in e["heads"]]),
@@ -1264,7 +1280,9 @@ async def leg_states(org: str, namespaces: Sequence[str] | None) -> list[LiveLeg
             in_flight=None,
             org_cap=cap,
         )
-        for (namespace, _), e in sorted(found.items(), key=lambda kv: (kv[0][0], kv[1]["name"]))
+        for (namespace, source_id), e in sorted(
+            found.items(), key=lambda kv: (kv[0][0], kv[1]["name"])
+        )
     ]
 
 

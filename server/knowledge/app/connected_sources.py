@@ -22,8 +22,8 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
+from server.knowledge.app import catalog_admin, source_draw, source_gates
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import source_draw, source_gates
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.connected_accounts import KINDS
@@ -157,7 +157,7 @@ async def _add(
         namespace=input.namespace,
         items=items,
         include=source_ops._answered_include(source),
-        config=domain.id_list_config(source) or {},
+        config=domain.answered_config(source),
         probe=KnowledgeSourceProbe(checked=probe.checked, sampled=probe.sampled),
         dry_run=input.dry_run,
         access_rule=source_ops._access_rule(source, items_shown=True),
@@ -178,6 +178,7 @@ async def _add(
                 detail={},
             )
             await source_store.insert_source(source)
+    catalog_admin.start_index(source)
     return out
 
 
@@ -198,7 +199,9 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
             return KnowledgeSourceCheckOutput(
                 name=source.name,
                 reachable=True,
-                summary="the connected credential was accepted",
+                summary=await source_ops.standing_summary(
+                    source, "the connected credential was accepted"
+                ),
                 checked_at=source_ops._now_iso(),
             )
 
@@ -222,6 +225,8 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
                 summary="the connected source is unavailable",
                 checked_at=checked_at,
             )
+        # The owner's probe reads the API the source's turns call.
+        await source_ops.release_disabled(source, checked_at)
         return KnowledgeSourceCheckOutput(
             name=source.name,
             reachable=True,
@@ -257,7 +262,7 @@ async def update(
                 name=source.name,
                 items=source.items,
                 include=source_ops._answered_include(source),
-                config=domain.id_list_config(source) or {},
+                config=domain.answered_config(source),
             )
         change = source_ops._updated(source, plan.added, plan.removed, plan.include)
         async with accounts.publication_guard(source):
@@ -276,7 +281,7 @@ async def update(
             name=source.name,
             items=change.source.items,
             include=source_ops._answered_include(change.source),
-            config=domain.id_list_config(change.source) or {},
+            config=domain.answered_config(change.source),
             added=change.added,
             removed=change.removed,
             probe=KnowledgeSourceProbe(checked=plan.probe.checked, sampled=plan.probe.sampled),

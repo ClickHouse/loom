@@ -9,6 +9,8 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from server.auth import bot_flags
+from server.auth.context import current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
 from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
@@ -213,8 +215,11 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
     """Insert or raise a grant; lower one only on `replace=true`. Admin-issued grants are
     always active (the admin is the approver),
     so no approval step. A pending elevation the new role does not satisfy
-    is carried forward; one it satisfies is answered by the grant."""
-    return await create_grant(input)
+    is carried forward; one it satisfies is answered by the grant. A grants-only bot
+    grants a person at most its maximum role, and never writes over a wider grant
+    (`bot_flags.check_grant_change`)."""
+    check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=input.role)
+    return await create_grant(input, check)
 
 
 async def create_grant(
@@ -299,7 +304,8 @@ async def _write_or_lower(
 ) -> datetime:
     """Write the grant under its own claim, unless it lowers an active admin:
     only `replace=true` lowers a grant (else 409), and that goes through
-    `_taking_admin`."""
+    `_taking_admin`, once `may_replace` passed the admin's row: before the admin is
+    taken off the repository's other branches, and again as the write reads it."""
 
     async def _write(_row: GrantState | None) -> datetime:
         return await _write_grant(input, subject, may_replace, issuer)
@@ -310,6 +316,8 @@ async def _write_or_lower(
             row = await grants_repo.find_any_grant(input.org, input.namespace, subject)
         if row is None or not _active_admin(row):
             return await _write_grant(input, subject, may_replace, issuer)
+        if may_replace is not None:
+            may_replace(row)
     return await _taking_admin(input, subject, _write, lowered_to=input.role)
 
 
@@ -333,8 +341,6 @@ async def _write_grant(
     # (`issuer`), else the authenticated caller, as grants.approve records the
     # approver. The body's value is honoured only with auth off, where there is no
     # caller to stamp.
-    from server.auth.context import current_auth
-
     auth = current_auth()
     granted_by = issuer or (
         auth.subject if auth is not None and auth.subject else input.granted_by or "admin"
@@ -401,17 +407,28 @@ async def handle_grants_pending_for_me(
     on a namespace with no admin where the gate admits them as its admin, as
     `grants.approve` does. `grants_repo.pending_to_decide` reads both, a window at a time
     (`_decidable`). The caller is the request's principal (all spellings); their
-    own requests are not approvals."""
+    own requests are not approvals. A delegation token is shown only the requests on the
+    namespaces its role map names at admin, the only ones read for it."""
     from server.auth.aliases import subject_aliases
-    from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is None or not auth.subject:
         return GrantsPendingForMeOutput(rows=[])
+    # A delegation token decides only where its role map names admin, never on the rest
+    # of the person's namespaces, so the statement reads those alone.
+    within = (
+        [ns for ns, _ in auth.ns_roles if auth.effective_role(input.org, ns) == Role.ADMIN]
+        if auth.act
+        else None
+    )
+    if within == []:
+        return GrantsPendingForMeOutput(rows=[])
     subjects = await subject_aliases(input.org, auth.subject)
     flat_admin = auth.has_role(Role.ADMIN) and not auth.has_ns_roles()
     claim = _claim_names(auth, input.org) if flat_admin else []
-    rows = await _decidable(auth, input.org, subjects, claim=claim, limit=input.limit)
+    rows = await _decidable(
+        auth, input.org, subjects, claim=claim, within=within, limit=input.limit
+    )
     return GrantsPendingForMeOutput(rows=[_pending_entry(r) for r in rows])
 
 
@@ -450,20 +467,21 @@ async def _decidable(
     subjects: list[str],
     *,
     claim: list[str] | None,
+    within: list[str] | None,
     limit: int,
 ) -> list[PendingGrant]:
-    """The requests the caller decides: those in the namespaces they administer, and those
-    on the namespaces with no admin that `claim` reaches (`_claim_names`). One on a
-    namespace with no admin waits on whoever the gate admits as its admin (the org's
-    admins, whom `namespace.adopt` also admits, and a flat admin token whose claim covers
-    it): it is kept only where the gate admits the caller as the namespace's admin, the
-    check `grants.approve` makes, so a restricted namespace, which no org authority or
-    claim of `*` reaches, is never named to them. The gate runs after the read, so windows are read
-    until `limit` rows pass, the rows run out or `_MAX_WINDOWS` were read; then one more
-    read takes the requests in the caller's own namespaces, which need no gate. One
-    `CachedGate` hands every check the caller's grants from the cached grant map, and one
-    registry read answers a window's platform admin checks of whether a namespace is a
-    repository."""
+    """The requests the caller decides, read in the namespaces of `within` alone (None:
+    every one): those in the namespaces they administer, and those on the namespaces with
+    no admin that `claim` reaches (`_claim_names`). One on a namespace with no admin waits
+    on whoever the gate admits as its admin (the org's admins, whom `namespace.adopt` also
+    admits, and a flat admin token whose claim covers it): it is kept only where the gate
+    admits the caller as the namespace's admin, the check `grants.approve` makes, so a
+    restricted namespace, which no org authority or claim of `*` reaches, is never named
+    to them. The gate runs after the read, so windows are read until `limit` rows pass,
+    the rows run out or `_MAX_WINDOWS` were read; then one more read takes the requests in
+    the caller's own namespaces, which need no gate. One `CachedGate` hands every check
+    the caller's grants from the cached grant map, and one registry read answers a
+    window's platform admin checks of whether a namespace is a repository."""
     from server.auth import authz, fail_closed
     from server.auth.directory import repositories_read_once
 
@@ -473,7 +491,7 @@ async def _decidable(
     after: grants_repo.PendingCursor | None = None
     for _ in range(_MAX_WINDOWS):
         rows, after = await grants_repo.pending_to_decide(
-            org, subjects, claim=claim, after=after, limit=max(limit, _WINDOW)
+            org, subjects, claim=claim, within=within, after=after, limit=max(limit, _WINDOW)
         )
         unchecked = {r.namespace for r in rows if not r.has_admin} - admitted.keys()
         with repositories_read_once(sorted(unchecked)):
@@ -491,7 +509,7 @@ async def _decidable(
         if after is None:
             return kept
     own, _ = await grants_repo.pending_to_decide(
-        org, subjects, claim=[], after=after, limit=limit - len(kept)
+        org, subjects, claim=[], within=within, after=after, limit=limit - len(kept)
     )
     return kept + own
 
@@ -538,9 +556,11 @@ async def handle_grants_revoke(input: GrantsRevokeInput) -> GrantsRevokeOutput:
     """Mark a grant revoked (revoking a pending request = reject). Idempotent.
 
     Refuses to revoke a namespace's last active admin — that would leave it
-    ownerless; promote a replacement first.
+    ownerless; promote a replacement first. A grants-only bot revokes a person's grant
+    at most its maximum role (`bot_flags.check_grant_change`).
     """
-    return await revoke_grant(input)
+    check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=None)
+    return await revoke_grant(input, check)
 
 
 async def revoke_grant(
@@ -623,7 +643,6 @@ async def audit_stored_row(
     takes under another spelling, or one of several, gets one of its own as its
     write lands, so the log shows whose grant went. `unconfirmed`: its insert
     raised, and it may not have landed."""
-    from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.observability import audit
 
@@ -667,6 +686,10 @@ async def _revoke_row(
             latest = await grants_repo.find_any_grant(input.org, input.namespace, subject)
             if latest is None or not _active_admin(latest):
                 done = await _write(latest)
+            elif may_take is not None:
+                # Made admin since the first read: checked before `_taking_admin` takes
+                # the admin off the repository's other branches.
+                may_take(latest)
     if done is None and latest is not None and _active_admin(latest):
         done = await _taking_admin(input, subject, _write)
     if done is None:
@@ -847,8 +870,6 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
     await _enforce_code_ceiling(input.org, input.namespace, str(target_role))
     # granted_by on the new row is the approver, not the requester — the
     # audit trail and the "approved by …" notification need the right person.
-    from server.auth.context import current_auth
-
     auth = current_auth()
     approver = auth.subject if auth is not None and auth.subject else row.granted_by or "admin"
     if input.decision == "approve":

@@ -44,9 +44,14 @@ from fastapi import APIRouter, FastAPI, Request, Response
 
 from server.auth import bot_flags
 from server.auth.context import caller_org
-from server.core import admission, ratelimit, request_tail, request_work
+from server.core import admission, per_item_scope, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
-from server.core.errors import LoomServerError, RateLimitedError, classified
+from server.core.errors import (
+    BackendUnavailableError,
+    LoomServerError,
+    RateLimitedError,
+    classified,
+)
 from server.core.listed_names import quoted_name, shown_name
 from server.core.ttl_cache import TtlCache
 from server.observability import invocation, otel
@@ -73,7 +78,7 @@ from server.transport.mcp_auth import (
     _token_refused,
     _verify_bearer,
 )
-from server.transport.mcp_call import _call_tool
+from server.transport.mcp_call import _call_tool, gate_unavailable
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
@@ -370,7 +375,7 @@ async def _dispatch_request(
         return _ok(req_id, await _list_result(method, toolset, schema_profile))
 
     if method == "tools/call":
-        from server.transport.lean_results import single_channel
+        from server.transport.lean_results import fence_structured, single_channel
 
         called = await _call_tool(
             req_id,
@@ -383,9 +388,9 @@ async def _dispatch_request(
         )
         # A `loom_op` call names its op's own tool by now (`mcp_op.route`).
         op = TOOLS_BY_NAME.get(str(params.get("name") or ""))
-        return single_channel(
-            classify_tool_errors(_with_op_detail(called, op)), _client_name_to_agent(client_name)
-        )
+        agent = _client_name_to_agent(client_name)
+        answer = classify_tool_errors(_with_op_detail(called, op))
+        return single_channel(fence_structured(answer, agent), agent)
 
     if method in ("prompts/get", "resources/read") and auth and bot_flags.refuses(auth):
         return _grants_only_err(req_id)
@@ -547,6 +552,8 @@ async def _dispatch_batch(
                 responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
             request_work.begin()
+            # A prompt or resource read after a tool call reads under no per-item scope.
+            per_item_scope.clear()
             method = (shown_name(req.get("method")) or "") if isinstance(req, dict) else ""
             with request_tail.publication_group() as publication:
                 with otel.traced("mcp.batch.entry", rpc_method=method, batch_index=i):
@@ -555,6 +562,8 @@ async def _dispatch_batch(
                 if marked:
                     if resp is not None and len(payload) > 1:
                         resp = _err(resp.get("id"), INVALID_REQUEST, _SEND_ALONE)
+                        # Its result never goes out, whatever the response's status.
+                        request_work.withhold_answer()
                     await request_tail.drain_required()
                 if resp is not None:
                     if not marked or len(payload) == 1:
@@ -612,8 +621,12 @@ def _busy_answer(req: Any, e: LoomServerError) -> dict[str, Any] | None:
 def _initialize_refusal(req: dict[str, Any], auth: Any) -> dict[str, Any] | None:
     """The answer to an `initialize` entry past its caller's rate limit
     (`gates.initialize_rate_limit`), None for one that is admitted. The refusal is sent
-    at once, with no server-side wait: MCP hosts do not retry a handshake."""
-    limited = gates.initialize_rate_limit(auth, caller_org(auth) or "")
+    at once, with no server-side wait: MCP hosts do not retry a handshake. A limiter that
+    fails and that `ratelimit_on_error` refuses answers its 503 the same way."""
+    try:
+        limited = gates.initialize_rate_limit(auth, caller_org(auth) or "")
+    except BackendUnavailableError as e:
+        return _busy_answer(req, e)
     if limited is None or limited.allowed:
         return None
     wait = gates.retry_after_s(limited)
@@ -687,13 +700,15 @@ async def _charged_call(
     org or namespace name is past its bound (`unservable_name`), is refused before either
     reads the field, in the op's arguments and in the keys of a `loom_op` call itself."""
     op, args = op_of(req)
-    charge = gates.charge_call(op.name if op is not None else "", auth, args)
+    try:
+        charge = gates.charge_call(op.name if op is not None else "", auth, args)
+    except BackendUnavailableError as e:  # the limiter failed and its setting refuses
+        name = _tool_name(req, op)
+        emit_token_refusal(name, auth, error_code=e.code)
+        return classify_tool_errors(_with_op_detail(gate_unavailable(req["id"], name, e), op))
     if charge.refused:
         name = _tool_name(req, op)
-        error = RateLimitedError(
-            f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s, tier=charge.tier
-        )
-        return _early_refused(req, op, auth, error)
+        return _early_refused(req, op, auth, charge.refusal(f"{name} rate limit exceeded"))
     with ExitStack() as slots:
         slots.enter_context(ratelimit.charged(charge))
         if ratelimit.caller_org(auth):
@@ -1011,7 +1026,13 @@ def attach(app: FastAPI) -> None:
 
         set_current_auth(auth)  # the run's close counts against the caller's quota
         org = caller_org(auth) or ""
-        rl = gates.session_end_rate_limit(auth, org)
+        try:
+            rl = gates.session_end_rate_limit(auth, org)
+        except BackendUnavailableError as e:  # the limiter failed and its setting refuses
+            response.status_code = e.status_code
+            response.headers.update(e.headers() or {})
+            # The 429's shape below: the text under `error`.
+            return classified({"error": e.message, "code": e.code, **e.extra}, e.status_code)
         if rl is not None and not rl.allowed:
             wait = gates.retry_after_s(rl)
             response.status_code = 429

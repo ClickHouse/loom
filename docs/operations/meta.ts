@@ -5,6 +5,7 @@ export default {
     "clickhouse-cloud",
     "postgres",
     "replicas",
+    "run-with-no-network",
     "sso",
     "monitoring",
     "alerts",
@@ -15,5 +16,6 @@ export default {
     "maintenance",
     "upgrades",
     "supported-versions",
+    "chat-app",
   ],
 };

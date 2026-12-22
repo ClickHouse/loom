@@ -112,12 +112,14 @@ answer does. HTTP serves `NextCall` as it dumps, `{op, arguments}`, with no walk
 body. The full schema profile declares in each `outputSchema` a continuation as rendered
 (`{tool, arguments}`, or `{op, arguments}` from the previous build) and a lifecycle
 without a required `status`, which the lean pass leaves out when it is `current`
-(`mcp_schemas._leaf_served_shape`). The lean pass drops a document hit's `next` when it
-is the default read of its own whole document (`hit_evidence.is_default_next`), since
-the `loom_search` description tells a reader to make that read from the hit's address,
-and such a hit keeps its `namespace`; any other `next` is kept and rendered. A
-compact-shaped profile sends only the description's first paragraph, which does not
-say so, and there the default `next` stays (`mcp_call._AdmittedCall.reads_by_address`).
+(`mcp_schemas._leaf_served_shape`), and no `maxLength` on a field the fence of copied
+text lengthens (`mcp_schemas.full_descriptor`). The lean pass drops a document hit's
+`next` when it is the default read of its own whole document
+(`hit_evidence.is_default_next`), since the `loom_search` description tells a reader to
+make that read from the hit's address, and such a hit keeps its `namespace`; any other
+`next` is kept and rendered. A compact-shaped profile sends only the description's first
+paragraph, which does not say so, and there the default `next` stays
+(`mcp_call._AdmittedCall.reads_by_address`).
 
 ## Who asks
 
@@ -128,7 +130,8 @@ one caller-side builder. It reads the token, the request's host and the auth set
 synchronously and with no query, so a synchronous caller can afford it on every request:
 
 - the acting party names each party under its claim: a delegated token's creator, the
-  bearer acting on behalf of another subject, the agent an end-user token names;
+  bearer acting on behalf of another subject, the agent an end-user token names, the bot
+  a delegation token reads as its subject for (`act`);
 - the reach pairs are the token's per-namespace roles, or else its namespaces;
 - the read claims are what else in the token changes which rows it reads: the roles it
   wields (`wielded_roles`, so a `platform_admin` a third-party client's session holds

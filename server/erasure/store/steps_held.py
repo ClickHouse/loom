@@ -1,6 +1,8 @@
 """The reads that say which documents of an erasure's scope a legal hold keeps: the held
 namespaces, the held documents with their keys, chunk versions and originals, the
-erasable pages of a held namespace past one filter, and a release runner's keys.
+erasable pages of a held namespace past one filter, and a release runner's keys. A
+user's scope reads originals from every stored version of a document, a namespace's from
+the heads.
 
 SELECTs only, so they carry the hold subqueries a mutation cannot (`HELD_DOCUMENTS_SQL`).
 Every read is sequentially consistent, and any failure is `HoldsUnreadable`: an erasure
@@ -10,17 +12,19 @@ scope takes the user's spellings, lower-cased (`saga_steps.folded_spellings`).
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import datetime
+from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, one_of
 from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.held_scope import (
     ERASABLE_PAGE,
+    HELD_PARAMS,
     DocFilter,
     FilterOverflow,
     HeldScope,
@@ -28,7 +32,7 @@ from server.erasure.domain.held_scope import (
     include,
 )
 from server.erasure.store.mutations import DOC_FILTER_KINDS
-from server.erasure.store.predicates import DOCUMENT_PERSON, DRAFT_PERSON, person_ends
+from server.erasure.store.predicates import DOCUMENT_PERSON, DRAFT_PERSON, ORG_UID, person_ends
 from server.erasure.store.steps_item_links import ALIAS_USER, FACET_USER, LINK_USER, SPELLED
 from server.knowledge.domain.legal_holds import (
     HELD_DOCUMENTS_SQL,
@@ -70,6 +74,7 @@ ADDRESS_TABLES: tuple[str, ...] = (
     "loom.address_alias_owners",
 )
 _HELD_NS = "{held_ns:Array(String)}"
+_UNPUBLISHED = "held_unpublished"  # the parameter of `bind_held`'s list of originals
 _UIDS = "lowerUTF8(user_id) IN {uids:Array(String)}"
 _LINK_USER = f"({_UIDS} OR lowerUTF8(target_user_id) IN {{uids:Array(String)}})"
 # The user's rows of a table beyond its writer column, as the user's steps reach them: a
@@ -250,13 +255,29 @@ async def bind_held(
     scope_type: str,
     scope: str | Sequence[str],
     *,
+    uploads: bool = False,
     ch: _CHClient | None = None,
-) -> None:
+) -> str:
     """Binds the hold parameters of the scope's held namespaces, when it has any, for
-    `held_exclusion`: the count of a scope no hold reaches keeps its statement."""
+    `held_exclusion`: the count of a scope no hold reaches keeps its statement. With
+    `uploads`, for the counts of a user's scope that reach the user's upload records:
+    also binds the originals the held heads not yet published name, any writer's, read
+    here, before the counts, as `held_scope` reads them before the stored versions, and
+    returns the term that reads them, `held_exclusion`'s `unpublished`. The list is bound
+    whole, in as many parameters as it needs (`one_of`). '' with no held namespace, for
+    a namespace's scope and without `uploads`."""
     held, owners = await scope_holders(org, scope_type, scope, ch=ch)
-    if held:
-        params |= held_params(org, held, owners=owners)
+    if not held:
+        return ""
+    params |= held_params(org, held, owners=owners)
+    if not (uploads and _user(scope_type)):
+        return ""
+    named = _named_originals((), await _unpublished(org, held, (), owners=owners, ch=ch))
+    term, bound = one_of(
+        "(namespace, toString(sha256))", sorted(named), _UNPUBLISHED, of="Tuple(String, String)"
+    )
+    params |= bound
+    return term
 
 
 async def held_sets(
@@ -317,23 +338,77 @@ async def scope_has_held_documents(
     )
     if rows:
         return True
-    return bool(await _unpublished(org, held_ns, spellings, owners=owners, ch=ch))
+    return bool((await _unpublished(org, held_ns, spellings, owners=owners, ch=ch)).mine)
 
 
 def _in_user_scope(user: bool) -> str:
     return f" AND (namespace, source_uri) IN ({scope_addresses_sql(user=True)})" if user else ""
 
 
-def _originals_sql(*, held: bool, mine: str = "") -> str:
+def _originals_sql(*, held: bool, stored: bool = False, among: bool = False) -> str:
     """The (namespace, sha) of the originals and artifacts of the held namespaces'
-    documents a hold keeps (`held`), else of those it does not keep."""
+    documents a hold keeps (`held`), else of those it does not keep: those their heads
+    name, or with `stored` those every stored version of them names, as a user's scope
+    reads the kept ones. A hold keeps a document's stored versions, so for a held
+    document whose held head ClickHouse stores, the original of an older version stays
+    while its row does. With `among`, only those of the hashes bound as `{shas}`."""
+    final = "" if stored else " FINAL"
     return (
         "SELECT DISTINCT namespace, sha FROM (SELECT namespace, "
-        "arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents FINAL "
+        f"arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents{final} "
         f"WHERE org = {{org:String}} AND namespace IN {_HELD_NS} "
         f"AND (namespace, source_uri) {'' if held else 'NOT '}IN ({HELD_DOCUMENTS_SQL})"
-        f"{mine}) WHERE sha != ''"
+        ") WHERE sha != ''" + (" AND sha IN {shas:Array(String)}" if among else "")
     )
+
+
+def _own_originals_sql() -> str:
+    """The (namespace, sha) of a user's own originals of the held namespaces that no
+    stored version of a held document names (binds `{uid}`): those the user's upload
+    records name, read by the key prefix `(org, user_id)`, and those the stored versions
+    of the user's documents name. An original a replaced version named, or that no
+    document names, is in no head, and is the user's to erase all the same. The user is
+    matched as the step that deletes the records matches them (`ORG_UID`)."""
+    return (
+        "SELECT DISTINCT namespace, sha FROM ("
+        "SELECT namespace, toString(sha256) AS sha FROM loom.blob_uploads "
+        f"WHERE {ORG_UID} AND namespace IN {_HELD_NS} UNION ALL "
+        "SELECT namespace, arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents "
+        f"WHERE {ORG_UID} AND namespace IN {_HELD_NS}"
+        f") WHERE sha != '' AND (namespace, sha) NOT IN ({_originals_sql(held=True, stored=True)})"
+    )
+
+
+async def _own_postgres_originals(
+    org: str, user_id: str, held_ns: Sequence[str]
+) -> list[tuple[str, str]]:
+    """Under the Postgres authority, the originals the user's upload records of the held
+    namespaces name: the records are Postgres rows there. HoldsUnreadable when the read
+    fails, so no step runs on a list that lacks them."""
+    if not pg.enabled():
+        return []
+    from server.erasure.store import steps_pg
+
+    try:
+        return await steps_pg.uploaded_by(org, user_id, namespaces=list(held_ns))
+    except Exception as e:  # an unread record may name an original the step must erase
+        raise HoldsUnreadable(type(e).__name__) from e
+
+
+# A head: (namespace, source_uri, source name, blob_path, artifact_sha256).
+_Head = tuple[str, str, str, str, str]
+
+
+class Unpublished(NamedTuple):
+    """The held heads committed in Postgres and not yet published (`_unpublished`)."""
+
+    # The scope's: every head, or for a user those they wrote or that name them; under a
+    # replay's bound, of those only the heads its erasure covered.
+    mine: list[_Head]
+    # The rest: for a user the other writers' that do not name the user, and under a
+    # replay's bound the heads its erasure did not cover. None of the scope's documents:
+    # the originals they name are kept all the same.
+    others: list[_Head]
 
 
 async def _unpublished(
@@ -342,34 +417,46 @@ async def _unpublished(
     spellings: Sequence[str],
     *,
     owners: Mapping[str, str],
+    before: datetime | None = None,
+    sets: Mapping[str, HeldSet] | None = None,
     ch: _CHClient | None = None,
-) -> list[tuple[str, str, str, str, str]]:
+) -> Unpublished:
     """Under the Postgres authority, the heads committed in Postgres whose loom.documents
-    row is not published yet and that a hold covers: (namespace, source_uri, source
-    name, blob_path, artifact_sha256). HELD_DOCUMENTS_SQL reads loom.documents, so a new
-    document of a held source is invisible to it until its delivery lands."""
+    row is not published yet and that a hold covers. HELD_DOCUMENTS_SQL reads
+    loom.documents, so a new document of a held source is invisible to it until its
+    delivery lands. One read answers every writer's, and says which are the scope's
+    (`held_unpublished_heads`): those of `spellings`, and with `before`, a replay's
+    bound, only the ones its erasure covered. The two lists are its rows split by that.
+    `sets`: the `held_sets` of `held_ns`, when the caller read them."""
     if not pg.enabled() or not held_ns:
-        return []
+        return Unpublished([], [])
     from server.erasure.store import steps_pg
 
-    sets = await held_sets(org, held_ns, owners=owners, ch=ch)
+    if sets is None:
+        sets = await held_sets(org, held_ns, owners=owners, ch=ch)
     tags = sorted({t for s in sets.values() for t in s.source_tags()})
     uris = sorted({u for s in sets.values() for u in s.docs})
     prefixes = sorted({p for s in sets.values() for p in s.repo_prefixes()})
     if not (tags or uris or prefixes):
-        return []
+        return Unpublished([], [])
     try:
         rows = await steps_pg.held_unpublished_heads(
-            org, list(held_ns), tags, uris, prefixes, spellings=[s.lower() for s in spellings]
+            org,
+            list(held_ns),
+            tags,
+            uris,
+            prefixes,
+            spellings=[s.lower() for s in spellings],
+            before=before,
         )
     except Exception as e:  # an unread head may be held
         raise HoldsUnreadable(type(e).__name__) from e
-    out: list[tuple[str, str, str, str, str]] = []
+    out = Unpublished([], [])
     for r in rows:
         ns, uri, head_tags = str(r["namespace"]), str(r["source_uri"]), list(r["tags"] or [])
         held = sets.get(ns)
         if held is not None and held.covers(source_names_of(head_tags), uri):
-            out.append(
+            (out.mine if r["mine"] else out.others).append(
                 (
                     ns,
                     uri,
@@ -381,11 +468,15 @@ async def _unpublished(
     return out
 
 
-def held_rows_sql(kind: Kind, *, user: bool = False) -> str:
+def held_rows_sql(kind: Kind, *, user: bool = False, unpublished: str = "") -> str:
     """The rows of a table of `kind` a legal hold keeps, as a condition for a census count
-    (binds `{org}`, `{held_ns}`, and `{uid}` for a user's blob rows). A chunk-term row by
-    its version: a posting row stores `source_uri = ''`, and only `version_id` ties it to
-    a document."""
+    (binds `{org}`, `{held_ns}`). A chunk-term row by its version: a posting row stores
+    `source_uri = ''`, and only `version_id` ties it to a document. An original's row of
+    a user's scope only where a stored version of a held document names the original,
+    or with `unpublished`, the term `bind_held` answers, a held head not yet published
+    does: the originals the user's step keeps, so the count holds every other upload
+    record of the user's in a held namespace; of a namespace's scope, every row but
+    those only erasable heads name."""
     if kind == "doc":
         return f"(namespace, source_uri) IN ({HELD_DOCUMENTS_SQL})"
     if kind == "owner_doc":
@@ -396,23 +487,96 @@ def held_rows_sql(kind: Kind, *, user: bool = False) -> str:
             f"WHERE org = {{org:String}} AND namespace IN {_HELD_NS} AND term = '' "
             f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL}))"
         )
+    if kind == "blob" and user:
+        stored = f"(namespace, toString(sha256)) IN ({_originals_sql(held=True, stored=True)})"
+        named = f"({stored} OR {unpublished})" if unpublished else stored
+        return f"(namespace IN {_HELD_NS} AND {named})"
     if kind == "blob":
-        erasable = _originals_sql(held=False, mine=" AND user_id = {uid:String}" if user else "")
         return (
             f"(namespace IN {_HELD_NS} AND ((namespace, toString(sha256)) IN "
-            f"({_originals_sql(held=True)}) OR (namespace, toString(sha256)) NOT IN ({erasable})))"
+            f"({_originals_sql(held=True)}) OR (namespace, toString(sha256)) NOT IN "
+            f"({_originals_sql(held=False)})))"
         )
     return "0"
 
 
-def held_exclusion(table: str, scope_type: str, held_ns: Sequence[str] | None) -> str:
+def held_exclusion(
+    table: str, scope_type: str, held_ns: Sequence[str] | None, *, unpublished: str = ""
+) -> str:
     """` AND NOT (<the rows a legal hold keeps>)` for a document table of a scope with
-    held namespaces (binds `{org}`, `{held_ns}`, `{uid}` for a user's blob rows), else
-    ''."""
+    held namespaces (binds `{org}`, `{held_ns}`), else ''. `unpublished`: the term
+    `bind_held` answered for a census that counts a user's upload records."""
     kind = DOC_FILTER_KINDS.get(table)
     if not held_ns or kind is None or kind == "pending" or scope_type == "session":
         return ""
-    return f" AND NOT ({held_rows_sql(kind, user=_user(scope_type))})"
+    kept = held_rows_sql(kind, user=_user(scope_type), unpublished=unpublished)
+    return f" AND NOT ({kept})"
+
+
+def _named_originals(
+    rows: Sequence[Mapping[str, Any]], unpublished: Unpublished
+) -> set[tuple[str, str]]:
+    """The (namespace, sha) of the originals and artifacts the held documents name: the
+    `rows` of `_originals_sql(held=True)`, which for a user's scope reads every stored
+    version, and those of every `_unpublished` head. Both halves hold every writer's
+    documents, for a user scope too: a hold keeps an original whoever uploaded the same
+    bytes. A document step's held scope and a user's census both take the set from here,
+    and a user's cut it to the user's own upload records (`_held_uploads`)."""
+    named = {(str(r["namespace"]), str(r["sha"])) for r in rows}
+    heads = (*unpublished.mine, *unpublished.others)
+    return named | {(ns, sha) for ns, _, _, b, a in heads for sha in (b, a) if sha}
+
+
+class NamespaceHolds(NamedTuple):
+    """The active holds of one held namespace, read once for a walk of its catalog
+    (`namespace_holds`): what each page of the walk binds (`held_originals_among`)."""
+
+    owners: Mapping[str, str]  # the namespace of the mirror, when the namespace is one
+    sets: Mapping[str, HeldSet]  # what the holds cover (`held_sets`)
+
+
+async def namespace_holds(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> NamespaceHolds:
+    """The holds of the held namespace `namespace`. HoldsUnreadable when a read fails."""
+    owners = await _owners_of(org, [namespace], ch=ch)
+    return NamespaceHolds(owners, await held_sets(org, [namespace], owners=owners, ch=ch))
+
+
+async def held_originals_among(
+    org: str,
+    namespace: str,
+    shas: Sequence[str],
+    holds: NamespaceHolds,
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Of the hashes `shas` of one held namespace, the originals and artifacts a
+    namespace's scope keeps: those a held head names, one committed in Postgres and not
+    yet published (`_unpublished`) or one ClickHouse stores (`_originals_sql(held=True)`
+    cut to the hashes). Postgres once and first, then ClickHouse with one statement per
+    64 KiB of hashes, as `held_scope` orders them: a head published between the two is
+    stored at the second. HoldsUnreadable when either cannot be read."""
+    unpublished = await _unpublished(
+        org, [namespace], (), owners=holds.owners, sets=holds.sets, ch=ch
+    )
+    rows = await _read(
+        _originals_sql(held=True, among=True),
+        {**held_params(org, [namespace], owners=holds.owners), "shas": sorted(set(shas))},
+        ch=ch,
+        sliced="shas",
+    )
+    named = _named_originals(rows, unpublished)
+    return {sha for sha in shas if (namespace, sha) in named}
+
+
+def _held_uploads(
+    kept: set[tuple[str, str]], uploaded: Iterable[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """Of the originals the held documents name, those an upload record of the user
+    names: the list the census count of a user's upload records binds into Postgres,
+    and a replay's delete of them."""
+    return sorted(kept.intersection(uploaded))
 
 
 async def held_addresses(
@@ -422,22 +586,31 @@ async def held_addresses(
     *,
     spellings: Sequence[str] = (),
     ch: _CHClient | None = None,
-) -> tuple[list[str], list[tuple[str, str]]]:
+) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
     """The held namespaces of the scope and every document their holds cover, those a
-    Postgres head holds before its row is published too: what a census leaves out."""
+    Postgres head holds before its row is published too: what a census leaves out. For a
+    user scope, also the originals the held documents name that the user's own upload
+    records of the held namespaces name (`_held_uploads`, as `held_scope` cuts them),
+    whose upload records the user's step keeps. The user's records are read
+    first, and the originals the stored versions of any writer's held documents name,
+    with the statement `held_scope` reads them with, only for a user who has one. A
+    namespace's count uses neither, and reads neither. HoldsUnreadable when a read
+    fails, that of the upload records too."""
     held_ns, owners = await scope_holders(org, scope_type, scope, ch=ch)
     if not held_ns:
-        return [], []
-    rows = await _read(
-        f"SELECT namespace, source_uri FROM ({HELD_DOCUMENTS_SQL})",
-        held_params(org, held_ns, owners=owners),
-        ch=ch,
-    )
+        return [], [], []
+    params = held_params(org, held_ns, owners=owners)
+    rows = await _read(f"SELECT namespace, source_uri FROM ({HELD_DOCUMENTS_SQL})", params, ch=ch)
     pairs = {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
-    spelled = spellings if _user(scope_type) else ()
-    unpublished = await _unpublished(org, held_ns, spelled, owners=owners, ch=ch)
-    pairs |= {(ns, uri) for ns, uri, *_ in unpublished}
-    return held_ns, sorted(pairs)
+    user = _user(scope_type)
+    unpublished = await _unpublished(org, held_ns, spellings if user else (), owners=owners, ch=ch)
+    pairs |= {(ns, uri) for ns, uri, *_ in unpublished.mine}
+    originals: list[tuple[str, str]] = []
+    uploaded = await _own_postgres_originals(org, str(scope), held_ns) if user else []
+    if uploaded:
+        named = await _read(_originals_sql(held=True, stored=True), params, ch=ch)
+        originals = _held_uploads(_named_originals(named, unpublished), uploaded)
+    return held_ns, sorted(pairs), originals
 
 
 async def held_scope(
@@ -448,19 +621,47 @@ async def held_scope(
     user_id: str = "",
     spellings: Sequence[str] = (),
     holders: tuple[Sequence[str], Mapping[str, str]] | None = None,
+    before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> HeldScope:
     """The held documents of the scope with a row in it, their keys, chunk versions and
-    originals, and the originals of the held namespaces only erasable documents name: a
-    tiny read when nothing is held, four bounded ones when something is. `holders`: the
-    scope's `scope_holders`, when the caller already read them."""
+    originals, and the originals of the held namespaces the erasure deletes: a tiny read
+    when nothing is held, four bounded ones when something is. For a namespace the kept
+    originals are those the held heads name and the erasable ones those only erasable
+    heads name. For a user the kept ones are those every stored version of a held
+    document names, and the erasable ones the user's own that none of them names
+    (`_own_originals_sql`, and under the Postgres authority the user's upload records
+    there); of the kept ones, those the same upload records name are `held_uploads`, the
+    list a replay's delete of the user's upload records binds (`_held_uploads`). A
+    user's scope names the user: TypeError with no `user_id`, as with no spellings.
+    `holders`: the scope's `scope_holders`, when the caller already read them.
+    `before`: a replay's bound, for its record after a ClickHouse restore, where every
+    head committed since the restore point is owed again: of the held heads a delivery
+    still owes, only those the erasure covered are held documents of the scope
+    (`held_unpublished_heads`); the documents ClickHouse lists are held whatever it is,
+    and the originals a head left out names stay among the kept ones."""
+    user = _user(scope_type)
+    if user and not user_id:
+        # Without it the user's upload records would be read for no user, and both lists
+        # built from them would lack the originals only those records name.
+        raise TypeError("a user scope's held originals need the user id")
     if holders is None:
         holders = await scope_holders(org, scope_type, scope, ch=ch)
     held_ns, owners = holders
     if not held_ns:
         return HeldScope(namespaces=())
-    user = _user(scope_type)
     params = _params(org, scope_type, held_ns, spellings, owners)
+    # Before the reads of the stored versions: a held head committed before the step is
+    # either not published at this read or stored at those below. Read after them, a head
+    # published in between would be in neither list, and its original would be erasable.
+    unpublished = await _unpublished(
+        org,
+        held_ns,
+        spellings if user else (),
+        owners=owners,
+        before=before,
+        ch=ch,
+    )
     mine = _in_user_scope(user)
     docs = await _read(
         "SELECT namespace, source_uri, cityHash64(namespace, source_uri) AS k, "
@@ -478,25 +679,26 @@ async def held_scope(
         params,
         ch=ch,
     )
-    blobs = await _read(_originals_sql(held=True), params, ch=ch)
+    blobs = await _read(_originals_sql(held=True, stored=user), params, ch=ch)
     erasable = await _read(
-        _originals_sql(held=False, mine=" AND user_id = {uid:String}" if user else ""),
+        _own_originals_sql() if user else _originals_sql(held=False),
         {**params, "uid": user_id},
         ch=ch,
     )
+    candidates = {(str(r["namespace"]), str(r["sha"])) for r in erasable}
+    uploaded = await _own_postgres_originals(org, user_id, held_ns) if user else []
+    candidates.update(uploaded)
     found = [
         (str(r["namespace"]), str(r["source_uri"]), str(r["stag"]).removeprefix("source:"))
         for r in docs
     ]
     keys = [int(r["k"]) for r in docs]
     version_ids = [int(r["version_id"]) for r in versions]
-    kept = {(str(r["namespace"]), str(r["sha"])) for r in blobs}
-    unpublished = await _unpublished(org, held_ns, spellings if user else (), owners=owners, ch=ch)
-    if unpublished:
+    kept = _named_originals(blobs, unpublished)
+    if unpublished.mine:
         known = {(ns, uri) for ns, uri, _ in found}
-        fresh = [u for u in unpublished if (u[0], u[1]) not in known]
+        fresh = [u for u in unpublished.mine if (u[0], u[1]) not in known]
         found += [(ns, uri, name) for ns, uri, name, _, _ in fresh]
-        kept |= {(ns, sha) for ns, _, _, b, a in unpublished for sha in (b, a) if sha}
         pairs = [(ns, uri) for ns, uri, *_ in fresh]
         if pairs:
             extra = await _read(
@@ -515,10 +717,10 @@ async def held_scope(
         docs=tuple(found),
         doc_keys=tuple(sorted(set(keys))),
         version_ids=tuple(sorted(set(version_ids))),
-        blobs=tuple(sorted(kept)),
-        erasable_blobs=tuple(
-            sorted({(str(r["namespace"]), str(r["sha"])) for r in erasable} - kept)
-        ),
+        held_uploads=tuple(_held_uploads(kept, uploaded)),
+        # Less the kept ones: an unpublished held head's original, and the Postgres
+        # records of the originals the statement left out.
+        erasable_blobs=tuple(sorted(candidates - kept)),
     )
 
 
@@ -571,7 +773,8 @@ class ReleaseKeys:
 
     filter: DocFilter
     versions: Mapping[int, str] = field(default_factory=dict)  # version_id -> source_uri
-    # (namespace, sha) -> the documents whose heads name the original
+    # (namespace, sha) -> the documents that name the original: at their heads, or for a
+    # user's runner in any stored version
     originals: Mapping[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)
 
 
@@ -581,15 +784,25 @@ async def _filter_of(
     *,
     user_id: str,
     ch: _CHClient | None,
+    kept: Collection[tuple[str, str]] = (),
+    erasable: Collection[tuple[str, str]] | None = None,
 ) -> tuple[DocFilter | None, dict[int, str], dict[tuple[str, str], tuple[str, ...]]]:
     """The include filter of `docs` (one namespace or several), their chunk-row versions
-    and the originals only they name; a None filter when a list overflows."""
+    and the originals only they name; a None filter when a list overflows. With `user_id`
+    the originals are those of every stored version of `docs` that no stored version of
+    another document names, so a user's runner erases an older version's original with
+    its document; without, those of the heads. ClickHouse answers them, so the caller
+    hands in what it does not store: `kept`, the originals the held heads not yet
+    published name, which stay (a release runner's), or `erasable`, the only originals
+    the filter may carry (a page's: `HeldScope.erasable_blobs`, with the kept ones
+    already taken out)."""
     if not docs:
         empty = include(chunks, (), (), (), ())
         assert empty is not None
         return empty, {}, {}
     keys = await _keys_of(org, docs, ch=ch)
     mine = " AND user_id = {uid:String}" if user_id else ""
+    final = "" if user_id else " FINAL"
     pairs = list(docs)
     vrows = await _read(
         "SELECT DISTINCT namespace, source_uri, version_id FROM loom.chunk_terms "
@@ -602,7 +815,7 @@ async def _filter_of(
     versions = {int(r["version_id"]): str(r["source_uri"]) for r in vrows}
     orows = await _read(
         "SELECT namespace, source_uri, sha FROM (SELECT namespace, source_uri, "
-        "arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents FINAL "
+        f"arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents{final} "
         "WHERE org = {org:String} "
         "AND (namespace, source_uri) IN {pairs:Array(Tuple(String, String))}) WHERE sha != ''",
         {"org": org, "pairs": pairs},
@@ -614,12 +827,13 @@ async def _filter_of(
         originals.setdefault((str(r["namespace"]), str(r["sha"])), set()).add(str(r["source_uri"]))
     shared: set[tuple[str, str]] = set()
     if originals:
-        # Bytes another head of the namespace still names stay: held, or written since.
-        # Only the hashes are bound, a slice at a time: the page's own heads are told
-        # apart here, as a bound list of a page's addresses outgrows one form field.
+        # Bytes another document of the namespace still names stay: held, or written
+        # since. Only the hashes are bound, a slice at a time: the page's own documents
+        # are told apart here, as a bound list of a page's addresses outgrows one form
+        # field.
         srows = await _read(
             "SELECT DISTINCT namespace, source_uri, sha FROM (SELECT namespace, source_uri, "
-            "arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents FINAL "
+            f"arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents{final} "
             f"WHERE org = {{org:String}} AND namespace IN {_HELD_NS}) "
             "WHERE sha IN {shas:Array(String)}",
             {
@@ -636,7 +850,11 @@ async def _filter_of(
             for r in srows
             if (str(r["namespace"]), str(r["source_uri"])) not in page
         }
-    owned = {k: tuple(sorted(v)) for k, v in originals.items() if k not in shared}
+    owned = {
+        k: tuple(sorted(v))
+        for k, v in originals.items()
+        if k not in shared and k not in kept and (erasable is None or k in erasable)
+    }
     f = include(chunks, pairs, keys, list(versions), list(owned))
     return f, versions, owned
 
@@ -651,12 +869,33 @@ async def erasable_pages(
     spellings: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> AsyncIterator[DocFilter]:
-    """The unheld documents of the held namespaces, a page at a time, each as an include
-    filter: what the `outside` run of a step left. Every ADDRESS_TABLES table is read, so
-    an address whose only rows left are anchors, marks, turn maps or chunk rows is in a
-    page. A page whose lists overflow one filter is halved."""
+    """What the `outside` run of a step left in the held namespaces, a page at a time, each
+    as an include filter. For a user, first the erasable originals of the held namespaces
+    (`HeldScope.erasable_blobs`) as include filters with no document, each with as many
+    lists as one filter binds: an original no stored version of the user's documents
+    names is in no address page, and a page of originals runs while the user's document
+    rows and upload records, which name the user's own originals, are still stored. Under
+    such a filter a document statement matches nothing. Then the unheld documents. Every
+    ADDRESS_TABLES table is read, so an address whose only rows left are anchors, marks,
+    turn maps or chunk rows is in a page. ClickHouse lists the addresses, and it stores
+    no head committed in Postgres and not yet published: a page leaves out the addresses
+    of the held documents (`HeldScope.docs`, which hold such a head's), and its filter
+    carries, of the originals its documents name, only erasable ones
+    (`HeldScope.erasable_blobs`), so never one such a head names. A page whose lists
+    overflow one filter is halved."""
     user = _user(scope_type)
+    if user:
+        parts = list(chunks(sorted(set(held.erasable_blobs))))
+        for at in range(0, len(parts), HELD_PARAMS):
+            page_of_originals = include(
+                chunks, (), (), (), [b for part in parts[at : at + HELD_PARAMS] for b in part]
+            )
+            # Consecutive lists of the sorted originals are cut again into the same lists.
+            assert page_of_originals is not None
+            yield page_of_originals
     params = _params(org, scope_type, held.namespaces, spellings, dict(held.mirrors))
+    held_docs = {(ns, uri) for ns, uri, _ in held.docs}
+    erasable = frozenset(held.erasable_blobs)
     page = ERASABLE_PAGE
     after = ("", "")
     while True:
@@ -667,19 +906,23 @@ async def erasable_pages(
             {**params, "a_ns": after[0], "a_uri": after[1], "page": page},
             ch=ch,
         )
-        docs = [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
-        if not docs:
+        listed = [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
+        if not listed:
             return
-        f, _, _ = await _filter_of(org, docs, user_id=user_id if user else "", ch=ch)
-        if f is None:
-            if page == 1:
-                raise FilterOverflow("one document's keys overflow a filter")
-            page = max(1, page // 2)
-            continue
-        yield f
-        if len(docs) < page:
+        docs = [address for address in listed if address not in held_docs]
+        if docs:
+            f, _, _ = await _filter_of(
+                org, docs, user_id=user_id if user else "", ch=ch, erasable=erasable
+            )
+            if f is None:
+                if page == 1:
+                    raise FilterOverflow("one document's keys overflow a filter")
+                page = max(1, page // 2)
+                continue
+            yield f
+        if len(listed) < page:
             return
-        after = docs[-1]
+        after = listed[-1]
         page = ERASABLE_PAGE
 
 
@@ -693,18 +936,27 @@ async def release_keys(
 ) -> ReleaseKeys:
     """The include filter of the released documents `docs` of `namespace`, their chunk
     versions (the user's own for a user runner: what its chunk-term step reaches) and the
-    originals only they name. A document held again since the leg read its row is left
-    out, so the residue names it and its row waits. FilterOverflow past one filter: the
-    caller halves `docs`."""
+    originals only they name (for a user runner, in every stored version: `_filter_of`).
+    A document held again since the leg read its row is left out, so the residue names it
+    and its row waits. The held heads of the namespace committed in Postgres and not yet
+    published are read first, before any stored version, as `held_scope` reads them: a
+    document with such a head at its address is held again, and an original such a head
+    names stays, whichever documents name it in ClickHouse. FilterOverflow past one
+    filter: the caller halves `docs`."""
+    owners = await _owners_of(org, [namespace], ch=ch)
+    unpublished = await _unpublished(org, [namespace], (), owners=owners, ch=ch)
+    heads = (*unpublished.mine, *unpublished.others)
     held = await _read(
         f"SELECT source_uri FROM ({HELD_DOCUMENTS_SQL}) WHERE source_uri IN {{uris:Array(String)}}",
-        {**await held_params_of(org, [namespace], ch=ch), "uris": list(docs)},
+        {**held_params(org, [namespace], owners=owners), "uris": list(docs)},
         ch=ch,
         sliced="uris",
     )
-    still = {str(r["source_uri"]) for r in held}
+    still = {str(r["source_uri"]) for r in held} | {uri for ns, uri, *_ in heads if ns == namespace}
     free = [(namespace, u) for u in dict.fromkeys(docs) if u not in still]
-    f, versions, originals = await _filter_of(org, free, user_id=user_id, ch=ch)
+    f, versions, originals = await _filter_of(
+        org, free, user_id=user_id, ch=ch, kept=_named_originals((), unpublished)
+    )
     if f is None:
         raise FilterOverflow(f"{len(docs)} documents overflow one filter")
     return ReleaseKeys(filter=f, versions=versions, originals=originals)

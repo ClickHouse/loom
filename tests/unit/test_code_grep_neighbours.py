@@ -258,6 +258,7 @@ def _run(repo: _Repo, **kw) -> Any:
         with (
             patch.object(grep, "CodeRepo", return_value=repo),
             patch.object(grep, "index_as_of", new=_empty),
+            patch("server.code.app.common.index_as_of", new=_empty),
         ):
             return await grep.handle_code_grep(
                 CodeGrepInput(org="o", namespace="n", pattern="MAGIC_ERR", **kw)

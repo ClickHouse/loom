@@ -11,7 +11,7 @@ import asyncio
 import base64
 import json
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -238,7 +238,8 @@ async def test_a_cursor_without_recent_is_refused(monkeypatch: pytest.MonkeyPatc
         assert refused.value.status_code == 422
         assert refused.value.message.startswith('Set order to "recent" to page a search.')
     assert ch.calls == []
-    assert ks._page(_input(order="relevance", top_k=1), [object(), object()], PageEdge())[1] is None  # type: ignore[list-item]
+    hits = [SimpleNamespace(author_kind=""), SimpleNamespace(author_kind="")]
+    assert ks._page(_input(order="relevance", top_k=1), hits, PageEdge())[1] is None  # type: ignore[arg-type]
 
 
 async def test_an_undecodable_cursor_is_refused_not_served_as_a_first_page(
@@ -730,6 +731,7 @@ async def test_the_mirrored_pass_continues_after_the_position(
         org="o",
         discovery_sources={(MIRROR, SID): "ns"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
         check=check,
@@ -796,16 +798,21 @@ def _mirrored(
         marked=True,
         discovery_sources={(MIRROR, SID): "n"},
         stale_sources={},
+        left_out_sources={},
         searched_sources={(MIRROR, SID): "n"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
         check=check,
         current=lambda _item: True,
         discoverable=lambda _item: True,
+        counting=nullcontext,
     )
 
-    async def prepare(org: str, namespaces: list[str], *, keeps_stale: bool = False) -> Any:
+    async def prepare(
+        org: str, namespaces: list[str], *, keeps_stale: bool = False, counts_left_out: bool = False
+    ) -> Any:
         return plan
 
     monkeypatch.setattr(source_access, "prepare", prepare)

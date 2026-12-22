@@ -21,7 +21,7 @@ from fastapi.responses import Response
 from server import __version__, boot
 from server.core.errors import shown_unauthenticated
 from server.operations.capabilities import SCHEMA_VERSION
-from server.settings import settings
+from server.settings import OUTBOUND_HOSTS_MODE_SETTING, settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -117,7 +117,7 @@ def _health_provider_fields(
     from server.core.vectors import codes_state
     from server.embedding.embedder import effective_embedding_dim, embedder_is_fake
     from server.insights.app import provider_runtime, sql_surface_pg
-    from server.insights.app.analysis import analysis_state
+    from server.insights.app.analysis import analysis_state, doc_set_form
     from server.knowledge.app import anchor_lag, extractors
     from server.llm import endpoint_posture
     from server.llm.client import llm_is_fake
@@ -136,7 +136,7 @@ def _health_provider_fields(
     lease = _leader.current()
     analysis_ok, analysis_error, analysis_fix = analysis_state()
     assistant_ok, assistant_error = assistant_state()
-    from server.core import deployment_config, rmt_carry
+    from server.core import deployment_config, rmt_carry, settings_overrides
     from server.insights.app import provider_barrier
 
     # The gauge passes no read: the last one stands.
@@ -168,6 +168,7 @@ def _health_provider_fields(
             analysis_ok=analysis_ok,
             analysis_error=analysis_error,
             analysis_fix=analysis_fix,
+            analysis_doc_set_form=doc_set_form(),
             assistant_ok=assistant_ok,
             assistant_error=assistant_error,
             sql_surface_closed=sql_surface_pg.closed(),
@@ -196,6 +197,7 @@ def _health_provider_fields(
             # The hosts a deployment calls are its operator's to read.
             egress_names="hosts" if platform_admin else "none",
             egress_pending=egress_pending,
+            egress_mode_ignored=settings_overrides.ignored(OUTBOUND_HOSTS_MODE_SETTING),
         ),
     )
     return {
@@ -594,7 +596,7 @@ async def _capacity_observation(
 async def _pg_ok() -> bool:
     from server.core import pg
 
-    return bool(await _bounded(pg.fetchval("SELECT 1"), 0) == 1)
+    return bool(await _bounded(pg.answers(), False))
 
 
 async def _postgres_block() -> dict[str, object]:

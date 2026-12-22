@@ -30,6 +30,9 @@ ITEM_TYPE_KEY = "source_item_type"
 # What a native write may also stamp of an item (`stamped`).
 STATUS_KEY = "source_status"  # `current` or `archived`
 TERMS_KEY = "source_terms"  # the terms a copy was kept under
+# When a copy of a rolling source was last fetched, converted and embedded, ISO UTC to the
+# second (`server.knowledge.domain.rolling`).
+DERIVED_AT_KEY = "derived_at"
 IMPORTED_FROM_KEY = "source_imported_from"  # the archive an imported copy came from
 # The card's admin and item tags a write stamped on a copy and its writer did not give it
 # itself (`card_tags.stamp`), never a facet tag: a tag that leaves the card is found by it.
@@ -192,6 +195,7 @@ __all__ = [
     "AUTHOR_KEY",
     "CREATED_KEY",
     "DATE_KEY",
+    "DERIVED_AT_KEY",
     "IMPORTED_FROM_KEY",
     "ITEM_TYPE_KEY",
     "LINK_KEY",

@@ -70,7 +70,7 @@ async def handle_namespace_try_ontology(
         matched=[
             _tried(v, i, text, why[i]) for i, text in zip(block.served, block.lines, strict=True)
         ],
-        skipped=_skipped(v, scan.found, scan.held, block, seen),
+        skipped=_skipped(v, scan.held, block, seen),
         text=block.text,
         tokens=block.tokens,
         enabled=True,
@@ -105,11 +105,7 @@ def _tried(v: CompiledVocabulary, entry_id: str, text: str, why: str) -> _TriedE
 
 
 def _skipped(
-    v: CompiledVocabulary,
-    found: tuple[Match, ...],
-    held: tuple[Match, ...],
-    block: render.Block,
-    seen: frozenset[str],
+    v: CompiledVocabulary, held: tuple[Match, ...], block: render.Block, seen: frozenset[str]
 ) -> list[_SkippedEntry]:
     """The terms the prompt names that it does not deliver: those the common-word guard
     held, with the key it held; those whose line did not fit; and those past the five a
@@ -122,11 +118,7 @@ def _skipped(
         if (e := v.entries[m.entry]).id not in seen
     ]
     out += [_SkippedEntry(id=i, name=v.by_id[i].name, reason="over_budget") for i in block.left_out]
-    unseen = [e for m in found if (e := v.entries[m.entry]).id not in seen]
-    out += [
-        _SkippedEntry(id=e.id, name=e.name, reason="entry_cap")
-        for e in unseen[render.PROMPT_ENTRIES :]
-    ]
+    out += [_SkippedEntry(id=i, name=v.by_id[i].name, reason="entry_cap") for i in block.past_cap]
     return out
 
 
@@ -164,15 +156,13 @@ async def _preview(input: NamespaceTryOntologyInput, sent: TryEntry) -> Namespac
     """The line of `sent` merged over the stored entry, rendered from the request and the
     stored rows, never the cache, so it shows the edit; checked as a register checks it,
     and nothing written. The entry cap is checked only against a build this process holds."""
+    # Each field of the entry is the register's field of the same name. The status and the
+    # description go apart: the register replaces both, and a preview keeps the stored ones
+    # where the entry leaves them out.
     register = NamespaceRegisterOntologyInput(
         org=input.org,
         namespace=input.namespace,
-        kind=sent.kind,
-        name=sent.name,
-        usage_notes=sent.usage_notes,
-        code_refs=sent.code_refs,
-        transitive=sent.transitive,
-        aliases=sent.aliases,
+        **sent.model_dump(exclude={"status", "description"}),
     )
     row, view, live = await preview_entry(
         register, status=sent.status, description=sent.description

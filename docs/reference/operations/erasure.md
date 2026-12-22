@@ -22,6 +22,7 @@ Export the rows about a user, a namespace or a list of namespaces, each section 
 | `requester` | `str` | required | email or service account requesting the export |
 | `include_tombstoned` | `bool` | `True` | Include tombstoned memory and conversation rows. |
 | `section_limit` | `int` | `10000` | Per-section caps. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -47,6 +48,9 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `limit` | `int` | `50` | Sagas per page, newest first; 1 to 500. |
 | `status` | `Literal['in_progress', 'completed', 'failed'] \| None` | `None` | filter to one status if needed |
@@ -89,6 +93,7 @@ Erase the rows about a user or namespace (the audit trail is kept).
 | `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence. |
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld; only status/list to a flat platform admin expose marked evidence. |
 | `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld. |
+| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors; `None` without a complete census, `[]` for a withheld mirror receipt. |
 | `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them, as `erasure.status` answers them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read. |
 | `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers. |
 | `holds_partial` | `bool \| None` | True when the erasure's scope reaches namespaces whose legal holds you may not read, so the two fields above may leave some out; the same readers. |
@@ -114,6 +119,7 @@ Preview one person's words and items across the sources of one or more namespace
 | `selection` | `dict[str, dict[str, list[str]]]` | *(computed)* | Names to erase per namespace and address (at most 2,000) of an earlier answer; [] leaves a document out, an address not named erases all its names. |
 | `earlier` | `dict[str, dict[str, list[str]]]` | *(computed)* | Per namespace and address of an earlier answer, its turn_sha256s, which the answer's changes compare with. |
 | `earlier_revisions` | `dict[str, dict[str, int]]` | *(computed)* | Per namespace and address of an earlier answer, its revision; a document still at it is not reported as changed. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -135,6 +141,9 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `erasure_id` | `str` | required | Id returned by `erasure.request`. |
 
 | Output field | Type | Meaning |
@@ -154,6 +163,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence. |
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld; a flat platform admin retains marked evidence. |
 | `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld. |
+| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors. |
 | `storage_clear_at` | `datetime \| None` | When the rows the saga deleted had left every active ClickHouse part (UTC): the first time the compaction pass found every table the saga deletes rewritten since the saga completed. |
 | `purge` | `bool` | Whether the saga deleted its scope's rows: true for every saga this build runs; false for one an older build may have tombstoned (`loom erasure-re-verify --purge`). |
 | `sources_without_reader` | `list[SourceWithoutReader] \| None` | For a `user_id` erasure, the org's active sources (at most 100) in collections no person, group, agent or everyone grant reads now; `[]` for none or another scope, `None` when it could not be read. |
@@ -173,6 +183,16 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `found_after_preview` | `int \| None` |  |
 | `name_only_not_erased` | `int \| None` |  |
 | `deleted_documents_purged` | `int \| None` |  |
+| `copies_purged` | `int \| None` | More counts of a `speaker` erasure: listed documents whose head no longer held the person while an older version or a deleted head did (every version purged), listed documents no copy held the person's words in any more, listed documents… |
+| `already_removed` | `int \| None` |  |
+| `left_out` | `int \| None` |  |
+| `code_rows_stripped` | `int \| None` |  |
+| `matched_ids` | `list[SpeakerReceiptId] \| None` | The upstream ids the preview matched, each as its hash, never in clear. |
+| `mirror_lines` | `list[SpeakerReceiptMirror] \| None` | One line per mirror the request named, included or left. |
+| `upstream_holders` | `list[str] \| None` | The kinds of the sources the erasure covered, whose upstream system keeps its own original of what Loom erased. |
+| `held_outside` | `list[str] \| None` | The copies of the person's words Loom keeps no record of, which no erasure reaches: a table source owner's raw copy, a chat app's posted answers, conversations a browser assistant keeps, results a caller kept. |
+| `unattributed` | `str \| None` | What the erasure leaves inside a message, comment or block credited to another author; the same words on every receipt. |
+| `scope_sentence` | `str \| None` | What the erasure covered, worded for the kind of view its requester confirmed it from; the same words on every receipt of that kind. |
 
 ## `erasure.suppressions_list`
 

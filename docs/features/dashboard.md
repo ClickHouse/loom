@@ -361,7 +361,10 @@ which opens in a new tab, and the date as its **Source date**, and its row shows
 source date in place of the upload time. A document with neither shows no link and no
 source date. A passage that **Find a passage** finds is headed by its document's title;
 one whose document has a source date shows it as **Source date**, and one whose document
-has a link has **Source link** beside it, which opens that link in a new tab. **Edit
+has a link has **Source link** beside it, which opens that link in a new tab. A passage
+and the preview of its document both show **Created** when the source says when the item
+was created, where a copy was synced from and when that was last checked, and the
+source's grade as **Authority** unless it is `unrated`. **Edit
 content** fills the link from the document and sends the document's source date back
 with the new content, because a write that leaves either out stores the document without
 it. See [source link and source date](knowledge.md#source-link-and-source-date).
@@ -405,6 +408,14 @@ source: **Add a source** in their header (its icon alone on a phone) opens the s
 dialog with nothing picked, and **New collection** beside the Destination creates the
 collection to add to, saying who will see it before Create. See
 [document sources](knowledge.md#document-sources).
+
+For the kind **Google Drive**, **File types to pull** takes the types to read as file
+patterns separated by commas, semicolons or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx`
+by default; Google Docs, Slides and Sheets files are `*.gdoc`, `*.gslides` and
+`*.gsheet`. A chip under the field per type Loom reads adds its pattern, **Use the
+default file types** puts the default patterns back, and Check and Add stay off while
+the field names a type Loom can't read, a file name, a path, a wildcard, or nothing
+([the patterns](knowledge.md#document-sources)).
 
 For the kind **Slack channels** (a namespace admin's shared credential), the form takes
 the channels' links or ids, one per line, the bot token, how many days of earlier
@@ -896,18 +907,32 @@ Under the query the panel has one row of filters, each a field of `knowledge.sea
 - **All of these tags** keeps the documents that carry every tag the list is filtered by
   (`tags` with `tags_every`). It is off, and cannot be set, until the list is filtered by
   a tag; while it is off the search reads every document, whatever the tag filter.
+- **Dates by** is **Modified**, the date at the source, else the upload time, or
+  **Created**, when each document was created at its source (`date: "created"`, sent
+  with a day set), which leaves out a document whose source does not say. It is not
+  offered for a search at a record time, which compares the last change.
 - **Folder** keeps the documents whose address starts with the text typed
   (`uri_prefix`).
-- **Match** is **Meaning and words** or **Words** (`search_mode: "lexical"`). In **Words**
-  the row also has **Order**, **Most relevant** or **Newest at the source**
-  (`order: "recent"`, one passage per document). The order is offered in **Words** alone,
-  and not for a search at a record time. **All words** (`match: "all"`) and **Exact
-  text** (`contains`, at most 200 characters) are offered in both modes.
+- **Match** is **Meaning and words** or **Words** (`search_mode: "lexical"`). **Order** is
+  **Most relevant** or **Newest at the source** (`order: "recent"`, one passage per
+  document), offered in both modes and not for a search at a record time; newest first
+  matches by words only, as the line under it says. **All words** (`match: "all"`) and
+  **Exact text** (`contains`, at most 200 characters) are offered in both modes.
+- **Whole identifier** matches the exact text only as a whole identifier
+  (`contains_whole`): `x-ab-12` but not `x-ab-123`. It is sent only with an exact text,
+  and says so while the field is empty.
+- **Source** keeps the documents of the sources ticked (`sources`), from the sources of
+  the place shown, read again when the place changes. It is not offered for a search at a
+  record time.
 
 A change to the row searches the query on screen again from its first page, and the row
-is in the page's address (`passage_from`, `passage_to`, `passage_tags`, `passage_folder`,
-`passage_mode`, `passage_order`, `passage_match`, `passage_text`), so a reload and a
-copied link keep it.
+is in the page's address (`passage_from`, `passage_to`, `passage_date`, `passage_tags`,
+`passage_folder`, `passage_source`, `passage_mode`, `passage_order`, `passage_match`,
+`passage_text`, `passage_whole`), so a reload and a copied link keep it. A search at a
+record time leaves the order, sources and creation date there unsent, and they apply
+again once the time is cleared. An answer whose coverage is not complete, a source
+behind or a count withheld, shows the server's sentence for it under the passages, and
+a search that lists no passage then shows its count of none.
 The states of a filtered search:
 
 - **Loading.** The passages on screen stay, dimmed, and the row's controls stay
@@ -917,18 +942,19 @@ The states of a filtered search:
   "No passage matches." An answer that is missing a part and lists no passage shows its
   count over the notice of what is missing, and neither sentence.
 - **Refused.** The server's words show under the control the refusal is about: the order
-  (`ORDER_RECENT_NEEDS_LEXICAL`, `ORDER_RECENT_NEEDS_A_WORD`), the date range
+  (`ORDER_RECENT_NEEDS_A_WORD`), the date range
   (`DATE_RANGE_EMPTY`) or the query (`TOO_MANY_TOKENS`). The passages on screen stay.
   A search that names live sources takes no filter on stored passages, and its refusal
   shows as the panel's own line.
 - **Not applied.** A server a release behind names the filters it did not read in
-  `ignored_args`. The panel then says "Not every filter was applied. Search again." above
-  the passages and offers no **Show more**.
+  `ignored_args`. The panel then says "Not every filter was applied. Search again.",
+  lists no passage and offers no **Show more**.
 - **More.** A search by date is paged by the server's cursor: **Show more** reads the
   next page and adds it, takes no second press while the page loads, and is gone after
   the last page. A cursor refused as made for other filters (`CURSOR_FILTERS_CHANGED`)
   starts the list again from its first page. In the other order **Show more** asks for
-  ten more passages, up to a hundred.
+  ten more passages, up to a hundred, or up to the server's `search_top_k_max` once a
+  request past that setting was refused.
 
 An answered search has **Report missing knowledge…** in its status row, with passages or
 with none, which files the search as Recall's button does. A collection's search, the
@@ -2059,22 +2085,67 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   reads), progress, who reads it and its last successful sync. A field the server does
   not send reads "—". The [sources table](knowledge.md#document-sources) says who changes
   them.
-- **Catalogue** and **Live** say what they will show once the server serves it, and read
-  nothing.
+- **Catalogue**: each source's [catalogue card](knowledge.md#catalogue) as the server
+  answers the reader, read each time the tab opens and on **Refresh**, never on the
+  Library's load: the name, kind and type, the mode, the quality tier, the state and the
+  authority grade in words (each with what it means in a tooltip), then the description,
+  tags, document count, the four clocks (each "`<Clock>`: `<state>` · at `<time>` · within
+  `<bound>`"), capability words, archive, the first 10 items (**Show all** lists the rest),
+  the summary line of a source that follows more channels than it lists, waiting
+  channels, a warning when the card's examples failed or its fields are no longer
+  provided (to a namespace admin, each failing example's question and why, such as
+  "found fewer than 2 hits"; to anyone else, the counts), and "Hit@1 3 of 5", how many
+  examples find the card first among the catalogue hits for their question. The
+  repository document sets and the pushed sets follow. A namespace admin's cards add
+  the spend over 30 days, the upstream rate and the card's lint findings, and **Edit
+  card…** on a source's card; the tab shows only what the answer carries, so a reader
+  sees what the API answers them. With no source it names
+  `knowledge.source.add`; past 20 pages of cards it says more exist and names
+  `loom sources catalog`; a failed read shows the error with its request id, and a
+  server without the catalogue has no Catalogue tab.
+- **Live**: the namespace's [live sources](../guides/live-clickhouse-registration.md#from-the-dashboard),
+  read when the tab opens and every 30 seconds while it is shown, each row with its name,
+  engine, state (ready, pending, refused, or stale with when its check expired) and when
+  its checks last passed. For a namespace admin each row also shows its breaker, its
+  outcomes over 24 hours and its rate, and the tab says how many live legs the org may run
+  at once across the deployment. A name opens the source's details under its row: its
+  connection, its checklist with each failing item's sentence and the statement that fixes
+  it, its active and pending spec, and the operations the reader's audience admits with
+  their probe state. A namespace admin adds a source, edits it (a save sends only the
+  fields changed), rotates its credential, runs its checklist with **Check**, sets a spec,
+  approves a pending one by the digest the dialog shows after reading what approving it
+  changes and the hosts it lets the source reach, and removes a source after reading the
+  server's summary and typing its name; a source removed since the list was read shows
+  the summary that nothing was removed, with nothing to confirm. A server that does not
+  serve live sources reads so, and the tab reads nothing more.
 
 All documents, **My files** and a repository's trunk have no document sources of their
 own: opened there, the panel says so.
 
 A source's name opens its details in fixed sections. Every reader of the place sees
-**Overview** (its kind and what it reads, who connected or added it, its last sync, the
-opt-out line of a Slack source and the documents it wrote) and **Coverage** (how far its
-import has come). The place's administrator also sees **Contract**, **Access** (who reads
+**Overview** (its card, then its kind and what it reads, who connected or added it, its
+last sync, the opt-out line of a Slack source and the documents it wrote) and **Coverage**
+(how far its import has come). The card shows the description, tags, authority grade and
+archive, and the four clocks and the quality tier from one catalogue read of the source,
+the details' only clocks; a failed read says "Clocks could not be read" with its request
+id. The place's administrator also sees **Contract**, **Access** (who reads
 its copies, its legal holds, its retention and the **Excluded** list), **Content** (the
 files a required regression suite holds) and **Jobs**, and in **Coverage** a Slack
 source's channels with **Read again…** and **Remove from this source**. **Access** also
 shows to a reader who may change an assigned source's **Excluded** list: the subject that
 assigned it and a platform administrator. A section a
 reader does not see is not drawn, and one with nothing in it yet says so.
+
+**Edit card…**, at the end of the Overview's card for the place's administrator and on a
+source's card in the Catalogue, opens one dialog for every text field of the card: the
+description (500 characters), up to 8 tags, the authority grade, the examples as a JSON
+list (a parse error names its line and column), **Archived on** and **Preferred
+sources**, and each item's description and, on a channel, its tags, in pages of 50 with a
+filter. The items are the card's own, so a followed channel has its row. Save sends only
+the changed fields in one call. A refusal of the card lint shows the server's sentence
+and each finding, and nothing is saved; advice is shown before the dialog closes. When
+a server a release behind ignores a field, the dialog names it ("Saved without the
+authority grade. Try again after the upgrade.") and stays open.
 
 In **Access**, **Explain access** takes an item (its address as its source names it) and a
 person (an email or a sign-in subject), and says whether that person can read the item
@@ -2105,6 +2176,20 @@ agents** or **Hide from agents** beside each, **Show all to agents** and **Reset
 (`knowledge.update_metadata hidden_visible`; a choice a server a release behind ignored
 is said not to be available); the text shows each passage dimmed, struck through while
 agents do not read it ([hidden text](knowledge.md#hidden-text)).
+
+A preview reads a long document a page at a time: a line under its header says which
+characters it holds of how many ("Characters 1–100,000 of 150,000"), then **Complete**, or
+**Read more**, which reads the next page and adds it to the text. A page that fails keeps
+the text with the failure's request id and **Retry**; a document that changed between two
+pages says to reopen it, and so does a next page that does not start where the text ends,
+as a replica of an earlier build answers it during a rolling upgrade. While the preview
+holds part of the text, **Replace…** starts from an empty text, not from that part, and
+**Check a quote** finds a quote in the whole document but shows where it stands only in
+the part read. A document whose original hid text is read whole, since a choice of the
+passages agents read sends every one shown, and so is one with open marks, so each callout
+sits at its section; a first page that finds either, which the list did not name, has the
+document read again whole. A preview at a record time or of one revision is read whole,
+with no line, as is one from a server that serves no range.
 
 See [knowledge](knowledge.md).
 
@@ -2344,15 +2429,33 @@ links), each citation drawn as a number by where it first appears, as the search
 numbers it, then its **Sources**, one row per citation as the server checked it, led by the
 same number, which in the text links to its row once the check ends, named as the reader
 knows it (a memory by its key, with its kind and version in the row's tooltip), a memory
-or document citation found in Loom opening where the dashboard shows it (named, and opening
-nothing, while the conversation is about another namespace than the header's), a help citation
-found in the build's docs linking its section on the docs site, and any citation not found
-reading "not confirmed" with why, and a label for the answer's
+found in Loom opening in the drawer (named, and opening nothing, while the conversation is
+about another namespace than the header's), a document found in Loom named by its title and
+any section it cites ("Refund policy § Refunds"), then its date's month and year ("Mar 2026";
+the tooltip says whether it was created or last changed then), linking to its page at its
+source in a new tab when it has an https link, else to the document in the Library (in
+place for the header's namespace, otherwise loading the Library on the namespace it was read
+in), a help citation found in the build's
+docs linking its section on the docs site, and any citation not found reading "not
+confirmed" with why, linking nowhere, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. While it answers, its working line names the latest call
-it made ("Read the audit"), or "Answering…" before the first; a call that failed or was refused
-reads "Couldn't read …", muted. Under the finished answer the disclosure **What it read (n)**
-lists every call (see [steps](../architecture/assistant.md#steps)). **Stop** ends an answer;
+such as a greeting or an abstention. An abstention lists, before any sources, what it
+searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
+any reason ("Not searched: conversations (cut off: ran out of time)"), by
+[one rule](../architecture/assistant.md#what-an-abstention-lists). When the answer's reads
+were not complete, a source behind or a count withheld, the server's sentence for it follows
+the sources. While it answers, its working line shows the label of its latest step
+("Searching Issues, Wiki", "Reading Release checklist", then "Writing the answer" once its
+text starts), or "Answering…" before the first. Under the finished answer the disclosure
+**What it read (n)** opens with a muted line that says what the answer cost and how long it
+took, "Cost $0.0123 · Took 4s": "(estimated)" follows a cost that holds an estimate, and
+"Cost unknown" stands in for a cost Loom could not price
+([how an answer ran](../architecture/assistant.md#how-an-answer-ran)). The label of every
+call follows it, a call that failed muted ("A read failed") (see
+[steps](../architecture/assistant.md#steps)), and under a SQL query's label the statement it
+ran, one comment line per document set leading it, in a box of capped height that scrolls,
+below a **Copy statement** button. An answer that read nothing shows the same line in its
+actions row. **Stop** ends an answer;
 closing the panel or leaving the page does not. Once the text is complete Stop goes, and the
 answer shows "Checking sources…" until its check ends; the next question waits for that check.
 An answer whose check never came back (the connection was lost, or the page was left) reads
@@ -2408,8 +2511,8 @@ the Review queue, where it leads). A
 starter reads its **card** with the person's own token, gated on that read's own role and
 token scope, and shows it in the conversation: Loom's own read, so exact and with no model
 call (except the tune card's entity type drafts, below; its drafts from code take none),
-marked "Loom's own read · <time>", with **Read again**, the audit's window and the mentor's agent and window as
-selects that read again, and **Open in <page>** for the page that owns it. A mentor hint
+marked "Loom's own read · `<time>`", with **Read again**, the audit's window and the mentor's agent and window as
+selects that read again, and **Open in `<page>`** for the page that owns it. A mentor hint
 links to the page that owns its plane, an admin page only for a
 namespace admin. One line per card goes to the assistant's live region; the focus stays
 where it is. With **Also ask the model** on (the default, kept per browser; its line under
@@ -2442,7 +2545,7 @@ day of the window, the change between the two ("+3", "-2", "no change") and the 
 count last rose. A day with no stored count is a gap, never a zero: the line under the
 table says "3 of 30 days stored", and no row or cell stands for a missing day. A code
 whose rule did not run on a day reads "not counted" there. A code whose rule changed
-after the first stored day says "Rule changed on <day>; earlier counts are not
+after the first stored day says "Rule changed on `<day>`; earlier counts are not
 comparable." and leaves its first count and its change blank; a change on the first
 stored day itself comes before every count of the window, which all compare. Further lines name the days a report did
 not finish and the worklist kinds the caller is not shown, which show as names
@@ -2478,9 +2581,9 @@ you, which the card shares for 30 seconds; an inbox whose shared read lacks a qu
 listed, as one asked since, is read once more. A question whose text could not be read is
 named by its inbox. A memory row names its key, its writer (the agent, and the
 user or session it is filed under) and a high sensitivity. Under the key a steward line
-has one of four forms: "Steward <name>", followed by what keeps the steward from acting
-and by "falls to <name>" or "nobody can act"; "No steward; the namespace's fallback is
-<name>" when a fallback steward can act; "No steward"; or "Steward: not available" when
+has one of four forms: "Steward `<name>`", followed by what keeps the steward from acting
+and by "falls to `<name>`" or "nobody can act"; "No steward; the namespace's fallback is
+`<name>`" when a fallback steward can act; "No steward"; or "Steward: not available" when
 the stewards could not be read. A review, a report or another entry about a memory or a
 document carries the same line. Two lines of numbers follow. The first holds the window's
 numbers, which are the key's: "Served N× by A agents, of the namespace's M reads in the
@@ -2593,7 +2696,8 @@ entity type draft has a tick box, **Accept** and **Reject**, each named by the e
 ("Accept customer"); above the drafts, **Select all**, **Accept selected** and **Reject
 selected** count the ones ticked. Accept sends the draft's own
 `namespace.register_ontology` write, one draft at a time, and then shows "customer:
-Accepted" in place of the buttons; a bulk accept says "Accepted 1 of 2…" as it goes and
+Accepted" in place of the buttons; a bulk accept says "Accepted 1 of 2…" as it goes,
+keeps each draft it has still to send out of the selection with its buttons locked, and
 names each draft that failed. Reject shows "customer: Rejected" at once and raises a notice
 with **Undo**, which has no clock: the rejects are held while it shows, and Undo sends
 nothing and gives the drafts their buttons back. They are sent when the notice leaves (its
@@ -2621,7 +2725,7 @@ call. **Apply selected** sends the same inputs either way: entity types are only
 or rejected. Any other draft is copied, its "How to apply" saying who applies it and
 where. The tick boxes and **Apply selected** are unavailable, with the reason, to a role
 below writer on the namespace the drafts were read in. A card restored from History shows
-"Read <time>", keeps no outcome, and applies nothing until it is read again. The assistant
+"Read `<time>`", keeps no outcome, and applies nothing until it is read again. The assistant
 itself writes nothing.
 
 The Memories page's **Insights** button opens the panel on the starters, with nothing asked
@@ -2651,7 +2755,7 @@ the question being typed and sends nothing. The item leaves with the chip, after
 question is answered (one the route refuses comes back to the field with its chip), and when
 the page, the namespace, the org or the signed-in person changes. On a conversation about
 another namespace it starts a new one in the header's namespace, the question being typed
-and the chip moving to it, and says "New chat in <namespace>; the one about <old> is in
+and the chip moving to it, and says "New chat in `<namespace>`; the one about `<old>` is in
 History." While an answer is still coming in there, it starts none: the panel asks how to go
 on with that conversation, as after any switch of namespace, and the chip keeps the item.
 The button is there for anyone the assistant's route admits on the namespace. It is
@@ -2726,7 +2830,7 @@ output bound), that questions can still be asked and that the next answer that s
 clears it.
 
 **The header search answers a question in place.** Its results end with an **Ask AI about
-"<the text>"** option, with a visible **Ask**, under an **Ask AI** label; for text that
+"`<the text>`"** option, with a visible **Ask**, under an **Ask AI** label; for text that
 reads as a question (three words or more, ending with "?" or opening with a question word
 such as what, how or is, or with explain, summarize, show me, tell me, list or compare),
 unless it holds a search filter (`tag:`, `namespace:`, `type:`), that option comes first
@@ -2888,9 +2992,9 @@ deployment checks history policies (`LOOM_POLICY_MODE` is `shadow` or `enforce`,
 | Rules      | **Policies**            | `/admin/policies`    | History policy rules, a dry run of a hypothetical call, and the decision ledger. With policies off, the page says so and how an operator turns them on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Rules      | **Holds and erasures**  | `/admin/legal-holds` | Two tabs. **Legal holds**: the namespace's [legal holds](memory/retention-and-erasure.md#legal-holds), and for an org admin every namespace's, each with its matter and how many documents it covers; a hold's panel lists its targets and documents, edits its matter, removes a target and releases it, after a preview of what the change lets run. A held document or source shows a namespace admin a **Legal hold** badge that opens its hold, as its row menu's **Open legal hold** does. On a release that places holds, **New legal hold…**, the panel's **Add targets…** and a document's or a source's **Place legal hold…** place one; this release hides them. **Erasures** (`?tab=erasures`): erasures with each one's details and, by role, erases or exports one namespace or what is filed under one user id; with no namespace selected only the org-wide scope is offered.                                                                                                                                                                                                                                                                                                                                                                            |
 | Rules      | **Regression suites**   | `/admin/suites`      | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes, documents and cases and publishes the changes as one revision; Retire leaves a suite covering nothing. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Observe    | **Health**              | `/admin/health`      | Three tabs. **Is it working**: a platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; an org admin's projection failures, retried or dismissed; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore). **Is it good**: extraction quality by namespace; for an org admin, how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; the [user corrections](memory/user-corrections.md#the-weekly-rate) by ISO week and your own, which you dismiss; the namespace's consolidation runs. **Sources**, for an org, platform or namespace admin: each document source's last sync, last error and rate, and each live source; for an org or platform admin also each source's state and bound and each live source's breaker and outcomes ([every source's health](knowledge.md#every-sources-health)). `?tab=` names a tab or a section.                                                                                                                                                 |
+| Observe    | **Health**              | `/admin/health`      | Three tabs. **Is it working**: a platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; an org admin's projection failures, retried or dismissed; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore). **Is it good**: extraction quality by namespace; for an org admin, how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; the [user corrections](memory/user-corrections.md#the-weekly-rate) by ISO week and your own, which you dismiss; the namespace's consolidation runs. **Sources**, for an org, platform or namespace admin: each document source's last sync, last error and rate, and each live source with its breaker and outcomes; for an org or platform admin also each source's state and bound ([every source's health](knowledge.md#every-sources-health)). `?tab=` names a tab or a section.                                                                                                                                                               |
 | Observe    | **Audit log**           | `/admin/activity`    | The audit feed, one readable line per event; the Exposure tab shows which readers read the namespace's memories and one user's owner report.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Observe    | **Usage**               | `/admin/usage`       | Two tabs. **Spend**: LLM and embedding cost by day, operation, agent, user or model (by model, each row is that model's own cost, and an op of two models counts in both rows), the namespace's daily cap, and on **Coding agents** the coding agents' own model spend. **Clients** (`?tab=clients`): which clients connected in a window (`agents.connected`), with the namespaces each wrote to, its primary namespace and when it was last seen; confirms a new MCP connection works. A namespace admin can forget every memory one client holds there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Observe    | **Usage**               | `/admin/usage`       | Two tabs. **Spend**: LLM and embedding cost by day, operation, agent, user or model (by model, each row is that model's own cost, and an op of two models counts in both rows), or by turn, run or session (its **Cache read** column counts the prompt tokens read from the provider's cache; an assistant answer's run counts the answer's own model turns, the figure its completion reports, and not its tool calls'), the namespace's daily cap, and on **Coding agents** the coding agents' own model spend. **Clients** (`?tab=clients`): which clients connected in a window (`agents.connected`), with the namespaces each wrote to, its primary namespace and when it was last seen; confirms a new MCP connection works. A namespace admin can forget every memory one client holds there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Access     | **Users**               | `/admin/users`       | Org and platform admins only: every subject with a grant or an owned namespace outside the restricted namespaces the admin cannot read, those grants (namespaces, collections and repositories) and roles, which accounts are org admins, last activity, and releasing a namespace whose owner lost their password. A platform admin, or an org admin of the org, makes an account an org admin or removes one (**Make org admin**, **Remove org admin**), after a confirmation that says what the role reaches; the org's last org admin cannot be removed there ([org admins](../guides/tokens-and-grants.md#org-admins)). When Loom cannot check which namespaces the admin can read, the page lists nobody, says so and offers **Retry**; **Load more accounts** answered that way adds nothing and says so; an answer that left something else out shows the "Part of this answer is missing:" notice of the Memories search above the list.                                                                                                                                                                                                                                                                                                                        |
 | Deployment | **Orgs**                | `/admin/orgs`        | Platform admins on a deployment that requires sign-in: every org in the directory, with its state, origin, cell (with a router) and owner claim, filtered by state and origin, and with no router the orgs that hold data with no directory row, each with **Register**, which opens Create on its name and warns that the org already holds data; create an org, edit its display name, issue a new owner claim (shown once), suspend or reactivate it, and delete a suspended one after typing its name. A **Limits** column shows each org's memories, documents and repository limits beside its usage, with "near limit" from 80% and "at limit" at the limit, and **Set limit…** sets or clears an org's own limit; on a ClickHouse-only deployment only the repository limit holds, and the page says so ([org limits](../architecture/org-quotas.md#orgs-page)). **Open in dashboard** makes an active org the one every page of this browser tab reads and changes, starting at its **Users**; the account menu names it and goes **Back to org** the token's own. A Postgres deployment with no router, and a router cell other than the first, have no org directory, and the page says so ([the org directory](../architecture/cells.md#the-org-directory)). |
 | Deployment | **Deployment settings** | `/admin/settings`    | Platform admins only: every setting the deployment runs with, where each value comes from, and the live ones to override or reset, with their history.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -2936,9 +3040,9 @@ An org or platform admin reads the org's sources a page at a time with **Previou
 **Next**, and the live table lists each live source that ran in the last 24 hours or
 changed its breaker in the last 7 days. A namespace admin reads the namespaces they
 administer five at a time, with **Show more**, from each namespace's own lists: those
-carry no state, bound, breaker or outcomes, so those cells read "—", and the live table
-lists the live sources registered in those namespaces, up to 1,000 of each: a line above
-the table names a namespace that answered 1,000. The tab reads the rows shown again every
+carry no state or bound, so those cells read "—", and the live table lists the live
+sources registered in those namespaces, up to 1,000 of each: a line above the table names
+a namespace that answered 1,000. The tab reads the rows shown again every
 30 seconds, only the first five namespaces on a namespace admin's tab, and a failed refresh
 keeps the rows with a line that names when they were read and **Retry**.
 
@@ -3988,6 +4092,13 @@ routes serve the dashboard; they are not an integration surface.
 - `collection.document_rules_set` (hidden from MCP): a collection's **Document rules…**
   dialog saves with it, and its **Apply to child collections** calls it once per child
   the person administers that lacks a rule ([document rules](#document-rules-and-protection)).
+- `knowledge.catalog`: the Document sources' **Catalogue** tab reads its pages, up to
+  20, each time the tab opens, at **Refresh** and when an Edit card dialog it opened
+  closes, with the viewer role on the namespace and, for a namespace admin, the card
+  lint. A source's details read its card's clocks and tier with it when they open, and
+  the Edit card dialog its items, both for that one source. A repository's **Markdown
+  files as documents** reads its document set's card when **Description and tags…**
+  opens.
 - `knowledge.source.worker_capabilities`: the **What this server supports** panel reads
   it each time it opens, for the person's own worker account, and keeps no answer.
 - `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a

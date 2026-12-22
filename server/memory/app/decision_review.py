@@ -2,7 +2,8 @@
 "Decision reviews"). The records in `loom.decision_reviews` are the truth of a decision's
 confirmation and of a person's mark; the decision's status, its lineage edges and
 `loom.memory.verified_by` follow them. `verified_by` is written only here
-(`sync_projection`) or by memory.verify from `on_verify`'s plan.
+(`sync_projection`), by memory.verify from `on_verify`'s plan, or by a user erasure's
+verifier rewrite, which leaves it `human:<erased>` or `process:<erased>`.
 
 `decision.review` confirms; corrects (the reviewer's version first, then a `correct`
 record that confirms it); marks wrong (a `reject` record, then the decision rejected at
@@ -389,10 +390,11 @@ async def persist_adopted(
 ) -> ReviewRecord | None:
     """Store the upgrade record `adopted` built for an attestation no record explains,
     unless an erasure forbids it, and answer the record as stored: by `<erased>` when a
-    user erasure of its actor is in the ledger (it never scrubbed `verified_by`); nothing
-    while a namespace erasure runs or the ledger cannot be read (`refuse`: 503, `skip`:
-    None). The ledger is read again after the insert, so an erasure that began meanwhile
-    deletes or scrubs what was stored."""
+    user erasure of its actor is in the ledger (one completed by a build without
+    `verified_by.scrub` left the name in `verified_by` until the re-verify repair rewrites
+    it); nothing while a namespace erasure runs or the ledger cannot be read (`refuse`:
+    503, `skip`: None). The ledger is read again after the insert, so an erasure that
+    began meanwhile deletes or scrubs what was stored."""
     started = int(time.time())
     hit = await _erasure_reaching(
         org, namespace, record.actor, users_since=0, namespaces_since=started

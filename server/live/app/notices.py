@@ -1,9 +1,9 @@
-"""Telling a live source's owners that it stopped serving: an audit row and a metric when
-it turns so, and, when the namespace names a reminder inbox, one inbox notice per
-registration, kind and UTC day.
+"""Telling a live source's owners that it stopped serving, or that operations of it failed
+their golden-parameter probe: an audit row and a metric when it turns so, and, when the
+namespace names a reminder inbox, one inbox notice per registration, kind and UTC day.
 
-A notice carries fixed words and the names the admin gave (the source's, its item codes),
-never the target's text.
+A notice carries fixed words and the names the admin gave (the source's, its item codes,
+its operation ids and their probe reasons), never the target's text.
 """
 
 from __future__ import annotations
@@ -17,15 +17,23 @@ from server.observability import audit, metrics
 from server.tasks.app import inbox_notices
 from server.tasks.app.inbox_notices import InboxNotice
 
-NoticeKind = Literal["refused"]
+NoticeKind = Literal["refused", "probe_failing"]
 
-_EVENTS: Final[Mapping[NoticeKind, str]] = {"refused": "live.source.refused"}
+_EVENTS: Final[Mapping[NoticeKind, str]] = {
+    "refused": "live.source.refused",
+    "probe_failing": "live.operation.probe_failing",
+}
 # A source name is a plain identifier (`NAME_PATTERN`), so the command needs no quoting.
 _NOTES: Final[Mapping[NoticeKind, str]] = {
     "refused": (
         "Live source {name} in {namespace} stopped serving: its checklist failed ({items}). "
         "live.source.list shows each item and its fix; after the fix, run "
-        '`loom call live.source.check --namespace {namespace} --data \'{{"name": "{name}"}}\'`.'
+        "`loom live source check --namespace {namespace} --name {name}`."
+    ),
+    "probe_failing": (
+        "Live source {name} in {namespace}: operations failed their golden-parameter probe "
+        "({operations}). live.source.list shows each operation's probe_reason; restore what "
+        "the target changed, or set and approve a spec that matches it."
     ),
 }
 
@@ -33,18 +41,26 @@ _NOTES: Final[Mapping[NoticeKind, str]] = {
 def note(row: SourceRow, kind: NoticeKind, subject: Mapping[str, Any]) -> str:
     """The notice's fixed sentence for `row`."""
     items: Sequence[Any] = subject.get("items") or ()
+    failed: Sequence[Mapping[str, Any]] = subject.get("operations") or ()
     return _NOTES[kind].format(
-        name=row.source_name, namespace=row.namespace, items=", ".join(map(str, items))
+        name=row.source_name,
+        namespace=row.namespace,
+        items=", ".join(map(str, items)),
+        operations=", ".join(f"{o['operation']}: {o['reason']}" for o in failed),
     )
 
 
 async def notify_owner(
     row: SourceRow, *, kind: NoticeKind, subject: Mapping[str, Any], turned: bool
 ) -> None:
-    """Tell the owners of `row` it stopped serving. `subject`: {"items": [codes]}, the
-    failing items of the checklist run. `turned`: this run changed the source to `kind`,
-    which the audit row and the metric count once; the inbox notice is scheduled on every
-    run, so one a failed read or delivery lost goes out on a later run."""
+    """Tell the owners of `row` it stopped serving, or that operations of it failed their
+    probe. `subject`: {"items": [codes]}, the failing items of the checklist run, for
+    `refused`; {"operations": [{"operation": id, "reason": code}, ...]}, the operations
+    whose probe one pass stored failing, for `probe_failing`. `turned`: this run changed
+    the source or an operation to `kind`, which the audit row and the metric count once.
+    The inbox notice is scheduled on every call, each run that reads the source refused
+    or stores a failing probe, so one a stop, a failed read or a delivery lost goes out on
+    a later run, and the inbox keeps one a day."""
     # Imported here: the reminders module reads knowledge modules, which the live plane
     # does not load at import time.
     from server.memory.app import reminders

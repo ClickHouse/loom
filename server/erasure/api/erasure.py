@@ -14,6 +14,7 @@ and chats of some namespaces, from a speaker preview).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Literal
 
@@ -27,14 +28,16 @@ from pydantic import (
 
 from server.core.hashing import valid_unicode
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.erasure.domain.receipts import store_label
 from server.erasure.domain.scopes import (
     parse_namespace_list,
     parse_session_scope,
     parse_speaker_scope,
 )
 from server.knowledge.api.models_legal_holds import omit_none
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 ScopeType = Literal["user_id", "namespace", "namespace_list", "session", "speaker"]
 # An export reads a user or namespaces, never one session.
@@ -209,6 +212,35 @@ class MemoriesWrittenLeft(BaseModel):
     memories: int
 
 
+class CopyReachedOut(BaseModel):
+    # The store's census key (`loom.<table>`, `pg:<table>`, `objects.document_originals`,
+    # ...), or `objects.noncurrent_versions`, `process_caches` or `mirrors`.
+    store: str
+    # The store in words, as the dashboard and the CLI show it.
+    label: str = ""
+    # Rows or objects left in the store; `None` when they are not counted (`note` says why).
+    residue: int | None
+    # Rows the owning step removed in this run, when it owns this store alone; for
+    # `mirrors`, how many mirrors the erasure reached.
+    rows: int | None = None
+    # The saga step that owns the store; `""` when none does.
+    step: str = ""
+    # When a copy that expires by itself is gone at the latest (UTC): the noncurrent
+    # versions under a lifecycle rule, the process caches.
+    gone_by: datetime | None = None
+    # Why the store is counted as it is: `noncurrent_days:<n>` (a lifecycle rule of n days
+    # expires the noncurrent versions), `no_noncurrent_expiry`, `not_versioned`,
+    # `lifecycle_unreadable`, `keys_not_listed` (not counted: a user scope's deleted keys
+    # cannot be listed again, nor a run's that stopped before its census),
+    # `ttl` or `codes_only` (mirrors); `""` for a count.
+    note: str = ""
+
+    @classmethod
+    def of(cls, entry: Mapping[str, Any]) -> CopyReachedOut:
+        """A stored record with its label."""
+        return cls.model_validate({**entry, "label": store_label(str(entry.get("store", "")))})
+
+
 class ErasureRequestOutput(BaseModel):
     # Id of the saga; pass it to `erasure.status`.
     erasure_id: str
@@ -236,6 +268,10 @@ class ErasureRequestOutput(BaseModel):
     verified_at: datetime | None = None
     # Complete census counts including zeros, or `None` when unavailable or withheld.
     census: dict[str, int] | None = None
+    # Every store the saga reached, with what it left: one entry per census key, then the
+    # document bucket's noncurrent versions, the process caches and the mirrors; `None`
+    # without a complete census, `[]` for a withheld mirror receipt.
+    copies_reached: list[CopyReachedOut] | None = None
     # Documents the erasure skipped because a legal hold covered them, as `erasure.status`
     # answers them; namespace admins of their namespaces and org admins, less the
     # restricted namespaces and collections an org admin may not read.
@@ -276,7 +312,7 @@ class ErasureRequestOutput(BaseModel):
 # ============================================================
 
 
-class ErasureStatusInput(ReplyChars):
+class ErasureStatusInput(ReplyResume):
     # Id returned by `erasure.request`.
     erasure_id: str
 
@@ -288,6 +324,22 @@ class SourceWithoutReader(BaseModel):
     name: str
     # The source's kind, as `knowledge.source.list` answers it (`mcp` for a worker source).
     kind: str
+
+
+class SpeakerReceiptId(BaseModel):
+    """One upstream id a person erasure's preview matched."""
+
+    kind: str  # the source kind, `github` for a code-host login, `slack` for a chat member id
+    id_sha256: str  # person_hash(org, "uid", "<kind>:<id>")
+    step: str  # how the preview found it: `email`, `slack_id` or `supplied`
+
+
+class SpeakerReceiptMirror(BaseModel):
+    """A mirror line of a person erasure: the mirror's copies are erased when included."""
+
+    code: str  # the mirror's namespace
+    choice: Literal["include", "leave"]
+    count: int | None = None  # the person's documents erased there: for a platform admin only
 
 
 class ErasureStatusOutput(BaseModel):
@@ -328,6 +380,12 @@ class ErasureStatusOutput(BaseModel):
     verified_at: datetime | None = None
     # Complete census counts including zeros, or `None` when unavailable or withheld.
     census: dict[str, int] | None = None
+    # Every store the saga reached, with what it left: one entry per census key, then the
+    # document bucket's noncurrent versions, the process caches and the mirrors. `None`
+    # while the saga runs, without a complete census, for a receipt written without it or
+    # rebuilt from the Postgres ledger, and when a run of an older build ended the saga
+    # after it was written; `[]` for a withheld mirror receipt.
+    copies_reached: list[CopyReachedOut] | None = None
     # When the rows the saga deleted had left every active ClickHouse part (UTC): the first
     # time the compaction pass found every table the saga deletes rewritten since the saga
     # completed. Backups taken before it may still hold them. `None` until then, when
@@ -381,6 +439,32 @@ class ErasureStatusOutput(BaseModel):
     found_after_preview: int | None = None
     name_only_not_erased: int | None = None
     deleted_documents_purged: int | None = None
+    # More counts of a `speaker` erasure: listed documents whose head no longer held the
+    # person while an older version or a deleted head did (every version purged), listed
+    # documents no copy held the person's words in any more, listed documents the request
+    # left out, and the code plane's rows by the person's code-host logins written again
+    # without their text.
+    copies_purged: int | None = None
+    already_removed: int | None = None
+    left_out: int | None = None
+    code_rows_stripped: int | None = None
+    # The upstream ids the preview matched, each as its hash, never in clear.
+    matched_ids: list[SpeakerReceiptId] | None = None
+    # One line per mirror the request named, included or left.
+    mirror_lines: list[SpeakerReceiptMirror] | None = None
+    # The kinds of the sources the erasure covered, whose upstream system keeps its own
+    # original of what Loom erased.
+    upstream_holders: list[str] | None = None
+    # The copies of the person's words Loom keeps no record of, which no erasure reaches:
+    # a table source owner's raw copy, a chat app's posted answers, conversations a
+    # browser assistant keeps, results a caller kept.
+    held_outside: list[str] | None = None
+    # What the erasure leaves inside a message, comment or block credited to another
+    # author; the same words on every receipt.
+    unattributed: str | None = None
+    # What the erasure covered, worded for the kind of view its requester confirmed it
+    # from; the same words on every receipt of that kind.
+    scope_sentence: str | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -392,7 +476,7 @@ class ErasureStatusOutput(BaseModel):
 # ============================================================
 
 
-class ErasureExportInput(BaseModel):
+class ErasureExportInput(PerItemInput):
     org: str
     # `user_id` exports one user's rows across the org (org admin only); `namespace` exports
     # one namespace (admin on it); `namespace_list` exports several (org admin only). There
@@ -467,7 +551,7 @@ class ErasureExportOutput(BaseModel):
     audit_log: ErasureExportSection
 
 
-class ErasureListInput(ReplyChars):
+class ErasureListInput(ReplyResume):
     org: str
     # Sagas per page, newest first; 1 to 500.
     limit: int = Field(default=50, ge=1, le=500)

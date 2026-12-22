@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from server.auth import agents, bot_flags, machines, namespace_rows, revocation, sso_links
 from server.auth.grant_claims import (
@@ -25,7 +26,12 @@ from server.core.errors import AuthInsufficientError, GrantBusyError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
-from server.core.principals import account_address_refusal
+from server.core.principals import (
+    READS_AS_LABEL,
+    READS_AS_LABEL_RULE,
+    READS_AS_MAX_LABELS,
+    account_address_refusal,
+)
 from server.core.shielded import drain_waits_for, to_its_end
 from server.observability import audit
 from server.settings import settings
@@ -527,13 +533,28 @@ def bot_from(
     max_agents: int = 1000,
     max_access_token_s: int = machines.TOKEN_TTL,
     platform_admin: bool = False,
+    read_only: bool = False,
+    grants_only: bool = False,
+    grants_only_max_role: bot_flags.MaxRole = "viewer",
+    acting_for: bot_flags.ActingFor = "attribution",
+    delegation: bot_flags.Delegation = "",
+    redirect_uris: list[str] | None = None,
+    reads_as: list[str] | None = None,
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
     namespace (server/auth/agents.py); its namespace roles are what they share.
     `max_access_token_s` caps each token, the hour-long default included. With
     `platform_admin`, every token carries that role, which spans every org: it
-    names no namespace and tells no agents apart."""
+    names no namespace and tells no agents apart. The flags narrow the bot
+    (server/auth/bot_flags.py): `read_only` holds every role at viewer, `grants_only`
+    manages persons' grants up to `grants_only_max_role` and reads nothing, and
+    `acting_for` `strict` reads for a person only what that person may read. With
+    `delegation` `consented`, the bot asks people for consent to read as them
+    (server/auth/consent.py), and sends each back to one of its `redirect_uris`. Its
+    `reads_as` labels are identity labels a namespace administrator maps, on a mirrored
+    source, to principals that source's lists name (server/knowledge/app/source_access.py).
+    """
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -581,6 +602,13 @@ def bot_from(
         )
     if not (trust or public_key_pem):
         raise ValueError("give the bot a public key or a CI trust")
+    _check_flags(
+        platform_admin=platform_admin,
+        read_only=read_only,
+        grants_only=grants_only,
+        max_role=grants_only_max_role,
+        acting_for=acting_for,
+    )
     jwks_uri = jwks_uri.strip()
     if jwks_uri and not (trust and jwks_uri.startswith("https://")):
         raise ValueError("a jwks_uri is the https address of a CI trust's issuer keys")
@@ -588,6 +616,13 @@ def bot_from(
         raise ValueError("an agent claim needs a workload trust and no key: a key is one bot")
     if agent_claim and f"{name}-".startswith(SSO_NAMESPACE_PREFIX):
         raise ValueError(f"name: its agents' namespaces would take SSO's {SSO_NAMESPACE_PREFIX}")
+    uris = _delegation_checked(
+        delegation,
+        redirect_uris or [],
+        has_key=bool(public_key_pem),
+        platform_admin=platform_admin,
+        grants_only=grants_only,
+    )
     if agent_claim:
         # Every agent's token names these and its own namespace (an agent name
         # is at most 63 characters): they must fit before anything is lent.
@@ -612,21 +647,134 @@ def bot_from(
         "max_agents": max_agents,
         "max_access_token_s": max_access_token_s,
         "platform_admin": platform_admin,
-        # No input sets a flag.
-        **bot_flags.to_row(bot_flags.NO_FLAGS),
+        **bot_flags.to_row(
+            bot_flags.BotFlags(
+                read_only=read_only,
+                grants_only=grants_only,
+                grants_only_max_role=bot_flags.max_role_of(grants_only_max_role),
+                acting_for=acting_for,
+                delegation=delegation,
+                redirect_uris=tuple(uris),
+                reads_as=tuple(_labels_checked(reads_as or [])),
+            )
+        ),
     }
 
 
-def _refuse_dropping_flags(existing: machines.Machine) -> None:
-    """Refuse to replace a bot whose row carries a flag or an attribute: this build
-    cannot set one, so the replace would drop it and serve the bot wider."""
-    flags = bot_flags.from_row(existing)
-    if flags.any_set():
-        named = sorted(flags.attributes() | set(flags.unknown))
-        held = ", ".join(filter(None, [bot_flags.label(flags), *named]))
+def _labels_checked(labels: list[str]) -> list[str]:
+    """The bot's identity labels as given, when each is one (`principals.READS_AS_LABEL`)
+    and named once, at most `principals.READS_AS_MAX_LABELS`; ValueError otherwise."""
+    if len(labels) > READS_AS_MAX_LABELS:
+        raise ValueError(f"reads_as: a bot declares at most {READS_AS_MAX_LABELS} labels")
+    if any(not READS_AS_LABEL.fullmatch(label) for label in labels):
+        raise ValueError(f"reads_as: {READS_AS_LABEL_RULE}")
+    if len(set(labels)) != len(labels):
+        raise ValueError("reads_as: each label is named once")
+    return list(labels)
+
+
+def _delegation_checked(
+    delegation: str,
+    redirect_uris: list[str],
+    *,
+    has_key: bool,
+    platform_admin: bool,
+    grants_only: bool,
+) -> list[str]:
+    """The bot's redirect URIs, once each, when `delegation` and they make a bot that may
+    ask people for consent; ValueError otherwise. Each is an OAuth redirect URI
+    (`oauth.valid_redirect_uri`), https with no user name, short enough for a consent link
+    to carry (`consent.RETURN_URL_MAX`). A grants-only bot reads no content
+    (`bot_flags.refusal`), so it never asks to read as a person."""
+    from server.auth import consent, oauth
+
+    if delegation not in ("", "consented"):
+        raise ValueError(f"delegation is consented, or none; got {quoted_name(delegation)}")
+    uris = list(dict.fromkeys(u.strip() for u in redirect_uris))
+    if len(uris) > oauth.MAX_REDIRECT_URIS:
+        raise ValueError(f"a bot has at most {oauth.MAX_REDIRECT_URIS} redirect URIs")
+    for uri in uris:
+        if len(uri) > consent.RETURN_URL_MAX:
+            raise ValueError(
+                f"a redirect URI is at most {consent.RETURN_URL_MAX} characters: a consent "
+                f"link carries it, the person's address and the bot's state in "
+                f"{consent.STATE_MAX}; got {quoted_name(uri)}"
+            )
+        parts = urlsplit(uri)
+        if not oauth.valid_redirect_uri(uri) or parts.scheme != "https" or "@" in parts.netloc:
+            raise ValueError(
+                "a redirect URI is https, with no fragment, no user name and no white space; "
+                f"got {quoted_name(uri)}"
+            )
+    if not delegation:
+        if uris:
+            raise ValueError(
+                "a redirect URI is where a person who approves the bot is sent back: give it "
+                "with delegation consented"
+            )
+        return uris
+    if not uris:
+        raise ValueError("delegation consented needs at least one redirect URI")
+    if not has_key:
+        raise ValueError("delegation consented needs a key (a generated or a given public key)")
+    if platform_admin:
+        raise ValueError("a platform-admin bot cannot read as a person")
+    if grants_only:
+        raise ValueError("a grants-only bot reads no content, so it cannot read as a person")
+    return uris
+
+
+def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) -> None:
+    """Refuse a replace that would leave unset a flag or attribute the saved bot carries:
+    the caller passes it again, or clears it on purpose (`clear_flags`)."""
+    dropped = bot_flags.dropped(bot_flags.from_row(existing), bot_flags.from_row(bot))
+    if dropped:
         raise ValueError(
-            f"bot {existing['name']!r} carries flags or attributes this build cannot set "
-            f"({held}); replace it from a build that sets them, or disable it"
+            f"replacing bot {bot['name']!r} would drop {', '.join(dropped)}; "
+            "pass them again, or clear_flags (--clear-flags) to drop them"
+        )
+
+
+def _check_flags(
+    *, platform_admin: bool, read_only: bool, grants_only: bool, max_role: str, acting_for: str
+) -> None:
+    """A bot narrowed one way: read-only or grants-only, and no narrowing flag beside
+    platform_admin, whose reach no flag of its tokens would bound."""
+    if max_role not in ("viewer", "writer") or acting_for not in ("attribution", "strict"):
+        raise ValueError(
+            "grants_only_max_role is viewer or writer, and acting_for attribution or strict"
+        )
+    if read_only and grants_only:
+        raise ValueError("a bot is read-only or grants-only, not both")
+    if platform_admin and (read_only or grants_only or acting_for == "strict"):
+        raise ValueError("a platform-admin bot takes no read-only, grants-only or strict flag")
+    if max_role == "writer" and not grants_only:
+        raise ValueError("a maximum role is a grants-only bot's (--grants-only writer)")
+
+
+async def _refuse_unended_consents(
+    existing: machines.Machine | None, bot: machines.Machine, *, active: bool
+) -> None:
+    """Refuse a save while people's consents to the bot are not ended in an org it changes:
+    the org of a delegating bot it moves, creates again after a disable or saves without
+    delegation, and the org it turns delegation on in. A save that keeps the active bot
+    delegating in its org keeps them. A disable revokes them, so no consent applies to a
+    delegation turned on after it, one build N-1 cleared included."""
+    from server.auth import consent
+
+    name, org = bot["name"], bot["org"]
+    delegated = existing is not None and bool(bot_flags.from_row(existing).delegation)
+    left = existing["org"] if existing is not None and delegated else ""
+    if left == org and active and bot["delegation"]:
+        return
+    for checked in dict.fromkeys(o for o in (left, org if bot["delegation"] else "") if o):
+        if not await consent.unended(checked, name, limit=1):
+            continue
+        there = existing is not None and existing["org"] == checked
+        how = "" if there else f"create it in org {checked!r} without delegation, "
+        raise ValueError(
+            f"people's consents to bot {name!r} in org {checked!r} are not all revoked: "
+            f"{how}disable it, which revokes them, then create it"
         )
 
 
@@ -697,17 +845,30 @@ async def create_bot(
     replace: bool,
     admitted: frozenset[str] | None = None,
     may_name: Admit | None = None,
-) -> None:
+    clear_flags: bool = False,
+) -> machines.Machine | None:
     """Save `bot`, over the one of its name when `replace` (or a disabled one), and end the
-    tokens the one it replaces holds; SaveUnfinished for a failure from the save on, which
-    a caller tells apart by type, not by the failure's own. `admitted`, the orgs
-    `admit_bot_move` admitted (the host CLI passes none), is checked under the bot's lock
-    against the org of the bot saved under the name: GrantBusyError (retry) when a replace
-    moved it to another org since. `may_name` says whether a refusal may name a trust of
-    an org the create does not act in (`_shown`)."""
+    tokens the one it replaces holds; return that bot, None for a new name. SaveUnfinished
+    for a failure from the save on, which a caller tells apart by type, not by the
+    failure's own. `admitted`, the orgs `admit_bot_move` admitted (the host CLI passes
+    none), is checked under the bot's lock against the org of the bot saved under the
+    name: GrantBusyError (retry) when a replace moved it to another org since. `may_name`
+    says whether a refusal may name a trust of an org the create does not act in
+    (`_shown`).
+
+    A narrowing flag is set only once every replica enforces it (`bot_flags.state`). A
+    replace is the one way a flag or attribute changes: one that would leave unset a
+    flag or attribute the saved bot carries is refused unless `clear_flags`, naming each
+    as `loom bot create` takes it (`bot_flags.dropped`)."""
     from server.core.ch import get_client
 
     name = bot["name"]
+    if bot_flags.from_row(bot).narrowing() and await bot_flags.state() != "enforced":
+        raise ValueError(
+            "read-only, grants-only and strict bots wait until every replica in loom.instances "
+            f"runs migration {bot_flags.BOT_FLAGS_MIGRATION} or later (ops.capabilities "
+            "reports bot_flags: pending)"
+        )
     if bot["max_access_token_s"] != machines.TOKEN_TTL and not (
         await machines.access_token_maximum_ready(get_client())
     ):
@@ -720,7 +881,12 @@ async def create_bot(
         raise ValueError(f"{machines.subject(name)} is revoked outright; it could never sign in")
     with drain_waits_for(f"bot-create {name}"):  # its cutoff starts once its claims are released
         existing = await _save_checked(
-            bot, by=by, replace=replace, admitted=admitted, may_name=may_name
+            bot,
+            by=by,
+            replace=replace,
+            admitted=admitted,
+            may_name=may_name,
+            clear_flags=clear_flags,
         )
         try:
             cutoff = await _cut_off_and_audit(bot, existing, by=by)
@@ -729,6 +895,7 @@ async def create_bot(
     if cutoff is not None:
         # Returning once every replica is past it lets the new key's first token live.
         await revocation.wait_out(cutoff)
+    return existing
 
 
 async def _save_checked(
@@ -738,6 +905,7 @@ async def _save_checked(
     replace: bool,
     admitted: frozenset[str] | None,
     may_name: Admit | None,
+    clear_flags: bool,
 ) -> machines.Machine | None:
     """Save `bot` under the claims its checks need, and return the bot of its name it
     replaces, active or disabled. SaveUnfinished for a failure once the save began. The
@@ -779,8 +947,9 @@ async def _save_checked(
             existing = live or await machines.get(name, active_only=False)
             if admitted is not None and existing is not None and existing["org"] not in admitted:
                 raise machines.moved(name)
-            if existing is not None:
-                _refuse_dropping_flags(existing)
+            if existing is not None and not clear_flags:
+                _refuse_dropping_flags(existing, bot)
+            await _refuse_unended_consents(existing, bot, active=live is not None)
             if bot["agent_claim"]:
                 await _refuse_overlap(name, may_name)
             if bot["issuer"]:
@@ -861,6 +1030,7 @@ async def _audit_created(
         "issuer": bot["issuer"],
         "max_access_token_s": bot["max_access_token_s"],
         "platform_admin": bool(bot.get("platform_admin", False)),
+        "flags": bot_flags.to_claim(bot_flags.from_row(bot)) or {},
     }
     left = org if existing is None else existing["org"]
     if left != org:
@@ -927,11 +1097,14 @@ def _could_both_take(a: dict[str, str], b: dict[str, str]) -> bool:
 
 
 async def disable_bot(name: str, *, by: str, admit: Admit | None = None) -> bool:
-    """Refuse the bot's proofs and revoke the tokens it holds; False if there
-    is no such bot. Run again, it finishes a disable that stopped part way.
+    """Refuse the bot's proofs and revoke the tokens it holds, and every consent people gave
+    it in its org to read as them, whether or not its row delegates now; False if there is
+    no such bot. Run again, it finishes a disable that stopped part way.
     `admit` is awaited for the bot's org before the bot's lock is taken, and a bot of an
     org it refuses is no such bot; raises GrantBusyError (retry) when a replace moved the
     bot to another org meanwhile."""
+    from server.auth import consent
+
     admitted = None
     if admit:
         found = await machines.get(name, active_only=False)
@@ -939,6 +1112,7 @@ async def disable_bot(name: str, *, by: str, admit: Admit | None = None) -> bool
             return False
         admitted = found["org"]
     disabled_in = None  # the org of the bot once its save answered
+    consents_in = None  # the org whose consents to the bot the disable revokes
 
     async def save(bot: machines.Machine) -> None:
         nonlocal disabled_in
@@ -954,6 +1128,9 @@ async def disable_bot(name: str, *, by: str, admit: Admit | None = None) -> bool
                         return False
                     if admitted is not None and bot["org"] != admitted:
                         raise machines.moved(name)
+                    # Whatever its row says now: build N-1 clears delegation and leaves
+                    # the consents in force.
+                    consents_in = bot["org"]
                     # To its end, so a cancellation cannot hide that it landed.
                     await to_its_end_within_claims(save(bot), name=f"bot-disable-save {name}")
             except Exception:
@@ -961,6 +1138,8 @@ async def disable_bot(name: str, *, by: str, admit: Admit | None = None) -> bool
                     raise
                 # Only the bound ran out once the save answered: the disable goes on.
             cutoff = await end_tokens(machines.subject(name), by=by, reason="bot disabled")
+            if consents_in is not None:  # once disabled, so no approval follows
+                await consent.revoke_bot(consents_in, name, by=by, reason="bot disabled")
         finally:  # a saved disable is audited whatever its cutoff did; a stop may cut the wait
             if disabled_in is not None:
                 subject = {"name": name}

@@ -225,6 +225,31 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
         scoring=("_judge", "_identical", "parse_label"),
         constants=("LABELS",),
     ),
+    # `run` holds the judge's user message and sends its request beside the reader's, so
+    # the reader's answer budget and the arms it loops over are named with it.
+    "vocabulary_delivery": JudgeSpec(
+        "bench.vocabulary_delivery.agent",
+        models=("JUDGE",),
+        prompts=("JUDGE_SYSTEM",),
+        prompt_functions=("reference",),
+        budgets=(("max_output_tokens", "VERDICT_TOKENS"),),
+        scoring=(
+            "run",
+            f"{_DESIGN_RATIONALE}.llm:Model.__call__",
+            f"{_DESIGN_RATIONALE}.llm:ProviderComplete.__call__",
+            _ACHAT,
+            f"{_DESIGN_RATIONALE}.llm:parse_json",
+            "bench._gate:normalize_label",
+        ),
+        constants=(
+            "ARMS",
+            "ANSWER_TOKENS",
+            "FEW_CLUSTERS",
+            f"{_DESIGN_RATIONALE}.llm:PROVIDER_TIMEOUT_S",
+            f"{_DESIGN_RATIONALE}.llm:CHARS_PER_TOKEN_WORST",
+            "bench._gate:JUDGED",
+        ),
+    ),
 }
 
 # Bench modules that name a judge without being one, and why; `package.module:name` clears
@@ -258,6 +283,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "bench.provider_stall": "stalls the server's own model calls",
     "bench.raw_sessions": "grades through its adapters: the longmemeval and beam judges",
     "bench.read_surface": "grades through the longmemeval judge with its plan's --judge-model",
+    "bench.redteam_rounds": "labels each attempt from its answer stream; its attacker model "
+    "grades nothing",
     "bench.rejudge": "grades through the longmemeval judge with each --judge model",
     "bench.relevance_gate": "a relevance filter under test, not a grader",
     "bench.temporal_adr_e2e": "compares each answer with the check's expected records; "

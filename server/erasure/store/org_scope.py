@@ -97,6 +97,7 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.usage_acted_credits": ("expiry", "hashes of credited write/read pairs; 3-day TTL."),
     "loom.analysis_secrets": ("deployment", "insights.query's sealed key and password."),
     "loom.knowledge_hold_key": ("deployment", "the key held document values are keyed under."),
+    "loom.entity_hash_key": ("deployment", "the key entity records' match keys are keyed under."),
     "loom.assistant_service": ("deployment", "the assistant service's own configuration."),
     "loom.audit_checkpoints": ("deployment", "hash-chain checkpoints over the audit log."),
     "loom.authority_copy": ("deployment", "whether a pre-copy of the authority exists."),
@@ -379,6 +380,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.context_offloads", (("namespace", "text"), ("blob_key", "text"))),
     # The record schemas, with no ClickHouse mirror.
     Batch("loom.record_schemas", (("namespace", "text"), ("name", "text"))),
+    # The record of the legal holds; the org's ClickHouse delete removes the holds.
+    Batch("loom.legal_holds", (("namespace", "text"), ("hold_no", "integer"))),
     # The record heads; a head's field rows go with it (ON DELETE CASCADE).
     Batch(
         "loom.records",

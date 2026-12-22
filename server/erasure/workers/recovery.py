@@ -22,10 +22,10 @@ from server.erasure.domain.failure_reason import (
     LAST_REASON_SEP,
     caller_reason,
 )
-from server.erasure.domain.receipts import audit_subject
+from server.erasure.domain.receipts import audit_subject, restamped
 from server.erasure.store import stamped
 from server.erasure.store.rows import LedgerRow, ResumeRow, VerifyColumns, census_kept
-from server.observability import audit
+from server.observability import audit, metrics_gauges
 from server.workers import pass_context
 from server.workers.status import record_pass
 
@@ -112,6 +112,7 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
                 _note_abandon_failure(row, e, result)
 
         await _keep_pg_ledger(result, cfg)
+        await _publish_saga_states()
         rec.outcome = {
             "scanned": result.scanned,
             "resumed": result.resumed,
@@ -130,6 +131,23 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
             result.failed_permanently,
         )
     return result
+
+
+async def _publish_saga_states() -> None:
+    """The live sagas failed or in progress, by scope type and state, for the gauges
+    `LoomErasureBehind` reads."""
+    from server.erasure.store import ledger as erasure_ledger
+
+    try:
+        states = await erasure_ledger.saga_states()
+    except Exception as e:  # noqa: BLE001 — the sagas' recovery above must not fail on it
+        log.warning("erasure_recovery: saga states unread: %s", error_summary(e))
+        pass_context.note_failure(e, "erasure.saga_states")
+        return
+    now = datetime.now(UTC)
+    metrics_gauges.set_erasure_sagas(
+        (s.scope_type, s.state, s.sagas, (now - s.oldest).total_seconds()) for s in states
+    )
 
 
 async def _keep_pg_ledger(result: RecoveryResult, cfg: RecoveryConfig) -> None:
@@ -203,7 +221,8 @@ async def _resume_one(
     # What the terminal row keeps if this attempt spends the budget: the last
     # step-named error and the verify columns, not a bare `max_attempts (5)
     # exceeded` that hides the step's reason and reads `residue_count = 0`
-    # over live rows.
+    # over live rows. Its steps are those the run ended with; the ledger row's when
+    # the saga raised and returned none.
     out: Any = None
     last_error = caller_reason(str(row.get("failure_reason") or ""))
     completed_now: set[str] = set(previously_completed)
@@ -260,9 +279,11 @@ async def _resume_one(
             # out.status == "failed" already wrote its own checkpoint (step
             # reason + census tail); the row keeps getting picked up until
             # max_attempts. "in_progress": another run of the saga holds a step's
-            # claim and is still working, and writes the row itself.
+            # claim and is still working, and writes the row itself. The run's set
+            # is the checkpoint less the steps it reopened, plus those it completed:
+            # a step it reopened and failed at is not listed as done.
             last_error = out.failure_reason or last_error
-            completed_now |= set(out.steps_completed or [])
+            completed_now = set(out.steps_completed or [])
     except Exception as e:
         log.exception("erasure_recovery raised on id=%s", erasure_id)
         # The ledger's reason reaches the requester: `caller_text`'s kind, or a Loom
@@ -274,6 +295,8 @@ async def _resume_one(
 
     if request_row is not None and request_row.get("mirror_marked"):
         row["mirror_marked"] = True
+    if request_row is not None:  # the stores this attempt reached, for the terminal row
+        row["detail"] = request_row["detail"]
     # The attempts the saga left: one less when it gave the attempt back
     # (`saga._gives_back_attempt`).
     attempts = int(request_row["attempts"]) if request_row is not None else new_attempts
@@ -283,6 +306,8 @@ async def _resume_one(
     if attempts >= cfg.max_attempts and (out is None or out.status == "failed"):
         from server.erasure.app.saga import verify_columns_from_output
 
+        if out is not None:  # this attempt's end, which stamped the stores it reached
+            row["completed_at"] = out.completed_at
         await _abandon(
             row=row,
             cfg=cfg,
@@ -373,7 +398,8 @@ async def _abandon(
             attempts=attempts,
             mirror_marked=bool(row.get("mirror_marked")),
             reference=str(row.get("reference") or ""),
-            detail=str(row.get("detail") or ""),
+            # The last run's stores reached, read under the abandoned row's time.
+            detail=restamped(str(row.get("detail") or ""), row.get("completed_at"), abandoned_at),
         ),
         status="failed",
         steps_completed=sorted(completed),

@@ -10,25 +10,29 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
+from server.auth import agents
 from server.auth.authz import check_acted_for, check_authorized
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
 from server.auth.single_user import bind_http_peer
-from server.core import ratelimit, tenant_slots
+from server.core import per_item_scope, ratelimit, tenant_slots
 from server.core.ch import sequential_reads
 from server.core.errors import AuthInsufficientError
+from server.identity.app.per_item_facts import request_facts
 from server.identity.app.restricted_access import note_restricted_access
 from server.knowledge.app import copy_freshness, document_rules, hidden_reads
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.documents import text_download_filename
 from server.knowledge.store import documents as documents_repo
 from server.memory.domain import review_policy
+from server.observability import budget
 from server.operations.base import Role
 from server.settings import settings
 
@@ -61,13 +65,22 @@ async def knowledge_download(
     """
     # The HTTP transport's rule: a present bearer is verified whether or not
     # the deployment requires one; a missing one is a 401 only when auth is on.
-    auth = await verify_bearer_header(request.headers.get("Authorization"), acts_for_end_users=True)
+    auth = await verify_bearer_header(
+        request.headers.get("Authorization"), acts_for_end_users=True, serves_delegation=True
+    )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer()
     # knowledge.get's org and credential buckets, once per download, before anything is
     # read; the org's held slot until the stream ends.
     cls = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
-    with ratelimit.charged(ratelimit.charge_route("knowledge.get", auth, traffic_class=cls)):
+    charge = ratelimit.charge_route(
+        "knowledge.get",
+        auth,
+        traffic_class=cls,
+        bot=agents.bot_of(auth),
+        person_read=partial(agents.person_read, "knowledge.get", auth, cls),
+    )
+    with ratelimit.charged(charge):
         token_org = ratelimit.caller_org(auth)
         tenant_slots.hold_until_answered(token_org)
         try:
@@ -99,7 +112,10 @@ async def knowledge_download(
             label="knowledge.download",
             traffic_class=cls,
             org_tier=not ratelimit.org_charged(),
+            # The identity the call runs as now, acting-for included, as the op gate reads it.
+            person_read=partial(agents.person_read, "knowledge.get", auth, cls),
         )
+        await budget.admit_bot_of(auth, token_org or org)  # its daily cost, as an op's
         await note_restricted_access(
             auth, op="knowledge.download", org=org, namespace=namespace, transport="http"
         )
@@ -107,7 +123,17 @@ async def knowledge_download(
 
     from server.knowledge.app import source_downloads
 
-    with source_downloads.download_request(org, namespace):
+    # The per-item scope of a read, from the facts the op endpoint resolves `knowledge.get`'s
+    # from: a mirrored copy is served under its own access list.
+    facts = request_facts(
+        "knowledge.download",
+        auth,
+        transport="http",
+        sdk=request.headers.get("X-Loom-SDK"),
+        read=request.headers.get("X-Loom-Read"),
+    )
+    scope = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
+    with source_downloads.download_request(org, namespace), per_item_scope.bound(scope):
         return await _download(org, namespace, source_uri, inline=inline)
 
 
@@ -117,8 +143,8 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
 
     plan = await source_access.prepare(org, [namespace])
     person = review_policy.is_person(document_rules.review_actor())
-    # A withheld copy is not read: the download answers as for an address that holds
-    # nothing.
+    # A withheld document is not read: the download answers as for an address that
+    # holds nothing.
     doc = (
         None
         if await copy_freshness.hidden(org, namespace, source_uri)

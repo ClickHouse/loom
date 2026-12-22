@@ -21,8 +21,10 @@
 // agent context was not told yet (lib/vocabulary.mjs): matched on this machine
 // from the session start's manifest, or the server's decision where the recall
 // ran, and asked of `namespace.try_ontology` only when the manifest could not
-// answer. It follows the same off-the-record and `loom: no-recall` switches
-// as recall, not its modes: a prompt whose recall is spent still gets its terms.
+// answer. A refusal of the token by the recall's pack or the try removes the
+// session's files. It follows the same off-the-record and `loom: no-recall`
+// switches as recall, not its modes: a prompt whose recall is spent still gets
+// its terms.
 //
 //   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt;
 //                                      a later prompt with a history cue asks for turns alone
@@ -46,11 +48,13 @@ import { hookClient } from "../lib/hook-client.mjs";
 import {
   envSwitch,
   gitToplevel,
+  okBody,
   pathUnder,
   planeEnabled,
-  postBounded,
+  postBoundedResult,
   promptRecallMode,
   readStdinJson,
+  refusedToken,
   repoHeader,
   resolveScope,
   resolveServerUrl,
@@ -86,12 +90,14 @@ import { readCache } from "../lib/repo-due.mjs";
 import { noRecallNow, offView, stripSwitch } from "../lib/session-switches.mjs";
 import { readCursor, readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
 import {
+  addHeld,
   addSeen,
   agentKeyOf,
   askVocabulary,
   forgetVocabulary,
   localVocabulary,
   promptVocabulary,
+  readHeld,
   readSeen,
   readVocabularyMatch,
   vocabularyContext,
@@ -196,11 +202,11 @@ function sectionsFor(historyPass, firstDone) {
   return historyPass ? RECALL_SECTIONS : MEMORY_SECTIONS;
 }
 
-/** The prompt's recall, or null where its gates keep it from running. {res, held, text}:
- *  the pack's answer (null when none came), the citations of the records earlier prompts
- *  gave and of those this one gives whole, and the text to print. `vocabulary`: the
- *  session holds a match file, so the pack is asked for the server's vocabulary decision
- *  less `seen`. */
+/** The prompt's recall, or null where its gates keep it from running. {res, refused,
+ *  whole, text}: the pack's answer (null when none came), whether the server refused its
+ *  token for good (refusedToken), the citations of the records it gives whole
+ *  (renderRecall's), and the text to print. `vocabulary`: the session holds a match file,
+ *  so the pack is asked for the server's vocabulary decision less `seen`. */
 async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen }) {
   // A prompt that names a definition is the code index's to answer, where the code
   // plane runs: by the pointers when they are on, else by the agent's own lookup.
@@ -231,7 +237,7 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
   const query = historyPass ? cueQuery : prompt;
   const scope = scopeOf();
   const excludeKeys = await rowsInOwnLines(payload.session_id, prompt, token, cwd, scope);
-  const res = await postBounded(
+  const sent = await postBoundedResult(
     "context.pack",
     recallBody(scope, payload, prompt, {
       budget: BUDGET,
@@ -249,22 +255,22 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
     // The server leaves out what the checkout's instruction file already says.
     { token, serverUrl: resolveServerUrl(), timeoutMs: bound, headers: repoHeader(scope) },
   );
-  const sp = sessionStatePath("prompt-recall", payload.session_id);
-  const given = readJsonFile(sp, []);
-  const earlier = Array.isArray(given) ? given : [];
+  const res = okBody(sent);
+  const refused = refusedToken(sent);
   const accepted = acceptedSections(res, MIN_CONF);
-  if (!accepted.size) return { res, held: new Set(earlier), text: "" };
+  if (!accepted.size) return { res, refused, whole: [], text: "" };
 
   // The commits the pack lists that HEAD has, asked of git together and beside
   // the event's other scripts: the prompt waits a second for them at most.
   const held = await heldCommits(res, cwd);
   const holds = (commit) => held.has(commit);
   const defer = fileHookDefers(res, prompt, cwd, scope, asksMemory);
+  const sp = sessionStatePath("prompt-recall", payload.session_id);
   const {
     text,
     seen: nextSeen,
     whole,
-  } = renderRecall(res, given, {
+  } = renderRecall(res, readJsonFile(sp, []), {
     maxChars: MAX_CHARS,
     holds,
     defer,
@@ -273,9 +279,7 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
   writeJsonFile(sp, nextSeen);
   // A record given whole here is not printed again at a read of its file.
   if (FILE_HOOK) holdPromptRecords(payload.session_id, whole);
-  // A definition left to the file hook or cut gave its key, not its text, so it does not
-  // stand in for its term's vocabulary line.
-  return { res, held: new Set([...earlier, ...whole]), text };
+  return { res, refused, whole, text };
 }
 
 /** The prompt's context. `wait`: the launcher's signal (loom-record), aborted once it no
@@ -309,14 +313,23 @@ async function answer(wait) {
   const { block, seenIds, forget } = await promptVocabulary({
     local: localVocabulary(match, sentQuery(prompt), seen),
     res: ran?.res,
-    held: ran?.held,
+    refused: ran?.refused,
+    // A definition stands in for its term's line only where it was given whole: one left
+    // to the file hook or cut gave its key, not its text.
+    held: ran ? new Set([...readHeld(session, agentKey), ...ran.whole]) : undefined,
     isStub: () => match.stub === true,
     // A recall the server did not answer spent the prompt's bound: no second request.
     ask: ran && !ran.res ? null : () => askVocabulary(scopeOf(), sentQuery(prompt), seen, token, bound),
   });
   if (forget) forgetVocabulary(session);
-  // A block the launcher no longer waits for is never printed: its terms are not told.
-  if (!wait?.aborted) addSeen(session, agentKey, seenIds);
+  // An answer the launcher no longer waits for is never printed: its terms are not told,
+  // nor its records given.
+  if (!wait?.aborted) {
+    addSeen(session, agentKey, seenIds);
+    // `forget` has just removed the match and paths files: nothing reads what was given
+    // whole before the next start clears it.
+    if (ran && !forget) addHeld(session, agentKey, ran.whole);
+  }
   const text = [block ? vocabularyContext(block.text) : "", recallText].filter(Boolean).join("\n\n");
   return text ? recallPayload(text) : undefined;
 }

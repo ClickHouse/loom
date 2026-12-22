@@ -1459,8 +1459,11 @@ broader and less precise investigation window.
    the issue's rarest identifiers in the window's diffs, the component's directories and
    the fix's files; `wideners` chooses which, `widened_by` says which applied.
 4. Report-time fusion fuses the diff scan with vector, lexical, path, subtree and
-   recency ranks; a PR the report names as introducing the bug leads. When the fused top
-   is weak (margin over #2 under 0.1 and not a report-named suspect), a wider window
+   recency ranks; a PR the report names as introducing the bug leads. When the report's
+   embedding fails or is held for its endpoint, such as the issue text of a restricted
+   tracker ([model endpoint posture](../../architecture/security.md#model-endpoint-posture)),
+   the vector rank is left out and `degraded` names `fusion_vector_leg_dropped`. When the
+   fused top is weak (margin over #2 under 0.1 and not a report-named suspect), a wider window
    (12 releases, or `LOOM_CODE_BISECT_WIDE_DAYS`) joins and one LLM call reranks the top
    20 (`LOOM_CODE_BISECT_LLM_RERANK_MODEL`; a timeout keeps the fused order), or
    `rerank: true` asks for it.
@@ -1574,7 +1577,11 @@ definition tag also count, including those of a file that has settled on a const
 A repair at the published head can tombstone rows while `git_head` stays fixed. A
 finished heal, backfill batch, or path retirement records the identity and version
 of the tombstones it wrote. The branch diff settles those rows at that head. A retry
-that writes no tombstones leaves earlier unverified tombstones unsettled.
+that writes no tombstones leaves earlier unverified tombstones unsettled. A namespace
+another Loom instance indexes is fenced by its shipments instead of its rows' versions:
+`heads_stable` is false while a shipment is half applied, or when one was applied during
+the call, also a complete snapshot of the head's own commit, which leaves `git_head`
+where it was.
 
 The git checks compare captured commits with the pinned head and file blobs with its
 tree. After a history rewrite, a commit outside the pinned head's ancestry can supply

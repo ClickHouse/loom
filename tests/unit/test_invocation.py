@@ -1463,7 +1463,7 @@ def test_a_refusal_row_names_no_org_for_a_wildcard_or_empty_org(
     monkeypatch.setattr(
         "server.observability.ledger.emit_agent_event", lambda **row: rows.append(row)
     )
-    auth = SimpleNamespace(org=token_org, subject="alice", consumer="")
+    auth = SimpleNamespace(org=token_org, subject="alice", consumer="", impersonated_by="", act="")
     emit_token_refusal("memory.set", auth, error_code="ORG_MISMATCH", org=requested_org)
     assert [row["identity"]["org"] for row in rows] == ["-"]
 

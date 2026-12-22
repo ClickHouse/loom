@@ -87,6 +87,16 @@ def test_sign_in_metadata_without_mcp_connect(monkeypatch) -> None:
     assert "authorization_response_iss_parameter_supported" not in md  # no authorize endpoint
 
 
+def test_delegation_lists_the_code_grant_its_bots_redeem_with_mcp_connect_off(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(oauth.settings, "oauth_enabled", False)
+    monkeypatch.setattr(oauth.settings, "auth_delegation_enabled", True)
+    md = oauth.authorization_server_metadata("https://loom.example")
+    assert md["grant_types_supported"].count("authorization_code") == 1
+    assert "authorization_endpoint" not in md and md["response_types_supported"] == []
+
+
 def test_discovery_metadata_shape(monkeypatch) -> None:
     monkeypatch.setattr(oauth.settings, "oauth_enabled", True)
     md = oauth.authorization_server_metadata("https://loom.example")
@@ -1339,3 +1349,34 @@ def test_a_bots_tokens_carry_its_narrowing_flags_and_an_unflagged_bots_none(
     assert claims["bot_flags"] == {"grants_only": True, "grants_only_max_role": "viewer"}
     issued = asyncio.run(oauth._machine_tokens(flagged, now, now + 3600, {"by": "key"}, agent))
     assert verify_token(issued["access_token"]).bot_flags == bot_flags.BotFlags(grants_only=True)
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_a_read_only_bots_token_is_read_with_every_namespace_at_viewer(
+    monkeypatch: pytest.MonkeyPatch, read_only: bool
+) -> None:
+    """Fails when a read-only bot's token, or one of its agent's, is read with a role above
+    viewer anywhere, its agent's own namespace included, or another bot's token is capped."""
+    from server.auth import agents, machines, revocation
+    from server.auth.jwt import verify_token
+
+    async def _roles(_bot: Any) -> list[tuple[str, str]]:
+        return [("team", "admin"), ("docs", "writer")]
+
+    async def _granted(_bot: Any, _agent: str, roles: list[tuple[str, str]]) -> Any:
+        return [*roles, ("lent", "writer")]
+
+    monkeypatch.setattr(revocation, "subjects_revoked", AsyncMock(return_value=False))
+    monkeypatch.setattr(machines, "live_roles", _roles)
+    monkeypatch.setattr(agents, "with_grants", _granted)
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock(return_value=""))
+    now = int(time.time())
+    bot = {"name": "fleet", "org": "o", "read_only": int(read_only)}
+    issued = asyncio.run(
+        oauth._machine_tokens(bot, now, now + 3600, {"by": "key"}, "a1", own="fleet-a1")
+    )
+    claims = jwt.decode(issued["access_token"], options={"verify_signature": False})
+    roles = {"fleet-a1": "writer", "team": "admin", "docs": "writer", "lent": "writer"}
+    assert claims.get("bot_flags") == ({"read_only": True} if read_only else None)
+    read = dict(verify_token(issued["access_token"]).ns_roles)
+    assert read == (dict.fromkeys(roles, "viewer") if read_only else roles)

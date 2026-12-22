@@ -148,8 +148,11 @@ environments. To run Lite in a terminal, omit `service` altogether.
 ## Models
 
 Loom Lite embeds on the CPU with a local model, `bge-small-en-v1.5` (384 dimensions),
-downloaded once into `~/.loom/models`. Memory extraction and reranking use an LLM: set
-`OPENAI_API_KEY` or `ANTHROPIC_API_KEY` before you start, run a local model through an
+downloaded once into `~/.loom/models`. On a machine with no network, copy that directory
+in from one that has it
+([run with no network](https://github.com/ClickHouse/loom/blob/main/docs/operations/run-with-no-network.md)).
+Memory extraction and reranking use an LLM: set `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`
+before you start, run a local model through an
 OpenAI-compatible server with `LOOM_LLM_PROVIDER=local`, or save a key under Settings →
 Models & keys in the dashboard. Without one, Loom stores and searches what agents
 write; extracting memories from conversations needs the LLM, and `/v1/health` lists

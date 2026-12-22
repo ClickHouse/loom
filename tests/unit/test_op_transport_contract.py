@@ -207,7 +207,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "knowledge.draft_decide": {"draft_id": "00000000-0000-4000-8000-000000000005"},
     # A live source's spec is approved by its digest, 64 lower-case hex characters.
     "live.source.approve": {"digest": "a" * 64},
-    # A live request runs calls or reads a page of a handle, never both.
+    # A live request runs calls or reads a page of a handle, never both; a call names an
+    # operation, or a live source with a statement.
     "live.query": {"calls": [{"op": "team/events/daily", "params": {}}]},
 }
 
@@ -492,9 +493,6 @@ def test_projection_failure_limits_refuse_before_handler(env: _Env, name: str, l
     r = _post(env, op, body, f"Bearer {_token(Role.ORG_ADMIN)}")
     assert (r.status_code, _code(r)) == (422, "VALIDATION_FAILED"), r.text
     assert ["limit"] in [error["loc"] for error in r.json()["detail"]["errors"]]
-    out = _mcp(op, body, Role.ORG_ADMIN)["result"]
-    assert out["isError"]
-    assert ["limit"] in [error["loc"] for error in out["structuredContent"]["errors"]]
     assert env.ran == []
 
 

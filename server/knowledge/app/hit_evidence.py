@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core.evidence import Authority
 from server.core.read_envelope import NextCall
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app.hit_documents import stored_at
@@ -23,13 +24,16 @@ from server.knowledge.domain.lifecycle import LifecycleMap
 from server.knowledge.store.documents import PageDocument
 
 
-def label_ranking(hits: Sequence[_SearchHit], reranker: str, ordered: int) -> None:
+def label_ranking(
+    hits: Sequence[_SearchHit], reranker: str, reranked: Sequence[_SearchHit]
+) -> None:
     """Set `ranked_by` on each of `hits`, in relevance order: `rerank:<reranker>` on the
-    first `ordered`, the ones the reranker ordered (0 when none did), `fusion` on every
+    ones the reranker ordered (`reranked`, none when it was skipped), `fusion` on every
     other."""
     by = f"rerank:{reranker}"
-    for i, hit in enumerate(hits):
-        hit.ranked_by = by if i < ordered else "fusion"
+    ordered = {id(hit) for hit in reranked}
+    for hit in hits:
+        hit.ranked_by = by if id(hit) in ordered else "fusion"
 
 
 def default_next(hit: _SearchHit, known_as_of: datetime | None = None) -> NextCall:
@@ -47,6 +51,15 @@ def is_default_next(call: object, hit: Mapping[str, Any]) -> bool:
     and `namespace` the hit carries."""
     own = {"source_uri": hit.get("source_uri"), "namespace": hit.get("namespace")}
     return call == {"op": "knowledge.get", "arguments": own}
+
+
+def authority_of(hit: _SearchHit, lifecycles: LifecycleMap | None) -> Authority:
+    """The grade of the source that wrote `hit`, from its card in `lifecycles`; `unrated`
+    with no source, no card or no lifecycle read."""
+    name = hit.synced_from.name if hit.synced_from else ""
+    return (
+        lifecycles.authority(hit.namespace, name) if lifecycles is not None and name else "unrated"
+    )
 
 
 def fill(
@@ -69,9 +82,7 @@ def fill(
     for hit in hits:
         at = stored_at(hit)
         row = documents.get(at)
-        name = hit.synced_from.name if hit.synced_from else ""
-        if lifecycles is not None and name:
-            hit.authority = lifecycles.authority(hit.namespace, name)
+        hit.authority = authority_of(hit, lifecycles)
         hit.text_range = (
             hit_range.text_range(hit._char_start, hit.content, hit._line_start, cuts[at])
             if row is not None and row["revision"] == hit.revision
@@ -80,4 +91,4 @@ def fill(
         hit.next = default_next(hit)
 
 
-__all__ = ["default_next", "fill", "is_default_next", "label_ranking"]
+__all__ = ["authority_of", "default_next", "fill", "is_default_next", "label_ranking"]

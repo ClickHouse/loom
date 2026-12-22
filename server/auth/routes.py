@@ -6,6 +6,8 @@ token verifies as."""
 from __future__ import annotations
 
 import base64
+import contextlib
+from datetime import UTC, datetime
 from typing import Any
 
 import jwt as pyjwt
@@ -16,7 +18,8 @@ from server.auth import bot_flags
 from server.auth.bearer import auth_unavailable, bearer_token, refused_acting_for
 from server.auth.context import reads_past_claims
 from server.auth.gateway import effective_auth
-from server.auth.jwt import AuthUnavailable, TokenError, authenticate_token
+from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
+from server.core.datetimes import iso_utc_ms
 from server.observability.metrics import record_auth_refusal
 from server.settings import settings
 
@@ -95,11 +98,13 @@ async def whoami(request: Request) -> dict[str, object]:
     claims (sub, org, namespaces, roles, kid, exp) and `wielded_roles`, the
     flat roles the checks count (`AuthorizationClaims.wielded_roles`): `roles`
     with a `platform_admin` the token does not wield counted as `writer`. A
-    token with `ns_roles` acts by those instead, and the answer lists them as
-    minted (namespace -> role; the gate caps each at a grant the subject holds
-    there). `saves_to`: where a call that names no namespace saves, when the
-    token records one. `delegated`: the token carries a `creator`, so it acts
-    within that account's live grants.
+    token with `ns_roles` acts by those instead, and the answer lists them
+    (namespace -> role; the gate caps each at a grant the subject holds there).
+    `roles` and `ns_roles` are listed as minted, but at viewer for a token whose
+    `bot_flags` claim sets `read_only` (`AuthorizationClaims.bot_flags`). `saves_to`:
+    where a call that names no namespace saves, when the token records one.
+    `delegated`: the token carries a `creator`, so it acts within that account's live
+    grants.
     `reads_org`: the gate admits it in its own org past the namespaces its claim names
     and its grants.
     `effective_subject` and `impersonated_by`: the subject a call sent with this
@@ -111,6 +116,17 @@ async def whoami(request: Request) -> dict[str, object]:
     `bot_flags`: whether every replica enforces bot flags (`pending` or `enforced`),
     never the token's claim of that name. `flags`: for a bot's token (an `sa:`
     subject), the flags it carries, in the shape `bots.list` answers.
+    `acting_for_mode`: when the request acts for a subject, how: `strict` (it reads
+    only what that subject may read, within the caller's roles) or `attribution`.
+    `ceiling`: for a bot's token, or one acting strictly, that carries namespace roles,
+    those roles, which bound every call (`[{"namespace", "role"}]`).
+    `act` and `delegation_id`: on a delegation token, the bot that reads as the person in
+    `subject` (`sa:<bot>`) and the consent it reads under; `consent_expires_at`, when that
+    consent ends (null for a token minted before the claim existed), and within
+    `auth_delegation_renew_notice_days` of it `renewal_link`, a link for the person alone
+    that extends it, signed from the token's claims with no read.
+    `sender_constrained`: the token is bound to a proof key, so it is served only with
+    `Authorization: DPoP` and a proof of that key (`server.auth.dpop`).
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -172,9 +188,18 @@ async def whoami(request: Request) -> dict[str, object]:
         "effective_subject": acting.subject,
         "impersonated_by": acting.impersonated_by,
         "bot_flags": await bot_flags.state(),
+        "sender_constrained": bool(info.bound_key),
     }
     if info.subject.startswith("sa:"):
         body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)
+    if acting.impersonated_by:
+        body["acting_for_mode"] = info.bot_flags.acting_for
+    if info.act:  # a delegation token: the bot that holds it, and the person's consent
+        body["act"] = info.act
+        body["delegation_id"] = info.delegation_id
+        body.update(_consent_expiry(info, unverified_claims.get("consent_exp")))
+    if acting.ns_roles and (info.subject.startswith("sa:") or acting.ceiling_bound):
+        body["ceiling"] = [{"namespace": ns, "role": role} for ns, role in acting.ns_roles]
     if info.ns_roles:
         body["ns_roles"] = dict(info.ns_roles)
     if info.saves_to:
@@ -184,6 +209,27 @@ async def whoami(request: Request) -> dict[str, object]:
     if pinned or info.read_scope in ("own_user", "own_session"):
         body["read_scope"] = "own_session" if info.read_scope == "own_session" else "own_user"
         body["read_user_pinned"] = pinned
+    return body
+
+
+def _consent_expiry(info: AuthInfo, claim: object) -> dict[str, object]:
+    """A delegation token's `consent_expires_at` from its `consent_exp` claim, and within
+    the renewal notice its `renewal_link`: signing only, no read."""
+    from server.auth import consent
+
+    if isinstance(claim, bool) or not isinstance(claim, int):
+        return {"consent_expires_at": None}
+    expires_at = datetime.fromtimestamp(claim, UTC)
+    body: dict[str, object] = {"consent_expires_at": iso_utc_ms(expires_at)}
+    now = datetime.now(UTC)
+    if consent.renewal_due(expires_at, now):
+        bot = info.act.removeprefix("sa:")
+        # A link too long for a sign-in to carry is left out, as the exchange leaves it.
+        with contextlib.suppress(consent.LinkTooLong):
+            if url := consent.renewal_link(
+                info.org, bot, info.subject, info.delegation_id, now=now
+            ):
+                body["renewal_link"] = url
     return body
 
 

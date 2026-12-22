@@ -13,6 +13,8 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeDocCluster,
 )
 from server.knowledge.app import copy_freshness, document_rules, source_claims
+from server.knowledge.domain.sources import require_live_card_writer
+from server.memory.app.provenance import writer_actor
 
 
 async def handle_knowledge_dedup_list(
@@ -21,8 +23,9 @@ async def handle_knowledge_dedup_list(
     """List cross-URI doc + optional chunk duplicate clusters."""
     from server.knowledge.store import chunks as knowledge_repo
 
-    # The copies of an assigned source nobody verified within the bound are in no
-    # cluster and in no count.
+    # The copies of an assigned source nobody verified within the bound, and the
+    # documents of a native source withheld past its deletion bound, are in no cluster
+    # and in no count.
     withheld = await copy_freshness.withheld(input.org, [input.namespace])
     doc_rows = await knowledge_repo.find_doc_duplicate_clusters(
         input.org,
@@ -99,6 +102,8 @@ async def handle_knowledge_dedup_resolve(
         )
 
     target_uri = input.duplicate_uri if input.decision == "keep_canonical" else input.canonical_uri
+    # A live source's schema card is retired by its cards writer alone.
+    require_live_card_writer(target_uri, writer_actor())
     now = datetime.now(UTC).replace(tzinfo=None)
     # Under the source's claim, as every write of it: the retirement never lands between
     # another write's chunks and its row.

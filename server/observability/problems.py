@@ -107,6 +107,9 @@ class HealthState:
     analysis_error: str = ""
     # The finding's own fix, when it has one.
     analysis_fix: str = ""
+    # How insights.query's document sets reach a statement: `external`, `parameter`,
+    # `none` (the analyst user reads neither), or '' before a probe answered.
+    analysis_doc_set_form: str = ""
     # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
@@ -173,15 +176,20 @@ class HealthState:
     # The last hour's calls to hosts the outbound host allowlist does not list, from every
     # replica (`server.observability.egress.refusals_for_health`); () = none, or not read.
     egress_refusals: tuple[EgressRefusal, ...] = ()
-    # Whether the `egress_refused` message names the hosts and components: `hosts` for a
-    # platform admin's `/v1/health` and the doctor, `none` for anyone else.
+    # Whether the `egress_refused` message names the hosts and components, and the
+    # `egress_mode_ignored` one the rule: `hosts` for a platform admin's `/v1/health` and
+    # the doctor, `none` for anyone else.
     egress_names: Literal["none", "hosts"] = "none"
     # outbound_hosts_mode is enforce while a live process runs a release without the
-    # outbound host check (`server.observability.egress.egress_state`).
+    # outbound host check or, with outbound_hosts_implicit false, one that still lists the
+    # endpoint settings' hosts (`server.observability.egress.egress_state`).
     egress_pending: bool = False
     # Why this process's erasures and purges cannot rewrite a table of keys under the
     # Postgres authority, as its boot found (`key_rewrite.check_pg_repack`); '' when they can.
     pg_repack_unusable: str = ""
+    # Why the stored outbound_hosts_mode override is not in force in this process
+    # (`settings_overrides.ignored`); None = it is in force, or none is stored.
+    egress_mode_ignored: str | None = None
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -1141,8 +1149,23 @@ def _analysis_problems(settings: Any, state: HealthState) -> list[Problem]:
     """insights.query runs as the analyst user. A finding (the user missing or
     wider than the allowlist) answers ANALYSIS_UNAVAILABLE; a probe that has had
     no answer from ClickHouse for a while answers OVERLOADED, and its fix is
-    ClickHouse's reachability and load, not access."""
+    ClickHouse's reachability and load, not access. A user that serves statements but
+    reads no document set is a warning of its own."""
     del settings
+    if state.analysis_ok is True and state.analysis_doc_set_form == "none":
+        # Statements without sets keep serving: a warning of its own, not a failing user.
+        return [
+            Problem(
+                "analysis_doc_sets_unavailable",
+                "warn",
+                "insights.query doc_sets are unavailable: the analyst user can read neither "
+                "an external table nor a parameter list",
+                "Let the ClickHouse that runs the analyst user's statements accept external "
+                "data or query parameters (docs/reference/sql-surface.md#document-sets); the "
+                "next probe clears this.",
+                source="runtime",
+            )
+        ]
     if state.analysis_ok is True or not state.analysis_error:
         return []
     if state.analysis_ok is None:
@@ -1401,6 +1424,27 @@ def _hidden_text_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _rerank_problems(settings: Any) -> list[Problem]:
+    """A rerank token or options entry, or a rerank default, that names no endpoint of the
+    URL map in force, from the environment beside a map an override changed, each with its
+    effect. Names only, never a token or URL. Read from the fields, so any object holding
+    the settings' values is checked."""
+    from server.settings.catalog import rerank_unmatched
+
+    unmatched = rerank_unmatched(settings)
+    if not unmatched:
+        return []
+    return [
+        Problem(
+            "rerank_endpoint_unmatched",
+            "warn",
+            "; ".join(unmatched) + ".",
+            "Add the endpoint to LOOM_RERANK_ENDPOINTS_JSON (`loom settings set "
+            "rerank_endpoints_json`), or remove the entry.",
+        )
+    ]
+
+
 def _model_endpoint_problems(settings: Any, st: HealthState) -> list[Problem]:
     """One `model_endpoint_insecure` problem per host that is not loopback and that a
     model endpoint setting names over plain HTTP, or that this process called over plain
@@ -1527,13 +1571,19 @@ _EGRESS_NAMED = 5
 _EGRESS_DONE = {"enforce": "refused", "report": "reported"}
 
 
-def _egress_problems(st: HealthState) -> list[Problem]:
+def _egress_problems(settings: Any, st: HealthState) -> list[Problem]:
     """`egress_refused` while the last hour holds a call to an unlisted host: `warn` when a
     call was refused, `info` when every one was only reported. `/v1/health` answers anyone,
     so only a platform admin's answer and the doctor name the hosts and components. Either
     counts distinct hosts, as "at least" once the read is full (`REFUSALS_READ`).
-    `egress_pending` while enforce waits for a live process that runs no check: a value set
-    in the environment, which the save-time fleet gate cannot see."""
+    `egress_pending` while enforce waits for a live process that runs no check or, with
+    `outbound_hosts_implicit` false, one that runs none or still lists the endpoint
+    settings' hosts (one fleet read answers for both, so the message names both): a
+    value set in a process's startup settings, which the save-time fleet gate cannot see,
+    or an older process started after the save, such as one rolled back.
+    `egress_mode_ignored` while this process leaves a stored outbound_hosts_mode out and
+    runs the mode it started with; only the answers that name hosts carry the rule, which
+    may quote another setting."""
     from server.observability.egress import REFUSALS_READ
 
     problems = []
@@ -1564,14 +1614,44 @@ def _egress_problems(st: HealthState) -> list[Problem]:
             )
         )
     if st.egress_pending:
+        if settings.outbound_hosts_implicit:
+            message = (
+                "outbound_hosts_mode is enforce, but a live process runs a release without "
+                "the outbound host check, so that process still sends to unlisted hosts."
+            )
+            until = "runs the check"
+        else:
+            message = (
+                "outbound_hosts_mode is enforce and outbound_hosts_implicit is false, but a "
+                "live process runs a release that runs no outbound host check or still lists "
+                "endpoint hosts, so that process still sends to hosts the allowlist does not "
+                "name."
+            )
+            until = "reads outbound_hosts_implicit"
         problems.append(
             Problem(
                 "egress_pending",
                 "warn",
-                "outbound_hosts_mode is enforce, but a live process runs a release without "
-                "the outbound host check, so that process still sends to unlisted hosts.",
+                message,
                 "Finish the rollout: `ops.capabilities` reports egress: enforced once every "
-                "live process runs the check.",
+                f"live process {until}.",
+                source="runtime",
+            )
+        )
+    if st.egress_mode_ignored is not None:
+        rule = f" The rule: {st.egress_mode_ignored}." if st.egress_names == "hosts" else ""
+        problems.append(
+            Problem(
+                "egress_mode_ignored",
+                "warn",
+                "This process ignores the stored outbound_hosts_mode and checks outbound "
+                f"hosts as outbound_hosts_mode={settings.outbound_hosts_mode}, the value it "
+                f"started with.{rule}",
+                "Make the stored value hold on every process (enforce needs "
+                "outbound_hosts_allowlist, or outbound_hosts_implicit false in every "
+                "process's settings), or remove it: `loom settings reset "
+                "outbound_hosts_mode`. The process's log line `setting override "
+                "outbound_hosts_mode ignored` carries the rule.",
                 source="runtime",
             )
         )
@@ -1656,7 +1736,8 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _out_of_date_problems(st)
         + _audit_problems(st)
         + _model_endpoint_problems(settings, st)
-        + _egress_problems(st)
+        + _rerank_problems(settings)
+        + _egress_problems(settings, st)
         + _pg_repack_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,

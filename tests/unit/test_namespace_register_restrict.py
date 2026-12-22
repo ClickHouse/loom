@@ -16,10 +16,11 @@ import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import governance_journal
+from server.core import governance_journal, request_work
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app import namespace as h
+from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.operations.base import Role
 from server.settings import settings
 
@@ -298,6 +299,76 @@ async def test_an_unreadable_classification_refuses_as_the_servers(
         await h.admit_restrict(asked, _stored())
 
     assert refused.value.extra["reason"] == "restrict_would_lock_out" and notes
+
+
+async def test_the_restriction_keeps_its_admin_check_for_the_stored_answer(world: _World) -> None:
+    """Fails when an admitted restriction keeps no admin check of its own: the stored
+    answer of an owner completing the registration, whom `require_admin_of_existing`
+    asks none, would then be served to a repeat with no check."""
+    asked = NamespaceRegisterInput(
+        org=ORG, namespace=NS, owner_email=ADMIN, classification="restricted"
+    )
+    request_work.begin()
+
+    with request_work.handler_checks_noted():
+        await h.admit_restrict(asked, _stored())
+
+    assert request_work.handler_checks() == {(ORG, NS): ("ADMIN", int(Role.ADMIN))}
+
+
+async def test_an_owner_completing_the_registration_keeps_the_admin_check(world: _World) -> None:
+    """The owner a first write named completes the registration without the admin check,
+    so the restriction's own is the one the call's stored answer records. The owner holds
+    the direct admin grant the restricted gate asks for."""
+    world.row(tags=[AUTO_REGISTER_TAG])
+    request_work.begin()
+
+    with request_work.handler_checks_noted():
+        out = await world.restrict()
+
+    assert out.classification == "restricted"
+    assert request_work.handler_checks() == {(ORG, NS): ("ADMIN", int(Role.ADMIN))}
+
+
+async def test_a_refused_restriction_keeps_no_check(world: _World) -> None:
+    world.grants.clear()
+    asked = NamespaceRegisterInput(
+        org=ORG, namespace=NS, owner_email=ADMIN, classification="restricted"
+    )
+    request_work.begin()
+
+    with request_work.handler_checks_noted(), pytest.raises(AuthInsufficientError):
+        await h.admit_restrict(asked, _stored())
+
+    assert request_work.handler_checks() == {}
+
+
+async def test_a_refused_restriction_says_why_a_held_platform_admin_does_not_count(
+    world: _World,
+) -> None:
+    """A third-party client's session holds platform_admin without wielding it. Refused on
+    its own role with the person's direct admin grant in place, it would pass wielding the
+    role, so the refusal ends with the note. The same session with a `*` claim is refused
+    wielding it too, and a writer holds no such role: neither refusal has the note."""
+    asked = NamespaceRegisterInput(
+        org=ORG, namespace=NS, owner_email=ADMIN, classification="restricted"
+    )
+    world.sign_in(roles=(Role.PLATFORM_ADMIN,), session_id="family-1")
+
+    with pytest.raises(AuthInsufficientError) as held:
+        await h.admit_restrict(asked, _stored())
+    world.sign_in(roles=(Role.PLATFORM_ADMIN,), session_id="family-1", namespaces=("*",))
+    with pytest.raises(AuthInsufficientError) as unnamed:
+        await h.admit_restrict(asked, _stored())
+    world.sign_in(roles=(Role.WRITER,))
+    with pytest.raises(AuthInsufficientError) as plain:
+        await h.admit_restrict(asked, _stored())
+
+    lock_out = "with this token you would lose access"
+    assert held.value.message.endswith(f"{lock_out}. {authz.UNWIELDED_NOTE}")
+    assert unnamed.value.message.endswith(lock_out)
+    assert plain.value.message.endswith(lock_out)
+    assert {held.value.extra["reason"], plain.value.extra["reason"]} == {"restrict_would_lock_out"}
 
 
 def test_mcp_refuses_the_restriction_and_names_the_cli() -> None:

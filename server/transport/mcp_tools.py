@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from typing import Any, get_args
 from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, result_size_hint_chars
 from server.core.datetimes import utc_now as _now
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
@@ -32,15 +34,17 @@ from server.knowledge.domain.session_refs import (
     turn_line_from_wire,
 )
 from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
+from server.knowledge.domain.text_owner import named_path
 from server.memory.api.models_loom_search import SearchInput, SearchOutput, SectionName
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import held_back_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
-from server.memory.domain import code_change, served_label
+from server.memory.domain import code_change, prompt_fence, served_label
 from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
     author_label,
+    copied_claim,
     dispute_item_line,
     place_dispute_items,
     unshown_note,
@@ -238,12 +242,12 @@ _TAG_OPTIONS: dict[str, Any] = {
 }
 
 
-# loom_search's live options: the connected-source search and its time.
+# loom_search's live options: the connected-source and live-source search and its time.
 _LIVE_OPTIONS: dict[str, Any] = {
     "live": {
         "type": "boolean",
         "default": False,
-        "description": "Search the asker's connected sources without storing results.",
+        "description": "Search connected and namespace live sources; nothing kept.",
     },
     "live_deadline_ms": {
         "type": "integer",
@@ -258,7 +262,7 @@ _UNIT_BUDGET_TOKENS = MemorySearchInput.model_fields["body_budget_tokens"].defau
 
 def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
     search_schema = _shape_schema(model_schema(SearchOutput))
-    # MCP omits the optional live section until connected sources answer.
+    # MCP omits the optional live section until a connected or live source answers.
     search_schema["properties"]["live"] = {"type": "object"}
     return [
         dict(LOOM_OP_DESCRIPTOR),
@@ -278,9 +282,9 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "use it; if empty, answer from this conversation. Coverage says what "
                 f"was searched. {EMPTY_RESULT_RULE} Re-call on a NEW question, "
                 "never the same one in a turn.\n\n"
-                "**Paging.** When `cut.next` or `memory.cut.next` is set AND the "
-                "answer is not in hand (a list, a count), make that call; stop when "
-                "none is set or the answer is complete.\n\n"
+                "**Paging.** When `cut.next`, `memory.cut.next` or `knowledge.cut.next` "
+                "is set AND the answer is not in hand (a list, a count), make that "
+                "call; stop when none is set or the answer is complete.\n\n"
                 "Namespaces and trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "get a duplicate verdict. Do NOT call for general "
@@ -306,11 +310,12 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "sections that cannot match text are skipped."
                         ),
                     },
+                    # No maximum: a value past `search_top_k_max` is clamped to it, and
+                    # the reply names the clamp in `applied`.
                     "top_k": {
                         "anyOf": [{"type": "integer"}, {"type": "string"}],
                         "default": 5,
                         "minimum": 1,
-                        "maximum": 100,
                     },
                     "tags": {
                         "type": "array",
@@ -981,10 +986,11 @@ def _emit_mcp_event(
     connection's resolved defaults (`connection_identity`), never a caller's arguments.
     They are the row's identity and nothing else, so the row is built from no argument."""
 
-    # Shared with the HTTP transport. MCP passes no memory_key /
-    # impersonated_by; they default to "" — preserves the MCP event shape.
+    # Shared with the HTTP transport. MCP passes no memory_key, and acts for no one but
+    # the person a delegation token's bot reads as.
+    from server.auth.context import current_auth
     from server.auth.fail_closed import answered_unverified
-    from server.observability.ledger import emit_agent_event
+    from server.observability.ledger import acting_party, emit_agent_event
     from server.transport._common import (
         connection_identity,
         ledger_arguments,
@@ -1009,6 +1015,7 @@ def _emit_mcp_event(
         error=error,
         keep_error_message=ledger_keeps_error_message(op_name),
         keep_result_names=ledger_keeps_result_names(op_name),
+        impersonated_by=acting_party(current_auth()),
         server_fault=answered_unverified(),
         **sli_columns(op_name, "mcp"),
     )
@@ -1080,6 +1087,8 @@ READER_RULE_POINTER = (
     "\nReading rule: as given at this session's first search — the fact row or CURRENT FACTS "
     "line beats a digest, trust the most recent, cite each claim with its [memory_key]."
 )
+# Under the knowledge hits of a listing ordered by date that has more documents.
+KNOWLEDGE_CUT_LINE = "More documents follow: knowledge.cut.next lists them."
 # The callers' MCP sessions that received the reading rule in the last 12 hours.
 _INSTRUCTED: TtlCache[CallerSession, bool] = TtlCache(
     12 * 3600.0, name="transport.mcp_instructed", maxsize=5000, fresh_s=RECENT_USE_S
@@ -1140,7 +1149,8 @@ def _memory_section_lines(
     order memory.ask would read them, whole excerpts. On the deep-memory bench
     an external reader scored 83.3% over this block against 70.8% over key +
     200-char lines, level with memory.ask at a fifth of the latency. The
-    reading rule rides once, ahead of the block. Without a block (a later
+    reading rule rides once, ahead of the block, without its sentence on the data
+    markers, which the text prints on its own line (`_fence_note`). Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
     sentence on what was compared. A labelled hit's line (`served_label.line_label`: out
@@ -1150,10 +1160,13 @@ def _memory_section_lines(
     out-of-date or upstream-changed line prints no code note, and an out-of-date one names
     the writer of a row the caller did not write (`by=`, from its event's `writer`, set
     only on a server with sign-in). A meeting decision's words no person checked print one
-    `Check …` line each under its line (`check_flags.check_lines`).
+    `Check …` line each under its line (`check_flags.check_lines`). A hit copied from
+    outside Loom has its excerpt fenced on its line (`_untrusted`), and a claim copied so
+    has its body fenced on its item's line, as the block fences them
+    (`reader_block`).
 
     The block prints the other claims of a disputed definition under its paragraph
-    (`render_reader_block`). The plain lines print them too: under the hit's line, one
+    (`reader_block`). The plain lines print them too: under the hit's line, one
     indented item per other claim, its body on one line and cut as the hit's excerpt
     is. A claim that is itself a hit of `namespace`, the one the search addressed, is
     printed once: its own line starts with the lead. A disputed definition whose
@@ -1166,11 +1179,11 @@ def _memory_section_lines(
     if block:
         instr = str(memory.get("reader_instructions") or "").strip()
         if instr:
-            # The full rule once per session, then a pointer.
+            # The full rule once per session, then a pointer. The sentence on the data
+            # markers is the text's own line (`_fence_note`), never repeated here.
+            rule = instr.replace(f" {prompt_fence.UNTRUSTED_NOTE}", "", 1)
             out.append(
-                "\nHow to read the memories below: " + instr
-                if instructions
-                else READER_RULE_POINTER
+                "\nHow to read the memories below: " + rule if instructions else READER_RULE_POINTER
             )
         total = int(memory.get("candidates_total") or 0)
         head = "\nMemory hits"
@@ -1223,13 +1236,7 @@ def _memory_section_lines(
     for h, event, writer, lbl, lead, claims, noted in zip(
         shown, events, writers, labels, leads, under, unshown_notes(disputes), strict=True
     ):
-        served = served_label.text(
-            h.get("content_excerpt") or "",
-            h.get("stage") or "",
-            h.get("memory_type") or "",
-            json_text=True,
-        )
-        excerpt = served.replace("\n", " ").strip()
+        excerpt = _memory_excerpt(h)
         ns_label = h.get("namespace") or "-"
         # An event's or an upstream label is the line's one parenthetical: no code note
         # beside it.
@@ -1245,19 +1252,33 @@ def _memory_section_lines(
             note, read_named = unshown_note(read=not read_named), True
         out.append(
             f"  - [{h.get('memory_key')}] (ns={ns_label}){code}{by} {said}"
-            f"{excerpt[:200]}{rest}{note}"
+            f"{excerpt}{rest}{note}"
             # A step beside the label would be a second instruction on one line.
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
         )
         out.extend(f"    {line}" for line in check_lines(h.get("check_flags") or ()))
         for claim in claims:
-            item = dispute_item_line(claim, body_chars=200, read=not read_named)
+            nonce = prompt_fence.new_nonce() if claim.copied else None
+            item = dispute_item_line(claim, body_chars=200, read=not read_named, nonce=nonce)
             out.append(f"      {item}")
             read_named = True
         if noted and claims:
             out[-1] += DISPUTE_UNSHOWN
     return out
+
+
+def _memory_excerpt(h: dict[str, Any]) -> str:
+    """A memory hit's served text on one line, cut to 200 characters, fenced on it when
+    the hit was copied from outside Loom (`_untrusted`)."""
+    served = served_label.text(
+        h.get("content_excerpt") or "",
+        h.get("stage") or "",
+        h.get("memory_type") or "",
+        json_text=True,
+    )
+    excerpt = served.replace("\n", " ").strip()[:200]
+    return _untrusted(excerpt) if h.get("source_class") in UNTRUSTED_CLASSES else excerpt
 
 
 # How many skipped namespaces the loom_search text names before "+N more".
@@ -1320,13 +1341,11 @@ _COUNTED = (
 
 def _counted(payload: dict[str, Any], counts: tuple[int, ...]) -> list[tuple[str, str, int]]:
     """The section, word and hits (`counts`, in `_COUNTED`'s order) of each section the
-    count line counts: those whose coverage leg served a search, and at another time the
-    memory section alone. A section the request left out, or one skipped, cut off or
-    failed, gets no count, since a zero would read as "searched, nothing found": the
-    coverage summary the text starts with names it."""
+    count line counts: those whose coverage leg served a search, at another time as
+    now. A section the request left out, or one skipped, cut off or failed, gets no
+    count, since a zero would read as "searched, nothing found": the coverage summary
+    the text starts with names it."""
     cov = payload.get("coverage") or {}
-    if cov.get("clock") is not None:
-        return [("memory", "memory", counts[0])]
     served = {leg.get("leg") for leg in cov.get("legs") or () if leg.get("state") in SERVED_STATES}
     return [
         (name, word, n) for (name, word), n in zip(_COUNTED, counts, strict=True) if name in served
@@ -1342,6 +1361,22 @@ class SearchCut:
     cut: Mapping[str, Any]
     left_out: Mapping[str, int]
     narrow: Sequence[str] = ()
+
+
+def _applied_line(applied: Sequence[Mapping[str, Any]]) -> str:
+    """The line naming each request option the answer served otherwise than sent
+    (`applied`), with the setting that bounded it or the reason; '' for none, so a client
+    that shows the text alone still learns, say, that `top_k` was clamped."""
+    parts = []
+    for entry in applied:
+        sent = entry.get("requested")
+        part = f"{entry['field']} {'' if sent is None else f'{sent} '}as {entry['served']}"
+        if setting := entry.get("setting"):
+            part += f" (setting {setting})"
+        elif reason := entry.get("reason"):
+            part += f" ({reason})"
+        parts.append(part)
+    return f"Served otherwise than sent: {'; '.join(parts)}." if parts else ""
 
 
 def _cut_line(cut: SearchCut) -> str:
@@ -1461,14 +1496,22 @@ def _knowledge_hit_lines(
     the original hid, the age of an imported copy and, under a shown body, a transcript's
     low-confidence words, read from the whole `content` its spans count in. `d` is the
     meeting or chat it cites (`_discussion`); `labels` follow the address in the bracket:
-    who speaks in it, when and where (`_discussion_labels`)."""
+    who speaks in it, when and where (`_discussion_labels`). A hit copied from outside Loom
+    has its labels, title and passage fenced together after the bare address
+    (`_untrusted`), since its speakers' names are its upstream's text too, and its
+    low-confidence words on their own. A note that names the repository path by its field
+    is followed by that field, fenced (`text_owner.named_path`)."""
     uri = h.get("source_uri") or "-"
     excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
     # The document's title, link and source date, then the passage.
     shown = " ".join(part for part in (document_part(h), excerpt) if part)
+    copied = h.get("source_class") in UNTRUSTED_CLASSES
+    if copied:
+        shown, labels = _untrusted(f"{labels.strip()} {shown}".strip()), ""
     # what changed in the code its section describes, before the guidance
     note = str(h.get("stale_note") or "")
+    note += named_path(note, str((h.get("text_owner") or {}).get("repo_path") or ""))
     lines = [f"  - [{uri}{labels}] {shown}".rstrip() + note + guidance]
     if h.get("hidden"):
         # The passage was hidden in the original (a hidden slide or sheet).
@@ -1478,8 +1521,139 @@ def _knowledge_hit_lines(
         # how old its text may be, and the id that reads the current document.
         lines.append(f"    {imported_line(synced, _now())}")
     if show_body and d is not None and (unsure := low_confidence_line(d, h.get("content") or "")):
-        lines.append(f"    {unsure}")
+        lines.append(f"    {_untrusted(unsure) if copied else unsure}")
     return lines
+
+
+def _untrusted(text: str) -> str:
+    """`text` of an item copied from outside Loom or read live, fenced as data on its one
+    line with its links written as text, under a nonce drawn for it that no text can know;
+    '' as it is."""
+    if not text:
+        return text
+    return prompt_fence.fence_data("content", text, prompt_fence.new_nonce()).replace("\n", " ")
+
+
+def _copied(hit: dict[str, Any]) -> bool:
+    """Whether the text fences what it prints of `hit`: a hit copied from outside Loom, or a
+    definition that lists another claim copied so with its body (`copied_claim`)."""
+    if hit.get("source_class") in UNTRUSTED_CLASSES:
+        return True
+    return any(map(copied_claim, (_dispute_of(hit) or {}).get("others") or ()))
+
+
+def _fence_note(
+    memory: dict[str, Any],
+    mem_hits: list[dict[str, Any]],
+    know_hits: list[dict[str, Any]],
+    live_lines: list[str],
+    top_k: int,
+) -> list[str]:
+    """The line that says what the fence markers mean, when the text fenced what it prints:
+    a live hit or row (`live_lines`), or a memory or knowledge hit it fences (`_copied`);
+    none otherwise. The reader block (`memory`'s) prints every memory hit, the plain lines
+    the first `top_k`."""
+    block = str(memory.get("reader_block") or "").strip()
+    printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k]]
+    fenced = bool(live_lines) or any(_copied(h) for h in printed)
+    return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
+
+
+CATALOG_HEADER = (
+    "Catalogue cards (where to look, not answers; a card is read by knowledge.get of its "
+    "`source_uri`, the address that ends its line, and its `namespace`{operations}):"
+)
+# The header's words on an operation, said only when an operation hit is printed.
+OPERATIONS_RUN = "; an operation is run by live.query of its address"
+
+
+def _catalog_hit_line(h: dict[str, Any]) -> str:
+    """One catalogue hit of `loom_search`'s text: its type, namespace and name, how its
+    source is read, its description, then the card's address. An operation's name is its
+    address, which holds its namespace and which live.query runs, so its line names no
+    other."""
+    facts = ", ".join(str(f) for f in (h.get("kind"), h.get("mode"), h.get("state")) if f)
+    said = f" {h['description']}" if h.get("description") else ""
+    if h.get("type") == "operation":
+        return f"  - [operation: {h.get('name')}] ({facts}){said}"
+    head = f"[{h.get('type')}: {h.get('namespace')}/{h.get('name')}]"
+    return f"  - {head} ({facts}){said} {h.get('source_uri') or ''}".rstrip()
+
+
+def _catalog_lines(payload: dict[str, Any], top_k: int) -> list[str]:
+    """The catalogue section of `loom_search`'s text: its header, which says how an
+    operation is run when one is printed, and a line per hit; nothing without a hit."""
+    shown = ((payload.get("catalog") or {}).get("results") or [])[:top_k]
+    if not shown:
+        return []
+    ops = any(h.get("type") == "operation" for h in shown)
+    header = CATALOG_HEADER.format(operations=OPERATIONS_RUN if ops else "")
+    return ["\n" + header, *map(_catalog_hit_line, shown)]
+
+
+def _knowledge_lines(
+    section: dict[str, Any],
+    hits: list[dict[str, Any]],
+    arguments: dict[str, Any],
+    *,
+    indexed_said: bool,
+) -> list[str]:
+    """The documents of the text: the shown `hits` under their header, the notes a reply
+    says once of them (the indexed note left out when the memory section printed it,
+    `indexed_said`), then a line when the section's `cut.next` lists more documents, also
+    under a page whose every hit the agent-rule filter dropped: the listing goes on."""
+    lines: list[str] = []
+    if hits:
+        lines.append("\n" + HITS_HEADER)
+        cited = [_discussion(h) for h in hits]
+        labels = [_discussion_labels(h, d) for h, d in zip(hits, cited, strict=True)]
+        # The labels a meeting's or chat's hit prints are explained once, under the header.
+        if legend := served_label.legend(labels):
+            lines.append(legend)
+        # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
+        # line to its source, as the structured result drops the chunk.
+        show_body = arguments.get("bodies") != "none"
+        for h, d, hit_labels in zip(hits, cited, labels, strict=True):
+            lines.extend(_knowledge_hit_lines(h, d, hit_labels, show_body=show_body))
+        once = mark_notes.once_per_reply(hits)
+        if indexed_said:  # said once per reply: the memory section printed it
+            once = once.replace(code_change.INDEXED + ".", "").strip()
+        if once:
+            lines.append(once)
+    if section.get("cut"):
+        lines.append(KNOWLEDGE_CUT_LINE)
+    return lines
+
+
+def _live_line(label: str, item: dict[str, Any], shown: bool) -> str:
+    """A live hit or row on one line: `[label]`, then its title, URL and, when `shown`, its
+    excerpt cut to 200 characters, fenced as its upstream's text (`_untrusted`)."""
+    title = " ".join(item["title"].split())
+    excerpt = " ".join((item.get("content") or "").split())[:200] if shown else ""
+    return f"  - [{label}] " + _untrusted(f"{title} {item['url']} {excerpt}".rstrip())
+
+
+def _live_lines(live: dict[str, Any], top_k: int, shown: bool) -> list[str]:
+    """The connected sources' hits, each under its provider, then the live sources' search
+    rows, each under the operation that answered it; excerpts only when `shown`."""
+    hits, rows = live.get("results") or [], live.get("rows") or []
+    if not (hits or rows):
+        return []
+    return [
+        "\nLive source hits:",
+        *(_live_line(hit["provider"], hit, shown) for hit in hits[:top_k]),
+        *(_live_line(row["op"], row, shown) for row in rows[:top_k]),
+    ]
+
+
+def _live_without_bodies(live: dict[str, Any]) -> dict[str, Any]:
+    """A copy of the structured live section with no hit's or row's excerpt: the payload
+    stays as the handler built it."""
+    lean = dict(live)
+    for key in ("results", "rows"):
+        if key in lean:
+            lean[key] = [{k: v for k, v in hit.items() if k != "content"} for hit in lean[key]]
+    return lean
 
 
 def search_answer(
@@ -1494,8 +1668,10 @@ def search_answer(
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
     summary clients read first — the tracker verdict, the counts, the reply budget's cut,
-    a line for each name a person marked not an entity, then each section's hits — and
-    the lean structured result. `payload` is the op's output as the handler assembled it;
+    the options served otherwise than sent, a line for each name a person marked not an
+    entity, then each section's hits, those of documents followed by a line when
+    `knowledge.cut.next` lists more — and the lean structured result. `payload` is the
+    op's output as the handler assembled it;
     `namespace` the one it addressed; `instructions` whether a reader block is preceded
     by the full reading rule rather than its pointer (`reading_rule_due`: the caller marks
     the session once the answer is sent); `reviewed_only` the validated input's flag, which
@@ -1504,8 +1680,10 @@ def search_answer(
     its address (`lean_results.lean_evidence`); `cut` what a reply budget cut from the
     answer `payload` holds the rest of (`_cut_line`). It reads and writes no state.
     The counts name only the sections that served a search, and a `reviewed_only`
-    answer names what it did not search (`_count_lines`)."""
-    top_k = int(arguments.get("top_k") or 5)
+    answer names what it did not search (`_count_lines`). A page call's text shows every
+    hit the page served: the page serves its first call's `top_k`, which the page call's
+    own arguments do not hold."""
+    top_k = sys.maxsize if arguments.get("page") else int(arguments.get("top_k") or 5)
     explain = bool(arguments.get("explain") or False)
     mem_hits = payload["memory"].get("results") or []
     know_hits = payload["knowledge"].get("results") or []
@@ -1522,6 +1700,8 @@ def search_answer(
     )
     if cut is not None:
         lines.append(_cut_line(cut))
+    if applied := _applied_line(payload.get("applied") or ()):
+        lines.append(applied)
     if not_read := _not_read(payload):
         lines.append(not_read)
     # The memory section's `identity` block prints nothing but one line for each name a
@@ -1549,52 +1729,27 @@ def search_answer(
         )
         indexed_said = any(code_change.INDEXED in line for line in memory_lines)
         lines.extend(memory_lines)
-    if know_hits:
-        lines.append("\n" + HITS_HEADER)
-        shown_hits = know_hits[:top_k]
-        cited = [_discussion(h) for h in shown_hits]
-        labels = [_discussion_labels(h, d) for h, d in zip(shown_hits, cited, strict=True)]
-        # The labels a meeting's or chat's hit prints are explained once, under the header.
-        if legend := served_label.legend(labels):
-            lines.append(legend)
-        # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
-        # line to its source, as the structured result drops the chunk.
-        show_body = arguments.get("bodies") != "none"
-        for h, d, hit_labels in zip(shown_hits, cited, labels, strict=True):
-            lines.extend(_knowledge_hit_lines(h, d, hit_labels, show_body=show_body))
-        once = mark_notes.once_per_reply(know_hits[:top_k])
-        if indexed_said:  # said once per reply: the memory section printed it
-            once = once.replace(code_change.INDEXED + ".", "").strip()
-        if once:
-            lines.append(once)
+    lines.extend(
+        _knowledge_lines(
+            payload["knowledge"], know_hits[:top_k], arguments, indexed_said=indexed_said
+        )
+    )
     lines.extend(_conversation_lines(conv, conv_hits[:top_k], arguments, namespace))
-    live_hits = (payload.get("live") or {}).get("results") or []
-    if live_hits:
-        lines.append("\nLive source hits:")
-        for hit in live_hits[:top_k]:
-            title = " ".join(hit["title"].split())
-            excerpt = (
-                " ".join((hit.get("content") or "").split())[:200]
-                if arguments.get("bodies") != "none"
-                else ""
-            )
-            lines.append(f"  - [{hit['provider']}: {title}] {hit['url']} {excerpt}".rstrip())
+    live_lines = _live_lines(payload.get("live") or {}, top_k, arguments.get("bodies") != "none")
+    lines.extend(live_lines)
+    lines.extend(_catalog_lines(payload, top_k))
     structured = lean_search_result(
         payload, arguments, namespace, why_note, reads_by_address=reads_by_address
     )
-    if live_hits and arguments.get("bodies") == "none":
-        structured = {
-            **structured,
-            "live": {
-                **structured["live"],
-                "results": [
-                    {key: value for key, value in hit.items() if key != "content"}
-                    for hit in structured["live"]["results"]
-                ],
-            },
-        }
+    if live_lines and arguments.get("bodies") == "none":
+        structured = {**structured, "live": _live_without_bodies(structured["live"])}
+    text = (
+        _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k)
+        + _covered(payload)
+        + lines
+    )
     return {
-        "content": [{"type": "text", "text": "\n".join(_covered(payload) + lines)}],
+        "content": [{"type": "text", "text": "\n".join(text)}],
         "isError": False,
         "structuredContent": structured,
     }

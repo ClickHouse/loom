@@ -22,6 +22,7 @@ Close the loop on a decision once reality has answered: record what actually hap
 | `realized_outcome` | `str` | required | What actually happened, stored on the decision record. |
 | `success` | `bool \| None` | `None` | None keeps the record's verdict; True/False sets it and credits (or marks) the deciding run's memories. |
 | `agent` | `str` | `'*'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -41,6 +42,9 @@ Render the Loom decisions block of a pull request's description: the current dec
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The caller's namespace: where the run `run_id` names lives, and the caller's runs on `branch`. |
 | `repo` | `str` | `''` | The repository, `host/owner/name` or `repo:<id>`; default the request's X-Loom-Repo header. |
@@ -94,6 +98,7 @@ BEFORE deciding, ask what was decided in similar situations: semantic search ove
 | `top_k` | `int` | `5` | At most this many precedents, 1-25. |
 | `with_outcome_only` | `bool` | `False` | Only decisions whose realized outcome is known (decision.outcome called). |
 | `namespaces` | `list[str]` | *(computed)* | Other namespaces to search besides `namespace`, each one you can read; up to 10. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -132,6 +137,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `source_resource_id` | `str` | `''` | The file path, document id or URL this decision was taken from, cited on its hits. |
 | `answered_via` | `str` | `''` | How the person answered, `in_session` for a question your person answered in this session (needs your own run in `run_id`); any other value is not stored as given. |
 | `supersedes` | `list[str]` | *(computed)* | Keys of decisions in this namespace that this one replaces, at most 5: each leaves `superseded` with this decision as its successor, unless `supersedes_skipped` names it; refused with stage `proposed` (422 `supersedes_proposed`). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -196,6 +202,9 @@ The discussion decisions of `namespace` that wait for a person, newest item firs
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `origin` | `Literal['meeting', 'chat'] \| None` | `None` | meeting or chat; unset lists both (with marked_wrong, every origin). |
@@ -210,6 +219,7 @@ The discussion decisions of `namespace` that wait for a person, newest item firs
 | `include_quotes` | `bool` | `False` | Also answer up to 5 other supporting quotes of each decision. |
 | `limit` | `int` | `20` | Decisions per page (1-100, default 20). |
 | `cursor` | `str` | `''` | The `next_cursor` of the page before; '' reads the first page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -218,6 +228,6 @@ The discussion decisions of `namespace` that wait for a person, newest item firs
 | `participant_items` | `int` | Of `total`, those from meetings and Slack conversations you took part in (matched by your verified emails); 0 with marked_wrong. |
 | `older_total` | `int` | When a window is set and the first page holds nothing: about how many decisions the same filters select outside the window (window_days 0 lists them); 0 otherwise. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
-| `degraded` | `list[str]` | Reads that failed and what they left out, as "<plane>: <effect>" notes. |
+| `degraded` | `list[str]` | Reads that failed and what they left out, as "&lt;plane>: &lt;effect>" notes. |
 
 <!-- prettier-ignore-end -->

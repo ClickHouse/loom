@@ -162,6 +162,59 @@ async def test_extract_auth_refuses_a_header_that_names_no_loom_subject(header: 
     }
 
 
+def _strict(**kw: Any) -> AuthInfo:
+    from dataclasses import replace
+
+    from server.auth.bot_flags import BotFlags
+
+    return replace(_auth(), bot_flags=BotFlags(acting_for="strict"), **kw)
+
+
+def test_a_strict_caller_acts_for_a_person_within_its_own_roles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a strict bot acting for a person reads past that person's grants (no
+    `creator`: the gate would admit by the bot's own claim) or past its own roles."""
+    from server.auth import gateway
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
+    bot = _strict()
+    acting = gateway.effective_auth(bot, " alice@example.com ")
+    assert (acting.subject, acting.impersonated_by) == ("alice@example.com", "sa:gateway")
+    assert (acting.creator, acting.ceiling_bound) == ("alice@example.com", True)
+    assert (acting.namespaces, acting.roles, acting.ns_roles) == (
+        bot.namespaces,
+        bot.roles,
+        bot.ns_roles,
+    )
+
+
+def test_an_attribution_caller_acts_for_a_person_with_its_own_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import gateway
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
+    acting = gateway.effective_auth(_auth(), "alice@example.com")
+    assert (acting.subject, acting.impersonated_by) == ("alice@example.com", "sa:gateway")
+    assert (acting.creator, acting.ceiling_bound) == ("", False)
+
+
+def test_a_strict_caller_acts_for_nobody_with_a_delegated_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import gateway
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
+    with pytest.raises(PermissionError, match="with its own token, not a delegated one"):
+        gateway.effective_auth(_strict(creator="bob"), "alice@example.com")
+    # Without the header a strict caller is itself.
+    assert gateway.effective_auth(_strict(creator="bob"), "").subject == "sa:gateway"
+
+
 def test_agent_event_carries_impersonated_by() -> None:
     """The audit row serializes the field for the agent_events column."""
     from datetime import UTC, datetime
@@ -1064,3 +1117,19 @@ def test_a_bot_revoked_outright_refuses_acting_for_its_agents(
     monkeypatch.setattr(revocation, "_revoked_folded", frozenset({"sa:ci"}))
     with pytest.raises(authz.ActedForRefused):
         asyncio.run(authz.check_acted_for(_acting(subject, "acme"), "acme"))
+
+
+def test_a_ledger_row_names_the_party_acting_for_its_subject() -> None:
+    """Fails when a delegation token's row leaves its bot out of `impersonated_by`, or a
+    trusted caller's row names another party than the caller."""
+    from server.auth.jwt import AuthInfo
+    from server.observability.ledger import acting_party
+
+    def auth(subject: str, **kw: Any) -> AuthInfo:
+        return AuthInfo(
+            subject=subject, org="acme", namespaces=(), roles=(), is_service_account=False, **kw
+        )
+
+    assert acting_party(None) == "" and acting_party(auth("alice")) == ""
+    assert acting_party(auth("alice", impersonated_by="sa:gateway")) == "sa:gateway"
+    assert acting_party(auth("ada", act="sa:helpdesk", delegation_id="e" * 32)) == "sa:helpdesk"

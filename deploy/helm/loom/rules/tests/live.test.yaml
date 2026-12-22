@@ -142,3 +142,31 @@ tests:
       - eval_time: 20m
         alertname: LoomRemoteRegistrationUnsafe
         exp_alerts: []
+  - name: a live operation failing its probe for 40 minutes
+    interval: 1m
+    input_series:
+      - series: loom_live_probe_failing_operations{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 1x40
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomLiveProbeFailing
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LoomLiveProbeFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: 1 live operations fail their scheduled probe
+              description: "An approved live operation's golden-parameter probe fails: the source's tables, grants or data changed under its approved spec. live.source.list names each operation and its probe_reason; the source's owners were notified."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomliveprobefailing
+  - name: every live operation passing its probe fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_live_probe_failing_operations{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x40
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: LoomLiveProbeFailing
+        exp_alerts: []

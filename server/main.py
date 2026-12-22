@@ -189,11 +189,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         dev_secret=settings.jwt_secret_is_dev_default(),
     )
     from server.auth.keyring import weak_keys
+    from server.core import ttl_cache
 
     boot.require_identity_settings()
     boot.require_local_rerank_package()
-    from server.core import ttl_cache
-
     ttl_cache.warn_unknown_names()
     boot.warn_body_pools()
     boot.require_safe_bind(
@@ -254,6 +253,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         track(task)
     await boot.warn_newer_schema()
     await boot.warn_collection_named_namespaces()
+    await boot.load_entity_key()
     # Nothing here writes a column a migration just added while another process
     # still carries its version writes by the older column lists.
     from server.core import rmt_carry
@@ -423,6 +423,11 @@ app.add_middleware(
 from server.transport.tenancy_gate import TenancyMiddleware  # noqa: E402
 
 app.add_middleware(TenancyMiddleware)
+
+# Wraps the tenancy check, whose token verification reads each request's proof context.
+from server.transport.proof_context import ProofContextMiddleware  # noqa: E402
+
+app.add_middleware(ProofContextMiddleware)
 
 from server.transport.model_maintenance import ModelMaintenanceMiddleware  # noqa: E402
 
@@ -660,12 +665,15 @@ _task_watch.attach(app)
 from server import health as _health  # noqa: E402
 from server.assistant.app import routes as _assistant_routes  # noqa: E402
 from server.auth import routes as _auth_routes  # noqa: E402
+from server.auth import security_events as _security_events  # noqa: E402
 from server.knowledge.app import download_routes as _knowledge_download  # noqa: E402
 from server.knowledge.app import source_push_routes as _source_push  # noqa: E402
 from server.knowledge.app import upload_routes as _knowledge_upload  # noqa: E402
 
 _assistant_routes.attach(app)
 _auth_routes.attach(app)
+# The security event receiver answers 404 until a transmitter is configured.
+_security_events.attach(app)
 _health.attach(app)
 _knowledge_download.attach(app)
 _knowledge_upload.attach(app)

@@ -62,6 +62,11 @@ loom mint-token --subject ci-reviewer --org <org> --namespace-role team-shared=v
 
 See [tokens and grants](tokens-and-grants.md) for roles, lifetimes and rotation.
 
+**A bot registered with a key** (`loom bot create`) needs no stored token: run it with
+`LOOM_CLIENT_ID` and its key, and the SDK gets and renews an hour's token itself. With
+`LOOM_DPOP=1` that token is bound to a key the process holds, so a copy of it is useless
+alone: see [tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop).
+
 ## 2. Check the connection before the first run
 
 ```bash
@@ -454,6 +459,55 @@ async with Agent(org="acme", namespace="agent-nightly-triage", agent="nightly-tr
 See the [Python SDK reference](../reference/python-sdk.md) and
 [framework integrations](../features/integrations/frameworks.md).
 
+### Reading as the person who asks
+
+A chat bot that answers people in a shared channel reads as the person who asked, once
+that person has approved it, rather than with its own reach. The bot is registered with
+`delegation` on and a key (`LOOM_CLIENT_ID`, `LOOM_CLIENT_KEY_*`;
+[tokens and grants](tokens-and-grants.md#letting-a-bot-read-as-a-person)), and
+`LOOM_DELEGATION_RETURN_URL` names one of its registered redirect URIs. Each turn makes one
+call for a token, and resends once if the request is refused:
+
+```python
+from loom import Agent, AuthInvalid, DelegationRequired
+
+
+async def answer(agent: Agent, person: str, question: str) -> str:
+    try:
+        tok = await agent.delegation.token_for(person)
+        try:
+            return await ask_as(tok.access_token, question)
+        except AuthInvalid:  # revoked or replaced since it was handed out
+            tok = await agent.delegation.token_for(person, refused=tok.access_token)
+            return await ask_as(tok.access_token, question)
+    except DelegationRequired as e:
+        await send_privately(person, f"Approve me to answer as you: {e.consent_link}")
+        return "I sent you a private message to approve me first."
+```
+
+`ask_as` sends the request with the token as its bearer, and `send_privately` is the
+chat's direct message. A second refusal, or a `DelegationRequired`, goes back to the
+person: show `consent_link` to that person alone, never in the channel, since it names
+them. Their approval sends the return URL a `code`,
+which the bot redeems once: `await agent.delegation.redeem(code, person=person)`.
+
+The bot keeps a refresh grant and a PKCE verifier per person. By default they live in the
+process's memory, and the SDK logs a warning: a restart, or another replica, asks every
+person again. A bot on several replicas sets its own store once at start, an object with
+`get`, `put` and `drop` over its secret store:
+
+```python
+from loom import DelegationClient
+
+agent.delegation = DelegationClient(agent, store=vault_store, return_url=RETURN_URL)
+```
+
+When a token carries a `renewal_link`, the consent ends within
+`auth_delegation_renew_notice_days`. Show the link to the person alone the next time they
+talk to the bot, at most once a day; their approval extends the same consent, and the next
+`token_for` keeps the grant it answers. A person lists and revokes the bots that read as
+them under **Settings → Connected accounts → Bots that read as you**.
+
 ### A namespace's skills in the job's skills folder
 
 A runtime that reads a skills folder and loads none of Loom's context gets a namespace's
@@ -488,7 +542,59 @@ per step; hand a finished run's transcript to `memory.set_from_messages`; and re
 run relied on with `run.complete(memories_used=[...])`.
 [Agent integration](agent-integration.md#3-decide-what-to-write) covers each choice.
 
-## 5. When the bot is quiet
+## 5. Read mirrored documents
+
+A mirrored source's copies are read by the people each copy's access list names. A bot
+reads as nobody by default, so it sees only the copies shared with anyone. Two ways let it
+read more:
+
+- **As a person who consented.** A bot registered with `--delegation consented` reads as
+  each person who approves it, exactly what that person may read
+  ([bots that read as a person](../architecture/delegation.md)). Use this for a bot that
+  works for one person at a time; mapping a person's email below is a poor substitute.
+- **As a service user or a group, through a mapping.** For a bot that serves a team, an
+  operator declares an identity label on the bot and a namespace admin maps it on a
+  source:
+
+  ```bash
+  # The operator, once: a replace names every flag the bot keeps and ends its tokens.
+  loom bot create --name triage-bot --org acme --namespace-role support=viewer \
+    --public-key bot.pub --reads-as support-desk --replace
+
+  # A namespace admin of `support`, on their own sign-in:
+  loom call knowledge.source.update org=acme namespace=support name=drive \
+    reads_as:='{"support-desk": ["group:support-team@example.com", "user:desk@example.com"]}'
+  ```
+
+  The answer names, in `labels_without_bot`, each label no active bot of the org
+  declares, so a typo shows at once; the mapping is stored either way. Send `reads_as`
+  alone, and `{}` to clear it. `knowledge.source.inspect` shows the mapping to the
+  namespace's admins.
+
+The bot's own token then reads a copy of that source whose list names a mapped email or
+a mapped group, within the bot's roles: a namespace it holds no role on is never read. A
+mapped group admits while the source's last read of the group is within
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, whoever its members are; a group removed
+upstream admits nothing once the source reads it again. A source assigned to a worker
+subject reads no group, so map its service users. Each source maps on its own: a mapping
+on one source reads nothing of another. The bot's agents, its delegation tokens and a
+bot acting for a person read through no mapping
+([who may read](../architecture/document-sources.md#who-may-read)).
+
+The assistant's answer to a question the bot asks on its own token (`assistant.ask`)
+reads the same copies when two things hold:
+
+- The ask sends `X-Loom-Session-Protection: v1`
+  ([the session rule](../architecture/document-sources.md#the-session-rule)), as a
+  Python client built with `declare_session_protection=True` does
+  ([session protection](../reference/python-sdk.md#session-protection)). Without it the
+  answer cites no mirrored copy.
+- The bot holds a direct grant on the namespace (`grants.create` with
+  `subject: "sa:<name>"`). The answer's token is delegated within the grants its caller
+  holds, and the bot's registered roles are not a grant, so without one the ask is
+  refused 403.
+
+## 6. When the bot is quiet
 
 Run `loom doctor --client` on the bot's machine. It reports each of the usual causes on its
 own line:

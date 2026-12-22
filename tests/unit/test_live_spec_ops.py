@@ -49,6 +49,9 @@ from tests.unit.test_live_sources import _T, Store, store  # noqa: F401 — fixt
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW: dict[str, Any] = json.loads((ROOT / "tests/fixtures/live/spec_events.json").read_text())
+# The card text names a table the seeded registration reads: a spec whose card names a
+# table it may not read is refused.
+RAW["cards"] = {"db.events": RAW["cards"]["analytics.errors"]}
 _PASSED = json.dumps(
     checks.items_of(
         [
@@ -109,13 +112,15 @@ class SpecCH:
         live = [r for r in _final(self.rows) if r["org"] == params["org"]]
         if "keys" in params:
             keys = {tuple(k) for k in params["keys"]}
+            # A read of the headers, of the operations, or of whole specs.
             header = "operation = ''" in sql
+            whole = not header and "operation != ''" not in sql
             found = [
                 r
                 for r in live
                 if r["namespace"] in params["nss"]
                 and (r["namespace"], r["source_name"], r["spec_digest"]) in keys
-                and (r["operation"] == "") is header
+                and (whole or (r["operation"] == "") is header)
             ]
         else:
             found = [
@@ -501,6 +506,10 @@ async def test_approve_runs_the_golden_check_and_activates(
     assert {r["version"] for r in rows} == {head["version"]}
     assert [o.address for o in out.operations] == [f"team/events/{o}" for o in _OPS]
     assert out.operations[0].params[0].name == "start"
+    # The approved card text reaches the schema cards and the catalogue: a cards run starts,
+    # which first refreshes the catalogue's operation lines.
+    assert store.refreshes == [("acme", "team", "events")]
+    assert store.catalogue_refreshes == [True]
 
 
 async def test_the_golden_statements_read_no_rows_and_carry_the_item(
@@ -514,7 +523,7 @@ async def test_the_golden_statements_read_no_rows_and_carry_the_item(
     sql, params, sent = by_op["errors_by_service"]
     assert sql.startswith("SELECT * FROM (\n") and sql.endswith("\n) LIMIT 0")
     assert json.loads(sent["log_comment"]) == {"loom_check": 12, "op": "errors_by_service"}
-    assert sent["max_execution_time"] == checklist.GOLDEN_STATEMENT_S
+    assert sent["max_execution_time"] == checklist.CHECK_STATEMENT_S
     assert re.fullmatch(r"loom_check_[0-9a-f]{32}_golden", sent["query_id"])
     assert sent["quota_key"]
     assert params["service"] is None
@@ -655,10 +664,23 @@ async def test_reapprove_after_target_change(store: Store, ch: SpecCH, golden: G
         check_items=_PASSED,
         check_state="pending",
     )
+    # The last probe failed: the answer shows it as `live.source.list` does.
+    probed = datetime(2026, 11, 2, 9, 30, tzinfo=UTC)
+    event = next(r for r in _of(store, DIGEST) if r["operation"] == "event")
+    failed = {"probe_state": "failing", "probed_at": probed, "probe_reason": "timeout"}
+    store.specs.append(event | failed | {"version": event["version"] + 1})
     out = await handlers.handle_approve(_approve())
     assert out.check_state == "ready" and store.rows[-1]["pending_spec"] == ""
     assert {r["state"] for r in _of(store, DIGEST)} == {"active"}
     assert store.connects[-1]["host"] == "db2.example.com"
+    shown = {op.id: (op.probe_state, op.probed_at, op.probe_reason) for op in out.operations}
+    assert shown["event"] == ("failing", probed, "timeout")
+    assert shown["recent"] == ("unknown", None, "")
+    with _as("dana@example.com", Role.ADMIN):
+        [row] = (
+            await handlers.handle_list(LiveSourceListInput(org="acme", namespace="team"))
+        ).sources
+    assert row.operations == out.operations
 
 
 async def test_approve_keeps_a_stored_failing_item_and_its_words(
@@ -780,8 +802,9 @@ def test_approve_refusal_names_the_place_and_the_command() -> None:
     op = OPERATIONS_BY_NAME["live.source.approve"]
     assert op.refused_instead == APPROVE_INSTEAD
     assert APPROVE_INSTEAD == (
-        "A namespace admin approves the spec by its digest over HTTP or an SDK, or through "
-        "the CLI's `loom call` with this operation."
+        "A namespace admin approves the spec by its digest on the dashboard's Live tab under "
+        "Library → Sources, or through "
+        "`loom live source approve --namespace <namespace> --name <name> --digest <digest>`."
     )
     assert mcp_op._INSTEAD["live.source.approve"].startswith(f"{mcp_op.PERSON_DECISION}: ")
     assert OPERATIONS_BY_NAME["live.source.set_spec"].required_role == Role.ADMIN

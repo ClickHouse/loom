@@ -27,8 +27,11 @@ from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_catalog import (
     CATALOG_FIELDS,
     CatalogCard,
+    CostView,
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
+    ModeView,
+    RungView,
 )
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerQualification
 from server.knowledge.app import (
@@ -227,8 +230,18 @@ class _World:
     sets: SetsRead = field(default_factory=SetsRead)
     sets_reads: int = 0
     now: datetime = NOW  # the catalogue's clock
+    # The ledger's spend by source id, of the namespace's rows and of the mirror rows, and
+    # each read of it: (table, the source ids asked for).
+    costs: dict[str, tuple[float, float]] = field(default_factory=dict)
+    mirror_costs: dict[str, tuple[float, float]] = field(default_factory=dict)
+    cost_reads: list[tuple[str, list[str]]] = field(default_factory=list)
+    costs_fail: bool = False
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _World:
+        # The world holds document sources alone: no provider the composition root
+        # registers, such as the live sources', adds cards to it.
+        monkeypatch.setattr(catalog, "_providers", [])
+
         async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
             return list(self.sources.get(namespace, []))
 
@@ -322,6 +335,19 @@ class _World:
             self.marks += 1
             return True
 
+        def spend(table: str) -> Any:
+            async def read(org: str, *args: Any) -> dict[str, tuple[float, float]]:
+                ids = list(args[-1])
+                if not ids:
+                    return {}
+                self.cost_reads.append((table, ids))
+                if self.costs_fail:
+                    raise RuntimeError("the ledger read failed")
+                held = self.costs if table == "home" else self.mirror_costs
+                return {i: held[i] for i in ids if i in held}
+
+            return read
+
         monkeypatch.setattr(catalog.source_store, "list_sources", list_sources)
         monkeypatch.setattr(catalog.source_store, "read_states_of", read_states_of)
         monkeypatch.setattr(catalog.catalog_store, "newest_clocks_of", newest_clocks_of)
@@ -339,6 +365,9 @@ class _World:
         monkeypatch.setattr(catalog.mirrors, "live_mirror", live_mirror)
         monkeypatch.setattr(catalog.access, "prepare", prepare)
         monkeypatch.setattr(catalog.request_work, "mark_mirrored", mark_mirrored)
+        store = catalog.catalog_costs.catalog_store
+        monkeypatch.setattr(store, "source_costs", spend("home"))
+        monkeypatch.setattr(store, "mirror_costs_of", spend("mirror"))
         monkeypatch.setattr(catalog, "current_auth", lambda: AUTH)
         monkeypatch.setattr(settings, "auth_required", True)
         monkeypatch.setattr(catalog, "utc_now", lambda: self.now)
@@ -498,7 +527,9 @@ def test_a_namespace_admin_reads_why_a_worker_sources_word_is_unproven(world: _W
             "ran_at": (NOW - timedelta(hours=1)).isoformat(),
         }
     )
-    detail, _ = conformance.recorded({}, report, profile_digest=digest, done=True, now=NOW)
+    detail, _ = conformance.recorded(
+        {}, report, profile_digest=digest, done=True, now=NOW, claimed_at=NOW
+    )
     world.sources[NS] = [SHARED, worker]
     world.states[(NS, "docs")] = detail
 
@@ -871,12 +902,15 @@ def test_a_registered_providers_cards_follow_the_sources_by_type(
         )
 
     class _Provider:
-        async def cards(self, org: str, namespaces: Any) -> list[CatalogCard]:
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
             return [
                 card("repository_set", "api"),
                 card("registration", "aaa"),
                 card("registration", "elsewhere", OTHER),
             ]
+
+        async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+            return []
 
     monkeypatch.setattr(catalog, "_providers", [])
     catalog.register_provider(_Provider())
@@ -887,6 +921,86 @@ def test_a_registered_providers_cards_follow_the_sources_by_type(
         ("registration", "aaa"),
     ]
     assert [(c.type, c.name) for c in out.repository_sets] == [("repository_set", "api")]
+
+
+class _Live:
+    """A provider of two live sources' cards, one named as the document source `chat` is,
+    each built only when no name or its own is asked for."""
+
+    async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+        live = RungView(name="live")
+        return [
+            CatalogCard(
+                type="registration",
+                name=name,
+                namespace=NS,
+                kind="live_clickhouse",
+                engine="native",
+                owner="namespace",
+                state="current",
+                mode=ModeView(computed=live, capability_ceiling=live, terms_ceiling=live),
+                quality_tier="live",
+            )
+            for name in ("chat", "events")
+            if not names or name in names
+        ]
+
+    async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+        return []
+
+
+def test_a_providers_cards_follow_the_requests_filters(world: _World) -> None:
+    """Fails when `sources`, `kinds` or `fields` leave a provider's cards as they are: a
+    filter keeps only the names or kinds it lists, and `fields` without `mode` leaves out
+    the mode and the tier."""
+    catalog.register_provider(_Live())
+
+    def shown(**over: Any) -> list[tuple[str, str]]:
+        return sorted((c.type, c.name) for c in _ask(**over).sources)
+
+    assert shown(sources=["events"]) == [("registration", "events")]
+    assert shown(sources=["chat"]) == [("registration", "chat"), ("source", "chat")]
+    assert shown(kinds=["live_clickhouse"]) == [
+        ("registration", "chat"),
+        ("registration", "events"),
+    ]
+    assert shown(kinds=["slack"]) == [("source", "chat"), ("source", "private")]
+    live = [c for c in _ask(fields=["mode"]).sources if c.type == "registration"]
+    assert len(live) == 2 and all(c.mode is not None and c.quality_tier == "live" for c in live)
+    live = [c for c in _ask(fields=["clocks"]).sources if c.type == "registration"]
+    assert len(live) == 2 and all(c.mode is None and c.quality_tier is None for c in live)
+
+
+def test_a_fields_read_leaves_the_cards_a_provider_keeps_as_they_are(world: _World) -> None:
+    """Fails when `fields` without `mode` clears the mode of the cards a provider keeps,
+    which its next reader would then be shown without one."""
+
+    class _Kept(_Live):
+        def __init__(self) -> None:
+            self.kept: list[CatalogCard] = []
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            if not self.kept:
+                self.kept = await super().cards(org, namespaces)
+            return self.kept
+
+    provider = _Kept()
+    catalog.register_provider(provider)
+    live = [c for c in _ask(fields=["clocks"]).sources if c.type == "registration"]
+    assert len(live) == 2 and all(c.mode is None for c in live)
+    assert all(c.mode is not None and c.quality_tier == "live" for c in provider.kept)
+
+
+def test_the_full_card_of_a_type_is_never_a_card_of_another_type(world: _World) -> None:
+    """Fails when a provider's card is found by its name alone: a source and a live
+    source of one name each answer their own address."""
+    catalog.register_provider(_Live())
+    source = asyncio.run(catalog.full_card(ORG, NS, "chat"))
+    live = asyncio.run(catalog.full_card(ORG, NS, "chat", "registration"))
+    assert source is not None and source.type == "source" and source.kind == "slack"
+    assert live is not None and live.type == "registration" and live.mode is not None
+    assert asyncio.run(catalog.full_card(ORG, NS, "events")) is None
+    assert asyncio.run(catalog.full_card(ORG, NS, "events", "repository_set")) is None
 
 
 @pytest.mark.parametrize(
@@ -929,6 +1043,43 @@ def test_an_admin_reads_the_budget_pause_on_the_card_a_viewer_reads_none(
     assert rate.paused_until == sync_health.paused_text(datetime.fromtimestamp(until, UTC))
     assert _card(_ask(fields=["clocks"]), "chat").rate is None
     assert _card(_ask(fields=["rate"]), "private").rate is not None
+
+
+# Fails when a viewer's card carries spend or reads the ledger, a namespace admin's sums a
+# mirror's rows or does not say a mirrored source's copies are left out, a platform admin's
+# leaves them out, or a card asked without `cost_30d` reads the ledger.
+def test_an_admin_reads_each_sources_spend_and_a_viewer_reads_none(world: _World) -> None:
+    world.costs = {SHARED.source_id: (0.3, 0.05), PRIVATE.source_id: (0.01, 0.0)}
+    world.mirror_costs = {PRIVATE.source_id: (0.2, 0.1)}
+    assert all(c.cost_30d is None for c in _ask().sources) and world.cost_reads == []
+    world.admin = {NS}
+    out = _ask(fields=["cost_30d"])
+    assert _card(out, "chat").cost_30d == CostView(
+        embedding_usd=0.3, extraction_usd=0.05, includes_mirrors=True
+    )
+    assert _card(out, "private").cost_30d == CostView(
+        embedding_usd=0.01, extraction_usd=0.0, includes_mirrors=False
+    )
+    assert world.cost_reads == [("home", [SHARED.source_id, PRIVATE.source_id])]
+    world.platform, world.cost_reads = True, []
+    out = _ask(fields=["cost_30d"])
+    assert _card(out, "private").cost_30d == CostView(
+        embedding_usd=0.21, extraction_usd=0.1, includes_mirrors=True
+    )
+    assert world.cost_reads == [
+        ("home", [SHARED.source_id, PRIVATE.source_id]),
+        ("mirror", [PRIVATE.source_id]),
+    ]
+    world.cost_reads = []
+    assert _card(_ask(fields=["rate"]), "chat").cost_30d is None and world.cost_reads == []
+
+
+# Fails when a failed ledger read fails the catalogue or shows a figure in its place.
+def test_a_failed_ledger_read_leaves_the_spend_null_and_the_cards_stand(world: _World) -> None:
+    world.admin, world.costs_fail = {NS}, True
+    out = _ask()
+    assert [c.name for c in out.sources] == ["chat", "private"]
+    assert all(c.cost_30d is None for c in out.sources)
 
 
 def test_a_connected_sources_card_carries_no_budget(
@@ -1390,13 +1541,13 @@ def test_a_page_after_the_answer_changed_says_so_and_serves_nothing_twice(
     world: _World,
 ) -> None:
     world.platform = True
-    with bind_budget(ReplyBudget(4500, "call")):
+    with bind_budget(ReplyBudget(4800, "call")):
         first = _ask()
     assert first.next is not None
     # A source added after the first page: one sorts before the cursor, one after it.
     added = [dataclasses.replace(FOLDERS, name=n, source_id=f"id-{n}") for n in ("alpha", "docs")]
     world.sources[NS] = [added[0], SHARED, added[1], PRIVATE]
-    with bind_budget(ReplyBudget(4500, "call")):
+    with bind_budget(ReplyBudget(4800, "call")):
         second = _ask(cursor=first.next.arguments["cursor"])
     assert second.set_changed is True
     assert not set(_entries(first)) & set(_entries(second))
@@ -1409,7 +1560,7 @@ def test_a_page_after_a_card_was_edited_says_the_answer_changed(world: _World) -
     not move an entry, and each says so on the next page; an unedited chain does not."""
     world.platform = True
     world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Policies."}}
-    with bind_budget(ReplyBudget(4500, "call")):
+    with bind_budget(ReplyBudget(4800, "call")):
         first = _ask()
         assert first.next is not None
         cursor = first.next.arguments["cursor"]
@@ -1553,7 +1704,7 @@ def test_a_cursor_older_than_a_chain_may_run_is_refused_as_invalid(world: _World
     """A chain's first page may have read CHAIN_MAX_S before the newest stats a later page
     reads, and no earlier."""
     world.platform = True
-    with bind_budget(ReplyBudget(4500, "call")):
+    with bind_budget(ReplyBudget(4800, "call")):
         cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
         oldest = catalog_page.epoch_ms(WRITTEN) - catalog.CHAIN_MAX_S * 1000
         assert _ask(cursor=_with_time(cursor, oldest)).sources
@@ -1619,7 +1770,7 @@ def test_an_archive_date_reached_or_a_replacement_reached_is_no_card_edit(
         "preferred_sources": [f"{OTHER}/wiki"],
     }
     monkeypatch.setattr(lifecycle, "utc_now", lambda: NOW)
-    with bind_budget(ReplyBudget(4500, "call")):
+    with bind_budget(ReplyBudget(4800, "call")):
         first = _ask()
         assert _card(first, "chat").lifecycle.model_dump() == {
             "status": "current",
@@ -1639,7 +1790,7 @@ def test_a_cursor_forged_past_the_latest_time_is_refused_as_invalid(world: _Worl
     """A cursor the server made, its time moved past what a datetime holds, keeps its
     filters digest and is refused CURSOR_INVALID, never failed as an overflow."""
     world.platform = True
-    with bind_budget(ReplyBudget(4500, "call")):
+    with bind_budget(ReplyBudget(4800, "call")):
         cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
     fields = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
     digest = fields.pop("f")
@@ -1656,7 +1807,7 @@ def test_a_refused_request_is_no_failed_catalogue_read(
     world.platform = True
     recorded: list[str] = []
     monkeypatch.setattr(catalog, "record_catalog_request", recorded.append)
-    with bind_budget(ReplyBudget(4500, "call")):
+    with bind_budget(ReplyBudget(4800, "call")):
         cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
         oldest = catalog_page.epoch_ms(WRITTEN) - catalog.CHAIN_MAX_S * 1000
         with pytest.raises(CursorInvalidError):
@@ -1678,7 +1829,7 @@ def test_a_cursor_is_refused_to_another_caller_and_to_other_filters(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.platform = True
-    with bind_budget(ReplyBudget(4500, "call")):
+    with bind_budget(ReplyBudget(4800, "call")):
         cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
     with pytest.raises(CursorFiltersChangedError):
         _ask(cursor=cursor, include_items=False)

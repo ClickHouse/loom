@@ -16,7 +16,8 @@ from pydantic import AfterValidator, BaseModel, Field
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import Coverage
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 _MAX_LIMIT = 500
 _DEFAULT_LIMIT = 50
@@ -37,7 +38,7 @@ Relations = Annotated[list[str], AfterValidator(_named)]
 # ============================================================
 
 
-class FactsListInput(ReplyChars):
+class FactsListInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     # Only triples with this subject, in any spelling a stored node can have for it
@@ -140,7 +141,7 @@ class FactsListOutput(OmitsEmptyIdentity):
 # ============================================================
 
 
-class FactsRelatedInput(ReplyChars):
+class FactsRelatedInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     # The entity whose neighbours to list, matched as subject or object in any spelling a
@@ -184,7 +185,7 @@ class FactsRelatedOutput(OmitsEmptyIdentity):
 # ============================================================
 
 
-class FactsTraverseInput(ReplyChars):
+class FactsTraverseInput(ReplyResume, PerItemInput):
     """Walk the entity co-occurrence graph N hops out from a seed, one
     bounded query per hop. At each hop every frontier
     entity keeps its `top_k_per_hop` strongest unvisited neighbours and
@@ -337,7 +338,7 @@ class FactsTraverseOutput(OmitsEmptyIdentity):
 # ============================================================
 
 
-class FactsPathInput(ReplyChars):
+class FactsPathInput(ReplyResume, PerItemInput):
     """Find how two entities are connected: a bounded bidirectional
     breadth-first search over the same validity-filtered edge set
     `facts.traverse` walks, meeting in the middle. `max_hops` bounds the

@@ -10,7 +10,6 @@ and the error shape botocore raises.
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import threading
 from collections.abc import Callable
@@ -28,84 +27,9 @@ from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWE
 from server.knowledge.store import blobs, pg_documents
 from server.knowledge.workers import blob_gc
 from server.settings import settings
+from tests.unit.s3_fake import BUCKET, Body, FakeS3, client_error
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
-
-
-BUCKET = "originals"
-
-
-def _client_error(code: str) -> Exception:
-    from botocore.exceptions import ClientError
-
-    return ClientError({"Error": {"Code": code}}, "S3")
-
-
-class _Body:
-    def __init__(self, data: bytes) -> None:
-        self.data, self.pos, self.closed = data, 0, False
-
-    def read(self, n: int = -1) -> bytes:
-        end = len(self.data) if n < 0 else self.pos + n
-        out, self.pos = self.data[self.pos : end], min(end, len(self.data))
-        return out
-
-    def close(self) -> None:
-        self.closed = True
-
-
-class FakeS3:
-    """The calls `object_store` makes, over one dict per bucket. Lists page by
-    at most two keys so every listing crosses a page."""
-
-    PAGE = 2
-
-    def __init__(self) -> None:
-        self.objects: dict[tuple[str, str], tuple[bytes, datetime]] = {}
-        self.fail: str = ""  # an operation that raises a server error
-
-    def _check(self, op: str) -> None:
-        if self.fail == op:
-            raise _client_error("InternalError")
-
-    def put_object(self, *, Bucket: str, Key: str, Body: bytes, ChecksumSHA256: str) -> dict:
-        self._check("put")
-        if base64.b64encode(hashlib.sha256(Body).digest()).decode() != ChecksumSHA256:
-            raise _client_error("BadDigest")
-        self.objects[(Bucket, Key)] = (Body, datetime.now(UTC))
-        return {}
-
-    def get_object(self, *, Bucket: str, Key: str) -> dict:
-        self._check("get")
-        if (Bucket, Key) not in self.objects:
-            raise _client_error("NoSuchKey")
-        return {"Body": _Body(self.objects[(Bucket, Key)][0])}
-
-    def list_objects_v2(
-        self, *, Bucket: str, Prefix: str, MaxKeys: int = 1000, StartAfter: str = ""
-    ) -> dict:
-        self._check("list")
-        keys = sorted(
-            k for b, k in self.objects if b == Bucket and k.startswith(Prefix) and k > StartAfter
-        )
-        page = keys[: min(MaxKeys, self.PAGE)]
-        return {
-            "IsTruncated": len(keys) > len(page),
-            "Contents": [{"Key": k, "LastModified": self.objects[(Bucket, k)][1]} for k in page],
-        }
-
-    def delete_objects(self, *, Bucket: str, Delete: dict) -> dict:
-        self._check("delete")
-        for o in Delete["Objects"]:
-            self.objects.pop((Bucket, o["Key"]), None)
-        return {}
-
-    def keys(self) -> list[str]:
-        return sorted(k for _, k in self.objects)
-
-    def age_all(self, seconds: int) -> None:
-        for k, (data, when) in list(self.objects.items()):
-            self.objects[k] = (data, when - timedelta(seconds=seconds))
 
 
 class CatalogCH:
@@ -1068,7 +992,7 @@ def test_a_listing_that_fails_partway_fails_the_user_erasure(s3: FakeS3) -> None
     def second_page_fails(**kw: Any) -> dict:
         calls["n"] += 1
         if calls["n"] == 2:  # the second page of the first prefix, before any delete
-            raise _client_error("SlowDown")
+            raise client_error("SlowDown")
         return real(**kw)
 
     s3.list_objects_v2 = second_page_fails  # type: ignore[method-assign]
@@ -1136,9 +1060,9 @@ def test_a_bucket_failing_on_the_first_read_of_a_streamed_download_is_503(
     sha = asyncio.run(blobs.put("o", "ns", b"abc" * 10, ch=ch))
     monkeypatch.setattr(download_routes, "_BUFFER_MAX_BYTES", 1)
 
-    class _Failing(_Body):
+    class _Failing(Body):
         def read(self, n: int = -1) -> bytes:
-            raise _client_error("InternalError")
+            raise client_error("InternalError")
 
     monkeypatch.setattr(s3, "get_object", lambda **kw: {"Body": _Failing(b"")})
     r = _download(monkeypatch, ch, sha)
@@ -1439,7 +1363,7 @@ def test_a_recount_the_store_fails_keeps_the_records_and_the_pass_goes_on(
 
     def recount_fails(**kw: Any) -> dict:
         if kw.get("Prefix", "").endswith(f"{shas[1]}/"):
-            raise _client_error("SlowDown")
+            raise client_error("SlowDown")
         return real(**kw)
 
     s3.list_objects_v2 = recount_fails  # type: ignore[method-assign]
@@ -1469,7 +1393,7 @@ def test_an_original_whose_keys_began_on_a_refused_page_keeps_its_records(
     def first_refused(**kw: Any) -> dict:
         calls["n"] += 1
         if calls["n"] == 1:
-            raise _client_error("InternalError")
+            raise client_error("InternalError")
         return real(**kw)
 
     s3.delete_objects = first_refused  # type: ignore[method-assign]
@@ -1610,6 +1534,25 @@ def test_a_server_with_a_bucket_and_no_boto3_refuses_to_start(
         object_store.require_client()
     settings_override(document_object_store="clickhouse", document_s3_bucket="")
     object_store.require_client()  # no bucket: the CLI and the ClickHouse store need none
+
+
+def test_only_the_import_of_the_bucket_client_reads_as_a_missing_client() -> None:
+    """`client_missing` is true of a failed import of boto3 or botocore, a module below
+    one of them included, and of no other error: another module's failed import, a name
+    one of the two does not hold, or an error whose text names them."""
+    missing = [
+        ModuleNotFoundError("No module named 'boto3'", name="boto3"),
+        ModuleNotFoundError("No module named 'botocore'", name="botocore"),
+        ModuleNotFoundError("No module named 'botocore.exceptions'", name="botocore.exceptions"),
+    ]
+    others = [
+        ModuleNotFoundError("No module named 'boto3x'", name="boto3x"),
+        ModuleNotFoundError("No module named 'boto3'"),
+        ImportError("cannot import name 'Config' from 'botocore.config'", name="botocore.config"),
+        RuntimeError("LOOM_DOCUMENT_S3_BUCKET needs boto3 (the `aws` extra)"),
+    ]
+    assert [object_store.client_missing(e) for e in missing] == [True] * 3
+    assert [object_store.client_missing(e) for e in others] == [False] * 4
 
 
 def test_a_server_with_a_bucket_and_an_old_boto3_refuses_to_start(
@@ -1877,7 +1820,7 @@ async def test_a_stream_call_that_fails_after_its_consumer_went_logs_no_lost_err
         def read(self, n: int = -1) -> bytes:
             reading.set()
             gate.wait(10)
-            raise _client_error("RequestTimeout")
+            raise client_error("RequestTimeout")
 
         def close(self) -> None:
             pass
@@ -2178,3 +2121,33 @@ def test_owed_originals_reads_the_shared_fragment_for_the_namespace(
     [(sql, args)] = sent
     assert args == ("o", "ns") and NEEDS_ORIGINAL in sql and OWED_SHAS in sql
     assert OPEN_JOB in sql  # an open ingestion job's original too
+
+
+def test_a_range_listing_reads_the_keys_from_its_first_prefix_to_its_last(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`keys_between` answers every key from those under its first prefix to those under
+    its last, in key order, and reads no listing past the one holding the first key after
+    them: the keys of the prefix outside the range cost it nothing more."""
+    shas = [c * 64 for c in "abcdef"]
+    writes = ("1" * 32, "2" * 32)
+    for ns in ("ns", "ns2"):
+        for sha in shas:
+            for write in writes:
+                key = object_store.original_prefix("o", ns, sha) + write
+                s3.objects[(BUCKET, key)] = (b"x", datetime.now(UTC))
+    started: list[str] = []
+    listing = s3.list_objects_v2
+
+    def counted(**args: Any) -> dict:
+        started.append(args.get("StartAfter", ""))
+        return listing(**args)
+
+    monkeypatch.setattr(s3, "list_objects_v2", counted)
+    first, last = (object_store.original_prefix("o", "ns", sha) for sha in shas[1:3])
+    keys = asyncio.run(
+        object_store.keys_between(BUCKET, object_store.namespace_prefix("o", "ns"), first, last)
+    )
+    assert keys == [prefix + write for prefix in (first, last) for write in writes]
+    # two pages of two keys, then the page whose first key is past the range
+    assert started == [first, first + writes[1], last + writes[1]]

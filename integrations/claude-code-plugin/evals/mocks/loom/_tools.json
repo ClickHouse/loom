@@ -535,8 +535,7 @@
               }
             ],
             "default": 5,
-            "minimum": 1,
-            "maximum": 100
+            "minimum": 1
           },
           "tags": {
             "type": "array",
@@ -569,7 +568,7 @@
           },
           "live": {
             "type": "boolean",
-            "description": "Search the asker's connected sources without storing results."
+            "description": "Search connected and namespace live sources; nothing kept."
           },
           "reviewed_only": {
             "type": "boolean",

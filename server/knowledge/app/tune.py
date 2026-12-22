@@ -417,7 +417,7 @@ async def _chunking(
             f"{CUT_SHARE:.0%} of the sections"
         )
         return sample, None
-    # The evidence names no withheld copy; its counts are of the stored sample.
+    # The evidence names no withheld document; its counts are of the stored sample.
     named = await copy_freshness.served(org, ns, before.cut)
     return sample, _chunking_proposal(
         inp,
@@ -717,7 +717,7 @@ async def _routes(
     incomplete = [
         [str(u) for u in lossy[f]["incomplete_uris"]] for f in fmts if drafted[f].incomplete
     ]
-    # The evidence names no withheld copy; its counts are of what is stored.
+    # The evidence names no withheld document; its counts are of what is stored.
     named = set(
         await copy_freshness.served(org, ns, [u for uris in failed + incomplete for u in uris])
     )

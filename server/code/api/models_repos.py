@@ -20,9 +20,10 @@ from server.core.naming import NAMESPACE_MAX_LEN
 from server.erasure.api.erasure import NAMESPACE_LIST_MAX
 from server.knowledge.api.models_catalog import CardTag, ItemText, RepoItemKey, SourceCardSummary
 from server.knowledge.domain.catalog_card import DESCRIPTION_MAX, ITEM_CARD_ENTRIES_MAX, TAGS_MAX
+from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL
 from server.operations.read_projection import ProjectedRow
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
 # An empty `git_proxy_identity` (the deployment's default) or one identity.
@@ -33,7 +34,7 @@ _GIT_PROXY_IDENTITY_OR_EMPTY = f"^(?:{GIT_PROXY_IDENTITY.pattern})?$"
 # ============================================================
 
 
-class CodeReposInput(_CodeIdentity, ReplyChars):
+class CodeReposInput(_CodeIdentity, ReplyResume, PerItemInput):
     """List readable repositories and permitted request-only or adoption metadata.
 
     Each row names its organization. Rows with readable=False expose namespace
@@ -250,6 +251,43 @@ class CodeRepoSummary(ProjectedRow):
     # `not_member` (no grant; join or request), `closed` (otherwise). Empty on a
     # readable row, and where a grant read of the listing failed.
     unreadable_reason: str = ""
+    # Whether this branch takes its trunk's readers: its stored or configured value; null
+    # on a trunk, on a branch not decided yet, on an operator entry that sets no value, and
+    # on a row the caller may not read.
+    inherits_trunk_access: bool | None = None
+    # `inherits`: whoever reads the trunk reads this branch; `from_upgrade`: it will once
+    # every live process runs migration 339; `off`: it keeps its own readers, for the reason
+    # `inheritance_blocked_by` gives; '' on a trunk, on a branch of a repository with no
+    # trunk entry, and on a row the caller may not read.
+    inheritance: Literal["", "inherits", "from_upgrade", "off"] = ""
+    # Why a branch with `inheritance` `off` keeps its own readers: `field` (its value is
+    # false: set so, or, for a restricted operator entry that sets none, the rule's),
+    # `undecided` (waits for the code-repos refresher to decide it), `classification`
+    # (classified otherwise than its trunk), `join_policy` (a stricter join rule than its
+    # trunk's), `unknown` (a classification or join rule could not be read),
+    # `several_trunks` (more than one entry could be the repository's trunk, so it has
+    # none), `newer_trunk` (the trunk was added from the page after this branch, so it
+    # never takes its readers).
+    inheritance_blocked_by: Literal[
+        "",
+        "field",
+        "undecided",
+        "classification",
+        "join_policy",
+        "unknown",
+        "several_trunks",
+        "newer_trunk",
+    ] = ""
+    # Whether the caller may turn on this restricted branch's trunk readers: an org admin
+    # with an admin grant of their own on the branch, where only its value keeps it off.
+    # False on every other row: a standard repository's branch admin turns it on from
+    # `my_role`.
+    may_turn_on_inheritance: bool = False
+    # The namespace of the repository's trunk, whose access change also reaches every
+    # branch that takes its readers: the row's own on the trunk, '' where the repository
+    # has none, on a branch registered before its trunk, on another entry on `master` or
+    # `main`, and on a row the caller may not read.
+    trunk_namespace: str = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.
     docs_namespace: str = ""
@@ -292,12 +330,26 @@ class CodeRepoAddInput(BaseModel):
     """Add a repository's branch as a new read-only index. Any signed-in person of the
     org may; they become its first maintainer. The remote must answer `git ls-remote`
     for the branch with the token given (or none, for a public repository) before
-    anything is written."""
+    anything is written. With `indexer: external` another Loom instance builds the index
+    and ships it here: no remote is read, and the entry takes the namespace and indexing
+    fields of the indexer's own entry, so its shipments fit it."""
 
     org: str
     repo: str = Field(..., description="GitHub owner/name or an HTTPS/SSH Git URL.")
     # Blank asks the remote for its symbolic default branch.
     branch: str = ""
+    name: str = Field(
+        "",
+        # `code-`, the stem, `-` and one branch character fill a namespace's 63 characters.
+        pattern=r"^([a-z0-9]+(-[a-z0-9]+)*)?$",
+        max_length=56,
+        description=(
+            "The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, "
+            "`code-<name>-<branch>` for any other, in place of the last segment of the "
+            "repository's path. Lowercase letters, digits and single hyphens between them, "
+            "at most 56 characters. Default '': the repository's own name."
+        ),
+    )
     # `open`: any org member joins at once; `approval`: a maintainer approves each
     # request. A `restricted` repository is registered as `approval`, or `closed` when
     # its name is taken back from a closed one.
@@ -333,10 +385,27 @@ class CodeRepoAddInput(BaseModel):
     # tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject →
     # python, a root pom.xml, Gradle build or settings file, or build.sbt → jvm)
     scip_producer: Literal["", "go", "typescript", "clang", "python", "jvm"] = ""
+    # Globs indexed but never described or embedded (`tests/**`); blank entries are dropped.
+    embed_exclude: list[str] = Field(default_factory=list, fail_fast=True)
+    # Index `contrib/` paths, which the built-in rules leave out.
+    include_contrib: bool = False
+    # `contrib/` prefixes indexed while `include_contrib` is off (`contrib/weave`).
+    include_contrib_paths: list[str] = Field(default_factory=list, fail_fast=True)
+    # The repository's own ignore file, whose patterns are never indexed; '' honours none.
+    # Unset: `.loomignore`.
+    ignore_file: str | None = None
     # More branches chosen at add time, each its own index sharing the mirror and
-    # inheriting rule, token, git proxy identity and paths; per-branch refusals come
-    # back in `skipped`, never undoing the ones registered.
+    # inheriting rule, token, git proxy identity, paths and indexing fields; per-branch
+    # refusals come back in `skipped`, never undoing the ones registered.
     branches: list[str] = Field(default_factory=list, max_length=12)
+    # Who builds the index: `local` (this deployment clones and indexes the repository)
+    # or `external` (another Loom instance indexes it and ships the index here with
+    # code.paths_ingest). An external add needs an explicit `branch`, reads no remote and
+    # takes no `access_token`, `git_proxy_identity` or `branches`.
+    indexer: Literal["local", "external"] = "local"
+    # With `indexer: external`, the namespace of the indexer's own entry, which a shipment
+    # must match; blank gives the namespace a local add would get. A local add names none.
+    index_namespace: str = ""
 
 
 class CodeRepoRemoteBranchesInput(ReplyChars):
@@ -407,6 +476,12 @@ class CodeRepoAddBranchInput(BaseModel):
     namespace: str
     # The branch to index as a new namespace; it must exist on the remote.
     branch: str
+    # Whether the new branch takes its trunk's readers (it must also be classified as the
+    # trunk is, with a join rule no stricter); false closes the new branch to the trunk's
+    # readers from creation. True stores the branch undecided, decided by the rule against
+    # the trunk, on a repository with no trunk yet and from a branch registered before its
+    # trunk (`newer_trunk`), whose readers that branch never takes.
+    inherits_trunk_access: bool = True
 
 
 class CodeRepoRemoveInput(BaseModel):
@@ -432,20 +507,44 @@ class CodeRepoRemoveInput(BaseModel):
 
 class CodeRepoSetAccessInput(BaseModel):
     """A maintainer sets a repository's access — its classification (`standard` |
-    `restricted`) and join policy (`open` | `approval` | `closed`). Widening a
-    restricted index to standard needs `confirm` equal to the namespace. This op never
-    sets a restricted index `open`."""
+    `restricted`) and join policy (`open` | `approval` | `closed`) — or whether a branch
+    takes its trunk's readers. A call on the trunk applies its access to every branch that
+    takes the trunk's readers. Widening a restricted index to standard needs `confirm`
+    equal to the namespace. This op never sets a restricted index `open`."""
 
     org: str
     namespace: str
     # `standard` or `restricted` (case-insensitive); anything else is BAD_CLASSIFICATION.
-    classification: str
+    # Null keeps the current classification.
+    classification: str | None = None
     # `open`, `approval` or `closed` (case-insensitive); `open` with `restricted` is refused.
-    join_policy: str
+    # Null keeps the current join policy.
+    join_policy: str | None = None
     # Must equal `namespace` when the call widens `restricted` to `standard`, which also
     # needs an admin grant of the caller's own there (a copy that does not come from one
     # of the repository's operator entries does not count); else unused.
     confirm: str = ""
+    # A branch only, in a call of its own: false stops it taking its trunk's readers; true
+    # starts it again where it is classified as its trunk is, with a join policy no
+    # stricter. On a restricted repository true is an org admin's with an admin grant of
+    # their own on the branch, sent first as a dry run, then with its `preview_sha256`.
+    inherits_trunk_access: bool | None = None
+    # With `inherits_trunk_access` true on a restricted repository: answer `preview` and
+    # change nothing.
+    dry_run: bool = False
+    # The `preview_sha256` of the dry run this call confirms.
+    preview_sha256: str = Field("", pattern=r"^([0-9a-f]{64})?$")
+
+
+class InheritancePreview(BaseModel):
+    """Who would read a restricted branch once it takes its trunk's readers."""
+
+    trunk: str
+    # People and accounts with a live direct grant on the trunk and none on the branch.
+    direct_grant_holders: int
+    # Send this back as `preview_sha256` to confirm; it changes when a grant on the trunk
+    # does.
+    preview_sha256: str
 
 
 class CodeRepoSetAccessOutput(BaseModel):
@@ -469,6 +568,20 @@ class CodeRepoSetAccessOutput(BaseModel):
     directory_updated: bool
     # every process re-reads the access row within this many seconds
     effective_within_s: int
+    # Whether the namespace takes its trunk's readers, as stored or configured after this
+    # call; null for an undecided value.
+    inherits_trunk_access: bool | None = None
+    # This call's access change set the branch apart from its trunk (classified otherwise,
+    # or a stricter join policy), so it no longer takes the trunk's readers.
+    inheritance_turned_off: bool = False
+    # A call on a trunk: the branches that take its readers and got the same access, of
+    # those `code.repos` lists to the caller.
+    applied_to: list[str] = Field(default_factory=list)
+    # A call on a trunk: its other branches that `code.repos` lists to the caller, which
+    # keep their own readers and access.
+    left_unchanged: list[str] = Field(default_factory=list)
+    # A dry run's answer, and a confirm's counts as it applied: who reads the branch then.
+    preview: InheritancePreview | None = None
 
 
 class CodeRepoSetSourceInput(BaseModel):
@@ -501,7 +614,7 @@ class CodeRepoSetSourceOutput(BaseModel):
     warning: str = ""
 
 
-class CodeRepoSetDocumentsInput(BaseModel):
+class CodeRepoSetDocumentsInput(PerItemInput):
     """A maintainer turns a repository's Markdown files into documents, or off again.
     `namespace` is the repository's trunk code namespace, where the documents are
     written unless `collection` names a collection; `code.repos` names where they are in

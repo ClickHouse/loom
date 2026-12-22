@@ -2056,6 +2056,24 @@ impl crate::Client {
         self.call("knowledge.ingest_cancel", &request, options)
             .await
     }
+    /// Call `knowledge.ingest_retry`.
+    pub async fn knowledge_ingest_retry(
+        &self,
+        request: crate::KnowledgeIngestRetryInput,
+    ) -> Result<crate::KnowledgeIngestRetryOutput, crate::Error> {
+        self.knowledge_ingest_retry_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.ingest_retry` with per-request options and metadata.
+    pub async fn knowledge_ingest_retry_with_options(
+        &self,
+        request: crate::KnowledgeIngestRetryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeIngestRetryOutput>, crate::CallFailure> {
+        self.call("knowledge.ingest_retry", &request, options).await
+    }
     /// Call `knowledge.formats`.
     pub async fn knowledge_formats(
         &self,
@@ -6684,6 +6702,79 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::AliasConfirmOutput>, crate::CallFailure> {
         self.call("person.alias_confirm", &request, options).await
+    }
+    /// Call `delegation.consent_link`.
+    pub async fn delegation_consent_link(
+        &self,
+        request: crate::DelegationConsentLinkInput,
+    ) -> Result<crate::DelegationConsentLinkOutput, crate::Error> {
+        self.delegation_consent_link_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.consent_link` with per-request options and metadata.
+    pub async fn delegation_consent_link_with_options(
+        &self,
+        request: crate::DelegationConsentLinkInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DelegationConsentLinkOutput>, crate::CallFailure> {
+        self.call("delegation.consent_link", &request, options)
+            .await
+    }
+    /// Call `delegation.grant`.
+    pub async fn delegation_grant(
+        &self,
+        request: crate::DelegationGrantInput,
+    ) -> Result<crate::DelegationGrantOutput, crate::Error> {
+        self.delegation_grant_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.grant` with per-request options and metadata.
+    pub async fn delegation_grant_with_options(
+        &self,
+        request: crate::DelegationGrantInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DelegationGrantOutput>, crate::CallFailure> {
+        self.call("delegation.grant", &request, options).await
+    }
+    /// Call `delegation.list`.
+    pub async fn delegation_list(
+        &self,
+        request: crate::DelegationListInput,
+    ) -> Result<crate::DelegationListOutput, crate::Error> {
+        self.delegation_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.list` with per-request options and metadata.
+    pub async fn delegation_list_with_options(
+        &self,
+        request: crate::DelegationListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DelegationListOutput>, crate::CallFailure> {
+        self.call("delegation.list", &request, options).await
+    }
+    /// Call `delegation.revoke`.
+    pub async fn delegation_revoke(
+        &self,
+        request: crate::DelegationRevokeInput,
+    ) -> Result<crate::DelegationRevokeOutput, crate::Error> {
+        self.delegation_revoke_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.revoke` with per-request options and metadata.
+    pub async fn delegation_revoke_with_options(
+        &self,
+        request: crate::DelegationRevokeInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DelegationRevokeOutput>, crate::CallFailure> {
+        self.call("delegation.revoke", &request, options).await
     }
     /// Call `facts.list`.
     pub async fn facts_list(

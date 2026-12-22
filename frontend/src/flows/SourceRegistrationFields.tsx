@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { Checkbox } from "@clickhouse/click-ui/Checkbox";
+import { useRef, type ReactNode } from "react";
+import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -7,29 +7,38 @@ import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { CodeRepoSummary } from "../api/code";
+import { Chip } from "../components/ui/Chip";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
+import { described, fieldError } from "../components/ui/fieldError";
 import { needsMaintainer, PAGE_OP_MIN_ROLE } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import {
   accessRuleWords,
+  addFileType,
   allDocumentsOnly,
   ASSIGN_WORDS,
   credentialLabel,
-  INCLUDE_OPTIONS,
+  DEFAULT_FILE_TYPES,
+  FILE_TYPES,
+  FILE_TYPES_SUPPORTED,
+  fileTypesProblem,
+  isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
   MAX_BACKFILL_DAYS,
   MAX_GDRIVE_ITEMS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
+  NO_FILE_TYPE,
+  parseFileTypes,
   PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
   retentionNotReady,
+  ROLLING_NOT_MINED,
   sharedOnlyKind,
   slackChannelCap,
   STORE_WORDS,
-  toggleInclude,
   WAITING_HEADING,
   type PlaceNoun,
   type SourceForm,
@@ -46,21 +55,70 @@ import { SourceAccountField, type useSourceAccount } from "./SourceAccountField"
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
 
-function SourceIncludes({ form, set }: { form: SourceForm; set: SetField }) {
+/** The File types field's label, what it says under the field, an example for an empty
+ *  field, and the action that puts the defaults back. */
+const FILE_TYPES_LABEL = "File types to pull";
+const FILE_TYPES_HELP =
+  "Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet.";
+const FILE_TYPES_EXAMPLE = "*.pdf, *.gdoc";
+const USE_DEFAULT_FILE_TYPES = "Use the default file types";
+
+/** A Drive source's file types: patterns typed in one field, each type Loom reads as a chip
+ *  that adds its pattern, and the action that puts the default types back. */
+function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
+  const field = useRef<HTMLInputElement>(null);
+  const problem = fileTypesProblem(form.fileTypes);
+  const named = parseFileTypes(form.fileTypes).include;
   return (
-    <fieldset>
-      <legend className="mb-1.5 block text-xs font-medium text-text-muted">File kinds to pull</legend>
-      <div className="flex flex-wrap gap-4">
-        {INCLUDE_OPTIONS.map((o) => (
-          <Checkbox
-            key={o.value}
-            label={o.label}
-            checked={form.include.includes(o.value)}
-            onCheckedChange={() => set("include", toggleInclude(form.include, o.value))}
-          />
-        ))}
+    <div>
+      <TextField
+        ref={field}
+        id="ksrc-file-types"
+        label={FILE_TYPES_LABEL}
+        className="font-mono"
+        autoComplete="off"
+        spellCheck={false}
+        placeholder={FILE_TYPES_EXAMPLE}
+        value={form.fileTypes}
+        onChange={(v) => set("fileTypes", v)}
+        {...described(
+          "ksrc-file-types-help",
+          fieldError(
+            "ksrc-file-types-error",
+            problem && problem !== NO_FILE_TYPE ? `${problem} ${FILE_TYPES_SUPPORTED}` : problem,
+          ),
+        )}
+      />
+      <p id="ksrc-file-types-help" className="mt-1 text-xs text-text-muted">
+        {FILE_TYPES_HELP}
+      </p>
+      {/* A type the field names already is off: adding it again would change nothing. A chip
+          pressed turns off with its pattern added, so the focus goes to the field it added to. */}
+      <fieldset className="mt-1.5">
+        <legend className="sr-only">Add a file type</legend>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {FILE_TYPES.map((t) => (
+            <Chip
+              key={t.value}
+              label={t.pattern}
+              ariaLabel={`Add ${t.pattern}`}
+              mono
+              outline
+              disabled={named.includes(t.value)}
+              onClick={() => {
+                set("fileTypes", addFileType(form.fileTypes, t.value));
+                field.current?.focus();
+              }}
+            />
+          ))}
+        </div>
+      </fieldset>
+      <div className="mt-1.5">
+        <Link component="button" type="button" size="sm" onClick={() => set("fileTypes", DEFAULT_FILE_TYPES)}>
+          {USE_DEFAULT_FILE_TYPES}
+        </Link>
       </div>
-    </fieldset>
+    </div>
   );
 }
 
@@ -78,7 +136,7 @@ function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
             value={form.folders}
             onChange={(v) => set("folders", v)}
           />
-          <SourceIncludes form={form} set={set} />
+          <SourceFileTypes form={form} set={set} />
         </>
       );
     case "linear":
@@ -332,6 +390,8 @@ export function SourceRegistrationFields({
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
+  // A new shared source is no worker's: rolling whenever its kind is.
+  const rolling = isRolling({ kind: form.kind });
   // Where the place is picked, a shared credential, a recording and a slack source, which its admins alone
   // add, stay listed, unavailable, with the role they need on the pick. With no pick there
   // is no place to name, so no reason is given.
@@ -458,23 +518,25 @@ export function SourceRegistrationFields({
                       ? "Paste up to 20 Notion page or database links."
                       : "Paste up to 20 Linear project links. This imports project documents; issues and comments are not imported."}
                 </p>
-                {form.kind === "gdrive" && <SourceIncludes form={form} set={set} />}
+                {form.kind === "gdrive" && <SourceFileTypes form={form} set={set} />}
               </>
             ) : (
               <SourceFields form={form} set={set} />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
-            {/* A connected account's copies are mirrored, which are never mined: no switch. */}
+            {/* A connected account's copies are mirrored, which are never mined: no switch.
+                A rolling source is never mined either: the switch stays off. */}
             {form.credentialMode === "shared" && (
               <div>
                 <Switch
                   label={MINE_DECISIONS_LABEL}
-                  checked={form.mineDecisions}
+                  checked={!rolling && form.mineDecisions}
+                  disabled={rolling}
                   onCheckedChange={(on) => set("mineDecisions", on === true)}
                   aria-describedby="ksrc-mining-help"
                 />
                 <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
-                  {MINE_DECISIONS_HELP}
+                  {rolling ? ROLLING_NOT_MINED : MINE_DECISIONS_HELP}
                 </p>
               </div>
             )}

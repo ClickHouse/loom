@@ -23,7 +23,15 @@ from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
-from server.core import idempotency, llm_free, ratelimit, read_envelope, request_work, tenant_slots
+from server.core import (
+    idempotency,
+    llm_free,
+    per_item_scope,
+    ratelimit,
+    read_envelope,
+    request_work,
+    tenant_slots,
+)
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -40,11 +48,13 @@ from server.core.listed_names import quoted_name, shown_name
 from server.core.logging_config import log_value
 from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
+from server.core.read_envelope import Applied
 from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import home_namespace, search_home
 from server.identity.app.namespace_autoregister import NewNameRefused
 from server.memory.app import read_receipts
+from server.memory.app.receipt_commit import ReceiptsUnavailable
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import (
@@ -52,7 +62,7 @@ from server.observability.consumer import (
     bind_current_consumer,
     startup_recall,
 )
-from server.observability.ledger import required_call_exit, run_id_of
+from server.observability.ledger import acting_party, required_call_exit, run_id_of
 from server.observability.run_context import claimed_run
 from server.operations.base import Operation
 from server.operations.toolsets import (
@@ -88,6 +98,7 @@ from server.transport.arg_feedback import (
 )
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.transport.lean_results import (
+    STRUCTURED_READERS,
     fit_for_assistant,
     keep_coverage,
     lean_result,
@@ -108,6 +119,7 @@ from server.transport.mcp_defaults import (
 )
 from server.transport.mcp_identity import (
     _caller_defaults,
+    _client_name_to_agent,
     acting_org,
     filled_org,
     note_default_namespace,
@@ -159,8 +171,9 @@ async def _ratelimit_retry_once(
     bucket, never production's). Returns the second answer, or the first unchanged when the
     hint exceeds `mcp_ratelimit_retry_max_wait_s` (0 never waits) — a long wait is the
     client's call, not a hidden stall inside a tool call. A limiter that fails on the
-    re-check admits the call, as it does on the first. The sleep is a wait the op's budget
-    does not price (`request_work.gate_wait`): an HTTP call gets the same refusal at once."""
+    re-check meets `ratelimit_on_error`, as it does on the first. The sleep is a wait the
+    op's budget does not price (`request_work.gate_wait`): an HTTP call gets the same
+    refusal at once."""
     from server.settings import settings as _settings
 
     wait = float(rl.retry_after_s or 0.0)
@@ -191,7 +204,7 @@ MCP_TASK_LIST_FIELDS: tuple[str, ...] = (
 
 def _scope_arguments(
     op_name: str, arguments: dict[str, Any], defaults: dict[str, Any] | None, explicit_agent: bool
-) -> None:
+) -> list[Applied]:
     """The identity adjustments after the defaults fill. A call that names no agent, or
     the connection's own, is recorded under the connection's agent whatever the op
     (`request_work.note_connection_agent`): noted here, before the rewrites below and
@@ -202,7 +215,10 @@ def _scope_arguments(
     only an explicit agent narrows.
     The connection may name the checkout's code namespace
     (X-Loom-Code-Scope, from the plugin's headers helper); a code.* call that
-    names none is scoped to it, explicit values win, authz runs on it."""
+    names none is scoped to it, explicit values win, authz runs on it.
+    The arguments clamped to what the op accepts (`loom_search`'s `top_k`) are
+    returned, each as the reply's `applied` entry."""
+    clamps: list[Applied] = []
     connection_agent = (defaults or {}).get("agent")
     if connection_agent and (not explicit_agent or arguments.get("agent") == connection_agent):
         request_work.note_connection_agent(connection_agent)
@@ -226,10 +242,11 @@ def _scope_arguments(
             arguments["fields"] = list(MCP_TASK_LIST_FIELDS)
         arguments.setdefault("newest_first", True)
     if op_name == SEARCH_OP:
-        coerce_search_arguments(arguments)
+        clamps = coerce_search_arguments(arguments)
     if op_name == "code.read":
         coerce_read_arguments(arguments)
     apply_code_scope(op_name, arguments, current_code_scope())
+    return clamps
 
 
 async def _tag_session_repository(op: Operation, arguments: dict[str, Any], auth: Any) -> None:
@@ -520,6 +537,7 @@ async def _call_tool(
         stamped_run,
         toolset,
         schema_profile,
+        fenced_structured=_client_name_to_agent(client_name) in STRUCTURED_READERS,
     )
     with ExitStack() as slots:
         slots.callback(request_work.drop_policy_call)  # the call ends with this block
@@ -568,6 +586,7 @@ async def _call_tool(
             run_id=run_id_of(
                 ledger_arguments(op.name, arguments, failed=True), op.input_model.model_fields
             ),
+            impersonated_by=acting_party(auth),
             **sli_columns(op.name, "mcp"),
         ):
             return await _handled_within_budget(call, name, input_obj, (idem_scope, idem_body_hash))
@@ -578,10 +597,12 @@ async def _handled_within_budget(
 ) -> dict[str, Any]:
     """The handler and its response under the call's reply budget, which binds the handler,
     the fit and the receipts, which wait for the fitted reply. A handler error, and a reply
-    that does not fit its budget once its post-handler rows are written, answer as the
-    handler's failure (`_handler_failed`); a success's telemetry and ledger row follow the
-    fit, so a refused reply counts in no search metric, as over HTTP, and the row records
-    the cut."""
+    that does not fit its budget or whose receipts must be committed first and were not
+    once its post-handler rows are written, answer as the handler's failure
+    (`_handler_failed`); a success's telemetry and ledger row follow the fit, so a refused
+    reply counts in no search metric, as over HTTP, and the row records the cut. Either
+    row's time counts the commit of the receipts the call held (`held_commit_ms`), as a
+    direct read's counts the commit inside its handler."""
     op, arguments, auth, request_id = call.op, call.arguments, call.auth, call.request_id
 
     def failed(e: BaseException, elapsed_ms: int) -> dict[str, Any]:
@@ -614,15 +635,26 @@ async def _handled_within_budget(
                 result = await gates.handled(op, auth, call.target, input_obj, transport="mcp")
         except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
             return failed(await gates.handler_refusal(op, e, auth), request_work.ms_since(began))
+        _with_argument_clamps(result)
         elapsed_ms = request_work.ms_since(began)
         mentor_hint = _mentor_hint(op.name, arguments, result, call.mcp_session_id, namer)
         try:
             response = await _success_response(call, result, elapsed_ms, idem, mentor_hint)
-        except ReplyBudgetTooSmallError as e:
-            return failed(e, elapsed_ms)
+        except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as e:
+            return failed(e, elapsed_ms + read_receipts.held_commit_ms())
+        elapsed_ms += read_receipts.held_commit_ms()
     _record_success_telemetry(call, result)
     _emit_success(op, arguments, elapsed_ms, request_id, result)
     return response
+
+
+def _with_argument_clamps(result: Any) -> None:
+    """Name the arguments the transport clamped before validation first in `result`'s
+    `applied`, for an answer that has one."""
+    clamps = request_work.argument_clamps()
+    held = getattr(result, "applied", None)
+    if clamps and isinstance(held, list):
+        result.applied = [*clamps, *held]
 
 
 def _hold_tenant_slot(call: _AdmittedCall, slots: ExitStack) -> dict[str, Any] | None:
@@ -650,6 +682,21 @@ def _handler_starts(op: Operation, input_obj: Any) -> Iterator[None]:
     yield
 
 
+def gate_unavailable(req_id: Any, op_name: str, error: BackendUnavailableError) -> dict[str, Any]:
+    """A gate's 503 before the handler ran (an unread proof, a failed rate limiter, an
+    unread bot spend): the named JSON-RPC error a 5xx gets. No handler ran, so it stays
+    retryable on an op that is not idempotent."""
+    failure = server_failure(error)
+    assert failure is not None  # a 503 that carries its code
+    return _err(
+        req_id,
+        TOOL_EXEC_FAILED,
+        f"{op_name} did not run. {refusal_text(failure)} "
+        f"(retry after {failure['retry_after_s']} s)",
+        data={**failure, "op": op_name},
+    )
+
+
 async def _session_content_refusal(req_id: Any, op: Operation, auth: Any) -> dict[str, Any] | None:
     """Refuse session content before identity, validation, replay or implicit writes."""
     try:
@@ -657,17 +704,7 @@ async def _session_content_refusal(req_id: Any, op: Operation, auth: Any) -> dic
     except SessionProtectionRequiredError as error:
         return _ok(req_id, refusal_result(error))
     except BackendUnavailableError as error:
-        # A proof that was not read is the named error a 5xx gets. No handler ran, so it
-        # stays retryable on an op that is not idempotent.
-        failure = server_failure(error)
-        assert failure is not None  # a 503 that carries its code
-        return _err(
-            req_id,
-            TOOL_EXEC_FAILED,
-            f"{op.name} did not run. {refusal_text(failure)} "
-            f"(retry after {failure['retry_after_s']} s)",
-            data={**failure, "op": op.name},
-        )
+        return gate_unavailable(req_id, op.name, error)
     return None
 
 
@@ -991,6 +1028,7 @@ async def _bind_caller_identity(
     # (`server.auth.single_user`), whatever HTTP request it runs inside.
     bind_http_peer("")
     clear_request_read_filters()
+    per_item_scope.clear()
     # The consumer column — the call's own `consumer`, else
     # the token's subject class — published for the event, audit and budget
     # writers of this call.
@@ -1035,7 +1073,9 @@ async def _bind_caller_identity(
     if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
-    _scope_arguments(op.name, arguments, defaults, explicit_agent)
+    for clamp in _scope_arguments(op.name, arguments, defaults, explicit_agent):
+        # Named first in the reply's `applied` (`_with_argument_clamps`).
+        request_work.note_argument_clamp(clamp)
     if (
         defaults
         and defaults["namespace"]
@@ -1434,6 +1474,9 @@ class _AdmittedCall:
     # The connection's URL selectors, `?toolset=` and `?schema_profile=`.
     toolset: str | None = None
     schema_profile: str | None = None
+    # The client hands its model `structuredContent` (`lean_results.STRUCTURED_READERS`),
+    # which `fence_structured` fences after the fit: the fit measures that half fenced.
+    fenced_structured: bool = False
 
     def listing(self) -> Listing:
         """What the call's connection can call: the continuations of its result name
@@ -1452,11 +1495,13 @@ class _AdmittedCall:
 
 
 async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
-    """Phase 6 of `_call_tool`: the traffic class, the namespace rate tier, what an
-    admitted call leaves (`gates.admitted`), the read scope (which may rewrite
-    `call.input_obj`), then the history policy gate — HTTP's order after
-    authorization. Returns the refusal response, or None to run the handler. The
-    classifier and the limiter FAIL OPEN (gates); the policy gate turns only
+    """Phase 6 of `_call_tool`: the traffic class, the namespace rate tier, the daily
+    cost of the bot behind the call (`gates.bot_cost`), what an admitted call leaves
+    (`gates.admitted`), the read scope (which may rewrite `call.input_obj`) and the
+    per-item scope, then the history policy gate — HTTP's order after authorization.
+    Returns the refusal response, or None to run the handler. The classifier FAILS OPEN;
+    a limiter that raises meets `ratelimit_on_error`, which refuses with a 503 by default
+    (gates); an unread bot spend refuses with a 503. The policy gate turns only
     PolicyForbiddenError, and the read-scope gate only AuthInsufficientError and
     IdentityIncompleteError, into a refusal."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
@@ -1465,6 +1510,8 @@ async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
     # policy and the ledger row; keys the limiter below.
     traffic_class, _source = await gates.traffic_class(op, auth, target, arguments)
     refused = await _namespace_tier_refusal(call, traffic_class)
+    if refused is None:
+        refused = await _bot_cost_refusal(call)
     if refused is not None:
         return refused
     # A call the namespace tier refused leaves no audit row and registers nothing.
@@ -1484,6 +1531,7 @@ async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
     except (AuthInsufficientError, IdentityIncompleteError) as e:
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
         return _ok(req_id, refusal_result(e))
+    gates.per_item(op, auth, call.input_obj, transport="mcp")
 
     # History policy, at parity with HTTP: after authz, before the handler.
     # Off → no-op; shadow → records; enforce → structured denial.
@@ -1508,15 +1556,20 @@ async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
 
 async def _namespace_tier_refusal(call: _AdmittedCall, traffic_class: str) -> dict[str, Any] | None:
     """The namespace rate tier (`gates.rate_limit`), with one bounded wait; the refusal
-    response, or None."""
+    response, or None. A limiter that fails and that `ratelimit_on_error` refuses answers
+    the error a gate's 503 gets."""
     req_id, op, arguments = call.req_id, call.op, call.arguments
     auth, request_id, target = call.auth, call.request_id, call.target
-    rl = gates.rate_limit(op, auth, target, traffic_class)
-    if rl is not None and not rl.allowed:
-        # Wait out the hint once and re-check. The SDK honours Retry-After;
-        # an MCP host does not, so without this every refusal would reach the
-        # model as a failed tool call.
-        rl = await _ratelimit_retry_once(rl, op, auth, target, traffic_class=traffic_class)
+    try:
+        rl = gates.rate_limit(op, auth, target, traffic_class)
+        if rl is not None and not rl.allowed:
+            # Wait out the hint once and re-check. The SDK honours Retry-After;
+            # an MCP host does not, so without this every refusal would reach the
+            # model as a failed tool call.
+            rl = await _ratelimit_retry_once(rl, op, auth, target, traffic_class=traffic_class)
+    except BackendUnavailableError as e:
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
+        return gate_unavailable(req_id, op.name, e)
     if rl is not None and not rl.allowed:
         _emit_refused(op.name, arguments, error_code="RATE_LIMITED", request_id=request_id)
         wait = gates.retry_after_s(rl)
@@ -1534,4 +1587,17 @@ async def _namespace_tier_refusal(call: _AdmittedCall, traffic_class: str) -> di
                 },
             },
         )
+    return None
+
+
+async def _bot_cost_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
+    """The daily cost of the bot behind the call (`gates.bot_cost`), after the namespace
+    tier: its 429 as a refusal, its 503 as the error a gate's 503 gets, or None."""
+    try:
+        await gates.bot_cost(call.auth, call.target)
+    except (RateLimitedError, BackendUnavailableError) as e:
+        _emit_refused(call.op.name, call.arguments, error_code=e.code, request_id=call.request_id)
+        if isinstance(e, RateLimitedError):
+            return _ok(call.req_id, refusal_result(e))
+        return gate_unavailable(call.req_id, call.op.name, e)
     return None

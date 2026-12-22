@@ -2,7 +2,8 @@
 
 A leg's read fails as a `TrackerUnavailable`; the exception chain says what
 happened (our own timeout, a connection error, a ClickHouse code, an upstream
-HTTP status, an open breaker, a refused statement). `classify` turns it into a
+HTTP status, an open breaker, a refused statement). The vector leg's model call can also
+be held for its endpoint (`ModelEndpointInsecure`). `classify` turns it into a
 short reason code, a fixed message (never the upstream text, which may carry
 SQL or a URL) and whether the failure is transient. The deadline is the op's
 latency budget, started when the call arrives; a retry runs only inside it.
@@ -17,6 +18,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from server.core.errors import ModelEndpointInsecure
 from server.observability import degradations
 
 # The legs a check reports, in answer order.
@@ -51,6 +53,9 @@ MESSAGES: dict[str, str] = {
     "shape": "the tracker source cannot run this read",
     "unconfigured": "the tracker namespace is not configured to serve this read",
     "unavailable": "the tracker source did not answer",
+    "model_endpoint_insecure": (
+        "the model endpoint is plain HTTP or keyless and the scope restricted: nothing was sent"
+    ),
     "retry_skipped_budget": "not retried: too little of the call's time budget was left",
 }
 _MESSAGE_MAX = 160
@@ -105,6 +110,9 @@ def classify(e: BaseException) -> Failure:
 
     chain = _chain(e)
     for x in chain:
+        if isinstance(x, ModelEndpointInsecure):
+            # its 503 is a setting to fix, not an upstream's: a second try is held again
+            return _fail("model_endpoint_insecure", False)
         if isinstance(x, TimeoutError):
             return _fail("timeout", True)
         if isinstance(x, ConnectionError) or type(x).__name__ in (

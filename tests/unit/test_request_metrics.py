@@ -22,6 +22,7 @@ from server.observability import ledger, metrics, otel, otel_exporters
 from server.operations.base import OP_BUDGETS_P99_MS, Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport._common import sli_columns
+from tests.unit.delegation_tokens import delegation_token
 
 ROOT = Path(__file__).resolve().parents[2]
 _DURATION_KEYS = {"loom.operation", "loom.transport", "loom.slo_class", "loom.status_class"}
@@ -435,7 +436,7 @@ async def test_a_bots_flag_refusals_count_under_their_own_reasons(
 ) -> None:
     """Fails when a bot refused for its flags is counted as a bad or an unchecked token, the
     latter a server fault: a flag this server does not enforce, a grants-only bot's call
-    and its content read each have their own reason."""
+    (the person erasure's included) and its content read each have their own reason."""
     from starlette.requests import Request
 
     from server.auth.bearer import verify_bearer_header
@@ -444,7 +445,9 @@ async def test_a_bots_flag_refusals_count_under_their_own_reasons(
     from server.transport import gates, http
 
     monkeypatch.setattr(revocation, "_loaded", True)
-    pending = mint_token("sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"read_only": True})
+    pending = mint_token(
+        "sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"require_audience": True}
+    )
     headers = [(b"authorization", f"Bearer {pending}".encode())]
     with pytest.raises(HTTPException) as e:
         await http._extract_auth(Request({"type": "http", "headers": headers}))
@@ -455,13 +458,13 @@ async def test_a_bots_flag_refusals_count_under_their_own_reasons(
     assert (e.value.status_code, e.value.detail["reason"]) == (403, "grants_only")
     auth = verify_token(granter)
     target = gates.Target("acme", "shop", "shop", "shop")
-    for name in ("memory.search", "ops.capabilities"):
+    for name in ("memory.search", "ops.capabilities", "erasure.speaker_preview"):
         with pytest.raises(BotFlagRefusal):
             gates.bot_flags_gate(OPERATIONS_BY_NAME[name], auth, target, transport="mcp")
     for reason, surface, n in (
         ("bot_flags_pending", "op", 1),
         ("grants_only", "other", 1),
-        ("grants_only", "op", 1),
+        ("grants_only", "op", 2),
         ("grants_only_read", "op", 1),
         ("unavailable", "op", 0),
         ("invalid", "op", 0),
@@ -469,6 +472,29 @@ async def test_a_bots_flag_refusals_count_under_their_own_reasons(
         where = {"reason": reason, "loom.surface": surface}
         assert _total(reader, "loom.auth.refusals", where) == n, where
     assert emitter.rows == []
+
+
+async def test_a_delegation_token_that_no_longer_holds_is_the_callers_refusal(
+    reader: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a delegation token whose bot, person or setting ended is counted as a
+    bad token or as the server's fault: it has its own reason, out of both terms."""
+    from starlette.requests import Request
+
+    from server.settings import settings
+    from server.transport import http
+
+    monkeypatch.setattr(revocation, "_loaded", True)
+    monkeypatch.setattr(settings, "auth_delegation_enabled", False)
+    token = delegation_token(ns_roles={"shop": "viewer"})
+    headers = [(b"authorization", f"Bearer {token}".encode())]
+    with pytest.raises(HTTPException) as e:
+        await http._extract_auth(Request({"type": "http", "headers": headers}))
+    assert (e.value.status_code, e.value.detail["reason"]) == (401, "delegation_inactive")
+    where = {"reason": "delegation_inactive", "loom.surface": "op"}
+    assert _total(reader, "loom.auth.refusals", where) == 1
+    assert _total(reader, "loom.auth.refusals", {"reason": "invalid"}) == 0
+    assert _total(reader, "loom.auth.refusals", {"reason": "unavailable"}) == 0
 
 
 def test_a_refused_post_counts_as_op_refusals_only_its_calls_that_carry_an_id(

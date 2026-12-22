@@ -49,7 +49,8 @@ async def is_member(auth: AuthInfo, org: str, namespace: str) -> bool:
 
     Member = a live grant on the namespace (the subject's own, or a service account's
     creator's — a join writes one; an org-readable read alone is not membership) AND the
-    ordinary read gate passes (a restricted namespace also needs a token that names it).
+    ordinary read gate passes on the namespace itself (a restricted namespace also needs a
+    token that names it; a read the branch's trunk admits does not count).
     Any other namespace kind or a missing identity is False. No widening for reads:
     `authorize_op` asks it only after the ordinary gate refused one of the member's
     writes, and a member writes only where the token's own write ceiling
@@ -63,9 +64,15 @@ async def is_member(auth: AuthInfo, org: str, namespace: str) -> bool:
     if not auth.subject or await _lookup_grant(org, namespace, auth.subject) is None:
         return False
     try:
-        # The read is the member's own: a platform admin's repository read is not membership.
+        # The read is the member's own: a platform admin's repository read is not
+        # membership, nor is a read of the trunk whose readers read this branch.
         await check_authorized(
-            auth, Role.VIEWER, org=org, namespace=namespace, allow_repository_read=False
+            auth,
+            Role.VIEWER,
+            org=org,
+            namespace=namespace,
+            allow_repository_read=False,
+            allow_trunk_read=False,
         )
     except (PermissionError, IdentityIncompleteError):
         return False
@@ -81,22 +88,25 @@ async def authorize_op(
     (`agents.owns`), the owner a first write named to a read of the row it may
     complete (`namespace.owner_reads`: `namespace.get`), or the member rule admits the
     call and the request is marked so its handler refuses another principal's row. A
-    member whose token's claim leaves the repository out gets `_claim_refusal`, whatever
-    their grant: the claim is what refuses them, where the ordinary refusal offers a grant
-    or a token minted at the op's role."""
+    read-only bot's token (`bot_flags`) is never admitted as a member's, so it writes no
+    team rule. A member whose token's claim leaves the repository out gets
+    `_claim_refusal`, whatever their grant: the claim is what refuses them, where the
+    ordinary refusal offers a grant or a token minted at the op's role."""
     from server.auth import agents
     from server.auth.authz import check_authorized
     from server.auth.delegation import write_ceiling
 
     _member_write.set(False)
     name = str(getattr(op, "name", ""))
+    read_only = auth is not None and auth.bot_flags.read_only
+    member_op = name in CODE_MEMBER_WRITE_OPS and not read_only
     try:
         await check_authorized(
             auth,
             op.required_role,
             org=org,
             namespace=namespace,
-            member_write=name in CODE_MEMBER_WRITE_OPS,
+            member_write=member_op,
             **flags,
         )
     except PermissionError:
@@ -106,7 +116,7 @@ async def authorize_op(
             return
         if await owner_reads(auth, name, org, namespace):
             return
-        if auth is None or not org or not namespace or name not in CODE_MEMBER_WRITE_OPS:
+        if auth is None or not org or not namespace or not member_op:
             raise
         if not await is_member(auth, org, namespace):
             raise

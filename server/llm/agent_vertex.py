@@ -270,6 +270,7 @@ class VertexAgentModel:
                 extensions={"loom_identity_retried": True, "loom_bounded_refusal": True},
             ) as response:
                 response.raise_for_status()
+                turn.streaming()
                 async for frame in sse(response):
                     text = parser.feed(frame)
                     if text:

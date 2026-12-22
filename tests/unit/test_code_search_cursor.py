@@ -245,6 +245,7 @@ def _drive(monkeypatch: pytest.MonkeyPatch, inp: CodeSearchInput, row: dict[str,
 
     _get_pool.keys = []  # type: ignore[attr-defined]
     monkeypatch.setattr(h, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     monkeypatch.setattr(paging, "get_pool", _get_pool)
 
     async def _no_search(*a, **k):
@@ -688,6 +689,7 @@ def test_grep_excludes_paths_and_issues_a_cursor_for_the_extracted_tail(
         return {}
 
     monkeypatch.setattr(grep, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     puts: list[dict[str, Any]] = []
     monkeypatch.setattr(
         paging, "put_pool", lambda org, ns, key, payload, **kw: puts.append(payload)
@@ -748,6 +750,7 @@ def test_grep_cursor_validates_saved_path_filters(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(paging, "get_pool", _get_pool)
     monkeypatch.setattr(grep, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     initial = CodeGrepInput(
         pattern="needle", limit=1, include_body=False, path_globs=["src/*.py", "other/**"]
     )
@@ -803,6 +806,7 @@ def test_grep_cursor_rerun_keeps_the_exact_path(
     repo = _ExactRepo([_chunk(path, 3)])
     monkeypatch.setattr(grep, "CodeRepo", lambda: repo)
     monkeypatch.setattr(grep, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     monkeypatch.setattr(grep, "_read_pool_settling", _no_pool)
     monkeypatch.setattr(paging, "put_pool", lambda *args, **kw: None)
     monkeypatch.setattr(paging, "expired", lambda fields: expired)
@@ -843,6 +847,7 @@ def test_grep_cursor_retains_exact_evidence_after_optional_scan(
 
     monkeypatch.setattr(grep, "CodeRepo", lambda: _RelatedRepo(exact))
     monkeypatch.setattr(grep, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     puts: list[dict[str, Any]] = []
     monkeypatch.setattr(
         paging, "put_pool", lambda org, ns, key, payload, **kw: puts.append(payload)
@@ -881,6 +886,7 @@ def test_grep_reruns_pools_without_the_current_source_mapping(
         return {}
 
     monkeypatch.setattr(grep, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     inp = CodeGrepInput(pattern="needle", limit=2)
     payload = {
         "matches": [{"path": "a.cpp", "line": n, "text": "old needle"} for n in range(900, 903)],

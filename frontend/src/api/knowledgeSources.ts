@@ -1,12 +1,15 @@
 // The `knowledge.source.*` client, imported from here rather than through the `api.ts`
 // barrel (as `api/tasks.ts`): a re-export there adds bytes to the boot chunk, and only the
 // repository card's Sources facet and its dialogs call these.
-import { LONG_CALL_MS, post } from "../api";
+import { longSignal, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type {
   AccessRule,
   CapabilityKey,
+  DependencyHold,
   EffectiveRetention,
+  FailedCounts,
+  FailureClass,
   HeldAnswer,
   KnowledgeSourceAddResult,
   KnowledgeSourceChannel,
@@ -29,10 +32,11 @@ import type {
   RulePreview,
   SourceForm,
   StoreCheck,
+  UpstreamDisabled,
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
-import type { SourceLifecycle } from "../lib/sourceArchive";
+import type { SourceCardSummary } from "./catalog";
 import { sourceAddBody } from "../lib/knowledgeSources";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
@@ -82,6 +86,20 @@ export interface KnowledgeSourceUpdateChanges {
   confirm?: string;
   /** A shared source of a native kind: the options to set; one not sent stays as stored. */
   kind_options?: KnowledgeSourceKindOptions;
+  /** The card's description; "" clears it. A card field is sent apart from any other
+   *  change, beside the other card fields. */
+  description?: string;
+  /** The card's tags, each prefix:value; [] clears them. */
+  tags?: string[];
+  /** Item descriptions by item key; "" removes one. */
+  item_descriptions?: Record<string, string>;
+  /** An item's tags by item key, on a taggable item type only; [] removes them. */
+  item_tags?: Record<string, string[]>;
+  /** How far readers may rely on the source: primary, authoritative, corroborating or
+   *  unrated. */
+  authority?: string;
+  /** Questions the source answers, each checked by the server; [] clears them. */
+  examples?: unknown[];
   /** The card's archive date, YYYY-MM-DD; "" clears it. Sent apart from any other change. */
   archived_on?: string;
   /** The sources that replace it: a name in this place, or namespace/name; [] clears them. */
@@ -95,6 +113,10 @@ export interface KnowledgeSourceUpdateChanges {
   /** RE2 patterns of identifiers that look like credentials and are kept as written;
    *  [] clears them. Sent with no other change but `secret_policy`. */
   secret_allow_patterns?: string[];
+  /** A chat source: the authors its copies leave out, member and bot ids and `answer_app`
+   *  for posts whose metadata event type is `loom_answer`; [] keeps everyone. Replaces the
+   *  stored list. */
+  exclude_authors?: string[];
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
@@ -122,8 +144,8 @@ export interface KnowledgeSourceUpdateResult {
   author_tag_types?: string[] | null;
   /** A confirmation: the channels whose reading it started. */
   confirmed?: string[];
-  /** A card change: the card as stored, here only its archive. */
-  card?: { lifecycle?: SourceLifecycle | null } | null;
+  /** A card change: the card as stored, and this call's advice in `card_lint`. */
+  card?: Partial<SourceCardSummary> | null;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -176,6 +198,16 @@ export interface OrgSourceRow {
   rate: KnowledgeSourceRate | null;
   /** Whether the caller administers the row's namespace. */
   can_retry: boolean;
+  /** Its failed items by class; null for a source a worker syncs, a mirrored source, and
+   *  before a turn that read its waits; absent from an older server. */
+  failed_counts?: FailedCounts | null;
+  /** The last turn's status as the source's sync block shows it: ok, failed, rate_limited,
+   *  upstream_disabled and the others; "" before any turn; absent from an older server. */
+  status?: string;
+  /** With `upstream_disabled`: the upstream's reason and what an admin does; null otherwise. */
+  disabled?: UpstreamDisabled | null;
+  /** The dependency holding the source's sync; null when none holds it. */
+  dependency_hold?: DependencyHold | null;
 }
 
 /** One live registration with a leg in the last 24 hours or a breaker change in the last 7
@@ -209,20 +241,6 @@ export function listOrgSources(
   opts: RequestOpts = {},
 ): Promise<OrgSourcePage> {
   return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
-}
-
-/** A namespace's live registration, the fields Health → Sources reads. */
-export interface LiveSourceEntry {
-  name: string;
-  engine: string;
-}
-
-/** The most live registrations one `live.source.list` call answers. */
-export const LIVE_SOURCES_MAX = 1000;
-
-/** A namespace's live registrations, the first `LIVE_SOURCES_MAX`. */
-export function listLiveSources(id: Ns, opts: RequestOpts = {}): Promise<{ sources: LiveSourceEntry[] }> {
-  return post("/v1/live.source.list", { org: id.org, namespace: id.namespace, limit: LIVE_SOURCES_MAX }, opts.signal);
 }
 
 export async function inspectKnowledgeSource(
@@ -307,18 +325,21 @@ export async function removeKnowledgeSource(
 /** Records a sync request. `acceptAbsent`: the request also accepts the loss of the copies
  *  an assigned source's held retirement keeps, which takes a turn that lists every
  *  document, so `full` is sent true whatever it says. A server a release behind names
- *  `accept_absent` in the answer's `ignored_args` and records a plain full request. */
+ *  `accept_absent` in the answer's `ignored_args` and records a plain full request.
+ *  `retry`: the failure classes whose given-up items get one more try, sent without
+ *  `full`, which the server refuses beside it. */
 export async function syncKnowledgeSourceNow(
   id: Ns,
   name: string,
   full: boolean,
   acceptAbsent = false,
+  retry?: FailureClass[],
 ): Promise<KnowledgeSourceSyncNowResult> {
   return post<KnowledgeSourceSyncNowResult>("/v1/knowledge.source.sync_now", {
     org: id.org,
     namespace: id.namespace,
     name,
-    ...(acceptAbsent ? { full: true, accept_absent: true } : { full }),
+    ...(retry?.length ? { retry } : acceptAbsent ? { full: true, accept_absent: true } : { full }),
   });
 }
 
@@ -494,11 +515,10 @@ export function previewWorkerSource(
   setup: WorkerSourceSetupBody,
   opts: RequestOpts = {},
 ): Promise<WorkerSourcePreview> {
-  const bound = AbortSignal.timeout(LONG_CALL_MS);
   return post(
     "/v1/knowledge.source.worker_preview",
     { org: id.org, namespace: id.namespace, ...setup },
-    opts.signal ? AbortSignal.any([opts.signal, bound]) : bound,
+    longSignal(opts.signal),
   );
 }
 

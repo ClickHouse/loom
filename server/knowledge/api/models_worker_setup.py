@@ -28,7 +28,8 @@ from server.knowledge.domain.mcp_worker_setup import (
     listing_query,
 )
 from server.knowledge.domain.mcp_worker_source import NO_DECLARATION, WorkerMode
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
 _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
@@ -129,7 +130,7 @@ class WorkerProfilesOutput(BaseModel):
     )
 
 
-class WorkerAccountsInput(ReplyChars):
+class WorkerAccountsInput(ReplyResume):
     """List the worker profiles the collection approves, with the caller's own account."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -369,7 +370,7 @@ class WorkerDisconnectOutput(BaseModel):
     )
 
 
-class WorkerResourcesInput(BaseModel):
+class WorkerResourcesInput(PerItemInput):
     """List or search the resources of the caller's own worker account; nothing is stored."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -432,7 +433,7 @@ class WorkerResourcesOutput(BaseModel):
     )
 
 
-class WorkerCapabilitiesInput(ReplyChars):
+class WorkerCapabilitiesInput(ReplyResume):
     """Read what the server behind the caller's own worker account supports; nothing is stored."""
 
     model_config = ConfigDict(hide_input_in_errors=True)

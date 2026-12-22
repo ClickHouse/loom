@@ -60,6 +60,18 @@ const DOC = {
 };
 const CHECKED = [check({ note: "Loom has checked acme/api up to 0123456789ab" })];
 
+/** The first page of a read of `text` served by range, with the rest still to read. */
+const partOf = (text: string) => ({
+  range: { char_start: 0, char_end: text.length, line_start: 1, line_end: 6 },
+  body_total: text.length * 2,
+  complete: false,
+  cut: {
+    reason: "reply_budget",
+    remaining: text.length,
+    next: { op: "knowledge.get", arguments: { source_uri: URI, namespace: "team", reply_offset: text.length } },
+  },
+});
+
 async function settle() {
   for (let i = 0; i < 3; i++)
     await act(async () => {
@@ -262,6 +274,34 @@ describe("The Library's stale sections", () => {
     expect(Object.hasOwn(sent, "expected_revision") ? { expected_revision: sent.expected_revision } : {}).toEqual(
       guard,
     );
+  });
+
+  // Fails when a document whose marks its list row, read earlier, did not name stays a page:
+  // a callout past the first page would have no section to sit at.
+  it("reads a document again whole when its first page finds marks the row did not name", async () => {
+    api.listKnowledge.mockResolvedValue({ rows: [{ ...ROW, marks: [] }], next_cursor: null, checked: CHECKED });
+    api.getKnowledge.mockResolvedValueOnce({ ...DOC, ...partOf(TEXT) }).mockResolvedValueOnce({
+      ...DOC,
+      range: { char_start: 0, char_end: TEXT.length, line_start: 1, line_end: 6 },
+      body_total: TEXT.length,
+      complete: true,
+    });
+    const dialog = await openSetup();
+    expect(api.getKnowledge.mock.calls.map(([, , opts]) => opts)).toEqual([{ replyChars: 100_000 }, {}]);
+    expect(within(dialog).getByRole("region", { name: "Setup > Config" })).toBeVisible();
+    expect(within(dialog).getByText("Characters 1–72 of 72. Complete")).toBeVisible();
+  });
+
+  // Fails when a text read in part prefills Replace…: a save would write the part as the
+  // whole text.
+  it("opens a callout's Replace… empty over a text read in part", async () => {
+    api.getKnowledge.mockResolvedValue({ ...DOC, ...partOf(TEXT) });
+    const dialog = await openSetup();
+    const callout = within(dialog).getByRole("region", { name: "Setup > Config" });
+    await userEvent.click(within(callout).getByRole("button", { name: "Replace…" }));
+    await settle();
+    const form = screen.getByRole("dialog", { name: "Replace content" });
+    expect(within(form).queryByDisplayValue(/Edit config\.yaml\./)).toBeNull();
   });
 
   it("opens a link to a marked section (the worklist's) at its callout, and drops the mark from the address", async () => {

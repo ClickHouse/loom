@@ -45,13 +45,12 @@ from server.core.error_summary import error_summary
 from server.core.errors import ValidationError
 from server.core.repo_base import _CHClient
 from server.core.schema import table_rebuild
-from server.core.seal import SEALED
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import DEFINITION, is_searchable_type
 from server.memory.domain.promotion_source import parse_promotion_source
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.domain.sealed_memory import VALUE_LEN, key_sql, open_row, seal_row
+from server.memory.domain.sealed_memory import key_sql, open_row, seal_row
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.store.pg_memory import bfloat16_floats
 from server.memory.store.rows import (
@@ -327,16 +326,21 @@ async def head_versions(keys: Sequence[tuple[str, str, str]]) -> dict[tuple[str,
 
 
 # The heads whose current row was promoted from `entry` ($2) and is its copy (content hash
-# $3): the redaction's scrub of their value ($4), a sealed row's ciphertext with it, as
-# `pg_memory` scrubs a memory row.
-_REDACT_HEADS = f"""
-UPDATE loom.shared_current c
-SET row = (c.row - '{SEALED}' - '{VALUE_LEN}') || jsonb_build_object('value', $4::text),
-    updated_at = now()
+# $3), locked in key order: the rows a redaction scrubs.
+_REDACTED_HEADS = """
+SELECT c.namespace, c.memory_key, c.memory_id FROM loom.shared_current c
 WHERE c.org = $1 AND c.content_sha256 = $3 AND c.row IS NOT NULL
   AND (c.namespace, c.memory_key) IN (
     SELECT s.namespace, s.memory_key FROM loom.shared_sources s
     WHERE s.org = $1 AND s.entry = $2)
+ORDER BY c.namespace, c.memory_key FOR UPDATE OF c
+"""
+# Their scrub: the cleared value sealed under each head's key ($4) in place of the text, as
+# `pg_memory` scrubs a memory row.
+_REDACT_HEADS = """
+UPDATE loom.shared_current c SET row = c.row || s.sealed, updated_at = now()
+FROM unnest($2::text[], $3::text[], $4::jsonb[]) AS s(namespace, memory_key, sealed)
+WHERE c.org = $1 AND (c.namespace, c.memory_key) = (s.namespace, s.memory_key)
 """
 _COPIES_OF = (
     "SELECT DISTINCT namespace, memory_key FROM loom.shared_sources WHERE org = $1 AND entry = $2"
@@ -346,11 +350,24 @@ _COPIES_OF = (
 async def redact(conn: Any, org: str, entry: str, content_sha256: str, value: str) -> int:
     """In a redaction's transaction: each head whose current row is the redacted
     version's copy (promoted from `entry`, with its `content_sha256`; none for '') gets
-    `value` in place of its text, and each head whose current sources name `entry` gets a
-    ready job built from it as it now stands, so a head whose pending job the redaction's
-    scrub emptied still reaches the projection. Returns the jobs enqueued."""
+    `value` in place of its text, sealed under the head's content key, and each head whose
+    current sources name `entry` gets a ready job built from it as it now stands, so a head
+    whose pending job the redaction's scrub emptied still reaches the projection. Returns
+    the jobs enqueued."""
     if content_sha256:
-        await conn.execute(_REDACT_HEADS, org, entry, content_sha256, value)
+        heads = await conn.fetch(_REDACTED_HEADS, org, entry, content_sha256)
+        # Read after the row locks, so a key a commit they waited for made is seen.
+        refs = [(org, str(h["namespace"]), h["memory_id"]) for h in heads]
+        keys = await content_keys.stored_keys(conn, refs)
+        if len(keys) < len(set(refs)):
+            raise RuntimeError("a shared head to redact has no content key")
+        await conn.execute(
+            _REDACT_HEADS,
+            org,
+            [h["namespace"] for h in heads],
+            [h["memory_key"] for h in heads],
+            [seal_row({"value": value}, keys[ref]) for ref in refs],
+        )
     copies = await conn.fetch(_COPIES_OF, org, entry)
     return await enqueue_head_jobs(conn, org, [(r["namespace"], r["memory_key"]) for r in copies])
 
@@ -599,22 +616,8 @@ _LIVE_DEFINITION = (
     "AND c.row IS NOT NULL AND c.row->>'tombstoned_at' IS NULL AND c.row->>'memory_type' = $5"
 )
 _DEFINITIONS = (
-    f"SELECT c.row, {key_sql('c')} AS content_key FROM loom.shared_current c "
+    f"SELECT c.memory_key, c.row, {key_sql('c')} AS content_key FROM loom.shared_current c "
     f"WHERE {_LIVE_DEFINITION}"
-)
-# Their names: a plain value's `term` and `aliases`, taken out here so that no other part
-# of it leaves the store. A sealed row comes whole, to be opened, and so does one whose
-# value Postgres does not read as JSON though `json.loads` does (NaN, `\u0000`). OFFSET 0
-# keeps the planner from copying the parse into each of the four uses of `v.value`.
-_DEFINITION_NAMES = (
-    "SELECT c.memory_key, c.row->'promoted_from' AS promoted_from, "
-    "c.row->>'promoted_at' AS promoted_at, c.row->>'promotion_event' AS promotion_event, "
-    "jsonb_build_object('term', v.value->'term', 'aliases', v.value->'aliases') AS names, "
-    "CASE WHEN v.value IS NULL THEN c.row END AS row, "
-    f"CASE WHEN v.value IS NULL THEN {key_sql('c')} END AS content_key "
-    "FROM loom.shared_current c CROSS JOIN LATERAL (SELECT CASE WHEN "
-    "pg_input_is_valid(c.row->>'value', 'jsonb') THEN (c.row->>'value')::jsonb END AS value "
-    f"OFFSET 0) v WHERE {_LIVE_DEFINITION}"
 )
 
 
@@ -639,25 +642,23 @@ async def definitions(
     recently promoted first, at most `limit`. A namespace holds at most its ceiling of live
     definitions, which promotion keeps."""
     found = await (pg if conn is None else conn).fetch(
-        _DEFINITION_NAMES, *_definition_args(org, namespace)
+        _DEFINITIONS, *_definition_args(org, namespace)
     )
     out = []
     for r in found:
-        names = r["names"]
-        if r["row"] is not None:
-            # Opening decrypts and parses the whole value: a turn of the loop before each.
-            await asyncio.sleep(0)
-            names = open_row(r["row"], r["content_key"]).get("value")
-        term, aliases = _definition_names(names)
-        promoted_at = r["promoted_at"]
+        # Opening decrypts and parses the whole value: a turn of the loop before each.
+        await asyncio.sleep(0)
+        row = open_row(r["row"], r["content_key"])
+        term, aliases = _definition_names(row.get("value"))
+        promoted_at = row.get("promoted_at")
         out.append(
             {
                 "memory_key": r["memory_key"],
                 "term": term,
                 "aliases": aliases,
-                "promoted_from": list(r["promoted_from"] or []),
+                "promoted_from": list(row.get("promoted_from") or []),
                 "promoted_at": datetime.fromisoformat(promoted_at) if promoted_at else None,
-                "promotion_event": r["promotion_event"],
+                "promotion_event": row.get("promotion_event"),
             }
         )
     _newest_first(out)
@@ -714,6 +715,33 @@ async def head_rows(
     return {
         (r["namespace"], r["memory_key"]): decode_row(open_row(r["row"], r["content_key"]))
         for r in found
+    }
+
+
+class PromotedHead(NamedTuple):
+    """A promoted row's head (`promoted_heads`): its own memory id, which no memory row
+    holds, and its promotion time (a demote keeps it; a writer's placeholder has none)."""
+
+    memory_id: str
+    promoted_at: datetime | None
+
+
+async def promoted_heads(org: str, namespace: str, keys: Sequence[str]) -> dict[str, PromotedHead]:
+    """The head of each of `keys` in `namespace`, a tombstone included, by key; a key with
+    no head is left out."""
+    named = sorted({k for k in keys if not pg.unstorable_key([org, namespace, k])})
+    if not named:
+        return {}
+    found = await pg.fetch(
+        "SELECT memory_key, memory_id::text AS memory_id,"
+        " (row->>'promoted_at')::timestamp AS promoted_at FROM loom.shared_current "
+        "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[])",
+        org,
+        namespace,
+        named,
+    )
+    return {
+        str(r["memory_key"]): PromotedHead(str(r["memory_id"]), r["promoted_at"]) for r in found
     }
 
 

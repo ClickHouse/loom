@@ -114,7 +114,7 @@ overview](system-overview.md#deployment-topology).
   client and the migration runner pin `session_timezone = 'UTC'` and bind aware params
   in UTC: a server whose `<timezone>` is something else reads and writes the same
   instants.
-- **Retries never duplicate.** Every insert carries an `insert_deduplication_token` from
+- **Retries never duplicate.** An insert carries an `insert_deduplication_token` from
   the batch and a per-batch nonce (`insert_dedup_token`), so a retry after a dropped socket
   lands the batch once. An async insert is deduplicated by that token only, never by
   content, so two identical rows in one flush window both land. The token takes the
@@ -122,7 +122,14 @@ overview](system-overview.md#deployment-topology).
   given batched settings under a lease, or into a table whose writes carry unknown
   columns, is sent synchronously and deduplicated as a synchronous one. A caller that
   passes its own token names the row's identity instead, so two writers of one row land it
-  once: `conversation.save_message` writes a new transcript row this way.
+  once: `conversation.save_message` writes a new transcript row this way. An
+  `INSERT … SELECT` whose retry selects again what is left, such as a page of a source's
+  link retraction, is sent with no token (`execute(dedup=False)`): ClickHouse names each
+  block of a tokened insert by its index, so a retry after an attempt that committed some
+  blocks would drop as many of its own, whatever they hold. The retraction's retry starts
+  at the page a cut attempt was in, and its link statement writes again the tombstones
+  that attempt committed on the page, so their end rows land even when the view's block
+  was lost ([writing links](links.md#writing-links)).
 
 ### Batched inserts
 
@@ -2650,11 +2657,13 @@ versions.
   mutations: `memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry
   projections, so the decision purge removes their rows with `ALTER TABLE ... DELETE`,
   listed in `tests/unit/test_clickhouse_mutation_inventory.py`, and never waits for them.
-  It sends a table's mutation only while none of that table runs, and
-  `decision_purge.mutations_behind` tells its caller to defer while a table holds
-  `MUTATIONS_AHEAD_PER_TABLE` (2) unfinished mutations, any writer's. The history's
-  mutation is sent only once no entity table holds a row of the key's ids: until it
-  finishes, the history is what names every id the key held. The decision purge runs its
+  It sends a table's mutation only while none of that table runs, one statement for a
+  group's rows or for those of every writer of a derived purge call (the history's bound
+  by identity and key), binding what one form field holds and leaving the rest to a later
+  call, and `decision_purge.mutations_behind` tells its caller to defer
+  while a table holds `MUTATIONS_AHEAD_PER_TABLE` (2) unfinished mutations, any writer's.
+  A row's history mutation is sent only once no entity table holds a row of its ids:
+  until it finishes, the history is what names every id the key held. The decision purge runs its
   deletes inside the rule-256 fence a forget takes (the namespace's gate and every
   stripe). Under the ClickHouse authority no write of the extractor's namespace lands
   between them. Under Postgres a delivery's send holds no stripe: the purge waits out the
@@ -2734,6 +2743,11 @@ versions.
   erasure. The other tables are narrow and keep `ALTER TABLE … DELETE`: its rewrite is
   cheap, and the bytes leave when it finishes. The saga polls each mutation by an embedded
   tag, and a residue census checks the result.
+- **A user erasure's verifier rewrite** (`verified_by.scrub`) is an `ALTER TABLE … UPDATE`
+  of `verified_by` alone on `loom.memory` and `loom.memory_versions`, over the rows of
+  any writer in the org that name the user as their verifier. It keeps each row's
+  version, so a `FINAL` read serves the same row with `<erased>` as its verifier, and the
+  census counts the rows that still name the user.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
@@ -2976,6 +2990,12 @@ send the same `query_id`. A carried insert prefixes it with `loom-carry/<process
 statement-shape hash and the first 200 characters; a statement that carries a secret, or
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
+A step whose reads are told apart from the rest of its request runs them under
+`server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
+tag and so keeps the operation and the request id first: `namespace.tune <id>
+code.domain_types` for the reads that draft entity types from code, and `facts.traverse
+<id> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
+names they reach.
 
 ```sql
 -- ClickHouse work per operation over the last hour
@@ -3344,9 +3364,10 @@ token or a reader a row's access list leaves out, or passes an erasure with rows
 live. Such a statement runs inside `ch.decision_reads()`, which adds
 `use_query_condition_cache = 0` over a caller's own value as each statement in the block is
 built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
-funnels that do are the erasure residue census, the speaker erasure's census, the org
-deletion's residue count, the residue count of a released hold's documents and the whole
-speaker release runner, the directory read of a person's spellings, the revocation
+funnels that do are the erasure residue census, the speaker erasure's census and its read
+of the copies below the head of a passage gone since the preview, the org deletion's
+residue count, the residue count of a released hold's documents and the whole speaker
+release runner, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the
 restricted or closed directory rows of one org and of several, the provisioning decision
 of a cell that requires SCIM provisioning (under the Postgres authority its reads of the
@@ -3357,15 +3378,35 @@ and `loom cell update` with every ClickHouse statement built in its block
 commands require, its reads are Postgres statements), a mirror's per-row permission check
 and its admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
-stored copies, the idempotency replay read, the keyed revision lookup of a memory
-update resend, the read of the instance transfers' org index a reconcile after a
-Postgres restore ends a transfer by and the registry read the vocabulary reconcile pass
-makes under a retired repository's lease before it deletes the repository's ref rows
-(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
+stored copies, the reads of a namespace's withhold cards, their sources and clocks, and of
+the tags of the addresses a read holds while a native source is withheld, every statement
+a task sends once it has built the term that leaves a withheld native source out
+(`copy_freshness.Withheld.sql`, until the request ends, or the worker's next pass), the
+idempotency replay read, the keyed revision lookup of a memory update resend and the read
+of the instance transfers' org index a reconcile after a Postgres restore ends a transfer
+by (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its
+own).
+
+The repository registry's reads that decide are funnels too (Postgres statements under the
+Postgres authority):
+
+| Read                                                            | What its answer decides                                                                                                                                                                               |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| whether a namespace is a repository's                           | the authorization gate asks it before platform or org admin authority covers a namespace, and the vocabulary reconcile pass asks it under a retired repository's lease before it deletes its ref rows |
+| the registry's rows, read into the snapshot each process serves | the gate checks the snapshot, the reconcile pass lists retired repositories from it and an add checks it for a duplicate branch while holding the branch claim                                        |
+| the count of an org's repositories                              | the repository cap admits or refuses an add                                                                                                                                                           |
+| the row `code.repo.set_access` reads                            | the change is refused as removed, or replaces the row                                                                                                                                                 |
+| the row the registrar reads                                     | a namespace's directory row is registered, opened, narrowed or widened                                                                                                                                |
+| the live row of a page entry                                    | its removal writes it inactive                                                                                                                                                                        |
+| the active rows a host's sweeps list                            | the mirrors, checkouts and caches the sweeps keep                                                                                                                                                     |
+| the namespaces the registry or the directory classes restricted | `loom sql-access` refuses a grant whose scope names one                                                                                                                                               |
+
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
-cache skips. No statement under `server/` turns the query cache or the condition cache on,
-in SQL text, a settings mapping or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
+cache skips. Two registry reads keep it too: the repository counts of a quota report and
+the join policy the retirement row of an operator entry keeps. No statement under
+`server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
+or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`tests/unit/test_clickhouse_statement_lint.py`).
 
 ## Invariants

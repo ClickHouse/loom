@@ -7,6 +7,7 @@ The plan's reads are stood in; each test records what they were asked.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -63,7 +64,9 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> _Asked:
     async def narrow_to(org: str, namespaces: list[str]) -> None:
         got.consent.append((org, list(namespaces)))
 
-    async def knowledge(input: Any, repo_namespace: str) -> tuple[str, ReadPlan]:
+    async def knowledge(
+        input: Any, repo_namespace: str, _scope: Any = None
+    ) -> tuple[str, ReadPlan]:
         # Recorded with the consent narrowed before it, which the scope must follow.
         got.knowledge.append((input.namespace_scope, repo_namespace, len(got.consent)))
         return "scope", ReadPlan(input.org)
@@ -117,8 +120,34 @@ async def test_a_caller_with_no_tracker_namespace_has_no_tracker_section(
     namespace, so the answer names a leg that does not exist for them."""
     plan = await loom_plan.build_plan(_input())
     assert asked.trackers == 1
-    assert plan.sections == {"memory", "knowledge", "profile", "conversations"}
+    assert plan.sections == {"memory", "knowledge", "profile", "conversations", "catalog"}
     assert plan.tracker is None
+
+
+async def test_the_catalogue_is_a_first_page_section_a_request_or_the_deployment_leaves_out(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a first page that names no sections misses the catalogue, when a later
+    page or a request that leaves it out of `sections` plans it, or when
+    `mcp_loom_search_catalog_enabled` off still plans it unasked: a request that names it
+    then plans it, and its section answers it skipped as not configured."""
+    from server.knowledge.app import catalog_section
+    from server.settings import settings
+
+    async def sections(**fields: Any) -> frozenset[str]:
+        return (await loom_plan.build_plan(_input(**fields))).sections
+
+    assert "catalog" in await sections()
+    assert await sections(sections=["catalog"]) == {"catalog"}
+    assert "catalog" not in await sections(sections=["memory", "knowledge"])
+    assert "catalog" not in await sections(page="p_next")
+    assert await sections(sections=["catalog", "memory"], page="p_next") == {"memory"}
+    monkeypatch.setattr(settings, "mcp_loom_search_catalog_enabled", False)
+    assert "catalog" not in await sections()
+    named = await loom_plan.build_plan(_input(sections=["catalog"]))
+    assert named.sections == {"catalog"}
+    leg = catalog_section.CatalogSection().applies(named)
+    assert leg is not None and (leg.state, leg.reason) == ("skipped", "not_configured")
 
 
 async def test_a_request_without_the_tracker_section_prepares_no_tracker_search(
@@ -209,3 +238,167 @@ async def test_the_knowledge_scope_is_prepared_after_consent_for_a_section_that_
     for fields in ({"sections": ["memory", "profile"]}, {"reviewed_only": True}):
         assert (await loom_plan.build_plan(_input(**fields))).knowledge is None
     assert asked.knowledge == []
+
+
+async def test_a_source_filter_may_select_the_catalogue_alone(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `sources` with the catalogue as its one section is refused as a filter
+    no section applies, or the catalogue does not get the scope the plan resolved, the
+    namespaces and sources it reads with no second resolution."""
+    from server.knowledge.app import knowledge_search
+    from server.knowledge.app.knowledge_search import SearchScope
+    from server.knowledge.app.source_filter import SourceSelection
+
+    selection = SourceSelection.of(())
+    scope = SearchScope((HOME,), (), selection)
+
+    async def resolve(_input: Any, **_kw: Any) -> SearchScope:
+        return scope
+
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve)
+    plan = await loom_plan.build_plan(_input(sections=["catalog"], sources=["wiki"]))
+    assert plan.sections == {"catalog"} and plan.source_scope is scope
+    assert plan.selection is selection
+
+
+T = datetime(2026, 1, 5, tzinfo=UTC)
+
+
+def _skips(plan: Any) -> dict[str, str | None]:
+    """The reason each registered section `plan` lists reports itself skipped for, None
+    for one that runs."""
+    import server.memory.app.loom_search.fanout  # noqa: F401 — registers the sections
+    from server.memory.app.loom_search.sections import _SECTIONS
+
+    out: dict[str, str | None] = {}
+    for name, section in _SECTIONS.items():
+        skipped = section.applies(plan)
+        out[name] = None if skipped is None else skipped.reason
+    return out
+
+
+async def test_a_named_set_is_refused_beside_a_time_field(asked: _Asked) -> None:
+    """Fails when a record time is served over a named set, which reads today's grants
+    of namespaces a past search reads only one of."""
+    from server.core.errors import PastTimeUnsupportedError
+
+    with pytest.raises(PastTimeUnsupportedError, match="namespaces"):
+        await loom_plan.build_plan(_input(namespaces=["kb"], known_as_of=T))
+    assert asked.consent == []
+
+
+async def test_at_a_record_time_documents_answer_and_todays_sections_are_skipped(
+    asked: _Asked,
+) -> None:
+    """Fails when a search at a record time leaves its documents out, or runs a section
+    that reads only what is held now instead of naming it `not_at_record_time`."""
+    asked.repo_namespace = "repo"
+    asked.tracker = _TRACKER
+    plan = await loom_plan.build_plan(_input(known_as_of=T, live=False))
+    assert plan.instants is not None and plan.knowledge_at is not None
+    assert (plan.knowledge_at.known_as_of, plan.knowledge_at.namespace_scope) == (T, "this")
+    assert (plan.namespace_scope, plan.namespaces, plan.repo_namespace) == ("this", (HOME,), "")
+    assert asked.trackers == 0 and asked.knowledge == []
+    skips = _skips(dataclasses.replace(plan, sections=frozenset({"live", *plan.sections})))
+    assert skips["memory"] is None and skips["knowledge"] is None
+    for name in ("profile", "conversations", "tracker", "catalog", "live"):
+        assert skips[name] == "not_at_record_time", name
+
+
+async def test_at_a_validity_time_documents_are_skipped_too(asked: _Asked) -> None:
+    """Fails when documents, which hold no validity time, answer an `as_of` search."""
+    plan = await loom_plan.build_plan(_input(as_of=T))
+    assert plan.instants is not None and plan.knowledge_at is None
+    skips = _skips(plan)
+    assert skips["memory"] is None
+    assert skips["knowledge"] == "not_at_record_time"
+
+
+async def test_a_sent_search_mode_reaches_the_memory_search(asked: _Asked) -> None:
+    """Fails when a `search_mode` the caller sent is dropped on the memory section, or
+    an unsent one overrides memory's own default."""
+    from server.memory.app.loom_search import fanout
+
+    sent = fanout._memory_input(await loom_plan.build_plan(_input(search_mode="lexical")))
+    assert sent.search_mode == "lexical"
+    unsent = fanout._memory_input(await loom_plan.build_plan(_input()))
+    assert "search_mode" not in unsent.model_fields_set
+
+
+def _readable(monkeypatch: pytest.MonkeyPatch, readable: set[str]) -> list[list[str]]:
+    """Stand in `readable_named` with the caller reading `readable`; the name lists it
+    was asked, each counting the rest unread."""
+    named: list[list[str]] = []
+
+    async def readable_named(org: str, namespace: str, names: list[str]) -> Any:
+        named.append(names)
+        return [n for n in names if n in readable], len([n for n in names if n not in readable])
+
+    monkeypatch.setattr(loom_plan, "readable_named", readable_named)
+    return named
+
+
+async def test_a_named_set_reads_its_readable_names_alone(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a named set's consent, code repository or tracker reach past its
+    readable names, or its unread names go uncounted. A listed repository is one of the
+    names: no repository search of its own is prepared beside the knowledge search,
+    which would read every name of the set again without the request's tags."""
+    named = _readable(monkeypatch, {"kb", "tracker-a", "repo"})
+    asked.repo_namespace = "repo"
+    asked.tracker = TrackerSearchPlan(ORG, ("tracker-a", "tracker-b"), math.inf, 2)
+    names = ["kb", "tracker-a", "restricted", "repo", "missing"]
+    plan = await loom_plan.build_plan(_input(namespaces=names))
+    assert named == [names]
+    assert (plan.named, plan.unread_count) == (("kb", "tracker-a", "repo"), 2)
+    assert plan.repo_namespace == ""
+    assert asked.knowledge == [("all_mine", "", 1)]
+    assert isinstance(plan.tracker, TrackerSearchPlan)
+    assert plan.tracker.namespaces == ("tracker-a",)
+    assert asked.consent == [(ORG, ["kb", "tracker-a", "repo"])]
+
+
+async def test_a_named_set_the_caller_reads_none_of_reads_nothing(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request naming only namespaces the caller cannot read, or that do not
+    exist, reads a fan-out, a repository, its sources, the tracker or a knowledge scope,
+    or refuses a source it can no longer resolve, instead of skipping every section."""
+    from server.knowledge.app import knowledge_search
+
+    async def unresolved(_input: Any, **_k: Any) -> Any:
+        raise AssertionError("no source is resolved over no namespace")
+
+    monkeypatch.setattr(knowledge_search, "resolve_scope", unresolved)
+    _readable(monkeypatch, set())
+    asked.repo_namespace = "repo"
+    asked.tracker = _TRACKER
+    plan = await loom_plan.build_plan(_input(namespaces=["restricted", "missing"], sources=["s1"]))
+    assert (plan.named, plan.unread_count) == ((), 2)
+    assert (plan.namespaces, plan.repo_namespace, plan.tracker, plan.knowledge) == (
+        (),
+        "",
+        None,
+        None,
+    )
+    assert asked.trackers == 0 and asked.knowledge == [] and asked.consent == []
+    assert "knowledge" in plan.sections
+
+
+def test_the_memory_search_is_addressed_inside_what_its_leg_reads() -> None:
+    """Fails when the memory search is addressed to a namespace its leg names unread or
+    does not read, whose rows its term leg and graph seeds would serve: under a named set
+    that leaves the addressed namespace out, or lists it past the memory limit, it is
+    addressed to the set's first name."""
+    from server.memory.app.loom_search.fanout import memory_home
+
+    plan: Any = SimpleNamespace(namespace=HOME, named=None, namespaces=(HOME, "team-x"))
+    assert memory_home(plan) == HOME
+    plan.named, plan.namespaces = ("kb", HOME, "ops"), ("kb", HOME)
+    assert memory_home(plan) == HOME
+    plan.named, plan.namespaces = ("kb", "ops", HOME), ("kb", "ops")
+    assert memory_home(plan) == "kb"
+    plan.named, plan.namespaces = ("kb", "ops"), ("kb", "ops")
+    assert memory_home(plan) == "kb"

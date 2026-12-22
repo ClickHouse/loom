@@ -54,7 +54,6 @@ from server.core.errors import (
     SourceReplacedError,
     ValidationError,
 )
-from server.core.hashing import sha256_text
 from server.core.listed_names import quoted_name
 from server.core.ttl_cache import TtlCache
 from server.identity.app import namespace_classification, registration
@@ -66,7 +65,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
-from server.knowledge.app import mirrors, source_controls, source_gates, source_probes
+from server.knowledge.app import (
+    mirrors,
+    source_controls,
+    source_gates,
+    source_notices,
+    source_probes,
+)
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import kinds, slack_follow
@@ -156,7 +161,11 @@ def require_add_fields(input: KnowledgeSourceAddInput, kind: str) -> int:
     0 for another kind, which takes neither of the slack options."""
     if kind != "slack":
         if input.backfill_days is not None or input.members_notified:
-            raise BadConfigError("backfill_days and members_notified: a slack source's options")
+            raise BadConfigError(
+                "a recording source takes backfill_days and participants_notified in config"
+                if kind == "recording"
+                else "backfill_days and members_notified: a slack source's options"
+            )
         return 0
     if input.credential_mode != "shared":
         raise BadConfigError(
@@ -189,7 +198,9 @@ async def require_attested(
         retention_days=retention_days,
         audience=audience,
     )
-    raise BadConfigError(MEMBERS_NOT_NOTIFIED, reason="members_not_notified", notice=notice)
+    raise source_notices.notice_required(
+        notice, message=MEMBERS_NOT_NOTIFIED, reason="members_not_notified"
+    )
 
 
 def audience_of(options: Mapping[str, Any]) -> str:
@@ -340,13 +351,16 @@ async def write_own(
     full: bool = False,
 ) -> dict[str, Any]:
     """Merge `keys` into the sync state `state_of` read under the lease and, with `ask`,
-    a sync request, full with `full` or while a full one waits: the request written, {}
-    without one. A mirrored source keeps its channels under its mirror and its request in
-    its namespace row, which the turn reads it from, and where a waiting one is read."""
+    a sync request, full with `full`, merged over the one waiting
+    (`sources.request_for_change`): the request written, {} without one. A mirrored
+    source keeps its channels under its mirror and its request in its namespace row,
+    which the turn reads it from, and where a waiting one is read."""
     request: dict[str, Any] = {}
     if not domain.slack_mirrored(src):
         if ask:
-            request = source_ops._asked(full=full or source_ops._full_request_waiting(state))
+            request = source_ops.request_for_change(
+                domain.json_object(state.get("detail", "")), full=full
+            )
         if keys or request:
             await source_ops._update_state(src, state, {**keys, **request})
         return request
@@ -365,7 +379,9 @@ async def write_own(
         )
     if ask:
         row = await source_ops._read_state(src)
-        request = source_ops._asked(full=full or source_ops._full_request_waiting(row))
+        request = source_ops.request_for_change(
+            domain.json_object(row.get("detail", "")), full=full
+        )
         await source_ops._update_state(src, row, request)
     return request
 
@@ -399,18 +415,6 @@ async def _auth(credential: str) -> slack.SlackAuth:
             return await slack.auth_test(slack.parse_credential(credential))
         except slack.VendorError as e:
             raise source_probes._slack_refusal(e) from None
-
-
-async def _title(org: str, namespace: str) -> str | None:
-    """The namespace's title as a notice names it; None when it could not be read."""
-    # Imported here: server.identity.app.namespace imports server.knowledge.app.sources.
-    from server.identity.app.namespace import namespace_title
-
-    try:
-        return await namespace_title(org, namespace)
-    except Exception as e:  # noqa: BLE001 — an unread title answers no notice, never a guessed one
-        log.warning("slack notice of %s: the namespace title was not read: %s", namespace, e)
-        return None
 
 
 def _notice(
@@ -448,7 +452,7 @@ async def notice_for(
     with these options; '' when a read it needs failed, so a client offers no
     attestation of a notice it could not show."""
     return _notice(
-        await _title(org, namespace),
+        await source_notices.namespace_title(org, namespace),
         backfill_days=backfill_days,
         mining=mining,
         retention_days=retention_days,
@@ -493,7 +497,7 @@ async def follow_notice(src: KnowledgeSource, controls: Controls | None, backfil
     reading a waiting or rejoined channel only while it matches, so reading starts under
     the notice its members were shown."""
     return _source_notice(
-        await _title(src.org, src.namespace),
+        await source_notices.namespace_title(src.org, src.namespace),
         controls,
         backfill_days=backfill_days,
         mining=domain.mines(src),
@@ -501,31 +505,12 @@ async def follow_notice(src: KnowledgeSource, controls: Controls | None, backfil
     )
 
 
-def notice_sha256(notice: str) -> str:
-    """The SHA-256 of a notice as a followed channel's confirmation stores it; '' for a
-    notice not built, which no confirmation names."""
-    return sha256_text(notice) if notice else ""
-
-
 async def follow_notice_sha256(src: KnowledgeSource, detail: dict[str, Any]) -> str:
     """The SHA-256 of the notice a confirmation of `src`'s followed channels names now, as
     `confirm_channels` hashes it, `detail` being its sync state's (`config_of` reads the
     window there); '' when the notice was not built."""
     backfill: int = config_of(src, detail)["backfill_days"]
-    return notice_sha256(await follow_notice(src, await _controls(src), backfill))
-
-
-async def _attested_title(org: str, namespace: str, attested: bool) -> str | None:
-    """The namespace title a notice names. A write the caller attests is refused, before
-    it writes, when the title was not read: its audit row records which notice the
-    members were shown, and an empty one names none."""
-    title = await _title(org, namespace)
-    if title is None and attested:
-        raise BackendUnavailableError(
-            "the namespace title was not read, so the notice to channel members could not be "
-            "built and nothing was written; retry"
-        )
-    return title
+    return source_notices.notice_sha256(await follow_notice(src, await _controls(src), backfill))
 
 
 def _label(channel: str, name: str) -> str:
@@ -589,7 +574,7 @@ async def add_answer(
         return {}
     # A real add with a channel carries the attestation: `require_attested` refused one
     # without it.
-    title = await _attested_title(
+    title = await source_notices.attested_title(
         input.org, input.namespace, input.members_notified and not input.dry_run
     )
     notice = _notice(
@@ -727,7 +712,7 @@ def channels_answer(
         return answer
     follow = slack_follow.FollowItem.of(held)
     confirmed = slack_follow.confirmations(detail.get("follow_confirmed"))
-    digest = notice_sha256(notice)
+    digest = source_notices.notice_sha256(notice)
     followed = []
     for cid, raw in entries.items():
         entry = slack_domain.channel_entry(raw if isinstance(raw, dict) else None)
@@ -834,7 +819,7 @@ async def listed(
     detail = domain.json_object((state or {}).get("detail", ""))
     backfill = config_of(src, detail)["backfill_days"]
     if src.namespace not in titles:
-        titles[src.namespace] = await _title(src.org, src.namespace)
+        titles[src.namespace] = await source_notices.namespace_title(src.org, src.namespace)
     notice, retention = "", 0
     if view is None and not domain.served(src):
         # A mirrored source takes no governance view: its notice names the controls'
@@ -940,7 +925,7 @@ def follow_answer(
     confirmed = slack_follow.confirmations(detail.get("follow_confirmed"))
     follow = slack_follow.FollowItem.of(item)
     waiting, oldest = slack_follow.pending_summary(
-        entries, confirmed, follow, notice_sha256(notice)
+        entries, confirmed, follow, source_notices.notice_sha256(notice)
     )
     skipped = detail.get("follow_skipped")
     named = [str(n) for n in skipped] if skipped_names and isinstance(skipped, list) else []
@@ -1178,7 +1163,7 @@ async def _require_attested_update(
         return
     mining = domain.mines(src) if input.mine_decisions is None else input.mine_decisions
     notice = _source_notice(
-        await _title(src.org, src.namespace),
+        await source_notices.namespace_title(src.org, src.namespace),
         change.controls,
         backfill_days=change.backfill,
         mining=mining,
@@ -1336,8 +1321,9 @@ async def _write(
         if change.follow_changed and change.follow is None:
             keys |= slack_follow.cleared_state()
         asked = change.found is not None or bool(optout) or change.deepens or change.follow_changed
-        # A full pass when a floor moved down: each channel's walk lists down to it. A full
-        # request that waits stays full.
+        # A full pass when a floor moved down: each channel's walk lists down to it. A
+        # request that waits is never narrowed, and a turn already running never clears
+        # this one (`request_for_change`).
         await write_own(updated, state, keys, ask=asked, full=change.deepens)
         if asked:
             await source_ops.start_soon(updated, state)
@@ -1365,7 +1351,7 @@ async def _confirm(
         raise PreconditionFailedError(
             "Loom couldn't build this source's notice; retry", reason="notice_unread"
         )
-    digest = notice_sha256(notice)
+    digest = source_notices.notice_sha256(notice)
     expected = input.expected_notice_sha256.strip().lower()
     if expected and expected != digest:
         raise BadConfigError(NOTICE_CHANGED, reason="notice_changed", notice=notice)
@@ -1527,7 +1513,9 @@ async def update(
     change = await _change(src, input, added, removed, options)
     await _require_attested_update(src, input, change)
     optout = name if name is not None and await _optout_change(src, input, name) else None
-    title = await _attested_title(src.org, src.namespace, input.members_notified is True)
+    title = await source_notices.attested_title(
+        src.org, src.namespace, input.members_notified is True
+    )
     now = utc_now()
     stamped = stamp(change.new, now)
     at = slack_domain.iso_second(now)
@@ -1592,7 +1580,6 @@ __all__ = [
     "initial_state",
     "listed",
     "notice_for",
-    "notice_sha256",
     "optout_asked",
     "probe_for_add",
     "require_add_fields",

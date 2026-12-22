@@ -32,12 +32,15 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, replace
-from typing import Any, Final
+from typing import Any, Final, Literal, cast
 
 from server.auth import authz
 from server.auth.context import current_auth, principal_of
+from server.auth.jwt import AuthInfo
+from server.core.background import gather_or_cancel
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.errors import (
+    AuthInsufficientError,
     BackendUnavailableError,
     ErasureRunningError,
     NotFoundError,
@@ -45,9 +48,12 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.secrets_at_rest import resealed, seal, unseal
+from server.core.ttl_cache import TtlCache
+from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.live.api.models_sources import (
     RESERVED_NAMES,
     LiveOperationCard,
+    LivePendingSpec,
     LiveSourceAddInput,
     LiveSourceApproveInput,
     LiveSourceCheckInput,
@@ -59,23 +65,33 @@ from server.live.api.models_sources import (
     LiveSourceRow,
     LiveSourceSetSpecInput,
     LiveSourceSetSpecOutput,
+    LiveSpecDiff,
 )
-from server.live.app import broker, checklist, egress_hosts, engines, notices, registrations
+from server.live.app import (
+    broker,
+    cards,
+    checklist,
+    egress_hosts,
+    engines,
+    notices,
+    registrations,
+)
 from server.live.app.checklist import Candidate
 from server.live.app.engines import EngineAdapter, SpecCheck, SpecParser
 from server.live.app.reach import LiveReach
-from server.live.domain import checks, spec
+from server.live.domain import cards as schema_cards
+from server.live.domain import checks, schema_text, spec
 from server.live.domain.checks import CheckResult
-from server.live.domain.model import SYSTEM_ACTOR, Limits, Operation, SourceRow, Spec, instant
+from server.live.domain.model import SYSTEM_ACTOR, Limits, SourceRow, Spec, instant
 from server.live.store import sources
 from server.live.store import specs as spec_store
 from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
 from server.live.store.specs import ActiveOp
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import acting_actor, writer_actor
 from server.memory.domain.provenance import source_class_for
-from server.observability import metrics
+from server.observability import degradations, metrics
+from server.operations import read_projection
 from server.operations.base import Role
-from server.operations.read_projection import project_rows
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -91,8 +107,6 @@ APPROVE_CHECK_S: Final = 60.0
 # The refusing findings a spec refusal lists at most.
 # not a setting: the refusal's wire size is bounded by it
 _FINDINGS_MAX: Final = 20
-# The principal a re-check runs as: no caller's reads go through it.
-_CHECK_PRINCIPAL: Final = "service"
 # The `reason` of every add refusal that asks for the credential.
 CREDENTIAL_REQUIRED: Final = "credential_required"
 _OTHER_ENGINE = "remove this source first to register another engine under its name"
@@ -102,12 +116,83 @@ _CHANGED_UNDER_CHECK = "the source changed while it was checked; nothing was sto
 
 def audit_subject(input: Any, response: Mapping[str, Any]) -> dict[str, Any]:
     """What an audit row of a registration change records: never the credential or the
-    login. `response` is the answer as the transport dumped it."""
+    login. `response` is the answer as the transport dumped it. An add or a rotate records
+    the ad hoc switch it stored (`ad_hoc_sql`: 0 off, else the role that turned it on),
+    whether the caller sent one or not, which the answer shows only as whether it serves."""
     out: dict[str, Any] = {"org": input.org, "namespace": input.namespace, "name": input.name}
     for f in ("source_id", "engine", "generation", "check_state"):
         if (value := response.get(f)) is not None:
             out[f] = value
+    if (stored := getattr(input, "_ad_hoc_stored", None)) is not None:
+        out["ad_hoc_sql"] = stored
     return out
+
+
+# ---- ad hoc SQL: the deployment's switch, and each source's, stored as the role of the
+# act that turned it on, so raising the approval role turns off every switch a lower role
+# turned on without rewriting a row
+
+
+_ORG_ADMIN_ONLY = "Only an org admin may turn on ad hoc SQL for a live source here."
+
+
+def _required() -> int:
+    """The role a source's stored switch must hold to serve: live_sql_approval_role."""
+    return int(Role.ORG_ADMIN if settings.live_sql_approval_role == "org_admin" else Role.ADMIN)
+
+
+def _org_admin(auth: AuthInfo | None, org: str) -> bool:
+    # With auth off every caller holds every role.
+    return auth is None or authz.org_wide_admin(auth, org)
+
+
+def _approver(auth: AuthInfo | None, org: str) -> bool:
+    """Whether the caller holds live_sql_approval_role; every caller of an add or a rotate
+    is an admin."""
+    return settings.live_sql_approval_role != "org_admin" or _org_admin(auth, org)
+
+
+def _ad_hoc_value(auth: AuthInfo | None, org: str, wanted: bool | None, stored: int) -> int:
+    """The stored switch after an add that sent `wanted` (None: left out) over `stored`:
+    left out keeps it, false turns it off, and true keeps a switch already on at the
+    required role, else stores the caller's role. Refused when the caller does not hold
+    the approval role."""
+    if wanted is None:
+        return stored
+    if not wanted:
+        return 0
+    if stored >= _required():
+        return stored
+    if not _approver(auth, org):
+        raise AuthInsufficientError(_ORG_ADMIN_ONLY)
+    return int(Role.ORG_ADMIN if _org_admin(auth, org) else Role.ADMIN)
+
+
+def _ad_hoc_switch(
+    auth: AuthInfo | None, org: str, wanted: bool | None, live: SourceRow | None, *, moved: bool
+) -> tuple[int, str]:
+    """(the stored switch, who turned it on) an add or a rotate writes: a kept switch keeps
+    who turned it on, a changed one names the caller, and one off names nobody. A switch
+    follows a target that moved only for a caller who holds the approval role, as the
+    spec waits for approval there again."""
+    stored = live.ad_hoc_sql if live is not None and (not moved or _approver(auth, org)) else 0
+    value = _ad_hoc_value(auth, org, wanted, stored)
+    if value == stored:
+        return value, live.ad_hoc_sql_by if live is not None and value else ""
+    return value, writer_actor("explicit") if value else ""
+
+
+def ad_hoc_allowed(row: SourceRow) -> bool:
+    """Whether the source runs ad hoc SQL now: the deployment's switch is on and the
+    source's is on at the required role."""
+    return settings.live_sql_enabled and row.ad_hoc_sql >= _required()
+
+
+def ad_hoc_off(auth: AuthInfo | None, org: str) -> Literal["deployment", "role"] | None:
+    """Why the caller cannot turn a source's switch on; None when it can."""
+    if not settings.live_sql_enabled:
+        return "deployment"
+    return None if _approver(auth, org) else "role"
 
 
 def input_of(head: SourceRow, a: EngineAdapter) -> dict[str, Any]:
@@ -127,7 +212,7 @@ def input_of(head: SourceRow, a: EngineAdapter) -> dict[str, Any]:
         "limits": asdict(c.limits),
         "attested_objects": list(head.attested_objects),
         "value_columns": list(head.value_columns),
-        "required_filters": json.loads(head.required_filters_json or "{}"),
+        "required_filters": head.required_filters,
         **a.option_fields_of(head.engine_json),
     }
     return {f: v for f, v in stored.items() if f not in a.refused}
@@ -136,8 +221,9 @@ def input_of(head: SourceRow, a: EngineAdapter) -> dict[str, Any]:
 def view(
     row: SourceRow, *, admin: bool, operations: Sequence[LiveOperationCard] = ()
 ) -> LiveSourceRow:
-    """The row a caller is shown: whether it serves and the approved `operations` it is
-    shown for every reader, connection details and checks for a namespace admin only."""
+    """The row a caller is shown: whether it serves, whether it runs ad hoc SQL and the
+    approved `operations` it is shown for every reader; connection details, checks and the
+    ad hoc switch's stored state for a namespace admin only."""
     serving, expires = registrations.serving_state(row, utc_now())
     out: dict[str, Any] = {
         "name": row.source_name,
@@ -155,10 +241,13 @@ def view(
         "active_spec": row.active_spec,
         "pending_spec": row.pending_spec,
         "operations": list(operations),
+        "ad_hoc_sql": ad_hoc_allowed(row),
     }
     if admin:
         a = engines.adapter(row.engine)
         out |= {
+            "ad_hoc_sql_stored": row.ad_hoc_sql >= _required(),
+            "ad_hoc_sql_off": ad_hoc_off(current_auth(), row.org),
             "checks": json.loads(row.check_items or "[]"),
             "host": row.host,
             "login": row.login,
@@ -169,7 +258,7 @@ def view(
             "limits": asdict(row.limits),
             "attested_objects": list(row.attested_objects),
             "value_columns": list(row.value_columns),
-            "required_filters": json.loads(row.required_filters_json or "{}"),
+            "required_filters": row.required_filters,
             **(a.option_fields_of(row.engine_json) if a is not None else {}),
         }
     return LiveSourceRow.model_validate(out)
@@ -209,16 +298,19 @@ async def _checked(
     return results, version, objects_json
 
 
-def _kept_golden(
-    head: SourceRow, candidate: Candidate, results: list[CheckResult]
-) -> tuple[list[CheckResult], bool]:
-    """`results` with the head's golden check kept when the target did not move, and
-    whether it moved: the golden check never ran on another target."""
-    moved = checklist.target(candidate) != checklist.target(head)
+def _moved(candidate: Candidate, head: SourceRow) -> bool:
+    """Whether `candidate` connects to another target than `head`: another host, port,
+    TLS, login or replica hosts."""
+    return checklist.target(candidate) != checklist.target(head)
+
+
+def _kept_golden(head: SourceRow, results: list[CheckResult], *, moved: bool) -> list[CheckResult]:
+    """`results` with the head's golden check kept when the target did not move: the
+    golden check never ran on another target."""
     if moved:
-        return results, True
+        return results
     golden = [r for r in checks.results_of(head.check_items) if r.code == "golden"]
-    return checks.merge(golden, results), False
+    return checks.merge(golden, results)
 
 
 def _checked_fields(
@@ -300,18 +392,16 @@ def _candidate(
     )
 
 
-def _secret(
-    input: LiveSourceAddInput, candidate: Candidate, old: SourceRow | None, needed: bool
-) -> str:
+def _secret(input: LiveSourceAddInput, old: SourceRow | None, needed: bool, *, moved: bool) -> str:
     """The secret the checklist logs in with: the one sent, or a live head's stored one for
-    a re-add to the same target."""
+    a re-add to the same target (`moved` False)."""
     if not needed:
         return ""
     if input.credential is not None:
         return input.credential
     if old is None:
         raise ValidationError("credential: required on a first add", reason=CREDENTIAL_REQUIRED)
-    if checklist.target(candidate) != checklist.target(old):
+    if moved:
         raise ValidationError(
             "send the credential again to change where or as whom this source connects",
             reason=CREDENTIAL_REQUIRED,
@@ -333,10 +423,12 @@ def _added_row(
     moved: bool,
     checked: dict[str, Any],
     objects_json: str,
+    ad_hoc: tuple[int, str],
 ) -> dict[str, Any]:
     """The registration row an add writes, but its version: from the candidate and the
-    merged input, keeping the live head's identity, approval and ad hoc grant. A moved
-    target's active spec waits for approval there again."""
+    merged input, keeping the live head's identity and approval, with the ad hoc switch
+    `ad_hoc` (its value, who turned it on). A moved target's active spec waits for
+    approval there again."""
     active = kept.active_spec if kept else ""
     pending = kept.pending_spec if kept else ""
     return {
@@ -359,8 +451,8 @@ def _added_row(
         "objects_json": objects_json,
         "attested_objects": list(merged.attested_objects or []),
         "value_columns": list(merged.value_columns or []),
-        "ad_hoc_sql": kept.ad_hoc_sql if kept else 0,
-        "ad_hoc_sql_by": kept.ad_hoc_sql_by if kept else "",
+        "ad_hoc_sql": ad_hoc[0],
+        "ad_hoc_sql_by": ad_hoc[1],
         "cluster_reads": c.cluster_reads,
         "required_filters_json": json.dumps(merged.required_filters or {}, sort_keys=True),
         "limits_json": json.dumps(asdict(c.limits), sort_keys=True),
@@ -396,8 +488,15 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         raise ValidationError(f"`{refused[0]}` is not an option of a {engine} source")
     merged = _merged(input, sent, live, a)
     candidate = _candidate(merged, a, engine, sent=sent)
+    # The switch keeps its own rule: left out, it keeps the stored role, which the merge
+    # would read back as a bool; sent as null, it takes its default, off. Refused before
+    # any connection.
+    wanted = bool(input.ad_hoc_sql) if "ad_hoc_sql" in sent else None
+    # The claim below refuses a head other than `live`, so this holds for the head too.
+    moved = live is not None and _moved(candidate, live)
+    ad_hoc = _ad_hoc_switch(current_auth(), org, wanted, live, moved=moved)
     needed = a.needs_secret(candidate)
-    secret = _secret(merged, candidate, live, needed)
+    secret = _secret(merged, live, needed, moved=moved)
     results, version, objects_json = await _checked(a, candidate, secret)
     async with registrations.writing(org, ns):
         head = await registrations.row(org, ns, name, fresh=True)
@@ -412,9 +511,8 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         ):
             raise ValidationError("the namespace has reached live_sources_max_per_namespace")
         await registrations.require_fleet()
-        moved = False
         if kept is not None:
-            results, moved = _kept_golden(kept, candidate, results)
+            results = _kept_golden(kept, results, moved=moved)
         sealed = ""
         if needed:
             sealed = (
@@ -432,10 +530,13 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
                 results, candidate.login, version, spec_ready=bool(kept and kept.active_spec)
             ),
             objects_json=objects_json,
+            ad_hoc=ad_hoc,
         )
         row["version"] = await sources.next_version(org, ns, name)
         await registrations.write(org, ns, started, source=row)
+    input._ad_hoc_stored = ad_hoc[0]
     log.info("live source %s/%s add: %s", ns, name, row["check_state"])
+    cards.schedule_refresh(org, ns, name, catalogue=True)
     return await _answer(SourceRow.of(row))
 
 
@@ -448,13 +549,16 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
     candidate = replace(checklist.candidate_of(old), login=input.login or old.login)
     if not a.needs_secret(candidate):
         raise ValidationError("this source holds no credential")
+    # The claim below refuses a head other than `old`, so this holds for the head too.
+    moved = _moved(candidate, old)
+    ad_hoc_sql, ad_hoc_sql_by = _ad_hoc_switch(current_auth(), org, None, old, moved=moved)
     results, version, objects_json = await _checked(a, candidate, input.credential)
     async with registrations.writing(org, ns):
         head = await registrations.row(org, ns, name, fresh=True)
         if head is None or head.version != old.version:
             raise ValidationError(_CHANGED)
         await registrations.require_fleet()
-        results, moved = _kept_golden(head, candidate, results)
+        results = _kept_golden(head, results, moved=moved)
         row = await registrations.write_next(
             head,
             started,
@@ -462,10 +566,14 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
             credential_enc=seal(CREDENTIAL_PURPOSE, input.credential),
             generation=head.generation + 1,
             objects_json=objects_json,
+            ad_hoc_sql=ad_hoc_sql,
+            ad_hoc_sql_by=ad_hoc_sql_by,
             pending_spec=(head.pending_spec or head.active_spec) if moved else head.pending_spec,
             **_checked_fields(results, candidate.login, version, spec_ready=bool(head.active_spec)),
         )
+    input._ad_hoc_stored = ad_hoc_sql
     log.info("live source %s/%s rotate: %s", ns, name, row["check_state"])
+    cards.schedule_refresh(org, ns, name)
     return await _answer(SourceRow.of(row))
 
 
@@ -483,7 +591,7 @@ async def _rechecked(
             return [checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)], "", ""
     try:
         async with asyncio.timeout(CHECKLIST_S):
-            return await a.checklist(c, secret, principal=_CHECK_PRINCIPAL)
+            return await a.checklist(c, secret, principal=checklist.SERVICE_PRINCIPAL)
     except TimeoutError:
         return None
 
@@ -507,9 +615,12 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
     the registration behind the others due, and refuses with `check_timeout`. With
     `notify`, every run that reads refused tells the owners (`notices.notify_owner`): the
     inbox keeps one notice per registration and UTC day, and the audit row and the metric
-    count the turn to refused once. Under `enforce` it refuses before it runs while this
-    process has not read the approved live hosts (`egress_hosts.unread`): item 1 would
-    refuse a host only they list, and the refused state would stand until the next run."""
+    count the turn to refused once. Under `enforce` with the implicit listing on it refuses
+    before it runs while this process has not read the approved live hosts
+    (`egress_hosts.unread`): item 1 would refuse a host only they list, and the refused
+    state would stand until the next run. A run that stored a description of the tables
+    its cards show otherwise, or that ends a refusal, schedules the registration's cards
+    run (`cards.schedule_refresh`), which runs outside the caller and its pass."""
     if egress_hosts.unread():
         raise BackendUnavailableError(
             "the approved live source hosts are not read yet; check again shortly",
@@ -552,6 +663,13 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
             objects_json=objects_json if ok else current.objects_json,
             server_version=version or current.server_version,
         )
+    # A column, a type, a key, a comment or a row band changed on the target: its cards
+    # follow. A row count alone moves at every insert, and no card shows it. A refusal
+    # that ends does too: a cards run skips a refused registration, so one refused at its
+    # add, rotate or approval has no cards of the description it stored.
+    ended = current.check_state == "refused" and row["check_state"] != "refused"
+    if ended or schema_cards.schema_changed(current.objects_json, row["objects_json"]):
+        cards.schedule_refresh(org, ns, name)
     failing = [r.code for r in results if not r.ok]
     if notify and row["check_state"] == "refused":
         await notices.notify_owner(
@@ -578,11 +696,38 @@ async def handle_check(input: LiveSourceCheckInput) -> LiveSourceRow:
 
 
 def remove_summary(
-    name: str, namespace: str, *, found: bool, applied: bool, sealed: bool, operations: int
+    name: str,
+    namespace: str,
+    *,
+    found: bool,
+    applied: bool,
+    sealed: bool,
+    operations: int,
+    cards_left: cards.Retirement,
 ) -> str:
-    """The one sentence a remove answers, which the CLI prints as it is."""
+    """What a remove answers, which the CLI prints as it is: what it removes, then what
+    becomes of the source's schema cards when it has any, naming those a legal hold kept,
+    or kept while the holds could not be read, or for a dry run would keep. For a name no
+    source holds, what becomes of the cards left under it: those an applied remove retired,
+    or a dry run would retire, and those kept."""
+    counted = " and ".join(
+        f"{n} kept {why}"
+        for why, n in (
+            ("under a legal hold", cards_left.held),
+            ("while the legal holds could not be read", cards_left.unread),
+        )
+        if n
+    )
+    kept = f", except {counted}" if counted else ""
     if not found:
-        return f"No live source named {name} in {namespace}; nothing was removed."
+        missing = f"No live source named {name} in {namespace}"
+        if cards_left.retired:
+            verb = "were retired" if applied else "would be retired"
+            return f"{missing}; the schema cards left under its name {verb} from search{kept}."
+        if counted:
+            verb = "was retired" if applied else "would be retired"
+            return f"{missing}; no schema card left under its name {verb} from search: {counted}."
+        return f"{missing}; nothing was removed."
     clauses = ["its stored credential"] if sealed else []
     if operations == 1:
         clauses.append("its operation")
@@ -593,22 +738,42 @@ def remove_summary(
         what = f"{name} and {clauses[0]}"
     elif clauses:
         what = f"{name}, {clauses[0]} and {clauses[1]}"
-    return f"{'Removed' if applied else 'Removes'} {what}."
+    removed = f"Removed {what}." if applied else f"Removes {what}."
+    if cards_left.retired:
+        verb = "were retired" if applied else "would be retired"
+        return f"{removed} Its cards {verb} from search{kept}."
+    if counted:
+        verb = "was retired" if applied else "would be retired"
+        return f"{removed} None of its cards {verb} from search: {counted}."
+    return removed
 
 
 async def handle_remove(input: LiveSourceRemoveInput) -> LiveSourceRemoveOutput:
+    """A dry run reads the head under the namespace's claim and writes nothing, then counts
+    the documents under the name's card prefix and those a legal hold would keep, for a
+    name no source holds too. An applied remove holds the registration's cards claim, which
+    refuses it before anything is retired while a card write is owed to ClickHouse, and
+    retires every document under the name's card prefix, a removed source's too (one a
+    legal hold keeps, or holds that cannot be read, stays, and is counted). For a live
+    source it then writes the tombstone under the namespace's claim, waiting up to
+    WRITE_WAIT_S for it, and refreshes the namespace's catalogue index. A failed retirement
+    or tombstone fails the remove, which may be sent again, and schedules a cards run,
+    which writes again the cards of the source that still serves."""
     started = int(time.time())
     org, ns, name = input.org, input.namespace, input.name
-    if input.apply:
-        await registrations.require_fleet()
 
-    def answer(head: SourceRow | None, operations: int) -> LiveSourceRemoveOutput:
+    def answer(
+        head: SourceRow | None, operations: int, left: cards.Retirement
+    ) -> LiveSourceRemoveOutput:
+        # `left`: what the retirement of the name's cards did, or a dry run's would do.
         found = head is not None and not head.deleted
         return LiveSourceRemoveOutput(
             removed=found,
             dry_run=not input.apply,
             name=name,
             operations=operations,
+            cards_retired=left.retired,
+            cards_kept=left.kept,
             summary=remove_summary(
                 name,
                 ns,
@@ -616,36 +781,63 @@ async def handle_remove(input: LiveSourceRemoveInput) -> LiveSourceRemoveOutput:
                 applied=input.apply,
                 sealed=bool(head and head.credential_enc),
                 operations=operations,
+                cards_left=left,
             ),
         )
 
-    async with registrations.writing(org, ns):
+    if not input.apply:
+        operations = 0
+        async with registrations.writing(org, ns):
+            head = await registrations.row(org, ns, name, fresh=True)
+            if head is not None and not head.deleted:
+                operations = await sources.count_operations(org, ns, name, head.active_spec)
+        # What an applied remove of the name would retire, and keep under a hold.
+        left = await cards.left_under(org, ns, name)
+        log.info("live source %s/%s remove: dry run", ns, name)
+        return answer(head, operations, left)
+    await registrations.require_fleet()
+    async with cards.retiring(org, ns, name):
         head = await registrations.row(org, ns, name, fresh=True)
-        if head is None or head.deleted:
-            return answer(None, 0)
-        operations = await sources.count_operations(org, ns, name, head.active_spec)
-        if input.apply:
-            await registrations.write_next(
-                head, started, deleted=1, credential_enc="", check_state="refused"
-            )
-    log.info("live source %s/%s remove: %s", ns, name, "applied" if input.apply else "dry run")
-    return answer(head, operations)
+        serving = head is not None and not head.deleted
+        try:
+            left = await cards.retire_registration(org, ns, name, requester=acting_actor())
+            if not serving:
+                return answer(None, 0, left)
+            async with registrations.writing(org, ns, wait_s=registrations.WRITE_WAIT_S):
+                # Read again: a re-add or a rotate since is removed as it stands now.
+                head = await registrations.row(org, ns, name, fresh=True)
+                if head is None or head.deleted:
+                    return answer(None, 0, left)
+                operations = await sources.count_operations(org, ns, name, head.active_spec)
+                await registrations.write_next(
+                    head, started, deleted=1, credential_enc="", check_state="refused"
+                )
+        except BaseException:
+            if serving:
+                # Some cards may be gone while the source serves on: a cards run, which
+                # waits for the cards claim this remove holds, writes them again.
+                cards.schedule_refresh(org, ns, name)
+            raise
+    cards.publish(org, ns)
+    log.info("live source %s/%s remove: applied", ns, name)
+    return answer(head, operations, left)
 
 
-async def _cards(
+async def _operation_cards(
     ns: str, name: str, ops: Iterable[ActiveOp], reach: LiveReach
 ) -> list[LiveOperationCard]:
     """The approved operations of one registration that the caller's role and subject
     admit: an operation whose audience the caller is not in, or whose verdict could not
     be read, is left out."""
     return [
-        _card(ns, name, a.operation, a.probe_state)
+        _operation_card(ns, name, a)
         for a in ops
         if await reach.audience_admits(ns, a.operation.audience)
     ]
 
 
-def _card(ns: str, name: str, op: Operation, probe_state: str) -> LiveOperationCard:
+def _operation_card(ns: str, name: str, active: ActiveOp) -> LiveOperationCard:
+    op = active.operation
     form = spec.canonical_operation(op)
     return LiveOperationCard.model_validate(
         {
@@ -657,7 +849,9 @@ def _card(ns: str, name: str, op: Operation, probe_state: str) -> LiveOperationC
             "tags": form["tags"],
             "params": form["params"],
             "columns": form["columns"],
-            "probe_state": probe_state if probe_state in ("ok", "failing") else "unknown",
+            "probe_state": active.shown_state,
+            "probed_at": active.probed_at,
+            "probe_reason": active.probe_reason,
         }
     )
 
@@ -668,38 +862,179 @@ async def _answer(row: SourceRow, ops: Iterable[ActiveOp] | None = None) -> Live
     ns, name = row.namespace, row.source_name
     if ops is None:
         ops = await spec_store.active_ops(row.org, ns, name, row.active_spec)
-    return view(
-        row, admin=True, operations=[_card(ns, name, a.operation, a.probe_state) for a in ops]
+    return view(row, admin=True, operations=[_operation_card(ns, name, a) for a in ops])
+
+
+# The columns of a namespace admin's list row that the namespace's leg states fill.
+_LEG_FIELDS: Final = frozenset({"breaker", "opened_at", "outcomes_24h"})
+# One namespace's leg states, kept for half the dashboard's 30 s poll of the list: an open
+# breaker shows within one refresh, and open tabs share one read of a day of audit rows.
+# not a setting: tied to the dashboard's poll interval
+_LEG_STATES_TTL_S: Final = 15.0
+_LEG_STATES: TtlCache[tuple[str, str], dict[str, broker.LiveLegState]] = TtlCache(
+    _LEG_STATES_TTL_S, name="live.leg_states", maxsize=4096
+)
+
+
+async def _leg_states(org: str, ns: str) -> dict[str, broker.LiveLegState] | None:
+    """{source id: its live legs across the deployment} of one namespace; None when the
+    audit read failed, noted `leg_states_unread`, which is not kept."""
+    if (hit := _LEG_STATES.get((org, ns))) is not None:
+        return hit
+    started = time.monotonic()
+    try:
+        states = {s.source_id: s for s in await broker.leg_states(org, [ns])}
+    except Exception as e:  # noqa: BLE001 — health columns must not fail the list; they read null
+        log.info("live.source.list: leg states unread: %s", type(e).__name__)
+        degradations.partial("live.source.list", "leg_states_unread", type(e).__name__)
+        return None
+    _LEG_STATES.put((org, ns), states, started=started)
+    return states
+
+
+# What `_admin_columns` reads at once: the leg states, the rates and the pending specs.
+_AdminReads = tuple[
+    dict[str, broker.LiveLegState] | None,
+    dict[str, KnowledgeSourceRate] | None,
+    list[LivePendingSpec | None] | None,
+]
+
+
+async def _unasked() -> None:
+    """The answer of a read the caller's projection leaves out."""
+    return None
+
+
+async def _admin_columns(
+    org: str, ns: str, rows: Sequence[SourceRow], asked: AbstractSet[str]
+) -> list[dict[str, Any]]:
+    """Each row's columns a namespace admin alone is shown, from the reads the projection
+    `asked` needs, run at once: the breaker and outcomes from the namespace's leg states,
+    the rate from the budgets the rows' legs draw on (`broker.budget_prefix`) and the spec
+    waiting for approval. A read that failed leaves its columns null; a row with no leg in
+    the last day reads closed."""
+    # Imported here: the live plane loads no knowledge app module at import time.
+    from server.knowledge.app import sync_health
+
+    prefixes = (
+        {r.source_id: broker.budget_prefix(r.registration()) for r in rows}
+        if "rate" in asked
+        else {}
+    )
+    # A read that raises stops the others: none outlives the answer.
+    states, rates, pending = cast(
+        _AdminReads,
+        await gather_or_cancel(
+            _leg_states(org, ns) if asked & _LEG_FIELDS else _unasked(),
+            sync_health.rate_views_for(org, prefixes, admin=True, op="live.source.list"),
+            _pending_specs(org, rows) if "pending" in asked else _unasked(),
+        ),
+    )
+    read = states is not None
+    out = []
+    for r, p in zip(rows, pending or [None] * len(rows), strict=True):
+        s = states.get(r.source_id) if states is not None else None
+        out.append(
+            {
+                "breaker": s.breaker if s else ("closed" if read else None),
+                "opened_at": s.opened_at if s else None,
+                "outcomes_24h": dict(s.outcomes_24h) if s else ({} if read else None),
+                "org_cap": settings.live_legs_in_flight_per_org,
+                "rate": rates.get(r.source_id) if rates is not None else None,
+                "pending": p,
+            }
+        )
+    return out
+
+
+async def _pending_specs(org: str, rows: Sequence[SourceRow]) -> list[LivePendingSpec | None]:
+    """Each row's spec waiting for approval and what approving it changes (`_pending`),
+    from one read of the rows' pending and approved specs; None for a row with none. A
+    read that failed leaves every row's null, noted `pending_unread`."""
+    keys = [
+        (r.namespace, r.source_name, digest)
+        for r in rows
+        if r.pending_spec
+        for digest in (r.pending_spec, r.active_spec)
+    ]
+    if not keys:
+        return [None] * len(rows)
+    try:
+        stored = await spec_store.keyed_rows(org, keys)
+    except Exception as e:  # noqa: BLE001 — a pending spec must not fail the list; it reads null
+        log.info("live.source.list: pending specs unread: %s", type(e).__name__)
+        degradations.partial("live.source.list", "pending_unread", type(e).__name__)
+        return [None] * len(rows)
+    return [_pending(r, stored) for r in rows]
+
+
+def _pending(
+    row: SourceRow, stored: Mapping[tuple[str, str, str], Sequence[Mapping[str, Any]]]
+) -> LivePendingSpec | None:
+    """The spec `row` waits to approve, from the `stored` rows of each (namespace, name,
+    digest), with what approving it changes and its hosts the outbound allowlist does not
+    list read now; None with none, or with no whole spec stored under its digest."""
+    if not row.pending_spec:
+        return None
+    ns, name = row.namespace, row.source_name
+    new = spec_store.set_spec_of(
+        stored.get((ns, name, row.pending_spec), ()), namespace=ns, name=name
+    )
+    if new is None:
+        return None
+    # A move to another target leaves the approved spec waiting again: no change, and no
+    # time it was set, since the approval rewrote its rows.
+    moved = row.pending_spec == row.active_spec
+    active = (
+        new.spec
+        if moved
+        else spec_store.spec_of(
+            stored.get((ns, name, row.active_spec), ()), namespace=ns, name=name
+        )
+    )
+    return LivePendingSpec(
+        digest=row.pending_spec,
+        diff=LiveSpecDiff.model_validate(asdict(spec.spec_diff(active, new.spec))),
+        hosts_added=egress_hosts.pending_hosts(row),
+        set_by=new.set_by,
+        set_at=None if moved else new.set_at,
     )
 
 
 async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
+    org, ns = input.org, input.namespace
+    # An unknown field is refused before any read. A projection that leaves out the
+    # operations, the breaker and outcomes, the rate or the pending spec reads none of them.
+    keep = read_projection.resolve(
+        LiveSourceRow, input.fields, always=frozenset({"name", "source_id"})
+    )
+    asked = keep if keep is not None else frozenset(LiveSourceRow.model_fields)
     # An unverifiable verdict hides what only an admin is shown, and marks the request
     # the server's.
-    admin = await authz.row_in_scope(input.org, input.namespace, Role.ADMIN)
-    found = await sources.list_namespace(input.org, input.namespace, input.limit)
+    admin = await authz.row_in_scope(org, ns, Role.ADMIN)
+    found = await sources.list_namespace(org, ns, input.limit)
     rows = [SourceRow.of({**r, "credential_enc": ""}) for r in found]
-    # A projection that leaves the operations out reads none.
     keys = [(r.namespace, r.source_name, r.active_spec) for r in rows]
-    shows_ops = not input.fields or "operations" in input.fields
-    active = await spec_store.active_operations(input.org, keys) if shows_ops else {}
+    shows_ops = "operations" in asked
+    active = await spec_store.active_operations(org, keys) if shows_ops else {}
     reach = broker.request_reach(current_auth())
     shown = [
         view(
             r,
             admin=admin,
-            operations=await _cards(r.namespace, r.source_name, active.get(r.key[1:], ()), reach),
+            operations=await _operation_cards(
+                r.namespace, r.source_name, active.get(r.key[1:], ()), reach
+            ),
         )
         for r in rows
     ]
-    return LiveSourceListOutput(
-        sources=project_rows(
-            shown,
-            LiveSourceRow,
-            input.fields,
-            always=frozenset({"name", "source_id"}),
-        )
-    )
+    if admin and rows:
+        columns = await _admin_columns(org, ns, rows, asked)
+        shown = [v.model_copy(update=c) for v, c in zip(shown, columns, strict=True)]
+    if keep is not None:
+        for v in shown:
+            v._projection = keep
+    return LiveSourceListOutput(sources=shown)
 
 
 # ---- the spec: set it for approval, approve it by digest
@@ -761,12 +1096,22 @@ async def _live_head(org: str, ns: str, name: str) -> SourceRow:
     return head
 
 
+def _check_card_tables(parsed: Spec, head: SourceRow) -> None:
+    """Refuse card text that names a table the registration may not read, or a column
+    its table lacks as the last checklist described it (422 `card_unknown`)."""
+    described = {o.object: o for o in schema_text.objects_from_json(head.objects_json)}
+    refusal = schema_cards.override_refusal(parsed.header, head.objects, described)
+    if refusal is not None:
+        raise ValidationError(refusal.sentence, reason="card_unknown", field=refusal.field)
+
+
 def _lint_cards(parsed: Spec) -> None:
-    """The card lint of every agent-facing text of the spec: each operation's title,
-    description and tags, and each parameter's description. A refusing finding answers
-    422 `description_lint` with every refusing finding, and nothing is stored. No link
-    is allowed: a card names no origin a link could go to."""
-    # Imported here: the live plane loads no knowledge module at import time.
+    """The card lint of every agent-facing text of the spec: the source's description,
+    each table's card text, each operation's title, description and tags, and each
+    parameter's description. A refusing finding answers 422 `description_lint` with every
+    refusing finding, and nothing is stored. No link is allowed: a card names no origin a
+    link could go to."""
+    # Imported here: the live plane loads no knowledge app module at import time.
     from server.knowledge.app import catalog_admin
     from server.knowledge.domain import catalog_card as card
 
@@ -780,6 +1125,14 @@ def _lint_cards(parsed: Spec) -> None:
         )
 
     found: list[card.LintFinding] = []
+    described = parsed.header.get("description")
+    if isinstance(described, str):
+        found += lint(described, "description", spec.CARD_DESCRIPTION_MAX)
+    for obj, text in sorted(schema_cards.overrides_of(parsed.header).items()):
+        at = f"cards.{obj}"
+        found += lint(text.description or "", f"{at}.description", spec.CARD_DESCRIPTION_MAX)
+        for column, said in sorted(text.columns.items()):
+            found += lint(said, f"{at}.columns.{column}", spec.CARD_COLUMN_TEXT_MAX)
     # A parsed spec holds its operations in the order sent, which each path counts.
     for i, op in enumerate(parsed.operations.values()):
         at = f"operations[{i}]"
@@ -847,6 +1200,7 @@ async def handle_set_spec(input: LiveSourceSetSpecInput) -> LiveSourceSetSpecOut
     )
     if isinstance(parsed, list):
         raise _spec_refusal(parsed)
+    _check_card_tables(parsed, head)
     _lint_cards(parsed)
     active = await spec_store.read(org, ns, name, head.active_spec)
     async with registrations.writing(org, ns):
@@ -943,9 +1297,12 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
     approved = SourceRow.of(row)
     egress_hosts.note_approved(approved)
     log.info("live source %s/%s spec approved: %s", ns, name, row["check_state"])
-    probed = {str(r["operation"]): str(r["probe_state"]) for r in stored}
+    # The approved card text and operations reach the schema cards and the catalogue.
+    cards.schedule_refresh(org, ns, name, catalogue=True)
+    # Each operation with its stored probe, as `live.source.list` reads it.
+    stored_by_id = {str(r["operation"]): r for r in stored}
     ops = [
-        ActiveOp(op, probed.get(op_id, "unknown"))
+        spec_store.active_op(op, stored_by_id[op_id])
         for op_id, op in sorted(pending.operations.items())
     ]
     return await _answer(approved, ops)

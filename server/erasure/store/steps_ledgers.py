@@ -1086,6 +1086,20 @@ async def delete_source_stats_by_namespace(
     )
 
 
+async def delete_catalog_index_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The catalogue index's rows of the namespace: its cards' lines and tombstones, and
+    its refresh marker."""
+    return await delete_scoped(
+        "loom.knowledge_catalog_index",
+        org=org,
+        scope_where=NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+    )
+
+
 async def delete_query_history_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -1822,14 +1836,15 @@ async def scrub_released_holds_by_namespace(
     *,
     placed_before: datetime,
     ch: _CHClient | None = None,
-) -> int:
+) -> list[dict[str, Any]]:
     """Each released legal hold placed in or before the second `placed_before`, scrubbed
     to its number and times: a newer version with no matter name, targets or subjects,
     then its older versions deleted. Per hold, never per row: deleting only the released
     versions would let FINAL bring back an active one, and deleting every version would
     let the number be taken again. An active hold is never in the list (it outlives the
     erasure, marked `erased_at`), and a released one never changes again. A resumed run
-    writes the holds again with a newer version and deletes the older: the same end."""
+    writes the holds again with a newer version and deletes the older: the same end.
+    Answers the scrubbed rows it inserted, one per hold."""
     client = ch or _default_client()
     names = namespaces_of(namespace)
     with sequential_reads():
@@ -1841,34 +1856,32 @@ async def scrub_released_holds_by_namespace(
             params={"org": org, "ns": names, "cut": placed_before},
         )
     if not rows:
-        return 0
+        return []
     version = max(time.time_ns(), max(int(r["version"]) for r in rows) + 1)
     now = naive_utc_now_ms()
-    await client.insert(
-        "loom.legal_holds",
-        [
-            {
-                "org": org,
-                "namespace": str(r["namespace"]),
-                "hold_no": int(r["hold_no"]),
-                "agent": "-",
-                "user_id": "-",
-                "session_id": "-",
-                "state": "released",
-                "reason": "",
-                "targets": [],
-                "placed_by": "",
-                "placed_at": r["placed_at"],
-                "updated_by": "",
-                "updated_at": now,
-                "released_by": "",
-                "released_at": r["released_at"],
-                "erased_at": r["erased_at"],
-                "version": version,
-            }
-            for r in rows
-        ],
-    )
+    scrubbed: list[dict[str, Any]] = [
+        {
+            "org": org,
+            "namespace": str(r["namespace"]),
+            "hold_no": int(r["hold_no"]),
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "state": "released",
+            "reason": "",
+            "targets": [],
+            "placed_by": "",
+            "placed_at": r["placed_at"],
+            "updated_by": "",
+            "updated_at": now,
+            "released_by": "",
+            "released_at": r["released_at"],
+            "erased_at": r["erased_at"],
+            "version": version,
+        }
+        for r in rows
+    ]
+    await client.insert("loom.legal_holds", scrubbed)
     held = [(str(r["namespace"]), int(r["hold_no"])) for r in rows]
     for chunk in chunks(held):
         await delete_scoped(
@@ -1881,4 +1894,4 @@ async def scrub_released_holds_by_namespace(
             params={"ns": names, "nos": chunk, "v": version},
             ch=ch,
         )
-    return len(rows)
+    return scrubbed

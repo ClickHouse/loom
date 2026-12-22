@@ -17,7 +17,7 @@ from server.auth import sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, TokenError
 from server.code.app.index import repo_registry
-from server.core import org_quota, pg, readiness, ttl_cache
+from server.core import limiter_errors, org_quota, pg, readiness, ttl_cache
 from server.core.errors import BackendUnavailableError, WrongCellError
 from server.core.principals import personal_name
 from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
@@ -68,6 +68,7 @@ NOTICE_READ = "follow_pending_oldest"
 def _clean(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(readiness, "_CHECKS", {})
     monkeypatch.setattr(readiness, "_draining", False)
+    monkeypatch.setattr(limiter_errors, "_gates", {})  # no limiter error met in this process
     incidents._cache.clear()
     incidents._locks.clear()
     monkeypatch.setenv("LOOM_INSTANCE_LABEL", "deploy:web:blue")

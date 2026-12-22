@@ -56,9 +56,11 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "knowledge_source_rules": ("builder", "test_source_rules.py"),
     "knowledge_source_cards": ("builder", "test_catalog_store.py"),
     "knowledge_source_stats": ("builder", "test_catalog_stats.py"),
+    "knowledge_catalog_index": ("builder", "test_catalog_index.py"),
     "knowledge_source_kept_items": ("builder", "test_source_controls.py"),
     "knowledge_group_members": ("builder", "test_crawl_storage_contracts.py"),
     "machine_identities": ("builder", "test_machines.py"),
+    "delegation_consents": ("builder", "test_consent.py"),
     "org_model_calls": ("builder", "test_model_calls_switch.py"),
     "org_directory": ("builder", "test_repository_column_sets_match_schema.py"),
     "org_admins": ("builder", "test_repository_column_sets_match_schema.py"),
@@ -92,6 +94,11 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "knowledge_hold_key": (
         "insert_once",
         "one row (id 0) drawn by the first write that holds a value, under the key's lease; "
+        "a reseal re-inserts it whole at a higher version",
+    ),
+    "entity_hash_key": (
+        "insert_once",
+        "one row (id 0) drawn by a boot or the first entity write, under the key's lease; "
         "a reseal re-inserts it whole at a higher version",
     ),
     "analysis_secrets": (
@@ -187,6 +194,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "entity_canonical_map": ("gap", "memory"),
     "entity_communities": ("gap", "memory"),
     "entity_decisions": ("builder", "test_entity_decisions_erasure.py"),
+    "entity_records": ("builder", "test_repository_column_sets_match_schema.py"),
     "entity_edge_memories": ("gap", "memory"),
     "entity_edge_rows": ("builder", "test_triple_row_links.py"),
     "entity_name_keys": (

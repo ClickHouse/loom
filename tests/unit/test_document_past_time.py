@@ -434,6 +434,31 @@ async def test_a_search_lists_cut_for_a_document_it_could_return_under_another_m
     assert world.judged == [[URI]]
 
 
+async def test_a_search_at_a_past_time_reranks_under_the_org_it_addresses(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rerank of a search at a past time is not given the org the search
+    addresses, which builtin:local takes its turn at the process's one inference under."""
+
+    class _Reranked(Exception):
+        pass
+
+    orgs: list[str] = []
+
+    async def rerank(_endpoint: str, _query: str, hits: Any, _pool: int, *, org: str) -> Any:
+        orgs.append(org)
+        raise _Reranked  # what follows the rerank is not this case's
+
+    world = _Search(monkeypatch, now)
+    two = [SimpleNamespace(score=1.0, similarity=1.0), SimpleNamespace(score=0.5, similarity=0.5)]
+    monkeypatch.setattr(live, "_rerank_endpoint", lambda _input: "builtin:local")
+    monkeypatch.setattr(live, "_as_search_hits", lambda _rows, *, literal: list(two))
+    monkeypatch.setattr(live, "_rerank", rerank)
+    with pytest.raises(_Reranked):
+        await world.run()
+    assert orgs == [ORG]
+
+
 async def test_a_search_with_nothing_under_another_model_reads_no_more(
     now: datetime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -859,3 +884,43 @@ async def test_a_search_at_a_past_time_names_what_ranked_its_lexical_leg(
     )
     out = await world.run(search_mode="lexical", top_k=2, collapse_sections=False)
     assert (out.lexical_methods, out.tie_shortlisted_legs) == (["text"], ["lexical"])
+
+
+# ------------------------------------------------------- a search at a past time and a reranker
+
+
+@pytest.mark.parametrize("state", ["applied", "skipped"])
+async def test_a_search_at_a_past_time_serves_the_rerankers_order_or_the_fused_one(
+    now: datetime, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """The legs rank three chunks of today's model live at the time asked, and the
+    request names a reranker that reverses them or skips the call. Fails when the search
+    fails, when an applied rerank does not order the page and name its endpoint in
+    `reranked_by`, or when a skipped one moves a hit or names it."""
+    from server.knowledge.app import hit_documents
+    from server.memory.app import rerank as rerank_mod
+
+    world = _Search(monkeypatch, now)
+    uris = ["notes/a.md", "notes/b.md", "notes/c.md"]
+    world.unread = [(uri, world.k - 5) for uri in uris]
+    world.read_by_legs = set(uris)
+    fused = [
+        ChunkHit(NS, uri, 0, f"text of {uri}", [], 0.1, doc_version=world.k - 5, score=3.0 - i)
+        for i, uri in enumerate(uris)
+    ]
+    monkeypatch.setattr(past_time, "_ranked_at", AsyncMock(return_value=fused))
+    monkeypatch.setattr(hit_documents, "fill", AsyncMock())
+    monkeypatch.setattr(live, "_rerank_endpoint", lambda _input: "acme")
+
+    async def outcome(**asked: Any) -> rerank_mod.RerankOutcome:
+        if state == "skipped":
+            return rerank_mod.RerankOutcome(asked["candidates"], "skipped", "timeout")
+        return rerank_mod.RerankOutcome(list(reversed(asked["candidates"])), "applied")
+
+    monkeypatch.setattr(rerank_mod, "rerank_outcome", outcome)
+    out = await world.run(collapse_sections=False)
+    served = [hit.source_uri for hit in out.results]
+    if state == "applied":
+        assert (served, out.reranked_by) == (uris[::-1], "acme")
+    else:
+        assert (served, out.reranked_by) == (uris, "")

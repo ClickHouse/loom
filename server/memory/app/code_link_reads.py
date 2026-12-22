@@ -143,14 +143,9 @@ async def readable_namespaces(org: str, namespaces: set[str]) -> set[str]:
     """The namespaces among `namespaces` the caller may read. One whose grant could not
     be read is left out and noted (`identity: code_links_unverified`), naming no
     namespace."""
-    from server.auth.authz import row_reach
-    from server.operations.base import Role
+    from server.auth.authz import readable_among
 
-    names = sorted(namespaces)
-    allowed = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for ns in names))
-    if None in allowed:
-        degradations.partial("identity", "code_links_unverified")
-    return {ns for ns, ok in zip(names, allowed, strict=True) if ok}
+    return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
 
 
 def guidance_link_state(links: Sequence[LinkRow], readable: set[str]) -> str:

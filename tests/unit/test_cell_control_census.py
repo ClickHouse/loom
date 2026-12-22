@@ -317,11 +317,15 @@ GENERIC_SQL_EXCLUSIONS = {
     # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`); a
     # learnings page deletes by key from one of the two learnings tables; the document
     # catalog step, its two tables a page at a time (`_delete_pages`); a user erasure's
-    # batch, its originals' catalog rows (`_CATALOG`, loom.document_catalog); the
-    # document-source registry's retirement, with its retirement queue and exclusion lists,
-    # push setup delete and mirror forget, each on its own table; the knowledge reports' and
-    # the corrections' pages, a delete by namespace, a delete and a clear by user
-    # (`_REPORTS`, loom.knowledge_reports; `_CORRECTIONS`, loom.corrections).
+    # batch, its originals' catalog rows (`_CATALOG`, loom.document_catalog), and a
+    # namespace erasure's page of them beside a legal hold with the upload records of its
+    # originals (`_UPLOADERS`, loom.document_uploaders); the document-source registry's
+    # retirement, with its retirement queue and exclusion lists, push setup delete and
+    # mirror forget, each on its own table; the knowledge reports' and the corrections'
+    # pages, a delete by namespace, a delete and a clear by user (`_REPORTS`,
+    # loom.knowledge_reports; `_CORRECTIONS`, loom.corrections); a user erasure's verifier
+    # rewrite of the memory heads and journal rows naming the user (`_VERIFIER_HEADS`,
+    # loom.memory_current; `_VERIFIER_JOURNAL`, loom.memory_journal).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
@@ -329,6 +333,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_delete_pages", "DELETE FROM", "{table}"): 1,
         ("delete_user_catalog_rows", "DELETE FROM", "{_CATALOG}"): 1,
         ("delete_catalog_rows_naming", "DELETE FROM", "{_CATALOG}"): 1,
+        ("delete_catalog_rows_as_read", "DELETE FROM", "{_CATALOG}"): 1,
+        ("delete_catalog_rows_as_read", "DELETE FROM", "{_UPLOADERS}"): 1,
         ("retire_pg_sources_by_namespace", "UPDATE", "{_SOURCES}"): 1,
         ("retire_pg_sources_by_namespace", "DELETE FROM", "{table}"): 1,
         ("delete_pg_source_push_by_namespace", "DELETE FROM", "{_PUSH}"): 1,
@@ -337,6 +343,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "UPDATE", "{_REPORTS}"): 1,
         ("", "DELETE FROM", "{_CORRECTIONS}"): 2,
         ("", "UPDATE", "{_CORRECTIONS}"): 1,
+        ("_head_page", "UPDATE", "{heads}"): 1,
+        ("_rewrite_commits", "UPDATE", "{journal}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -344,7 +352,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_followers_sql", "DELETE FROM", "loom.{t}"): 1,
     },
     # The privacy purges over their fixed lists of tables (`PURGED_TABLES`,
-    # `DECISION_PURGE_TABLES`), and the removal records' own table by key.
+    # `DECISION_PURGE_TABLES`, `DERIVED_PURGE_TABLES`), and the removal records' own table
+    # by key.
     "server/knowledge/store/document_purge.py": {
         ("_purge_slice", "DELETE FROM", "{table}"): 2,
         # `loom.link_audit_labels`, the extractor audit samples below each floor.
@@ -355,11 +364,22 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1
     },
+    # A source removal's retraction: its derivation records marked `pending`, then
+    # `retracted` (`DERIVATION_TABLE`, loom.item_derivations), and the tombstones of its
+    # items' links under its asserter prefixes and of the aliases they own (`LINK_TABLE`,
+    # loom.item_links; `ALIAS_TABLE`, loom.address_aliases).
+    "server/knowledge/store/item_links.py": {
+        ("", "INSERT INTO", "{DERIVATION_TABLE}"): 2,
+        ("", "INSERT INTO", "{LINK_TABLE}"): 1,
+        ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
+    },
     "server/memory/store/decision_purge.py": {
         ("delete_rows", "DELETE FROM", "{table}"): 1,
         ("delete_graph", "DELETE FROM", "{table}"): 1,
         ("delete_links", "DELETE FROM", "{table}"): 1,
         ("delete_after_graph", "DELETE FROM", "{table}"): 1,
+        ("delete_derived", "DELETE FROM", "{table}"): 1,
+        ("delete_key_derived", "DELETE FROM", "{table}"): 2,
     },
     # The older versions of a hold released scrubbed, by literal (hold number, version).
     "server/knowledge/store/legal_holds.py": {
@@ -377,8 +397,13 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/identity/store/ontology_refs.py": {
         ("delete_code_namespace", "DELETE FROM", "{TABLE}"): 1
     },
-    # A namespace erasure's source cards, on `TABLE_CARDS`, loom.knowledge_source_cards.
-    "server/knowledge/store/catalog.py": {("delete_namespaces", "DELETE FROM", "{TABLE_CARDS}"): 1},
+    "server/knowledge/store/catalog.py": {
+        # A namespace erasure's source cards, on `TABLE_CARDS`, loom.knowledge_source_cards.
+        ("delete_namespaces", "DELETE FROM", "{TABLE_CARDS}"): 1,
+        # The catalogue index's tombstones past their keep, by literal key and cutoff, on
+        # `TABLE_INDEX`, loom.knowledge_catalog_index.
+        ("purge_index_tombstones", "DELETE FROM", "{TABLE_INDEX}"): 1,
+    },
     # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an
     # erasure reached after it was stored, and every record of a purged decision.
     "server/memory/store/decision_reviews.py": {

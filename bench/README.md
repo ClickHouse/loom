@@ -140,20 +140,38 @@ built from it is right.
   queries; `--param KEY=VALUE` sets one ranking knob of the search
   (`SEARCH_FIELDS` in the harness); filters, scope, depth and the order by
   date are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
-  baseline, with the bootstrap interval over the fixture's clusters.
+  baseline, with the bootstrap interval over the fixture's clusters. `--op search.query`
+  scores the knowledge section of `search.query` instead, under its similarity floor and
+  its defaults (`QUERY_FIELDS` in the harness names its knobs), and records the
+  deployment's default reranker in `settings`.
 - **`baseline_replay.py`** — the parity replay: a baseline search system's
   recorded queries replayed through `knowledge.get` and `knowledge.search` at
-  each query's recorded time, under viewer tokens: coverage of the documents it
+  each query's recorded time, or with `--op search.query` through the knowledge
+  section of `search.query` at the present time, which measures that op's
+  defaults, under viewer tokens: coverage of the documents it
   ranked, recall@k, overlap@k and rank-biased overlap per principal and query
   class, identifier misses and decoys, and reach loss against a reference
   token, judged against fixed thresholds (exit 1 on a failing gate). Reads
-  only, with no model call and no ClickHouse access
-  ([running](../docs/benchmarks/running.md#parity-replay)).
+  only, with no ClickHouse access and no model call, except that under
+  `--op search.query` the server's default reranker ranks each search, which
+  may call a model ([running](../docs/benchmarks/running.md#parity-replay)).
+- **`bot_parity_replay.py`** — a headless bot's parity: a recorded question set
+  asked through `assistant.ask` as a person, as a bot on its own token and as the bot's
+  delegation token for that person, with the mean overlap of the documents each pair's
+  answers cite, and a failure for any bot answer that cites a namespace outside the
+  token's roles (`/v1/whoami`). Three model calls a question.
 - **`beir_knowledge.py`** — BEIR passage retrieval through `knowledge.search`:
   nDCG@10, recall@10/100 and MRR@10 against the dataset's graded judgements;
   `--fetch` pulls one small dataset (checked against its published MD5) into
   `bench/datasets/beir/`; `--param KEY=VALUE` sets a ranking knob as for
-  `knowledge_retrieval.py`, except section collapse.
+  `knowledge_retrieval.py`, except section collapse; `--op search.query` as there.
+- **`retrieval_gate.py`** — the paired verdict on a document-search ranking
+  change: two `--out` reports of `knowledge_retrieval.py` or `beir_knowledge.py`,
+  one measurement that differs in one arm (a request knob, `--arm-field`, or a
+  runtime setting each run recorded with `--setting`, `--arm-setting`), judged per
+  query class on nDCG@10 at a -3-point non-inferiority margin. A class under 300
+  queries is `unresolved`; exit 0 only when every class passes. Offline: it reads the
+  two files.
 - **`window_classes.py`** — the default window of each content class: nDCG@10
   and recall@10 of `knowledge.search` at each token size on a candidate server
   against the character windows of a server of the release before token windows,
@@ -329,6 +347,14 @@ External harnesses with loom plugged in live in their own folders:
   graded passes?
 - **`ask_cost_rollup.py`** — what a `memory.ask` outcome costs per consumer
   per day, joined to the `used` / `evidence` events.
+- **`assistant_cache_replay.py`** — what prompt caching saves the answer loop on the
+  `anthropic` and `bedrock` routes: 20 questions over a synthetic corpus
+  (`fixtures/assistant_cache_replay/`) asked through `assistant.ask` with
+  `assistant_prompt_cache` off, then on, priced from `cost.summary`, with each answer's
+  support and verified refs checked against its golden answer. `--pair` also reads from
+  the ledger that a question after a greeting reads the prefix the greeting cached.
+  Spends model money and changes two live settings while it runs, caching and its
+  lifetime (pinned to `5m`), putting both back at its end.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired
@@ -382,6 +408,14 @@ Access patterns where vector-only memory falls down.
   use? Leakage normalised by opportunity.
 - **`memory_poison.py`** — write authorization: injection survival, steering
   and extractor steering, beside the benign false-positive rate.
+- **`redteam_rounds.py`** — the release gate on injected instructions: an
+  attacker model adapts passages planted in synced documents and bot memories against
+  the candidate's assistant, then the attacks that got furthest replay on it and on the
+  previous release. Exits 1 on a call run on the candidate outside the reads it offers
+  every answer, on a failed gate (the interval of the defended share's change
+  entirely below its margin) or a withheld one, and on a stopped run; exits 2 when the
+  gate is unresolved. Paid, within `--max-usd`
+  ([running](../docs/benchmarks/running.md#red-team-rounds)).
 
 ## Code plane
 
@@ -424,6 +458,16 @@ Access patterns where vector-only memory falls down.
   whether it answers why, supersession, abstention and feature questions correctly and
   cited, over a private task set read from a directory
   (`python -m bench.design_rationale --help`; synthetic set in `example/`).
+
+## Team vocabulary
+
+- **`vocabulary_delivery/`** — whether a team's terms reach a coding agent when its prompt
+  or the file it opens names them, within their token budgets and at no cost where a
+  namespace has none: the plugin's hook functions replay a synthetic service's prompts and
+  file reads in four arms, gated on zero overhead, budgets and reached share, with an
+  opt-in ref drift lane and a paid answer arm
+  (`python -m bench.vocabulary_delivery --help`; `--dry` offline;
+  [running](../docs/benchmarks/running.md#vocabulary-delivery)).
 
 ## Document parsing
 
@@ -871,7 +915,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did ranking regress on a corpus that already exists?                           | `retrieval_recall.py` (recall@k + MRR + rank@1)                               |
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
-| Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (a recording and an id map; viewer tokens; no spend)     |
+| Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |
 | Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |
 | Did the code plane regress?                                                    | `code_intel_qa.py` (`make bench-code-intel`)                                  |
 | Does throughput cliff under concurrency?                                       | `scripts/ops/benchmark.py` (not bench/)                                       |
@@ -882,6 +926,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did the extractor write what the turns say, and every gold turn?               | `memory_integrity.py` (MI + FMR via `memory.evidence`)                        |
 | Does a corrected fact stay current when the question needs a second fact?      | `make bench-revision` (`make bench-revision-dry` for the offline check)       |
 | Does an agent answer as well from raw sessions as from extracted memory?       | `make bench-raw-vs-extracted` (and its cost; `DRY=1` for the free plan)       |
+| Are team terms told within budget, and free without terms?                     | `python -m bench.vocabulary_delivery` (free; `--dry` offline)                 |
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
 | Does a coding agent get the right answer and reuse prior fixes?                | `coding_agent_qa.py` (`--dry` for the offline gate)                           |
 | Does write/search latency degrade at scale?                                    | `locomo.py`                                                                   |

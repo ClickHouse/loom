@@ -18,7 +18,7 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Set
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -132,6 +132,13 @@ def query_tag(tag: str) -> Iterator[None]:
         query_tag_var.reset(token)
 
 
+def query_step_tag(step: str) -> AbstractContextManager[None]:
+    """`query_tag` with `step` after the current tag, for the block only: the query log
+    tells a step's statements from the rest of its request, and the operation and the
+    request id stay first, where `insights.store.usage_measures` reads them."""
+    return query_tag(f"{current_query_tag()} {step}".lstrip())
+
+
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
 # caller (`server.auth.context.quota_key_for`, '' with auth off), `<org>:` for a read
 # the org's callers share (`org_quota_key`). Never taken from a request body; the
@@ -141,6 +148,19 @@ quota_key_var: ContextVar[str] = ContextVar("ch_quota_key", default="")
 
 def set_quota_key(key: str) -> None:
     quota_key_var.set(str(key or ""))
+
+
+@contextmanager
+def without_quota_key() -> Iterator[None]:
+    """Statements in this block send no `quota_key`, as a detached task's do: a write of
+    Loom's own that a request waits on. ClickHouse keys an async-insert buffer by the
+    insert's settings, the quota key among them, so a waited async insert every caller's
+    request sends shares one buffer only without it."""
+    token = quota_key_var.set("")
+    try:
+        yield
+    finally:
+        quota_key_var.reset(token)
 
 
 # Reads a caller shapes (its regex, globs or aggregate over a namespace) run
@@ -564,6 +584,18 @@ def _applied_by_active_replicas(sql: str, e: BaseException) -> bool:
             table,
         )
     return True
+
+
+def _written_rows(result: Any) -> int:
+    """The `written_rows` of a statement's summary (`X-ClickHouse-Summary`); 0 without
+    one (a fake, or a driver that answers none)."""
+    summary = getattr(result, "summary", None)
+    if not isinstance(summary, dict):
+        return 0
+    try:
+        return int(summary.get("written_rows") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 # Every statement belongs to a class with its own deadline.
@@ -1824,9 +1856,11 @@ class CHClient:
     ):
         """Run `fn` under the slot gate and the class deadline, with the
         retry ladder: a transient network failure is retried exactly once on
-        a fresh connection (every INSERT carries a deduplication token, so a
-        retried batch lands once); a replica-bound server error gets up to two
-        more connections; a class deadline and every other error raise at once."""
+        a fresh connection (an INSERT carries a deduplication token, so a
+        retried batch lands once, unless it is an `INSERT … SELECT` whose retry
+        selects again what is left, `execute(dedup=False)`); a replica-bound server
+        error gets up to two more connections; a class deadline and every other
+        error raise at once."""
         self._ensure_state()
         key = current_key()
         claim = await self._hold_best_effort(op_name, key)
@@ -2009,11 +2043,16 @@ class CHClient:
         return [dict(zip(result.column_names, row, strict=False)) for row in result.result_rows]
 
     async def query_columns(
-        self, sql: str, params: dict[str, Any] | None = None
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        external_data: ExternalData | None = None,
     ) -> tuple[list[str], list[str], list[tuple[Any, ...]]]:
         """A SELECT's column names, column type names and rows, for a statement
-        whose columns the caller does not know (two columns may share a name)."""
-        result = await self._select("query_columns", sql, params)
+        whose columns the caller does not know (two columns may share a name).
+        `external_data` sends tables in the request's body (`query_all`)."""
+        result = await self._select("query_columns", sql, params, external_data=external_data)
         types = [t.name for t in result.column_types]
         return list(result.column_names), types, [tuple(r) for r in result.result_rows]
 
@@ -2098,11 +2137,17 @@ class CHClient:
         settings: dict[str, Any] | None = None,
         external_data: ExternalData | None = None,
         form_params: bool = False,
-    ) -> None:
-        """Execute a non-returning statement (INSERT, ALTER, DDL). The class
-        deadline follows the leading keyword. A raw INSERT
+        dedup: bool = True,
+    ) -> int:
+        """Execute a non-returning statement (INSERT, ALTER, DDL) and return the rows it
+        wrote as the server's summary counts them, its materialized views' rows included
+        (0 for an answer without a summary). The class deadline follows the leading
+        keyword. A raw INSERT
         gets a deduplication token from its text and parameters, so the
-        driver's retry after a peer close cannot land it twice. `settings` are
+        driver's retry after a peer close cannot land it twice. With `dedup=False` it
+        gets none, for an `INSERT … SELECT` whose retry selects again what a cut attempt
+        left, where a token, which names each block by its index, would drop the
+        retry's first blocks as the cut attempt's whatever they hold. `settings` are
         this statement's own ClickHouse settings. Large typed batches can use
         `external_data` instead of oversized HTTP parameter fields. Each attempt of an
         INSERT starts only before the request's write deadline (`write_deadline`), and
@@ -2126,12 +2171,13 @@ class CHClient:
         if inserts:
             # Refused before the schema guard and the pool slot; each attempt checks again.
             write_deadline.check("a ClickHouse insert")
+        if inserts and dedup:
             token = insert_dedup_token(
                 "sql", [sql], [{sql: sorted((params or {}).items())}], uuid.uuid4().hex
             )
             extra = dedup_settings(token, extra)
 
-        async def _q() -> None:
+        async def _q() -> int:
             _check_attempt()
             if inserts:
                 write_deadline.check("a ClickHouse insert")
@@ -2150,7 +2196,7 @@ class CHClient:
                     settings=statement_settings(sql, extra, cls=cls),
                     **payload,
                 )
-                return
+                return 0
             res = await self._statement_client().command(
                 sql,
                 parameters=bound,
@@ -2158,13 +2204,16 @@ class CHClient:
                 **payload,
             )
             note_result_summary(res)
+            return _written_rows(res)
 
         await self._guard_schema("execute", sql, cls)
         try:
-            await self._with_retry("execute", _q, cls=cls)
+            written: int = await self._with_retry("execute", _q, cls=cls)
         except Exception as e:  # only a removal mutation's UNFINISHED returns
             if not _applied_by_active_replicas(sql, e):
                 raise
+            return 0
+        return written
 
     async def insert(
         self,
@@ -2189,7 +2238,9 @@ class CHClient:
         they are never projected away when cached or live schema is behind. Each attempt
         starts only before the request's write deadline (`write_deadline`) and once the
         block's check passes (`checked_attempts`). Inside `quorum_writes()` the batch is a
-        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum."""
+        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum. An insert
+        that names its own quorum raises its quorum error (`QUORUM_RETRY_CODES`) without a
+        second attempt."""
         if not rows:
             return
         settings = await _guard_statement("", table, settings)
@@ -2309,7 +2360,8 @@ class CHClient:
     ) -> None:
         _validate_required_insert_columns(table, rows, required_columns)
         # A removal's insert is a quorum insert, unless its caller asked for a quorum.
-        quorum = quorum_writes_var.get() and "insert_quorum" not in (settings or {})
+        named_quorum = "insert_quorum" in (settings or {})
+        quorum = quorum_writes_var.get() and not named_quorum
         if quorum:
             settings = {**(settings or {}), **QUORUM_SETTINGS}
         columns = list(rows[0].keys())
@@ -2445,12 +2497,13 @@ class CHClient:
             from server.core.errors import LoomServerError
 
             # The re-describe ladder below re-runs the INSERT; never for a
-            # refused slot, a cut deadline, an attempt check that refuses or a quorum
-            # its retry could not form.
+            # refused slot, a cut deadline, an attempt check that refuses, or a quorum
+            # error: a removal's retry above already answered it, and a caller that
+            # named its own quorum answers it itself.
             if (
                 isinstance(e, LoomServerError)
                 or error_code(e) == WIDTH_MISMATCH_CODE
-                or (quorum and error_code(e) in QUORUM_RETRY_CODES)
+                or ((quorum or named_quorum) and error_code(e) in QUORUM_RETRY_CODES)
             ):
                 raise
             _check_attempt()
