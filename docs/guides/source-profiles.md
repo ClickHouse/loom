@@ -60,7 +60,8 @@ With `link_edges` on, each absolute `http` or `https` URL in an item's prose is 
 read, a closing punctuation mark is not part of the URL, and an item states at most 500.
 Each address is linked once, whichever of its forms the text holds (a document's edit and
 view links, with or without a closing `/`), and an item never links to itself. Two URLs
-that differ in their query name two items.
+that differ in their query name two items. A URL that holds a contact, such as an email
+address in its path or query, is counted under the item, never written.
 
 ## Trust
 

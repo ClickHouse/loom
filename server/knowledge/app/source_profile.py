@@ -97,11 +97,16 @@ async def read_profile_rows(
     return out
 
 
-def _of(rows: Iterable[Mapping[str, Any]], source_id: str) -> list[Mapping[str, Any]]:
-    """The rows one source id wrote. A source's profile is the rows of its own id, as its
-    exclusion rules are (`source_rules.decoded`): rows a retired source left under its
+def _own(row: Mapping[str, Any], source_id: str) -> bool:
+    """Whether `source_id` wrote `row`. A source's profile is the rows of its own id, as
+    its exclusion rules are (`source_rules.decoded`): rows a retired source left under its
     name are no later source's, which starts from the defaults."""
-    return [r for r in rows if str(r.get("source_id") or "") == source_id]
+    return str(row.get("source_id") or "") == source_id
+
+
+def _of(rows: Iterable[Mapping[str, Any]], source_id: str) -> list[Mapping[str, Any]]:
+    """The rows one source id wrote (`_own`)."""
+    return [r for r in rows if _own(r, source_id)]
 
 
 async def _registered(org: str, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
@@ -319,7 +324,7 @@ def _rows(
 ) -> list[dict[str, Any]]:
     """The rows of `p` at `version`, each keeping who first wrote it, then a removed row
     for each stored row they leave: a trust entry the policy no longer holds, and any row
-    another source of the name left (`_of`)."""
+    another source of the name left (`_own`)."""
     now = utc_now()
     first = {str(r["rule_id"]): r for r in _of(stored, src.source_id)}
     encoded = profiles.encode(p, version, extra=before.extra)
@@ -342,7 +347,7 @@ def _rows(
         source_rules.removed_from_read(src, r, actor=actor, version=row_version)
         for r in stored
         if str(r["rule_id"]) not in written
-        and (r.get("kind") == profiles.TRUST_KIND or str(r.get("source_id")) != src.source_id)
+        and (r.get("kind") == profiles.TRUST_KIND or not _own(r, src.source_id))
     ]
     return out
 

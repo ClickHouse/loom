@@ -716,12 +716,13 @@ stored metadata, at most 100 a rule, and asserts one link a value under `field:<
 from the item to the value's address (`reverse`: the other way). A value that is not
 text or a number, names no valid address or holds a contact, alone or in the rule's
 template, is counted (`field_value`, `address_invalid`, `contact_dropped`), never
-asserted, whatever the rule's `to`, so no link end holds a contact in clear.
-`declared_links.stated` asserts one `references` link under `stated:text` to each
-absolute URL of the item's prose (fenced code and frontmatter skipped), at most 500:
-each address once over the stored forms a person may paste of the same document
-(`document_addresses`), and none to the item's own address. Both read the stored row
-only.
+asserted, whatever the rule's `to`. `declared_links.stated` asserts one `references`
+link under `stated:text` to each absolute URL of the item's prose (fenced code and
+frontmatter skipped), at most 500: each address once over the stored forms a person may
+paste of the same document (`document_addresses`), none to the item's own address, and
+none to a URL that holds a contact in its user, path or query, which is counted
+(`contact_dropped`). Neither writes a link end that holds a contact in clear, and both
+read the stored row only.
 
 **Trust.** Each contributor builds a link's origin with `trust_policy.origin_of` (the
 rule id, the field, the item's canonical address and its stored author) and asks

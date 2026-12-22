@@ -105,6 +105,8 @@ class Store:
         self.profile_reads: list[tuple[str, list[str]]] = []
         # the id each (namespace, source name) is registered under, as the registry holds it
         self.registered: dict[tuple[str, str], str] = {}
+        # the (namespace, source name) keys of each read of the registry by name
+        self.kind_reads: list[list[tuple[str, str]]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> Store:
         for name in (
@@ -134,6 +136,7 @@ class Store:
     async def source_kinds(
         self, org: str, names: Sequence[tuple[str, str]], ids: Sequence[str], **_: Any
     ) -> list[tuple[str, str, str, str]]:
+        self.kind_reads.append(list(names))
         return [
             (ns, n, self.registered[(ns, n)], "gdrive")
             for ns, n in names

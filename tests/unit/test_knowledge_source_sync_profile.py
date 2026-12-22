@@ -18,8 +18,20 @@ from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.documents import DocumentRow
-from tests.unit.test_item_links_write import NS, ORG, Store, doc, stored
+from tests.unit.test_item_links_write import (
+    MIRROR_SOURCE,
+    MIRRORED,
+    NS,
+    ORG,
+    SID,
+    Store,
+    copy_of,
+    doc,
+    stored,
+)
+from tests.unit.test_item_links_write import contributing as contributing  # the fixture
 from tests.unit.test_item_links_write import links as links  # the fixture
+from tests.unit.test_item_links_write import mirrored as mirrored  # the fixture
 from tests.unit.test_knowledge_source_sync import DOCS, REV1, _file, _stored, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 
@@ -29,15 +41,17 @@ SOURCE = KnowledgeSource(ORG, NS, "docs", "gdrive", "id-docs")
 FIXED_BY = {"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"}
 
 
-def _profile(store: Store, version: int = 1, **keys: Any) -> None:
-    """The live profile rows of the `docs` source, replacing any before."""
+def _profile(
+    store: Store, version: int = 1, *, source: KnowledgeSource = SOURCE, **keys: Any
+) -> None:
+    """The live profile rows of `source` (the `docs` source), replacing any before."""
     p = SourceProfile.model_validate(keys)
-    store.registered[(NS, "docs")] = SOURCE.source_id
+    store.registered[(source.namespace, source.name)] = source.source_id
     store.profiles = [
         {
-            "namespace": NS,
-            "source_name": "docs",
-            "source_id": SOURCE.source_id,
+            "namespace": source.namespace,
+            "source_name": source.name,
+            "source_id": source.source_id,
             "kind": kind,
             "rule_id": rule_id,
             "value": json.dumps(value),
@@ -70,6 +84,18 @@ async def test_a_later_source_of_the_name_derives_under_the_defaults(links: Stor
     assert {asserter for asserter, *_ in links.live(ISSUE)} == {"stated:text"}
     record = links.record(ISSUE)
     assert record is not None and record["profile_version"] == 0
+
+
+async def test_a_mirrored_copy_reads_its_profile_by_its_registration_id(
+    links: Store, mirrored: list[str]
+) -> None:
+    """A mirrored copy's registration was found by its id, so its profile rows are matched
+    to that id with no read of the registry by name."""
+    _profile(links, version=2, source=MIRROR_SOURCE, links=[FIXED_BY])
+    await on_wave([stored(copy_of(MIRRORED, SID, "drive"))])
+    record = links.record(MIRRORED, "acl-1")
+    assert record is not None and record["profile_version"] == 2
+    assert links.kind_reads == []
 
 
 async def test_resync_of_unchanged_item_writes_no_link_alias_or_record(links: Store) -> None:

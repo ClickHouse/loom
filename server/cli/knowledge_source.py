@@ -2035,7 +2035,7 @@ _ACCESS_NOT_STORED = (
 )
 # A widening refused for a `preview_sha256` its preview no longer matches.
 _PREVIEW_CHANGED = "what the change does has changed since its preview; run it again with --dry-run"
-_PROFILE_NOT_ADDED = "Set the profile once every replica runs this build with:"
+_PROFILE_NOT_ADDED = "Set the profile after the upgrade with:"
 _FOLLOW_NOT_ADDED = (
     "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… "
     "after the upgrade."

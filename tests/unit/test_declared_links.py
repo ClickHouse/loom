@@ -1,8 +1,8 @@
 """The links a source's profile declares of a stored item, and the URLs its text states.
 A defect these fail on: two forms of one URL stated as two links, an item linked to
-itself, a URL in fenced code or the frontmatter stated, a contact in a person field
-written as a link, a person rule run while person edges are off, a scan that is not
-linear in the text, and a metadata field named `text` sharing an asserter with the
+itself, a URL in fenced code or the frontmatter stated, a contact in a person field or
+in a URL written as a link, a person rule run while person edges are off, a scan that is
+not linear in the text, and a metadata field named `text` sharing an asserter with the
 links the text states."""
 
 from __future__ import annotations
@@ -156,6 +156,17 @@ def test_address_rule_drops_a_contact() -> None:
     assert formed.links == () and formed.counts == {"contact_dropped": 1}
 
 
+def test_a_url_that_holds_a_contact_is_dropped() -> None:
+    text = (
+        "Booked via https://cal.example.com/?to=ada@example.com and "
+        "https://example.com/u/Bo@Example.com/, profile https://ada@example.com/p, "
+        "then https://wiki.example.com/page"
+    )
+    got = stated(_input(text))
+    assert _ends(got.links) == [("references", OWNER, "https://wiki.example.com/page")]
+    assert got.counts == {"contact_dropped": 3}
+
+
 def test_a_trusted_rule_is_strong_with_its_entry() -> None:
     rule = {"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"}
     trust = [{"id": "own", "rule": "fixed_by"}, {"id": "ada", "author": "ADA"}]
@@ -171,6 +182,17 @@ def test_field_text_and_stated_text_are_two_rows() -> None:
     links = [*declared(inp).links, *stated(inp).links]
     assert sorted(a.asserter for a in links) == ["field:text", "stated:text"]
     assert len({owned_key(a, "acme") for a in links}) == 2
+
+
+def test_contact_check_is_linear_over_long_urls() -> None:
+    """Every URL at the address bound, each with an `@` that names no contact: a contact
+    search that backtracks over a URL's leading run reads each one quadratically."""
+    url = "https://example.com/{:04d}/" + "a" * 2_000 + "@"
+    text = " ".join(url.format(i) for i in range(SIZE // len(url)))
+    started = time.monotonic()
+    got = stated(_input(text))
+    assert time.monotonic() - started < 1.0
+    assert len(got.links) == STATED_URLS_MAX and got.counts == {"urls_cut": 1}
 
 
 @pytest.mark.parametrize("name", sorted(inputs()))

@@ -3382,7 +3382,7 @@ def test_add_sends_the_profile_and_names_the_update_when_it_was_not_stored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """An older server stores the source without the profile: the run fails and names
-    the update that sets it once every replica serves it."""
+    the update that sets it after the upgrade."""
     key = tmp_path / "key.json"
     key.write_text("k", encoding="utf-8")
     sent = _answers(monkeypatch, 200, {"name": "decks", "ignored_args": ["profile"]})
@@ -3393,7 +3393,7 @@ def test_add_sends_the_profile_and_names_the_update_when_it_was_not_stored(
     assert _run(add) == 1
     assert sent[0]["profile"] == PROFILE
     assert capsys.readouterr().err.splitlines()[-2:] == [
-        "Set the profile once every replica runs this build with:",
+        "Set the profile after the upgrade with:",
         "  loom knowledge source update --server-url http://x --org acme --namespace docs "
         f"--name decks --profile-file {path} --apply",
     ]

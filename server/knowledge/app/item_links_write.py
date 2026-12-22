@@ -693,6 +693,7 @@ class _Derived:
     actor: str
     item: ItemRef
     source: tuple[str, str]  # (registration namespace, source name)
+    source_id: str = ""  # a mirrored copy's registration id; '' for one keyed by name
 
     @property
     def namespace(self) -> str:
@@ -718,7 +719,7 @@ async def _derived_items(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> 
         item = ItemRef(
             org, row.namespace, row.source_uri, row.revision, _source_key(row), source[0]
         )
-        out.append(_Derived(row, actor, item, source))
+        out.append(_Derived(row, actor, item, source, sid))
     if unknown:
         record_links_refused({"source_unknown": unknown})
     return out
@@ -776,8 +777,10 @@ async def _derive(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> frozens
     items = await _derived_items(org, pairs)
     classes = derive_classes()
     named = frozenset(d.source for d in items)
+    # a mirrored copy's registration id is known, so only a name-keyed one's is read
+    ids = {d.source: d.source_id for d in items if d.source_id}
     # a profile is read only for a registered contributor to apply
-    stored = await source_profile.for_sources(org, named) if classes else {}
+    stored = await source_profile.for_sources(org, named, ids=ids) if classes else {}
     profiles = {s: stored.get(s, _DEFAULT_PROFILE) for s in named}
     # each source's class digests once, however many of its items the wave derives
     digests = {s: class_digests(p.profile, classes) for s, p in profiles.items()}
