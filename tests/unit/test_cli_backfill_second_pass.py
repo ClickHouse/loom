@@ -88,6 +88,35 @@ class _Store:
         return 10, 10  # every chunk embedded
 
 
+@pytest.mark.asyncio
+async def test_a_file_whose_edges_only_ingest_returned_an_error_counts_as_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`ingest_file` returns a parse or extraction failure in its stats, not raised."""
+    from server.code.app.index import ingest
+    from server.code.app.index.ingest_stats import FileIngestStats
+
+    async def ingest_file(*_a: Any, path: str, **_k: Any) -> FileIngestStats:
+        return FileIngestStats(path=path, error="edges: name table read timed out")
+
+    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
+    repo = _Store()
+    run = code_backfill._Run(
+        repo,
+        repo_config(),
+        argparse.Namespace(paths_file=""),
+        "o",
+        "n",
+        "f" * 40,
+        "model",
+        None,
+        None,
+        asyncio.Semaphore(1),
+    )
+    await run.edge_one(argparse.Namespace(parsed={}), "a.py", b"x = 1")
+    assert (run.edges["errors"], run.edges["files"]) == (1, 0)
+
+
 @pytest.mark.parametrize("held", ["", "model calls are held"])
 @pytest.mark.asyncio
 async def test_a_targeted_batch_attests_only_to_completed_tombstones(monkeypatch, held):
