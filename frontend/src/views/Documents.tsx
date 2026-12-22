@@ -96,6 +96,8 @@ import { ListState } from "../components/ui/ListState";
 import { DropZone } from "../components/ui/DropZone";
 import { captureFileDrop } from "../lib/folderUpload";
 import { ListTime } from "../components/ui/ListTime";
+import { AuthorityBadge, CreatedAt } from "../components/ReadEvidence";
+import { parseChTime } from "../lib/chTime";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { DiscussionTurns } from "../components/DiscussionTurns";
 import { displayLink } from "../lib/displayLink";
@@ -132,6 +134,7 @@ import type { ClaimCreateVersion } from "../flows/CreateCollectionDialog";
 import { useTreeHeight } from "../lib/useTreeHeight";
 import { DocumentAtTime, DocumentRevisions, PAST_READ_ONLY } from "./DocumentAtTime";
 import { LibraryPassages, PASSAGES_PANEL_ID } from "./LibraryPassages";
+import { DOC_PAGE_CHARS, DocumentRange, joinPage } from "./DocumentRange";
 import { CheckQuote } from "./CheckQuote";
 import { ReportProblemButton } from "../flows/ReportProblemButton";
 import { AskToRemoveButton } from "../flows/AskToRemoveButton";
@@ -1349,14 +1352,9 @@ export function Documents() {
   // Bumped by each open and by leaving the place: what an older open reads arrives too late.
   const openSeq = useRef(0);
   // The previewed document as read for open `opened`: at a record time, the passages of
-  // then; else with the passages its original hid, which a person reads to review them;
-  // null, said, when the read fails.
+  // then, whole; else as `previewRead` asks; null, said, when the read fails.
   const readPreview = (r: KnowledgeEntry, opened: number) =>
-    getKnowledge(
-      placeOf(r),
-      r.source_uri,
-      then ? { knownAsOf: then } : r.holds_hidden_text ? { includeHidden: true } : {},
-    )
+    getKnowledge(placeOf(r), r.source_uri, then ? { knownAsOf: then } : previewRead(r))
       .then((d) => {
         // No block: today's document from a server that did not read the time.
         if (then && !d.history_coverage) throw new Error(NOT_ANSWERED);
@@ -3186,6 +3184,34 @@ export function Documents() {
                 </span>
               </>
             )}
+            {/* As a search hit of the document says them. */}
+            {parseChTime(previewDoc?.created_at) && (
+              <>
+                <span>·</span>
+                <CreatedAt time={previewDoc?.created_at} />
+              </>
+            )}
+            {/* A repository's file names its repository and is never checked. */}
+            {previewDoc?.synced_from && previewDoc.text_owner?.kind === "source" && (
+              <>
+                <span>·</span>
+                <span>
+                  {parseChTime(previewDoc.synced_from.synced_at) ? (
+                    <>
+                      Checked <ListTime time={previewDoc.synced_from.synced_at} quiet />
+                    </>
+                  ) : (
+                    "Last check unknown"
+                  )}
+                </span>
+              </>
+            )}
+            {previewDoc?.authority && previewDoc.authority !== "unrated" && (
+              <>
+                <span>·</span>
+                <AuthorityBadge authority={previewDoc.authority} />
+              </>
+            )}
             {/* Only a link that passed the check is an `href`. */}
             {previewLink && (
               <>
@@ -3400,6 +3426,18 @@ export function Documents() {
             </div>
           )}
         </div>
+        {previewEntry && previewDoc?.found && !previewDoc.history_coverage && (
+          <DocumentRange
+            key={`range:${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+            doc={previewDoc}
+            place={placeOf(previewEntry)}
+            onPage={(shown, page) => {
+              // A page joins the read it follows: one that lands after another read or
+              // another document replaced it is dropped.
+              setPreviewDoc((d) => (d === shown ? joinPage(shown, page) : d));
+            }}
+          />
+        )}
         <JumpList marks={previewMarks} onJump={(m) => jumpToCallout(m, () => setShowText(true))} />
         {previewEntry && previewDoc?.found && previewDoc.discussion && !pastPanel && (
           // Keyed by the document and its revision: a rewrite reads its turns from the start.
@@ -3450,7 +3488,16 @@ export function Documents() {
               owner={previewDoc.text_owner}
               writeReason={writerReason(previewNs)}
               onUpload={repository ? undefined : () => replaceFromPreview(previewEntry)}
-              onReplace={repository ? undefined : () => replaceFromPreview(previewEntry, previewDoc.content ?? "")}
+              // A text read in part is no text to start a replacement from.
+              onReplace={
+                repository
+                  ? undefined
+                  : () =>
+                      replaceFromPreview(
+                        previewEntry,
+                        previewDoc.complete === false ? undefined : (previewDoc.content ?? ""),
+                      )
+              }
               onOpenSource={openPassage}
               openDrafts={previewEntry.open_drafts ?? undefined}
               onReviewDraft={setDraft}
@@ -3633,6 +3680,16 @@ function downloadLabel(r: KnowledgeEntry): string {
   return ["Download" + (kind ? ` ${kind}` : " original file"), size].filter(Boolean).join(", ");
 }
 
+/** What the preview's read of now asks of `r`. A document whose original hid text is read
+ *  with those passages, for a person to choose which ones agents read, and whole: the choice
+ *  sends every passage shown, so a page's list would drop the others. One with open marks is
+ *  read whole too, so each callout sits at its section. Any other document is read a page at
+ *  a time. */
+function previewRead(r: KnowledgeEntry): { includeHidden?: true; replyChars?: number } {
+  if (r.holds_hidden_text) return { includeHidden: true };
+  return r.marks?.length ? {} : { replyChars: DOC_PAGE_CHARS };
+}
+
 /** How the document came in, by where its text is changed: a pasted or written text is not
  *  an upload. The read's owner, else the listed row's: a read at a record time or of one
  *  revision names none, and the label holds while the read is in flight. From a server that
@@ -3640,7 +3697,11 @@ function downloadLabel(r: KnowledgeEntry): string {
 function cameFrom(doc: KnowledgeDocument | null, entry: KnowledgeEntry): string {
   const owner = doc?.text_owner ?? entry.text_owner;
   if (owner?.kind === "loom") return "Added as text";
-  if (owner?.kind === "source") return owner.source_name ? `Synced from ${owner.source_name}` : "Synced";
+  if (owner?.kind === "source") {
+    // The source a search hit of the copy names, else the one its owner names.
+    const name = doc?.synced_from?.name || owner.source_name;
+    return name ? `Synced from ${name}` : "Synced";
+  }
   if (owner?.kind === "repository") return `Mirrored from ${owner.repo_name || "a repository"}`;
   return owner?.kind === "file" || entry.has_blob ? "Uploaded" : "Added";
 }

@@ -8551,6 +8551,14 @@ export interface TextRange {
   line_end?: number | null;
 }
 
+export interface SyncedFrom {
+  name?: string;
+  kind?: string;
+  document_id?: string;
+  synced_at?: string;
+  uploaded_by?: string;
+}
+
 export interface RestsOnOut {
   state: "current" | "changed" | "kept" | "not_linked" | "not_linked_yet" | "unread" | "unreadable";
   readable: boolean;
@@ -8649,6 +8657,9 @@ export interface KnowledgeGetOutput {
   content_sha256?: string | null;
   source_link?: string | null;
   source_modified_at?: string | null;
+  created_at?: string | null;
+  authority?: "primary" | "authoritative" | "corroborating" | "unrated";
+  synced_from?: SyncedFrom | null;
   properties?: Record<string, string> | null;
   text_owner?: TextOwner | null;
   write_note?: string | null;
@@ -10340,14 +10351,6 @@ export interface Alternate {
   title?: string;
   synced_from?: SyncedFrom | null;
   why: "same_text" | "same_link" | "replaced";
-}
-
-export interface SyncedFrom {
-  name?: string;
-  kind?: string;
-  document_id?: string;
-  synced_at?: string;
-  uploaded_by?: string;
 }
 
 export interface CodeLink {

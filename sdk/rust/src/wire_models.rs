@@ -5682,6 +5682,34 @@ pub enum KnowledgeGetOutputEvidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum KnowledgeGetOutputAuthority {
+    #[serde(rename = "primary")]
+    Primary,
+    #[serde(rename = "authoritative")]
+    Authoritative,
+    #[serde(rename = "corroborating")]
+    Corroborating,
+    #[serde(rename = "unrated")]
+    Unrated,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SyncedFrom {
+    #[serde(default = "default_synced_from_name")]
+    pub name: String,
+    #[serde(default = "default_synced_from_kind")]
+    pub kind: String,
+    #[serde(default = "default_synced_from_document_id")]
+    pub document_id: String,
+    #[serde(default = "default_synced_from_synced_at")]
+    pub synced_at: String,
+    #[serde(default = "default_synced_from_uploaded_by")]
+    pub uploaded_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum TextOwnerKind {
     #[serde(rename = "loom")]
     Loom,
@@ -6670,6 +6698,12 @@ pub struct KnowledgeGetOutput {
     pub source_link: Option<String>,
     #[serde(default = "default_knowledge_get_output_source_modified_at")]
     pub source_modified_at: Option<String>,
+    #[serde(default = "default_knowledge_get_output_created_at")]
+    pub created_at: Option<String>,
+    #[serde(default = "default_knowledge_get_output_authority")]
+    pub authority: KnowledgeGetOutputAuthority,
+    #[serde(default = "default_knowledge_get_output_synced_from")]
+    pub synced_from: Option<SyncedFrom>,
     #[serde(default = "default_knowledge_get_output_properties")]
     pub properties: Option<std::collections::HashMap<String, String>>,
     #[serde(default = "default_knowledge_get_output_text_owner")]
@@ -7090,21 +7124,6 @@ pub enum KnowledgeSearchHitMatchedByItem {
     Title,
     #[serde(other)]
     Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct SyncedFrom {
-    #[serde(default = "default_synced_from_name")]
-    pub name: String,
-    #[serde(default = "default_synced_from_kind")]
-    pub kind: String,
-    #[serde(default = "default_synced_from_document_id")]
-    pub document_id: String,
-    #[serde(default = "default_synced_from_synced_at")]
-    pub synced_at: String,
-    #[serde(default = "default_synced_from_uploaded_by")]
-    pub uploaded_by: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120710,6 +120729,30 @@ fn default_knowledge_get_output_source_link() -> Option<String> {
 fn default_knowledge_get_output_source_modified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_get_output_created_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_authority() -> KnowledgeGetOutputAuthority {
+    serde_json::from_str("\"unrated\"").expect("schema default")
+}
+fn default_synced_from_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_synced_from_kind() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_synced_from_document_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_synced_from_synced_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_synced_from_uploaded_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_get_output_synced_from() -> Option<SyncedFrom> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_get_output_properties() -> Option<std::collections::HashMap<String, String>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -121275,21 +121318,6 @@ fn default_alternate_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_alternate_title() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_synced_from_name() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_synced_from_kind() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_synced_from_document_id() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_synced_from_synced_at() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_synced_from_uploaded_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_alternate_synced_from() -> Option<SyncedFrom> {

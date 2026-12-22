@@ -20,6 +20,7 @@ import {
 import { readIndex } from "./storedIndex";
 import { scopeOf, type AnswerScope, type Citation, type Step, type Support } from "../../api/assistantChat";
 import { isRecord } from "../../lib/guards";
+import type { ReadCoverage } from "../../api/knowledge";
 import type { AskContext } from "./pageContext";
 import { storedCard, type TurnCard } from "./cards/types";
 
@@ -47,6 +48,9 @@ export interface Turn {
   unknownNames?: string[];
   /** What the answer's searches covered; absent until the answer ends. */
   scope?: AnswerScope;
+  /** What the answer's reads covered; absent until the answer ends, or from a server that
+   *  sends none. */
+  coverage?: ReadCoverage;
   /** What the answer read: the latest list while it streams, then the server's once it ends;
    *  absent from a server that sends none. */
   steps?: Step[];

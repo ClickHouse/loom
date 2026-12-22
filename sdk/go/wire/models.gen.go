@@ -10215,6 +10215,9 @@ type KnowledgeGetOutput struct {
 	ContentSHA256    Optional[string]                     `json:"content_sha256,omitempty"`
 	SourceLink       Optional[string]                     `json:"source_link,omitempty"`
 	SourceModifiedAt Optional[string]                     `json:"source_modified_at,omitempty"`
+	CreatedAt        Optional[string]                     `json:"created_at,omitempty"`
+	Authority        *string                              `json:"authority,omitempty"`
+	SyncedFrom       Optional[SyncedFrom]                 `json:"synced_from,omitempty"`
 	Properties       Optional[map[string]string]          `json:"properties,omitempty"`
 	TextOwner        Optional[TextOwner]                  `json:"text_owner,omitempty"`
 	WriteNote        Optional[string]                     `json:"write_note,omitempty"`

@@ -47,7 +47,7 @@ from server.knowledge.domain.mcp_identity import resource_address
 from server.knowledge.domain.mcp_worker_source import WORKER_COPIES, copied_at
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR, json_object
 from server.knowledge.store import sources as store
-from server.knowledge.store.documents import PageDocument
+from server.knowledge.store.documents import DocumentRow, PageDocument, page_document
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -350,4 +350,35 @@ async def source_states(
     return found
 
 
-__all__ = ["Hit", "fill", "source_states"]
+async def of_document(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    row: DocumentRow,
+    metadata: dict[str, Any],
+    *,
+    mirrored: bool,
+) -> SyncedFrom | None:
+    """Where the document `row` holds came from, read in `namespace` at `source_uri` (for
+    a mirrored copy, the reader's namespace and the item's address) with `metadata` its
+    parsed metadata: what `fill` sets on a search hit of it, by the same rules from the
+    same sync state, so the hit and the read of its document name the same origin. None
+    for a document no source wrote, which reads nothing."""
+    hit = _SearchHit(
+        source_uri=source_uri,
+        chunk_idx=0,
+        content="",
+        tags=row.tags,
+        distance=0.0,
+        similarity=0.0,
+        namespace=namespace,
+        source_class=row.source_class,
+    )
+    stored = (row.namespace, row.source_uri)
+    if mirrored:
+        hit._stored_at = stored
+    await fill(org, [hit], {stored: page_document(row, metadata)}, {stored: metadata})
+    return hit.synced_from
+
+
+__all__ = ["Hit", "fill", "of_document", "source_states"]

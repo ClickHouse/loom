@@ -831,6 +831,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "read_cards": _no_map,
             "read_card_tags": _no_map,
             "read_shown_cards": _no_map,
+            "card_authority": _none,
             "read_owner_states": _no_map,
             "write_owner_state": _none,
             "repository_cards": _no_rows,

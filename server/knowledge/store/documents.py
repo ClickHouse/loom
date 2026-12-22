@@ -46,7 +46,7 @@ from server.knowledge.domain.legal_holds import (
 )
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
-from server.knowledge.domain.source_fields import CREATED_KEY
+from server.knowledge.domain.source_fields import CREATED_KEY, DATE_KEY, LINK_KEY
 from server.knowledge.store import document_parses
 from server.knowledge.store import legal_holds as holds_store
 from server.observability.store.event_reads import MASKED_EVENTS
@@ -666,6 +666,34 @@ async def page_documents(
         )
         for r in rows
     ]
+
+
+def page_document(row: DocumentRow, metadata: Mapping[str, Any]) -> PageDocument:
+    """`row`, a whole document a read already holds, as `page_documents` reads it, with
+    `metadata` its parsed metadata: no statement."""
+
+    def text(key: str) -> str:
+        value = metadata.get(key)
+        return value if isinstance(value, str) else ""
+
+    return PageDocument(
+        namespace=row.namespace,
+        source_uri=row.source_uri,
+        title=row.title,
+        source_link=text(LINK_KEY),
+        source_modified_at=text(DATE_KEY),
+        actor=row.actor,
+        metadata=row.metadata,
+        version=row.version,
+        content_sha256=row.content_sha256,
+        tags=list(row.tags),
+        format=row.format,
+        source_class=row.source_class,
+        protected_by=row.protected_by,
+        revision=row.revision,
+        hidden_json=row.hidden_json,
+        hidden_visible=tuple(row.hidden_visible),
+    )
 
 
 async def set_members(
