@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -38,10 +40,20 @@ class _Tokens:
         self.rows: dict[tuple[str, str], bool] = {}
 
     async def fetchval(self, sql: str, *args: Any) -> bool:
-        if sql == org_scim_tokens._HELD:
-            return (args[0], args[1]) in self.rows
         assert sql == org_scim_tokens._LIVE
         return self.rows.get((args[0], args[1]), False)
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[_Tokens]:
+        yield self
+
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+        assert sql == org_scim_tokens._REVOKE_ONE
+        key = (args[0], args[1])
+        held, live = key in self.rows, self.rows.get(key, False)
+        if live:
+            self.rows[key] = False
+        return {"revoked": int(live), "held": held}
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         assert sql == org_scim_tokens._LIVE_ORGS
@@ -69,6 +81,7 @@ def tokens(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(pg, "fetch", table.fetch)
     monkeypatch.setattr(pg, "fetchval", table.fetchval)
     monkeypatch.setattr(pg, "execute_in_transaction", table.execute)
+    monkeypatch.setattr(pg, "transaction", table.transaction)
     monkeypatch.setattr(settings, "org_host_suffix", "loom.example")
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
     monkeypatch.setattr(settings, "cell", "")
@@ -186,31 +199,6 @@ async def test_an_org_whose_name_is_reserved_takes_no_token(
         with pytest.raises(PreconditionFailedError, match="has no org host"):
             await org_scim.handle_issue(OrgScimIssueInput(org=org))
     assert not tokens.rows
-
-
-async def test_a_revoke_whose_read_of_the_token_fails_revokes_nothing(
-    tokens: _Tokens, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The audit row's read comes before the revoke: a revoke that ran with the read
-    failed after it would have no row to name the token."""
-    issued = await org_scim.handle_issue(OrgScimIssueInput(org="acme"))
-
-    class Down(Exception):
-        pass
-
-    async def down(sql: str, *args: Any) -> bool:
-        assert sql == org_scim_tokens._HELD
-        raise Down
-
-    monkeypatch.setattr(pg, "fetchval", down)
-    for token_id in (issued.token_id, "f" * 64):
-        with pytest.raises(Down):
-            await org_scim.handle_revoke(OrgScimRevokeInput(org="acme", token_id=token_id))
-    assert tokens.rows == {("acme", issued.token_id): True}
-    # A revoke of every token names no id, so it reads none.
-    every = OrgScimRevokeInput(org="acme")
-    assert (await org_scim.handle_revoke(every)).revoked == 1
-    assert tokens.rows == {("acme", issued.token_id): False}
 
 
 async def test_a_token_is_taken_on_its_orgs_host_alone_and_stops_once_revoked(

@@ -97,7 +97,15 @@ def _deleting(issuer: str, client_id: str, typed: str = CONNECTION) -> OrgSsoDel
     """A delete's input as its handler leaves it once the store removed the connection,
     whose id the call `typed`."""
     asked = OrgSsoDeleteInput(org="acme", connection_id=typed)
-    asked._removed = (issuer, client_id)
+    asked._removed = (CONNECTION, issuer, client_id)
+    return asked
+
+
+def _deleting_none(typed: str) -> OrgSsoDeleteInput:
+    """A delete's input as its handler leaves it when the id the call `typed` named no
+    connection."""
+    asked = OrgSsoDeleteInput(org="acme", connection_id=typed)
+    asked._removed = None
     return asked
 
 
@@ -308,7 +316,7 @@ CASES = [
     ),
     pytest.param(
         "org.sso.delete",
-        {"org": "acme", "connection_id": TYPED},
+        _deleting_none(TYPED),
         OrgSsoDeleteOutput(deleted=False, takes_effect_within_s=30.0),
         {"org": "acme", "connection_id": None, "deleted": False},
         id="no connection to delete, under the text the call typed",
@@ -402,13 +410,6 @@ CASES = [
     ),
     pytest.param(
         "org.scim.revoke",
-        _revoking(TOKEN_ID, held=False),
-        OrgScimRevokeOutput(revoked=1),
-        {"org": "acme", "token_id": TOKEN_ID, "revoked": 1},
-        id="a token revoked whose row committed after the read before the revoke",
-    ),
-    pytest.param(
-        "org.scim.revoke",
         _revoking(TOKEN_BODY, held=False),
         OrgScimRevokeOutput(revoked=0),
         {"org": "acme", "token_id": None, "revoked": 0},
@@ -455,6 +456,8 @@ def test_a_call_no_handler_ran_on_gives_its_row_no_subject() -> None:
     assert _subject("org.sso.set", {"org": "acme"} | _CONNECT, _connections(_connection())) == {}
     revoked = OrgScimRevokeOutput(revoked=0)
     assert _subject("org.scim.revoke", {"org": "acme", "token_id": TOKEN_BODY}, revoked) == {}
+    deleted = OrgSsoDeleteOutput(deleted=True, takes_effect_within_s=30.0)
+    assert _subject("org.sso.delete", {"org": "acme", "connection_id": CONNECTION}, deleted) == {}
 
 
 def test_a_row_holds_no_token_and_no_source_credential() -> None:
@@ -496,8 +499,10 @@ def test_a_value_past_the_bound_is_its_beginning_and_the_digest_of_the_whole() -
         _subject("org.sso.delete", _deleting(long_idp, long_client), removed),
     ):
         assert (row["issuer"], row["client_id"]) == (_cut(long_idp), _cut(long_client))
-    # A value within the bound is kept whole.
+    # A value within the bound is kept whole, and one past it is cut to the bound.
     assert audit.named(ISSUER) == ISSUER and audit.named(None) is None
+    assert audit.named("a" * 256) == "a" * 256
+    assert audit.named("a" * 257)["text"] == "a" * 255 + "…"
     assert audit.named_url(JWKS) == JWKS and audit.named_url(None) is None
 
 

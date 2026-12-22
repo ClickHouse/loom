@@ -94,8 +94,13 @@ class _Table:
         if sql == org_connections._DELETE:
             org, cid = args
             # `$2::uuid` reads every spelling of an id as one.
-            gone = self.rows.pop((org, str(uuid.UUID(cid))), None)
-            return gone and {"issuer": gone["issuer"], "client_id": gone["client_id"]}
+            stored = str(uuid.UUID(cid))
+            gone = self.rows.pop((org, stored), None)
+            return gone and {
+                "connection_id": stored,
+                "issuer": gone["issuer"],
+                "client_id": gone["client_id"],
+            }
         org, cid, issuer, client_id, sealed, domains, jit, group, enabled = args
         row = {
             "org": org,

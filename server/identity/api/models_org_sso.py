@@ -115,9 +115,10 @@ class OrgSsoGetInput(BaseModel):
 class OrgSsoDeleteInput(BaseModel):
     org: str = Field(description=_ORG)
     connection_id: str = Field(min_length=1, max_length=64, description=_ID)
-    # Not on the wire: the issuer and the client id of the connection the delete removed,
-    # for its audit row.
-    _removed: tuple[str, str] | None = PrivateAttr(default=None)
+    # Not on the wire: the id as stored, the issuer and the client id of the connection the
+    # delete removed, None when it removed none, for its audit row. Unset until the handler
+    # ran: a subject read before raises.
+    _removed: tuple[str, str, str] | None = PrivateAttr()
 
 
 class OrgSsoDeleteOutput(BaseModel):

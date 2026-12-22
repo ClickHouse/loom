@@ -13,7 +13,6 @@ sealed at rest and never answered or logged.
 
 from __future__ import annotations
 
-import uuid
 from typing import Any
 
 from server.auth import org_connections
@@ -179,16 +178,16 @@ def set_audit_subject(input: OrgSsoSetInput, _response: Any) -> dict[str, Any]:
 def delete_audit_subject(input: OrgSsoDeleteInput, response: Any) -> dict[str, Any]:
     """What org.sso.delete's audit row records: whether the org had the connection the call
     named, and the id, the issuer and the client id of the one removed, in clear, the last
-    two of which the answer does not hold. The id is in its canonical spelling, as the
-    set's row holds it: the store reads an upper-case or dashless spelling as the same id.
-    An id that named no connection is null, as every name that matched nothing is
+    two of which the answer does not hold. The id is the removed row's, as the set's row
+    holds it: the store reads an upper-case or dashless spelling as the same id. An id
+    that named no connection is null, as every name that matched nothing is
     (`audit.named_if`): it is text the caller typed (the input admits any 64 characters)."""
     subject = {"org": input.org, "deleted": response.get("deleted")}
     if input._removed is None:
         return subject | {"connection_id": None}
-    issuer, client_id = input._removed
+    connection_id, issuer, client_id = input._removed
     return subject | {
-        "connection_id": str(uuid.UUID(input.connection_id)),
+        "connection_id": connection_id,
         "issuer": audit.named_url(issuer),
         "client_id": audit.named(client_id),
     }

@@ -38,8 +38,9 @@ class OrgScimRevokeInput(BaseModel):
         pattern="^([0-9a-f]{64})?$",
         description="The token to revoke, as org.scim.issue answered it; empty revokes all.",
     )
-    # Not on the wire: whether the org holds a token under `token_id`, live or revoked, for
-    # the revoke's audit row. Unset until the handler read it: a subject read before raises.
+    # Not on the wire: whether the org holds a token under `token_id`, live or revoked, as
+    # the revoke's statement read it, for the audit row. Unset until the handler ran: a
+    # subject read before raises.
     _held: bool = PrivateAttr()
 
 

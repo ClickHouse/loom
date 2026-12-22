@@ -133,13 +133,13 @@ async def handle_remove(input: OrgDomainRemoveInput) -> OrgDomainRemoveOutput:
 
 
 def verify_audit_subject(input: OrgDomainVerifyInput, response: Any) -> dict[str, Any]:
-    """What org.domain.verify's audit row records: the domain as stored, in clear
-    (`audit.named`: a mail domain is configuration, no secret), and the time of the org's
-    claim of it. A repeat by the org moves that time, so the row does not tell a first
+    """What org.domain.verify's audit row records: the domain as stored, in clear (a mail
+    domain is configuration, no secret, and at most 253 characters), and the time of the
+    org's claim of it. A repeat by the org moves that time, so the row does not tell a first
     claim from a repeat."""
     return {
         "org": input.org,
-        "domain": audit.named(response.get("domain")),
+        "domain": response.get("domain"),
         "verified_at": response.get("verified_at"),
     }
 

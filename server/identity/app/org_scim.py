@@ -60,9 +60,8 @@ async def handle_revoke(input: OrgScimRevokeInput) -> OrgScimRevokeOutput:
     one_org(org)
     own_authority(org)
     _require_postgres()
-    # Read before the revoke, for the audit row: a failed read leaves nothing revoked.
-    input._held = bool(input.token_id) and await org_scim_tokens.holds_id(org, input.token_id)
-    return OrgScimRevokeOutput(revoked=await org_scim_tokens.revoke(org, input.token_id))
+    revoked, input._held = await org_scim_tokens.revoke(org, input.token_id)
+    return OrgScimRevokeOutput(revoked=revoked)
 
 
 def issue_audit_subject(input: OrgScimIssueInput, output: Any) -> dict[str, Any]:
@@ -77,12 +76,10 @@ def revoke_audit_subject(input: OrgScimRevokeInput, output: Any) -> dict[str, An
     records it, when the org holds a token under it, live or revoked, so a revoke sent
     again names the token the first send revoked; '' for every token of the org; else
     null (`audit.named_if`). A token's secret body reads as an id, so an id the org
-    holds no token under can be one pasted there. A call that revoked a token names it
-    whatever the read before it saw: the token's row can commit between the two."""
-    revoked = output.get("revoked")
-    held = not input.token_id or input._held or bool(revoked)
+    holds no token under can be one pasted there. The revoke's own statement says whether
+    the org holds one, which the handler keeps on the input."""
     return {
         "org": input.org,
-        "token_id": audit.named_if(input.token_id, held),
-        "revoked": revoked,
+        "token_id": audit.named_if(input.token_id, not input.token_id or input._held),
+        "revoked": output.get("revoked"),
     }
