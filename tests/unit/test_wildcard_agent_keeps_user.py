@@ -34,14 +34,12 @@ from server.memory.api.models_move import MemoryMoveInput
 from server.memory.api.models_temporal import MemoryOutcomeInput
 from server.memory.app import copy_ops, evidence_reads, handlers, move, ops, promote, restore
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
-from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import Identity, MemoryRow, history, pg_memory, reads
 from server.operations.base import Role
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 from tests.unit.memory_store import MemoryStore
 
 Read = Callable[[Identity], Awaitable[MemoryRow | None]]
-# The content key every head is sealed under.
-CONTENT_KEY = b"c" * 32
 
 
 @pytest.fixture
@@ -104,7 +102,7 @@ def _pg_fetchrow(store: MemoryStore) -> Callable[..., Awaitable[Any]]:
             return None
         return {
             **{col: hit.get(col, "") for col in TYPED_HEAD_FIELDS},
-            "row": seal_row(pg_memory.encode_row(hit), CONTENT_KEY),
+            "row": sealed(pg_memory.encode_row(hit)),
             "content_key": CONTENT_KEY,
             "folded_evidence": None,
             "folded_recall": None,

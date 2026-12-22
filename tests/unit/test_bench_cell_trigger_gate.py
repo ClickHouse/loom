@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from bench import cell_trigger_gate as gate
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 
 @pytest.mark.parametrize("fault", ["", "query", "overflow"])
@@ -718,26 +719,15 @@ def test_stored_payload_vector_version_and_audit_mismatch_refuse(field, expected
         gate._compare({field: expected}, {field: actual}, [field], "stored")
 
 
-# The content key the verify statement reads beside each stored row.
-CONTENT_KEY = b"c" * 32
-
-
-def sealed(stored):
-    """A stored row as Postgres holds it, sealed under `CONTENT_KEY`, as JSON text on a
-    connection with no codecs."""
-    from server.memory.domain.sealed_memory import seal_row
-
-    return json.dumps(seal_row(stored, CONTENT_KEY))
-
-
 def head_record(encoded, stored=None):
     """A head as the verify statement reads it (`pg_memory.HEAD_COLUMNS`): the typed
-    columns beside the stored row and its content key."""
+    columns beside the stored row, sealed and as JSON text on a connection with no codecs,
+    and its content key."""
     from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 
     return {
         **{col: encoded[col] for col in TYPED_HEAD_FIELDS},
-        "row": sealed(encoded if stored is None else stored),
+        "row": json.dumps(sealed(encoded if stored is None else stored)),
         "content_key": CONTENT_KEY,
     }
 
@@ -1204,7 +1194,7 @@ async def test_composed_stored_verification_compares_authority_projection_vector
     records = [
         {
             **head_record(encoded[i], stored[i]),
-            "revision": sealed(stored[i]),
+            "revision": json.dumps(sealed(stored[i])),
             "audit": json.dumps(pg_memory.encode_audit(audit)),
             "seq": i + 1,
             "targets": 1 if fault == "targets" else 0,
@@ -1308,7 +1298,7 @@ async def test_api_authority_failure_names_only_the_failed_field(
             return_value=[
                 {
                     **head_record(encoded, sparse),
-                    "revision": sealed(sparse),
+                    "revision": json.dumps(sealed(sparse)),
                     "audit": json.dumps(pg_memory.encode_audit(audit)),
                     "seq": 1,
                     "targets": 0,

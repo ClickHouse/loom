@@ -19,13 +19,13 @@ from server.core import pg, unconfirmed
 from server.memory.app.retrieval import vector_search
 from server.memory.app.search import overlay, pg_validation
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
-from server.memory.domain.sealed_memory import seal_row
 from server.memory.domain.search_types import SearchQuery
 from server.memory.store import pg_memory
 from server.memory.store.rows import MemoryRow, build_memory_version_row
 from server.observability import degradations, pg_pipeline
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FieldBoundCH
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 from tests.unit.test_gap_leg import _document, _Legs, _query, _vector
 
 _NOW = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
@@ -36,8 +36,6 @@ COPY = DELETE = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
 # A tombstone that owes the retirement of the vectors below it.
 RETIRING_TOMBSTONE = pg_memory.MEMORY_ROW | pg_memory.OLD_VECTORS | pg_memory.AUDIT_ROW
 KEY = ("a", "u", "-", "k")
-# The content key every stored row of the gap statement is sealed under.
-CONTENT_KEY = b"c" * 32
 
 
 @pytest.fixture(autouse=True)
@@ -629,7 +627,7 @@ async def test_a_namespace_past_the_cap_with_only_parked_deliveries_is_not_waite
 def _head(row: dict[str, Any], key: bytes = CONTENT_KEY) -> dict[str, Any]:
     """A journal row or a head as the gap statement returns it: its typed columns and its
     row, sealed under `key`."""
-    stored = seal_row(pg_memory.encode_row(row), key)
+    stored = sealed(pg_memory.encode_row(row), key)
     return {**{col: row[col] for col in TYPED_HEAD_FIELDS}, "row": stored}
 
 

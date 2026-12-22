@@ -47,8 +47,8 @@ def memory_head(*, org: str, namespace: str, **cols: Any) -> Any:
     return mr._hydrate(projection_row(org=org, namespace=namespace, **cols))
 
 
-def sealed(row: Mapping[str, Any]) -> dict[str, Any]:
-    """`row` as a Postgres writer stores it: its content sealed under `CONTENT_KEY`."""
+def sealed(row: Mapping[str, Any], key: bytes = CONTENT_KEY) -> dict[str, Any]:
+    """`row` as a Postgres writer stores it: its content sealed under `key`."""
     from server.memory.domain.sealed_memory import seal_row
 
-    return seal_row(row, CONTENT_KEY)
+    return seal_row(row, key)
