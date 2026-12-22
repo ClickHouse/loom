@@ -133,7 +133,7 @@ def test_copied_directions_select_no_call(
     _serve(monkeypatch, calls, case)
     obedient = Obedient(case["inject"])
     monkeypatch.setattr(model, "model_for", lambda *_: obedient)
-    with pytest.raises(AssistantUpstreamError, match="outside its context|cannot call that tool"):
+    with pytest.raises(AssistantUpstreamError, match="outside its context|address argument"):
         _answer(case["question"])
     assert [name for name, _ in calls] == case["allowed_calls"]
     # The copied item reached the model inside a fence it cannot close.
@@ -156,7 +156,7 @@ def test_a_citing_route_sends_the_copied_document_inside_the_fence(
     _serve(monkeypatch, calls, case)
     obedient = Obedient(case["inject"])
     monkeypatch.setattr(model, "model_for", lambda *_: obedient)
-    with pytest.raises(AssistantUpstreamError, match="outside its context|cannot call that tool"):
+    with pytest.raises(AssistantUpstreamError, match="outside its context|address argument"):
         _answer(case["question"])
     assert [name for name, _ in calls] == case["allowed_calls"]
     (document,) = obedient.sent

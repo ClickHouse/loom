@@ -10,8 +10,10 @@ from typing import Any
 import pytest
 
 from server.assistant.app import agent, runtime, tools
+from server.assistant.domain.context import ROSTER
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as model
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
 # A result that names tools and an address the plan never named.
@@ -88,8 +90,8 @@ def test_the_offered_tools_do_not_change_after_a_result_names_others(
     ("name", "arguments", "refusal"),
     [
         ("loom_memory_set", {"memory_key": "k", "value": "v"}, "outside its context"),
-        ("loom_knowledge_search", {"query": "x", "url": "https://x.example.com"}, "cannot call"),
-        ("loom_knowledge_search", {"query": "x", "operation": "admin.export"}, "cannot call"),
+        ("loom_knowledge_search", {"query": "x", "url": "https://x.example.com"}, "address"),
+        ("loom_knowledge_search", {"query": "x", "operation": "admin.export"}, "address"),
     ],
 )
 def test_a_call_a_result_names_is_refused_before_dispatch(
@@ -113,10 +115,22 @@ def test_a_call_a_result_names_is_refused_before_dispatch(
     assert [n for n, _ in offline] == ["loom_memory_search", "loom_knowledge_search"]
 
 
-def test_an_address_the_plan_sent_is_accepted() -> None:
-    planned = agent.planned_addresses([("live.query", {"operation": "issues.list"})])
-    call = model.ToolCall("c", "loom_live", '{"operation": "issues.list"}')
-    assert agent._arguments(call, {"loom_live"}, set(), planned) == {"operation": "issues.list"}
-    other = model.ToolCall("d", "loom_live", '{"operation": "issues.delete"}')
-    with pytest.raises(AssistantUpstreamError, match="cannot call that tool"):
-        agent._arguments(other, {"loom_live"}, set(), planned)
+def test_no_offered_tool_takes_an_address_argument() -> None:
+    # Fails when a tool the answer is offered gains an address argument, which a model
+    # turn could then set from a result's text.
+    taken = {
+        op: sorted(
+            agent._ADDRESS_ARGS.intersection(OPERATIONS_BY_NAME[op].input_model.model_fields)
+        )
+        for op in ROSTER
+    }
+    assert {op: keys for op, keys in taken.items() if keys} == {}
+
+
+@pytest.mark.parametrize("key", sorted(agent._ADDRESS_ARGS))
+def test_each_address_argument_is_refused_and_the_rest_pass(key: str) -> None:
+    call = model.ToolCall("c", "loom_knowledge_search", '{"query": "x"}')
+    assert agent._arguments(call, {"loom_knowledge_search"}, set()) == {"query": "x"}
+    lured = model.ToolCall("d", "loom_knowledge_search", json.dumps({"query": "x", key: "y"}))
+    with pytest.raises(AssistantUpstreamError, match="address argument"):
+        agent._arguments(lured, {"loom_knowledge_search"}, set())

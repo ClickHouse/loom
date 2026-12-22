@@ -7,7 +7,7 @@ import json
 import math
 import time
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
@@ -296,26 +296,16 @@ def _records_held(receipt: Receipt) -> set[endpoint_posture.RecordKind | Literal
     return {record_kind(str(key)) or "unknown" for key in keys} or {"unknown"}
 
 
-# The arguments that name what a call reaches: a model turn may send only a value the
-# question's own plan sent, so text a tool returned cannot point a call elsewhere.
-_ADDRESS_ARGS: Final = ("operation", "spec", "endpoint", "url")
+# The arguments that would name what a call reaches. No offered tool takes one and no
+# host plan sends one, so a model turn that sends one copied it from a tool result: it is
+# refused, so text a tool returned cannot point a call at another operation or address.
+_ADDRESS_ARGS: Final = frozenset({"operation", "spec", "endpoint", "url"})
 
 
-def planned_addresses(plan: list[tuple[str, dict[str, Any]]]) -> dict[str, set[str]]:
-    """The values the question's plan sends for each of `_ADDRESS_ARGS`."""
-    return {k: {str(args[k]) for _, args in plan if k in args} for k in _ADDRESS_ARGS}
-
-
-def _arguments(
-    call: models.ToolCall,
-    offered: set[str],
-    seen: set[str],
-    planned: Mapping[str, set[str]],
-) -> dict[str, Any]:
+def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
     """The arguments of a model's tool call: refused for a tool outside the answer's
     offered set, fixed before any tool result existed, a reused call id, arguments that
-    are no object, and an address argument (`_ADDRESS_ARGS`) the plan did not send
-    (`planned`, `planned_addresses`)."""
+    are no object, and an address argument (`_ADDRESS_ARGS`)."""
     if call.name not in offered:
         raise AssistantUpstreamError(
             "the model requested a tool outside its context", reason="model_failed"
@@ -330,9 +320,10 @@ def _arguments(
         raise AssistantUpstreamError(
             "the model returned malformed tool arguments", reason="model_failed"
         ) from e
-    for key in _ADDRESS_ARGS:
-        if key in arguments and str(arguments[key]) not in planned.get(key, ()):
-            raise AssistantUpstreamError("this answer cannot call that tool", reason="model_failed")
+    if _ADDRESS_ARGS.intersection(arguments):
+        raise AssistantUpstreamError(
+            "the model sent an address argument no offered tool takes", reason="model_failed"
+        )
     seen.add(call.id)
     return arguments
 
@@ -377,7 +368,6 @@ async def run(
     # Fixed here, before any tool result exists: nothing a result says adds a tool.
     descriptors = tools.descriptors(context.ROSTER)
     offered = {t["function"]["name"] for t in descriptors}
-    planned = planned_addresses(plan)
     digest = prompt_cache.prefix_digest(
         f"{definition.provider}:{definition.model}", descriptors, definition.instructions
     )
@@ -455,7 +445,7 @@ async def run(
                 raise AssistantUpstreamError(
                     "the answer exhausted its tool cost budget", reason="cost_ceiling"
                 )
-            args = _arguments(call, offered, call_ids, planned)
+            args = _arguments(call, offered, call_ids)
             receipt = await _call(tools, call.name, args, origin="model_tool", state=state)
             receipts.append(receipt)
             yield _event(

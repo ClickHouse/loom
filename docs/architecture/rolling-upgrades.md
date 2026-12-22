@@ -13554,7 +13554,16 @@ in ClickHouse as before.
      shows it as agent text, until a write past the gate changes its text; the chunks N-1
      wrote hold '' and rank as a person's. A memory N-1 rewrote keeps the class of the
      value it replaced. Under the Postgres authority N-1's rewrite of a document head or
-     a memory row drops both keys, which then read as ''.
+     a memory row drops both keys, which then read as ''. N-1 carries no column of
+     `loom.knowledge_source_controls`, which no build registers for `rmt_carry`: each
+     controls row N-1 writes (an update of a source's controls, or a retention or store
+     check change applied) resets `exclude_authors` to `['answer_app']`, as rule 573
+     resets the secret policy. After the roll forward N applies that list until an admin
+     sets the source's list again: the copies it writes hold the messages of the member
+     and bot ids the list named, and a source whose list an admin had cleared leaves the
+     posts marked `loom_answer` out again, removing a copy only such posts wrote with the
+     cause `excluded_author`. Registering the table in N would not change this: the carry
+     runs in the build that writes the row.
      `tests/unit/test_provenance_author_kind.py`,
      `tests/unit/test_memory_evidence_class.py` and
      `tests/integration/test_provenance.py` check the gate; the mixed-version gate
