@@ -5157,6 +5157,11 @@ fn knowledge_outline() {
         "knowledge.outline:title"
     );
     assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.outline:source_class"
+    );
+    assert_eq!(
         encoded["structured"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.outline:structured"

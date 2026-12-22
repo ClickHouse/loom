@@ -71,6 +71,13 @@ def as_noted(owner: TextOwner, source_class: str, *, fenced: bool) -> TextOwner:
     return owner.model_copy(update={"repo_path": FIELD_NAMED_PATH})
 
 
+def noted_title(title: str, source_class: str, *, fenced: bool) -> str:
+    """`title` as a line names its document (`mark_notes.location`): '' in a reply that
+    fences copied text (`fenced`) for a document copied from outside Loom
+    (`UNTRUSTED_CLASSES`), whose answer serves its title fenced beside the line."""
+    return "" if fenced and source_class in UNTRUSTED_CLASSES else title
+
+
 def named_path(note: str, repo_path: str) -> str:
     """What follows a note that names a copied file by its field (`FIELD_NAMED_PATH`) where
     the reader is served no `text_owner`: that field and `repo_path`, fenced on one line,

@@ -235,6 +235,7 @@ _LIST_COLUMNS = (
     "version",
     "revision",
     "title",
+    "source_class",
     "description",
     "tags",
     "ingested_at",
@@ -252,7 +253,7 @@ _LIST_COLUMNS = (
     "hidden_visible_by",
     "hidden_reviewed",
 )
-_LOW_CARDINALITY = frozenset({"blob_content_type", "format"})  # read as text
+_LOW_CARDINALITY = frozenset({"blob_content_type", "source_class", "format"})  # read as text
 # What a list row reads of `metadata` under both authorities: the source date, the
 # source name and repository path `text_owner` reads, and the format a transcript's topic
 # is read for. ClickHouse holds the link in a column of its own.

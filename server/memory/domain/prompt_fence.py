@@ -108,9 +108,10 @@ UNTRUSTED_NOTE: Final = (
 # passage and the window a narrowed hit repeats of it, a memory's value and excerpt, a
 # definition claim's body, its tags, a document's metadata, frontmatter properties and
 # change note, the repository path its text owner names (from its metadata, else its
-# address), a locator's author names and the speakers of a chat or meeting. Not its
-# headings (`section`, `section_path`): a citation names the section exactly as the read
-# holds it.
+# address) and the checkout path a file hook reads it at, a listed document's preview
+# and uploaded file name, an outline's section text, a matching line's neighbours, a
+# locator's author names and the speakers of a chat or meeting. Not its headings
+# (`section`, `section_path`): a citation names the section exactly as the read holds it.
 UNTRUSTED_TEXT_FIELDS: Final = (
     "content",
     "value",
@@ -129,6 +130,12 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "properties",
     "change_note",
     "repo_path",
+    "local_path",
+    "content_preview",
+    "original_filename",
+    "section_content",
+    "context_before",
+    "context_after",
     "speaker",
     "speakers",
 )
@@ -138,15 +145,21 @@ UNTRUSTED_TEXT_FIELDS: Final = (
 # `authors`), which Loom names.
 UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
 # The fields of `UNTRUSTED_TEXT_FIELDS` fenced exactly as written, their links kept: a
-# repository path names the file a writer changes, and with a link written as text it
-# would name another.
-UNTRUSTED_EXACT_FIELDS: Final = frozenset({"repo_path"})
+# repository path and an uploaded file's name name the file a writer changes or a reader
+# opens, and with a link written as text they would name another.
+UNTRUSTED_EXACT_FIELDS: Final = frozenset({"repo_path", "local_path", "original_filename"})
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
 # any text up to 320 characters. Not every `name`: a source's, a coverage note's or a code
 # place's name is Loom's.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
+}
+# The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
+# the title of an outline's entry, which is the section's heading, held as written in its
+# `path` and `address` too, which a read of the section sends back.
+HEADING_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
+    "sections": frozenset({"title"}),
 }
 # Each part stops at the next delimiter, so a scan of text with no closing one is linear.
 _MD_LINK = re.compile(r"\[([^\[\]\n]{0,500})\]\(([^\s()]{1,2048})\)")
@@ -168,8 +181,9 @@ def fence_data(label: str, text: str, nonce: str) -> str:
 
 def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     """`value` with the text fields (`UNTRUSTED_TEXT_FIELDS`, and on a record under a key
-    of `UNTRUSTED_FIELDS_UNDER` its fields there) of every untrusted mapping, at any
-    depth, fenced (`_fenced_text`); and how many strings were fenced. A mapping is
+    of `UNTRUSTED_FIELDS_UNDER` its fields there, but not its headings under a key of
+    `HEADING_FIELDS_UNDER`) of every untrusted mapping, at any depth, fenced
+    (`_fenced_text`); and how many strings were fenced. A mapping is
     untrusted when its `source_class` is (`UNTRUSTED_CLASSES`): a document, a passage, a
     live result or a memory, a memory `memory.copy_to` copied included, since a read
     cannot tell it from an import; or when it names no class inside an untrusted one (a
@@ -185,9 +199,12 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
         if "source_class" in value:
             untrusted = value["source_class"] in UNTRUSTED_CLASSES
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
+        headings = HEADING_FIELDS_UNDER.get(under, frozenset())
         changed: dict[Any, Any] = {}
         count = 0
         for key, item in value.items():
+            if key in headings:
+                continue
             if untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
                 new, n = _fenced_text(item, str(key), nonce)
             elif isinstance(item, Mapping | list | tuple):

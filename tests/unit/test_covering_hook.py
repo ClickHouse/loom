@@ -12,8 +12,10 @@ import pytest
 
 from server.code.app import memory_links
 from server.code.domain.anchor import Definition
+from server.code.domain.index.repo_documents import KIND_TAG
 from server.code.store.index import CodeRepo
 from server.core import pg
+from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.app import covering, document_rules
 from server.knowledge.app.covering import HookDocuments
 from server.knowledge.domain.document_review import NO_RULES
@@ -23,6 +25,7 @@ from server.knowledge.domain.section_split import body_sha256, hashed_sections
 from server.knowledge.store import documents, pg_documents
 from server.knowledge.store.documents import SectionSlice
 from server.knowledge.store.pg_documents import Head
+from server.memory.domain.prompt_fence import fence_untrusted
 from server.operations.base import Role
 from tests.unit._covering_world import ORG, RID, SESSION, TRUNK, World, indexed, page_document
 from tests.unit._hook_world import (
@@ -403,6 +406,87 @@ async def test_marks_of_a_repository_document_read(monkeypatch: pytest.MonkeyPat
     assert row.section_sha256 == indexed(AUTH_TEXT, {("Token validation",): "tv"})[1]["tv"]
     assert row.checkout.changes.startswith("    docs/specs/auth.md › Token validation: your")
     assert got.rows == [] and got.header == ""
+
+
+def _copied_world(monkeypatch: pytest.MonkeyPatch) -> World:
+    """`hook_world` with the repository's document written as the mirror writes it
+    (`imported`) and the billing page copied from a source (`external`)."""
+    return hook_world(
+        monkeypatch,
+        documents=[
+            page_document(
+                AUTH,
+                namespace=TRUNK,
+                tags=[KIND_TAG],
+                actor="worker:repo-documents",
+                source_class="imported",
+            ),
+            page_document(BILLING, title="Billing spec", source_class="external"),
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_copied_document_s_rows_name_its_file_by_the_field_over_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over MCP (a budget that fences copied text), the rows of a copied repository
+    document name its file by `text_owner.repo_path` in their location, lines, pointer,
+    note, checkout lines and edit lines, and a copied page's rows leave its title out of
+    theirs; each row names its class, so the reply fences its title, `text_owner.repo_path`
+    and `local_path`. Fails with the rows built from the owner as it is (`_Doc.owner`)."""
+    _copied_world(monkeypatch)
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        got = await _hook()
+    nearest, shown = got.rows
+    field = "the file `text_owner.repo_path` names"
+    assert nearest.location == f"{field} › Token validation"
+    assert nearest.line == f"  - {field} › Token validation (describes validateToken)"
+    assert nearest.pointer == f"    Read it in your checkout: {field} › Token validation"
+    assert nearest.note.endswith(f"fix {field} in code-widgets and commit)")
+    assert nearest.checkout is not None
+    worded = [
+        nearest.line,
+        nearest.short_line,
+        nearest.pointer,
+        nearest.note,
+        nearest.checkout.changes,
+        nearest.checkout.predates,
+    ]
+    assert not [w for w in worded if "docs/specs/auth.md" in w]
+    assert shown.location == "[specs/billing.md] › Rounding"
+    assert "Billing spec" not in shown.substituted + shown.line
+    (sym,) = got.anchored
+    (section,) = sym.sections
+    assert section.source_class == "imported"
+    assert section.edit_line.startswith(f"{field} › Token validation describes validateToken")
+    fenced, _ = fence_untrusted([r.model_dump() for r in got.rows], NONCE)
+    assert fenced[0]["text_owner"]["repo_path"] == _data("repo_path", "docs/specs/auth.md")
+    assert fenced[0]["local_path"] == _data("local_path", "docs/specs/auth.md")
+    assert fenced[1]["title"] == _data("title", "Billing spec")
+    assert fence_untrusted(section.model_dump(), NONCE)[0]["text_owner"]["repo_path"] == (
+        _data("repo_path", "docs/specs/auth.md")
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_copied_document_s_rows_name_its_file_over_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over HTTP nothing is fenced, so the rows of the same copied documents name the file
+    and the title, as the file hook prints them."""
+    _copied_world(monkeypatch)
+    got = await _hook()
+    nearest, shown = got.rows
+    assert (nearest.location, nearest.note) == ("docs/specs/auth.md › Token validation", NOTE)
+    assert shown.location == "[specs/billing.md] Billing spec › Rounding"
+
+
+NONCE = "0a1b2c3d"
+
+
+def _data(label: str, text: str) -> str:
+    return f"<<data {label} {NONCE}>>\n{text}\n<</data {NONCE}>>"
 
 
 @pytest.mark.asyncio

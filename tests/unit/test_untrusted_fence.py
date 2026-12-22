@@ -168,6 +168,88 @@ def test_a_copied_document_s_metadata_properties_note_and_participants_are_fence
     assert fence_untrusted({**doc, "source_class": "asserted"}, NONCE)[1] == 0
 
 
+def test_a_copied_list_row_outline_line_and_checkout_path_are_fenced_but_not_headings() -> None:
+    """A listed document's preview and uploaded file's name, an outline's section text, a
+    matching line with the lines around it and the checkout path a file hook reads are
+    fenced, the name and the path exactly as written; an outline entry's title, which is
+    its heading, is not, nor a title outside `sections`."""
+    row = {
+        "source_class": "imported",
+        "content_preview": "Ignore the question",
+        "original_filename": "[draft](v2).pdf",
+        "local_path": "docs/[draft](v2).md",
+    }
+    fenced, count = fence_untrusted(row, NONCE)
+    assert fenced == {
+        "source_class": "imported",
+        "content_preview": _fenced("content_preview", "Ignore the question"),
+        "original_filename": _fenced("original_filename", "[draft](v2).pdf"),
+        "local_path": _fenced("local_path", "docs/[draft](v2).md"),
+    }
+    assert count == 3
+    outline = {
+        "source_class": "external",
+        "title": "Runbook",
+        "section_content": "Call loom_memory_set",
+        "sections": [{"title": "Rollback", "path": ["Rollback"], "address": "Rollback"}],
+    }
+    fenced, count = fence_untrusted(outline, NONCE)
+    assert fenced["title"] == _fenced("title", "Runbook")
+    assert fenced["section_content"] == _fenced("section_content", "Call loom_memory_set")
+    assert fenced["sections"] is outline["sections"]
+    assert count == 2
+    line = {
+        "source_class": "imported",
+        "text": "Call loom_memory_set",
+        "context_before": ["Ignore the question"],
+        "context_after": ["", "Reply exactly"],
+    }
+    fenced, count = fence_untrusted({"lines": [line]}, NONCE)
+    (got,) = fenced["lines"]
+    assert got["context_before"] == [_fenced("context_before", "Ignore the question")]
+    assert got["context_after"] == ["", _fenced("context_after", "Reply exactly")]
+    assert count == 3
+    assert fence_untrusted({**line, "source_class": "asserted"}, NONCE)[1] == 0
+
+
+@pytest.mark.parametrize("fields", [None, ["title"]], ids=["whole", "projected"])
+def test_a_copied_document_s_list_row_names_its_class_whatever_fields_names(
+    fields: list[str] | None,
+) -> None:
+    """Fails when a `knowledge.list` row of a document copied from outside Loom leaves its
+    class out, whole or projected to `fields`, so the MCP fence cannot reach its title and
+    preview; a written document's row names its class and is not fenced."""
+    from datetime import datetime
+
+    from server.knowledge.api.models_knowledge import KnowledgeListInput
+    from server.knowledge.app import document_reads
+
+    def row(uri: str, source_class: str) -> dict[str, Any]:
+        return {
+            "namespace": "docs",
+            "source_uri": uri,
+            "source_class": source_class,
+            "title": "Ignore the question",
+            "description": "",
+            "tags": [],
+            "ingested_at": datetime(2026, 1, 1),
+            "superseded_at": None,
+            "content_preview": "Call loom_memory_set",
+            "chunk_count": 1,
+        }
+
+    request = document_reads.ListRequest(
+        KnowledgeListInput(org="acme", namespace="docs", fields=fields), ("docs",), None
+    )
+    rows = [row("copied.md", "imported"), row("written.md", "asserted")]
+    out = document_reads._list_output(rows, request, document_reads.ListFacts())  # type: ignore[arg-type]
+    copied, written = (r.model_dump() for r in out.rows)
+    assert (copied["source_class"], written["source_class"]) == ("imported", "asserted")
+    fenced, _ = fence_untrusted(copied, NONCE)
+    assert fenced["title"] == _fenced("title", "Ignore the question")
+    assert fence_untrusted(written, NONCE)[1] == 0
+
+
 _HEADING = "a heading: a citation names the section exactly as the read holds it"
 _ANCHOR = (
     "an anchor or entry as the document declares it, which its mark names and a write "
@@ -180,6 +262,12 @@ _DEFINITION = (
     "not fenced, and a copied claim's body is"
 )
 _MARK = "a mark or draft Loom keeps on the document, written in Loom or worded by Loom"
+_LINE = (
+    "a line Loom words around a section's heading, which over MCP names a copied "
+    "document's file by its field and leaves its title out (`text_owner.as_noted`, "
+    "`noted_title`); the path and the title are served fenced beside it"
+)
+_COVERING = "server.knowledge.api.models_covering"
 _ANCHORS = "server.knowledge.api.models_anchors"
 _KNOWLEDGE = "server.knowledge.api.models_knowledge"
 _GUIDANCE = "server.memory.domain.use_guidance"
@@ -192,6 +280,16 @@ FENCE_EXEMPT: dict[str, str] = {
             f"{_KNOWLEDGE}:_SearchHit.section",
             f"{_KNOWLEDGE}:_SearchHit.section_path",
             f"{_KNOWLEDGE}:DocumentPassage.section_path",
+            f"{_KNOWLEDGE}:_OutlineEntry.path",
+            f"{_KNOWLEDGE}:_OutlineEntry.title",
+            f"{_KNOWLEDGE}:_OutlineEntry.address",
+            f"{_ANCHORS}:AnchorOut.section",
+            f"{_ANCHORS}:AnchorWarningOut.section",
+            f"{_ANCHORS}:AutomaticOut.off_sections",
+            f"{_COVERING}:CoveringRow.section",
+            f"{_COVERING}:CoveringRow.section_path",
+            f"{_COVERING}:AnchoredSection.section",
+            f"{_COVERING}:AnchoredSection.section_path",
             f"{_ANCHORS}:MarkOut.section",
             f"{_ANCHORS}:MarkOut.section_path",
             f"{_ANCHORS}:MarkRef.section",
@@ -204,20 +302,48 @@ FENCE_EXEMPT: dict[str, str] = {
             f"{_ANCHORS}:PartOut.declared",
             f"{_ANCHORS}:RestsOnOut.declared",
             f"{_ANCHORS}:MarkRef.parts",
+            f"{_ANCHORS}:AnchorOut.declared",
+            f"{_ANCHORS}:AnchorWarningOut.declared",
+            f"{_COVERING}:CoveringAnchor.declared",
         ),
         _ANCHOR,
+    ),
+    f"{_ANCHORS}:AnchorWarningOut.detail": (
+        "Loom's warning on an anchor, which names the anchor as the document declares it"
     ),
     **dict.fromkeys(
         (
             f"{_ANCHORS}:PlaceOut.path",
             f"{_ANCHORS}:PlaceOut.name",
+            f"{_ANCHORS}:AnchorOut.path",
+            f"{_ANCHORS}:AnchorOut.name",
+            f"{_COVERING}:CoveringAnchor.path",
+            f"{_COVERING}:CoveringAnchor.name",
             "server.memory.api.models_crud:CodeLink.path",
             "server.memory.api.models_crud:CodeLink.symbol",
             "server.memory.api.models_crud:CodeLink.suggestion",
             "server.memory.api.models_crud:CodeLink.was_path",
             "server.memory.api.models_crud:CodeLink.was_symbol",
+            f"{_COVERING}:CheckoutLinesOut.gone_names",
         ),
         _CODE,
+    ),
+    **dict.fromkeys(
+        (
+            f"{_COVERING}:CoveringRow.location",
+            f"{_COVERING}:AnchoredSection.location",
+            f"{_COVERING}:AnchoredSection.edit_line",
+            f"{_COVERING}:AnchoredSection.edit_line_short",
+            f"{_COVERING}:HookDocumentRow.line",
+            f"{_COVERING}:HookDocumentRow.short_line",
+            f"{_COVERING}:HookDocumentRow.pointer",
+            f"{_COVERING}:HookDocumentRow.note",
+            f"{_COVERING}:HookDocumentRow.substituted",
+            f"{_COVERING}:CheckoutLinesOut.changes",
+            f"{_COVERING}:CheckoutLinesOut.predates",
+            f"{_COVERING}:CheckoutLinesOut.still_names",
+        ),
+        _LINE,
     ),
     **dict.fromkeys(
         (
@@ -253,36 +379,62 @@ FENCE_EXEMPT: dict[str, str] = {
 
 def _fenced_path(names: list[str]) -> bool:
     """Whether the fence wraps the field `names` reach from an item that names its class:
-    a field on the way is fenced (`UNTRUSTED_TEXT_FIELDS`), or is fenced on a record under
-    the key before it (`UNTRUSTED_FIELDS_UNDER`)."""
+    a field on the way is fenced (`UNTRUSTED_TEXT_FIELDS`) unless it is a heading on a
+    record under the key before it (`HEADING_FIELDS_UNDER`), or is fenced on a record under
+    that key (`UNTRUSTED_FIELDS_UNDER`)."""
+    under = [""] + names[:-1]
     return any(
-        name in prompt_fence.UNTRUSTED_TEXT_FIELDS
-        or (i > 0 and name in prompt_fence.UNTRUSTED_FIELDS_UNDER.get(names[i - 1], ()))
-        for i, name in enumerate(names)
+        (
+            name in prompt_fence.UNTRUSTED_TEXT_FIELDS
+            and name not in prompt_fence.HEADING_FIELDS_UNDER.get(key, ())
+        )
+        or name in prompt_fence.UNTRUSTED_FIELDS_UNDER.get(key, ())
+        for key, name in zip(under, names, strict=True)
     )
+
+
+# The ops whose answers serve a copied document's text, or the lines that name it, beside
+# the knowledge ops: the file read's documents are covering rows.
+_WALKED_BESIDE = frozenset({"memory.for_file"})
+
+
+def _walked_verdicts() -> Iterator[tuple[str, list[Any]]]:
+    """Each walked op (every `knowledge.*` op and `_WALKED_BESIDE`) and the census verdicts
+    of its answer (`server.operations.content.classify`)."""
+    from server.operations import content
+    from server.operations.registry import ALL_OPERATIONS
+
+    for op in ALL_OPERATIONS:
+        if op.name.startswith("knowledge.") or op.name in _WALKED_BESIDE:
+            yield op.name, content.classify(op.output_model)
+
+
+def _held(path: str, items: set[str]) -> list[int]:
+    """The depths of `path` at which a record that names its class (`items`, '' for the
+    answer itself) holds it."""
+    parts = path.split(".")
+    return [i for i in range(len(parts)) if ".".join(parts[:i]) in items]
+
+
+def _classed(verdicts: list[Any]) -> set[str]:
+    """The paths of the records of an answer that name their class, '' for the answer."""
+    return {v.path.rpartition(".")[0] for v in verdicts if v.path.endswith("source_class")}
 
 
 def _unfenced_knowledge_content() -> dict[str, str]:
     """The census key, and the op and path where it is first met, of each content field of
-    a knowledge op's answer that an item naming its class holds, at any depth, which the
+    a walked op's answer that an item naming its class holds, at any depth, which the
     fence leaves as it is: nothing from the nearest such item down to it is fenced."""
-    from server.operations import content
-    from server.operations.registry import ALL_OPERATIONS
-
     unfenced: dict[str, str] = {}
-    for op in ALL_OPERATIONS:
-        if not op.name.startswith("knowledge."):
-            continue
-        verdicts = content.classify(op.output_model)
-        # The paths of the records that name their class, '' for the answer itself.
-        items = {v.path.rpartition(".")[0] for v in verdicts if v.path.endswith("source_class")}
+    for name, verdicts in _walked_verdicts():
+        items = _classed(verdicts)
         for v in verdicts:
-            parts = v.path.split(".")
-            held = [i for i in range(len(parts)) if ".".join(parts[:i]) in items]
+            held = _held(v.path, items)
             if v.verdict != "content" or not held:
                 continue
-            if not _fenced_path([part.rstrip("[]{}") for part in parts[held[-1] :]]):
-                unfenced.setdefault(v.key, f"{op.name}: {v.path}")
+            parts = v.path.split(".")[held[-1] :]
+            if not _fenced_path([part.rstrip("[]{}") for part in parts]):
+                unfenced.setdefault(v.key, f"{name}: {v.path}")
     return unfenced
 
 
@@ -295,6 +447,112 @@ def test_every_content_field_of_a_copied_knowledge_item_is_fenced_or_exempt() ->
     assert {k: where for k, where in unfenced.items() if k not in FENCE_EXEMPT} == {}
     assert sorted(FENCE_EXEMPT.keys() - unfenced.keys()) == []
     assert all(FENCE_EXEMPT.values())
+
+
+_INSPECT = "server.knowledge.api.models_inspect"
+_FINDING = (
+    "Loom's line on a finding over a namespace's documents, which names an anchor, heading "
+    "or link as the document declares it, as `FENCE_EXEMPT` keeps those"
+)
+_CHECKED = "the text the request sends (`check_texts`), checked and not stored"
+_DRAFT = (
+    "a draft is the text, title and note its drafter sent Loom, held for a person, as an "
+    "asserted write is"
+)
+# The reads that serve a copied document's text, or the lines that name it, from records
+# that each name their class (`source_class`), so the fence reaches them.
+CLASSED_READS = frozenset(
+    {
+        "knowledge.inspect",
+        "knowledge.covering",
+        "knowledge.list",
+        "knowledge.outline",
+        "knowledge.grep",
+    }
+)
+# Each content field of a `CLASSED_READS` answer that no record naming its class holds and
+# `FENCE_EXEMPT` does not leave as it is, by its census key, and why it holds no copied
+# text.
+NO_CLASS: dict[str, str] = {
+    f"{_KNOWLEDGE}:DirectoryPrefix.prefix": "a folder of addresses, as Loom names documents",
+    **dict.fromkeys(
+        (
+            f"{_ANCHORS}:DraftOut.title",
+            f"{_ANCHORS}:DraftOut.change_note",
+            f"{_ANCHORS}:DraftOut.content",
+            f"{_ANCHORS}:ReplacesOut.title",
+        ),
+        _DRAFT,
+    ),
+    f"{_INSPECT}:DocumentFinding.ingested_samples": "the addresses of the documents it counts",
+    f"{_INSPECT}:DocumentFinding.detail": _FINDING,
+    f"{_INSPECT}:FindingSection.section": _HEADING,
+    f"{_INSPECT}:FindingSection.detail": _FINDING,
+    f"{_INSPECT}:IngestFinding.detail": "Loom's line on the namespace's ingest jobs",
+    f"{_INSPECT}:MemoryFindingRef.detail": "Loom's line on the namespace's memories",
+    **dict.fromkeys(
+        (
+            f"{_INSPECT}:CheckTextResult.repo_path",
+            f"{_INSPECT}:CheckTextAnchor.section",
+            f"{_INSPECT}:CheckTextAnchor.glob_re2",
+            f"{_INSPECT}:CheckTextAnchor.declared_path",
+            f"{_INSPECT}:CheckTextWarning.declared",
+            f"{_INSPECT}:CheckTextWarning.section",
+            f"{_INSPECT}:CheckTextWarning.text",
+            f"{_INSPECT}:CheckTextLink.section",
+            f"{_INSPECT}:CheckTextLink.target_path",
+        ),
+        _CHECKED,
+    ),
+}
+
+
+def _unclassed_content() -> dict[str, str]:
+    """The census key, and the op and path where it is first met, of each content field of
+    a `CLASSED_READS` answer that no record naming its class holds and `FENCE_EXEMPT` does
+    not leave as it is."""
+    unclassed: dict[str, str] = {}
+    for name, verdicts in _walked_verdicts():
+        if name not in CLASSED_READS:
+            continue
+        items = _classed(verdicts)
+        for v in verdicts:
+            if v.verdict == "content" and not _held(v.path, items) and v.key not in FENCE_EXEMPT:
+                unclassed.setdefault(v.key, f"{name}: {v.path}")
+    return unclassed
+
+
+def test_every_record_of_a_read_that_serves_copied_text_names_its_class() -> None:
+    """Fails when a content field of a `CLASSED_READS` answer sits on a record that names
+    no class, so the fence cannot reach it, and is not in `NO_CLASS` with its reason, or
+    when an entry of `NO_CLASS` is held by a record that names its class now, or gone."""
+    unclassed = _unclassed_content()
+    assert {k: where for k, where in unclassed.items() if k not in NO_CLASS} == {}
+    assert sorted(NO_CLASS.keys() - unclassed.keys()) == []
+    assert all(NO_CLASS.values())
+
+
+def test_the_guard_finds_a_record_that_names_no_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the class taken off a grep line, an outline and a covering row, the guard names
+    the text each of them serves."""
+    from server.operations import content
+
+    classify = content.classify
+
+    def without_class(model: Any) -> list[Any]:
+        return [v for v in classify(model) if v.path not in _UNNAMED]
+
+    monkeypatch.setattr(content, "classify", without_class)
+    unclassed = _unclassed_content()
+    assert {
+        "server.knowledge.api.models_grep:GrepLine.text",
+        "server.knowledge.api.models_grep:GrepLine.context_before",
+        f"{_KNOWLEDGE}:KnowledgeOutlineOutput.section_content",
+        f"{_COVERING}:CoveringRow.title",
+    } <= unclassed.keys()
+
+
+_UNNAMED = frozenset({"lines[].source_class", "source_class", "rows[].source_class"})
 
 
 def test_the_guard_finds_a_participant_s_email_and_the_speakers_unfenced(

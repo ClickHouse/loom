@@ -20622,6 +20622,7 @@ class CoveringRow(TypedDict, total=False):
     source_uri: Required[str]
     title: Required[str]
     text_owner: Required["TextOwner"]
+    source_class: NotRequired[str]
     location: Required[str]
     section: Required[str]
     section_path: NotRequired[list[str]]
@@ -21525,6 +21526,7 @@ class GrepLine(TypedDict, total=False):
     context_before: NotRequired[list[str]]
     context_after: NotRequired[list[str]]
     hidden: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class KnowledgeIngestInput(TypedDict, total=False):
@@ -21849,6 +21851,7 @@ class InspectDocument(TypedDict, total=False):
 
     source_uri: Required[str]
     title: Required[str]
+    source_class: NotRequired[str]
     format: Required[str]
     source_scheme: Required[str]
     version: Required[int]
@@ -22590,6 +22593,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     namespace: Required[str]
     source_uri: Required[str]
     title: Required[str]
+    source_class: NotRequired[str]
     topic: NotRequired[str]
     description: NotRequired[str]
     tags: Required[list[str]]
@@ -22717,6 +22721,7 @@ class KnowledgeOutlineOutput(TypedDict, total=False):
     found: Required[bool]
     source_uri: Required[str]
     title: NotRequired[str]
+    source_class: NotRequired[str]
     structured: NotRequired[bool]
     chunk_count: NotRequired[int]
     sections: NotRequired[list["OutlineEntry"]]
@@ -30347,6 +30352,7 @@ class HookDocumentRow(TypedDict, total=False):
     source_uri: Required[str]
     title: Required[str]
     text_owner: Required["TextOwner"]
+    source_class: NotRequired[str]
     location: Required[str]
     section: Required[str]
     section_path: NotRequired[list[str]]
@@ -30363,7 +30369,6 @@ class HookDocumentRow(TypedDict, total=False):
     text: NotRequired[str]
     substituted: NotRequired[str]
     author_kind: NotRequired[Literal["person", "agent", "worker"]]
-    source_class: NotRequired[str]
     pointer: Required[str]
     note: NotRequired[str]
     checkout: NotRequired[Optional["CheckoutLinesOut"]]
@@ -30417,6 +30422,7 @@ class AnchoredSection(TypedDict, total=False):
     section_path: NotRequired[list[str]]
     ordinal: NotRequired[int]
     text_owner: Required["TextOwner"]
+    source_class: NotRequired[str]
     mark: NotRequired[Optional["MarkOut"]]
     write_mode: Required[
         Literal[

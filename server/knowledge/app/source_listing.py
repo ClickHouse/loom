@@ -323,6 +323,7 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "namespace": item.namespace,
         "source_uri": _family(item)[1],
         "title": row["title"] or "",
+        "source_class": row.get("source_class") or "",
         "description": row.get("description") or "",
         "tags": public_tags(row["tags"]),
         "ingested_at": row["ingested_at"],

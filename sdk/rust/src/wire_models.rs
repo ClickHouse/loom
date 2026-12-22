@@ -51922,6 +51922,8 @@ pub struct CoveringRow {
     pub source_uri: String,
     pub title: String,
     pub text_owner: TextOwner,
+    #[serde(default = "default_covering_row_source_class")]
+    pub source_class: String,
     pub location: String,
     pub section: String,
     #[serde(default = "default_covering_row_section_path")]
@@ -53211,6 +53213,8 @@ pub struct GrepLine {
     pub context_after: Vec<String>,
     #[serde(default = "default_grep_line_hidden")]
     pub hidden: String,
+    #[serde(default = "default_grep_line_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54442,6 +54446,8 @@ pub struct AnchorOut {
 pub struct InspectDocument {
     pub source_uri: String,
     pub title: String,
+    #[serde(default = "default_inspect_document_source_class")]
+    pub source_class: String,
     pub format: String,
     pub source_scheme: String,
     pub version: Integer,
@@ -56034,6 +56040,12 @@ pub struct KnowledgeListEntry {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub source_class: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub topic: Option<String>,
     #[serde(
         default,
@@ -56923,6 +56935,8 @@ pub struct KnowledgeOutlineOutput {
     pub source_uri: String,
     #[serde(default = "default_knowledge_outline_output_title")]
     pub title: String,
+    #[serde(default = "default_knowledge_outline_output_source_class")]
+    pub source_class: String,
     #[serde(default = "default_knowledge_outline_output_structured")]
     pub structured: bool,
     #[serde(default = "default_knowledge_outline_output_chunk_count")]
@@ -84485,6 +84499,8 @@ pub struct HookDocumentRow {
     pub source_uri: String,
     pub title: String,
     pub text_owner: TextOwner,
+    #[serde(default = "default_hook_document_row_source_class")]
+    pub source_class: String,
     pub location: String,
     pub section: String,
     #[serde(default = "default_hook_document_row_section_path")]
@@ -84508,8 +84524,6 @@ pub struct HookDocumentRow {
     pub substituted: String,
     #[serde(default = "default_hook_document_row_author_kind")]
     pub author_kind: HookDocumentRowAuthorKind,
-    #[serde(default = "default_hook_document_row_source_class")]
-    pub source_class: String,
     pub pointer: String,
     #[serde(default = "default_hook_document_row_note")]
     pub note: String,
@@ -84572,6 +84586,8 @@ pub struct AnchoredSection {
     #[serde(default = "default_anchored_section_ordinal")]
     pub ordinal: Integer,
     pub text_owner: TextOwner,
+    #[serde(default = "default_anchored_section_source_class")]
+    pub source_class: String,
     #[serde(default = "default_anchored_section_mark")]
     pub mark: Option<MarkOut>,
     pub write_mode: AnchoredSectionWriteMode,
@@ -140523,6 +140539,9 @@ fn default_knowledge_corrections_list_output_items() -> Vec<CorrectionListItem> 
 fn default_knowledge_corrections_list_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_covering_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_covering_row_section_path() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -140712,6 +140731,9 @@ fn default_grep_line_context_after() -> Vec<String> {
 fn default_grep_line_hidden() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_grep_line_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_grep_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -140874,6 +140896,9 @@ fn default_decision_stage_process_checked() -> Integer {
 }
 fn default_decision_totals_all_documents() -> Option<DocumentDecisions> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_document_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_inspect_document_ingestion_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -141393,6 +141418,9 @@ fn default_knowledge_move_output_results() -> Vec<KnowledgeMoveResult> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_outline_output_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_outline_output_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_outline_output_structured() -> bool {
@@ -145457,6 +145485,9 @@ fn default_memory_for_file_output_in_instruction_file_dropped() -> Integer {
 fn default_memory_for_file_output_namespaces_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_hook_document_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_hook_document_row_section_path() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -145477,9 +145508,6 @@ fn default_hook_document_row_substituted() -> String {
 }
 fn default_hook_document_row_author_kind() -> HookDocumentRowAuthorKind {
     serde_json::from_str("\"person\"").expect("schema default")
-}
-fn default_hook_document_row_source_class() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_hook_document_row_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -145531,6 +145559,9 @@ fn default_anchored_section_section_path() -> Vec<String> {
 }
 fn default_anchored_section_ordinal() -> Integer {
     serde_json::from_str("1").expect("schema default")
+}
+fn default_anchored_section_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_anchored_section_mark() -> Option<MarkOut> {
     serde_json::from_str("null").expect("schema default")

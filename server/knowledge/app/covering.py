@@ -38,6 +38,7 @@ from server.core import ch_params, pg
 from server.core.error_summary import error_summary
 from server.core.errors import ValidationError
 from server.core.invisible_chars import escape_invisible
+from server.core.read_envelope import current_budget
 from server.identity.app import namespace_membership
 from server.knowledge.api.models_anchors import CheckStateOut
 from server.knowledge.api.models_covering import (
@@ -109,7 +110,7 @@ from server.knowledge.domain.sections import (
     SectionLookup,
 )
 from server.knowledge.domain.sources import json_object
-from server.knowledge.domain.text_owner import TextOwner, text_owner
+from server.knowledge.domain.text_owner import TextOwner, as_noted, noted_title, text_owner
 from server.knowledge.store import document_anchors, documents, pg_documents
 from server.knowledge.store.documents import PageDocument
 from server.memory.domain.request_repo import current_request_client
@@ -136,6 +137,7 @@ class CoveringRowView:
 
     out: CoveringRow
     owner: TextOwner
+    noted: TextOwner  # `owner` as the row's lines word it (`_Doc.noted`)
     # the open marks that apply to the section, then the code marks of the subsections
     # an empty-bodied heading's text holds: the marks its note words
     served: tuple[ServedMark, ...]
@@ -151,7 +153,6 @@ class CoveringRowView:
     stale_text: bool
     candidates: tuple[Candidate, ...]  # every candidate of the section, nearest first
     actor: str  # who wrote the document's live revision
-    source_class: str
     document_marks: ServedDocumentMarks  # the document's served marks
 
 
@@ -304,6 +305,10 @@ class _Doc:
     row: PageDocument
     marks: ServedDocumentMarks
     owner: TextOwner
+    # `owner` and the title as its lines word them: in a reply that fences copied text, a
+    # copied document's path by its field and no title (`as_noted`, `noted_title`)
+    noted: TextOwner
+    title: str
     mode: WriteMode  # how the caller changes its text, under the verdict its write would get
     sections: SectionLookup | None  # its parse record, when current for the live text
     section_marks: Mapping[str, ServedMark]  # section key -> the mark its row carries
@@ -368,10 +373,13 @@ def _doc(
     row: PageDocument, marks: ServedDocumentMarks, owner: TextOwner, verdict: ReaderVerdict
 ) -> _Doc:
     idx = marks.trusted(row["content_sha256"], row["version"])
+    fenced = current_budget().fences_copied_text
     return _Doc(
         row=row,
         marks=marks,
         owner=owner,
+        noted=as_noted(owner, row["source_class"], fenced=fenced),
+        title=noted_title(row["title"], row["source_class"], fenced=fenced),
         mode=mark_notes.write_mode(owner, verdict),
         sections=SectionLookup(idx.sections) if idx is not None else None,
         section_marks=_section_marks(marks.marks),
@@ -525,8 +533,9 @@ def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
         source_uri=c.source_uri,
         title=row["title"],
         text_owner=doc.owner,
+        source_class=row["source_class"],
         location=mark_notes.location(
-            doc.owner, source_uri=c.source_uri, title=row["title"], section_path=p.path
+            doc.noted, source_uri=c.source_uri, title=doc.title, section_path=p.path
         ),
         section=p.address,
         section_path=list(p.path),
@@ -534,7 +543,7 @@ def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
         section_sha256=c.section_sha256,
         anchor=_anchor_out(c),
         rank_class=cast(RankClass, c.rank_class),
-        mark=marks_read.mark_out(doc.marks, p.mark, owner=doc.owner, mode=doc.mode)
+        mark=marks_read.mark_out(doc.marks, p.mark, owner=doc.noted, mode=doc.mode)
         if p.mark is not None
         else None,
         use_guidance=document_guidance(row["source_class"], code_state=view.code_state),
@@ -544,6 +553,7 @@ def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
     return CoveringRowView(
         out=out,
         owner=doc.owner,
+        noted=doc.noted,
         served=served,
         checks=checks,
         write_mode=doc.mode,
@@ -553,7 +563,6 @@ def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
         stale_text=any(m.demotes for m in served),
         candidates=tuple(sorted(candidates, key=anchor_order)),
         actor=row["actor"],
-        source_class=row["source_class"],
         document_marks=doc.marks,
     )
 
@@ -706,7 +715,7 @@ def _hook_lines(v: CoveringRowView) -> HookLines:
     lines = mark_notes.hook_row_lines(
         HookRow(
             location=o.location,
-            owner=v.owner,
+            owner=v.noted,
             mode=v.write_mode,
             anchor_kind=o.anchor.kind,
             anchor_declared=o.anchor.declared,
@@ -773,7 +782,7 @@ def _row_checkout(v: CoveringRowView, local_path: str) -> CheckoutLinesOut | Non
     mark = _code_mark(v)
     if not local_path or mark is None:
         return None
-    note = marks_read.mark_out(v.document_marks, mark, owner=v.owner, mode=v.write_mode).note
+    note = marks_read.mark_out(v.document_marks, mark, owner=v.noted, mode=v.write_mode).note
     return _checkout(v.out.location, mark, note)
 
 
@@ -829,7 +838,7 @@ def _anchored_section(v: CoveringRowView, symbol: str) -> AnchoredSection:
     o = v.out
     edit, short = _escaped(
         [
-            mark_notes.edit_line(o.location, symbol, v.owner, v.write_mode),
+            mark_notes.edit_line(o.location, symbol, v.noted, v.write_mode),
             mark_notes.edit_line_short(o.location, symbol),
         ]
     )
@@ -841,6 +850,7 @@ def _anchored_section(v: CoveringRowView, symbol: str) -> AnchoredSection:
         section_path=o.section_path,
         ordinal=o.section_ordinal,
         text_owner=o.text_owner,
+        source_class=o.source_class,
         mark=o.mark,
         write_mode=v.write_mode,
         edit_line=edit,
@@ -971,7 +981,6 @@ def _hook_row(
         text=text,
         substituted=label,
         author_kind=marks_domain.actor_kind(v.actor),
-        source_class=v.source_class,
         pointer=h.pointer,
         note=h.note,
         checkout=_row_checkout(v, local),
