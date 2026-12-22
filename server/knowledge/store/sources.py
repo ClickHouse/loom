@@ -534,24 +534,32 @@ async def reads_as_rows(
     scope: str,
     scope_params: dict[str, Any],
     limit: int,
+    principals: bool,
     ch: _CHClient | None = None,
 ) -> list[MappedSource]:
     """The org's active sources whose `reads_as` mapping names one of `labels`, by
-    namespace and name, `limit` at most: each with its id and its whole mapping, and no
-    other column. No row of a namespace in `hidden`, nor of a collection `scope` leaves
-    out (`collection_clause`'s fragment and its `scope_params`; "" for every collection),
-    is read, so none decides the limit. No label reads nothing."""
+    namespace and name, `limit` at most, each with its id. With `principals`, each with its
+    whole mapping as a reader takes it; without, with the labels its mapping names, each to
+    no principal, read back as label names alone, which is all a listing of the labels
+    needs. No other column is read. No row of a namespace in `hidden`, nor of a collection
+    `scope` leaves out (`collection_clause`'s fragment and its `scope_params`; "" for every
+    collection), is read, so none decides the limit. No label reads nothing."""
     if not labels:
         return []
     if pg.enabled():
         return await pg_sources.reads_as_rows(
-            org, labels, hidden=hidden, readable=_pg_readable(scope, scope_params), limit=limit
+            org,
+            labels,
+            hidden=hidden,
+            readable=_pg_readable(scope, scope_params),
+            limit=limit,
+            principals=principals,
         )
     not_hidden, bound = ch_params.none_of("namespace", hidden, "map_hidden")
     keys = f"JSONExtractKeys(options_json, '{READS_AS}')"
+    mapping = f"JSONExtractRaw(options_json, '{READS_AS}')" if principals else keys
     rows = await (ch or _default_client()).query_all(
-        f"SELECT namespace, name, source_id, JSONExtractRaw(options_json, '{READS_AS}') "
-        f"AS mapping FROM {TABLE} FINAL "
+        f"SELECT namespace, name, source_id, {mapping} AS mapping FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND active AND NOT pending_delete "
         f"AND hasAny({keys}, {{labels:Array(String)}}) AND {not_hidden}{scope} "
         "ORDER BY namespace, name LIMIT {limit:UInt32}",
@@ -562,7 +570,9 @@ async def reads_as_rows(
             str(r["namespace"]),
             str(r["name"]),
             str(r["source_id"]),
-            stored_reads_as({READS_AS: json_object(str(r["mapping"]))}) or {},
+            (stored_reads_as({READS_AS: json_object(str(r["mapping"]))}) or {})
+            if principals
+            else {label: () for label in r["mapping"]},
         )
         for r in rows
     ]

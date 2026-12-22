@@ -13,6 +13,8 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from server.auth import reader_identity
 from server.auth.reader_identity import ReaderIdentity
@@ -29,6 +31,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.settings import settings
 
 SID = "11111111-2222-4333-8444-555555555555"
 PERSON = "ann@example.com"
@@ -190,6 +193,46 @@ async def test_the_dry_run_counts_no_copy_for_a_kept_target_that_admits_nothing(
     assert world.written == []
 
 
+def test_the_served_dry_run_leaves_refused_out_where_a_target_admits(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the answer served over HTTP carries `"refused": null` for a target that
+    admits its copies: the bot dry run leaves the key out, so one model would go out in
+    two shapes."""
+    import server.transport.http as http
+
+    async def held(org: str, namespace: str, name: str) -> KnowledgeSource:
+        return world.held
+
+    world.held = _source(reads_as={"desk": (f"user:{PERSON}",)})
+    monkeypatch.setattr(source_ops, "_source_or_404", held)
+    # The counts are fakes, so the request reads no mirror and owes no marked ledger row.
+    monkeypatch.setattr(source_ops.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(http, "emit_agent_event", lambda **kw: None)
+    served = FastAPI()
+    http.attach(served)
+    body = {
+        "org": "acme",
+        "namespace": "docs",
+        "name": "drive",
+        "reads_as": {"desk": ["group:eng", f"user:{PERSON}"]},
+        "dry_run": True,
+    }
+    answer = TestClient(served).post("/v1/knowledge.source.update", json=body)
+    assert answer.status_code == 200, answer.text[:400]
+    assert answer.json()["reads_as_preview"] == [
+        {
+            "label": "desk",
+            "targets": [
+                {"target": "group:eng", "items": 7},
+                {"target": f"user:{PERSON}", "items": 0, "refused": "reads_as_person"},
+            ],
+        }
+    ]
+    assert world.written == []
+
+
 async def test_a_mirror_past_the_count_bound_answers_no_count_and_still_confirms(
     world: _World,
 ) -> None:
@@ -337,8 +380,8 @@ async def test_inspect_lists_a_target_whose_lookup_failed_apart_from_a_person(
     monkeypatch.setattr(source_ops, "current_auth", lambda: object())
     mapping = {"desk": ("group:support", f"user:{SERVICE}", f"user:{UNREAD}")}
     shown = await source_ops._reads_as_shown(_source(reads_as=mapping), _Admin())  # type: ignore[arg-type]
-    assert shown == {
-        "reads_as": {"desk": ["group:support", f"user:{SERVICE}", f"user:{UNREAD}"]},
-        "reads_as_person": [],
-        "reads_as_unchecked": [f"user:{UNREAD}"],
-    }
+    assert shown == source_ops._ReadsAsShown(
+        mapping={"desk": ["group:support", f"user:{SERVICE}", f"user:{UNREAD}"]},
+        persons=[],
+        unchecked=[f"user:{UNREAD}"],
+    )

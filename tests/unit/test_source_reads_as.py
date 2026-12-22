@@ -39,8 +39,8 @@ NO_CUT = cut_of(None)._asdict()
 
 
 def _row(ns: str, name: str, *labels: str) -> dict[str, Any]:
-    mapping = json.dumps({label: ["group:eng"] for label in labels})
-    return {"namespace": ns, "name": name, "source_id": f"{ns}-{name}", "mapping": mapping}
+    """A row of the listing's statement, which reads back the mapping's labels alone."""
+    return {"namespace": ns, "name": name, "source_id": f"{ns}-{name}", "mapping": list(labels)}
 
 
 async def test_the_statement_cuts_the_view_and_names_sources_by_label(
@@ -59,8 +59,9 @@ async def test_the_statement_cuts_the_view_and_names_sources_by_label(
     [statement] = ch.statements("FROM loom.knowledge_sources")
     sql = " ".join(statement.sql.split())
     assert "FROM loom.knowledge_sources FINAL" in sql
-    # The id and the mapping are the only columns a dry run needs beside the place.
-    assert "SELECT namespace, name, source_id, JSONExtractRaw(options_json, 'reads_as')" in sql
+    # The listing reads back the labels alone, never the principals they map to.
+    assert "SELECT namespace, name, source_id, JSONExtractKeys(options_json, 'reads_as')" in sql
+    assert "JSONExtractRaw" not in sql
     assert "active AND NOT pending_delete" in sql
     assert "hasAny(JSONExtractKeys(options_json, 'reads_as'), {labels:Array(String)})" in sql
     assert "namespace NOT IN {map_hidden:Array(String)}" in sql
@@ -155,29 +156,37 @@ async def test_the_postgres_registry_answers_the_same_rows(monkeypatch: pytest.M
 
 
 @pytest.mark.parametrize(
-    ("options", "mapping"),
+    ("options", "mapping", "labels"),
     [
         (
             '{"reads_as": {"support": ["user:a@example.com"]}}',
             {"support": ("user:a@example.com",)},
+            {"support": ()},
         ),
-        # A mapping that does not read maps nothing, as a read takes it.
-        ('{"reads_as": {"support": "user:a@example.com"}}', {}),
-        ('{"reads_as": ["support"]}', {}),
-        ("not json", {}),
-        ("", {}),
+        # A mapping that does not read maps nothing, as a read takes it; its labels are
+        # still its keys, as ClickHouse's `JSONExtractKeys` reads them.
+        ('{"reads_as": {"support": "user:a@example.com"}}', {}, {"support": ()}),
+        ('{"reads_as": ["support"]}', {}, {}),
+        ("not json", {}, {}),
+        ("", {}, {}),
     ],
 )
 async def test_the_postgres_mapping_is_the_one_a_read_takes(
-    monkeypatch: pytest.MonkeyPatch, options: str, mapping: dict[str, tuple[str, ...]]
+    monkeypatch: pytest.MonkeyPatch,
+    options: str,
+    mapping: dict[str, tuple[str, ...]],
+    labels: dict[str, tuple[str, ...]],
 ) -> None:
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         return [{"namespace": "team", "name": "wiki", "source_id": SID, "options_json": options}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
-    rows = await pg_sources.reads_as_rows("acme", ["support"], hidden=[], readable=None, limit=10)
-    assert rows == [MappedSource("team", "wiki", SID, mapping)]
+    for principals, held in ((True, mapping), (False, labels)):
+        rows = await pg_sources.reads_as_rows(
+            "acme", ["support"], hidden=[], readable=None, limit=10, principals=principals
+        )
+        assert rows == [MappedSource("team", "wiki", SID, held)]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -204,7 +213,8 @@ async def test_the_statement_reads_only_the_mapped_sources_the_reader_sees(tmp_p
         source("team", "plain", '{"discover_org_wide": true}'),
         source("team", "broken", "{not json"),
     )
-    rows = await sources_store.reads_as_rows("acme", ["support"], **CUT, limit=10, ch=ch)
+    cut: dict[str, Any] = {**CUT, "limit": 10, "ch": ch}
+    rows = await sources_store.reads_as_rows("acme", ["support"], principals=True, **cut)
     # A mapping that does not read is still a row the bound counts, mapping nothing.
     held = {"support": ("user:a@example.com",)}
     assert [(r.namespace, r.name, r.reads_as) for r in rows] == [
@@ -213,6 +223,11 @@ async def test_the_statement_reads_only_the_mapped_sources_the_reader_sees(tmp_p
         ("team", "wiki", held),
     ]
     assert all(len(r.source_id) == 36 for r in rows)
+    # Without the principals, the same rows with the labels alone.
+    labels = await sources_store.reads_as_rows("acme", ["support"], principals=False, **cut)
+    assert [(r.name, r.source_id, r.reads_as) for r in labels] == [
+        (r.name, r.source_id, {"support": ()}) for r in rows
+    ]
 
 
 # -- the dry run: what each principal a mapping names admits ---------------------------------
@@ -391,7 +406,8 @@ async def test_the_mirrors_are_counted_at_once_up_to_the_bound(
     from server.knowledge.app import mirrors
 
     in_flight, peak = 0, 0
-    namespaces = [f"ns{i}" for i in range(3 * source_reads_as._MIRROR_COUNTS_AT_ONCE)]
+    namespaces = [f"ns{i:02d}" for i in range(source_reads_as._MIRRORS_COUNTED_MAX)]
+    assert len(namespaces) > source_reads_as._MIRROR_COUNTS_AT_ONCE
 
     async def live_mirrors(org: str, asked: Any) -> dict[str, str]:
         return {ns: f"mirror-{ns}" for ns in asked}
@@ -411,6 +427,23 @@ async def test_the_mirrors_are_counted_at_once_up_to_the_bound(
     )
     assert found == {(ns, SID): {"group:support": 0} for ns in namespaces}
     assert peak == source_reads_as._MIRROR_COUNTS_AT_ONCE
+
+
+async def test_one_dry_run_counts_the_first_mirrors_up_to_its_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when one dry run counts every mirror that maps a bot's labels, so what it
+    reads grows with the namespaces instead of stopping at a bound, or when a mirror past
+    that bound reads as holding no copy."""
+    counted = _Counted(monkeypatch)
+    namespaces = [f"ns{i:02d}" for i in range(source_reads_as._MIRRORS_COUNTED_MAX + 2)]
+    counted.homes = {ns: f"mirror-{ns}" for ns in namespaces}
+    found = await source_reads_as.items_named(
+        "acme", {(ns, SID): ["group:support"] for ns in namespaces}
+    )
+    first = namespaces[: source_reads_as._MIRRORS_COUNTED_MAX]
+    assert sorted(mirror for mirror, *_ in counted.asked) == [f"mirror-{ns}" for ns in first]
+    assert found == {(ns, SID): {"group:support": 9 if ns in first else None} for ns in namespaces}
 
 
 async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_person(
@@ -443,9 +476,15 @@ async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_per
     monkeypatch.setattr(sources_store, "reads_as_rows", reads_as_rows)
     monkeypatch.setattr(source_reads_as, "check_persons", check_persons)
     rows, complete = await source_reads_as.preview("acme", ["support", "ops"], view=VIEW)
-    # One registry read, cut to the view: the mapping it answers is what is counted.
+    # One registry read, cut to the view, with the principals: the mapping it answers is
+    # what is counted.
     assert read == [
-        {"hidden": ["vault"], "readable": [COLLECTION], "limit": READS_AS_SOURCES_MAX + 1}
+        {
+            "hidden": ["vault"],
+            "readable": [COLLECTION],
+            "limit": READS_AS_SOURCES_MAX + 1,
+            "principals": True,
+        }
     ]
     assert complete is True
     assert rows == [

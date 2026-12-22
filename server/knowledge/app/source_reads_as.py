@@ -61,7 +61,7 @@ async def mapped_sources(
     if not labels:
         return NO_MAPPINGS
     rows, complete = await _mapping_rows(
-        org, labels, hidden=hidden, scope=scope, scope_params=scope_params
+        org, labels, hidden=hidden, scope=scope, scope_params=scope_params, principals=False
     )
     wanted = set(labels)
     by_label: dict[str, list[tuple[str, str]]] = {}
@@ -80,10 +80,12 @@ async def _mapping_rows(
     hidden: Sequence[str],
     scope: str,
     scope_params: dict[str, Any],
+    principals: bool,
 ) -> tuple[list[MappedSource], bool]:
     """The org's active sources mapping any of `labels` within the reader's view, at most
-    READS_AS_SOURCES_MAX, each with its id and mapping, in one statement; and whether the
-    read held them all."""
+    READS_AS_SOURCES_MAX, each with its id and mapping, its labels alone without
+    `principals` (`sources_store.reads_as_rows`), in one statement; and whether the read
+    held them all."""
     set_query_tag("knowledge.source.reads_as")
     rows = await sources_store.reads_as_rows(
         org,
@@ -92,6 +94,7 @@ async def _mapping_rows(
         scope=scope,
         scope_params=scope_params,
         limit=READS_AS_SOURCES_MAX + 1,
+        principals=principals,
     )
     return rows[:READS_AS_SOURCES_MAX], len(rows) <= READS_AS_SOURCES_MAX
 
@@ -127,6 +130,12 @@ def target_counts(
 # Mirrors one dry run counts at once, each in a statement of its own.
 # not a setting: one dry run's fan-out; the ClickHouse pool bounds the total
 _MIRROR_COUNTS_AT_ONCE: Final = 4
+# Mirrors one dry run counts, the first by namespace: each statement reads at most
+# `knowledge_source_reads_as_count_max_rows_to_read` rows, so a run reads at most this many
+# times that, however many namespaces map a bot's labels. A mirror past them answers None,
+# as one past the row bound does.
+# not a setting: it caps how many times one run spends the row bound, which is the setting
+_MIRRORS_COUNTED_MAX: Final = 8
 
 
 async def items_named(
@@ -138,14 +147,15 @@ async def items_named(
     copy. One read of the mirrors, then one statement per mirror over its sources' copies
     (`access_store.count_named`), `_MIRROR_COUNTS_AT_ONCE` at a time, as private work: the
     counts leave it, never a copy or its list. None for each target of a mirror that holds
-    more rows than one count reads, so a large mirror leaves the others counted."""
+    more rows than one count reads, so a large mirror leaves the others counted, and of each
+    mirror past the first `_MIRRORS_COUNTED_MAX`, which bounds what one run reads."""
     from server.knowledge.app.mirrors import live_mirrors  # it imports the sources handler
 
     by_namespace: dict[str, dict[str, Collection[str]]] = {}
     for (ns, sid), targets in targets_of.items():
         by_namespace.setdefault(ns, {})[sid] = targets
     homes = await live_mirrors(org, sorted(by_namespace))
-    mirrored = sorted(ns for ns in by_namespace if ns in homes)
+    counting = sorted(ns for ns in by_namespace if ns in homes)[:_MIRRORS_COUNTED_MAX]
 
     def count_in(ns: str) -> Awaitable[dict[str, dict[str, int]] | None]:
         named = by_namespace[ns]
@@ -154,13 +164,13 @@ async def items_named(
         )
 
     with private_work():
-        found = await bounded_gather(_MIRROR_COUNTS_AT_ONCE, map(count_in, mirrored))
-    counted = dict(zip(mirrored, found, strict=True))
+        found = await bounded_gather(_MIRROR_COUNTS_AT_ONCE, map(count_in, counting))
+    counted = dict(zip(counting, found, strict=True))
 
     def count(ns: str, sid: str, target: str) -> int | None:
         if ns not in homes:
             return 0
-        held = counted[ns]
+        held = counted.get(ns)
         return None if held is None else held.get(sid, {}).get(target, 0)
 
     return {
@@ -184,7 +194,7 @@ async def preview(
     sources and their mappings come from the one statement `mapped_sources` reads, with
     whether it held them all."""
     rows, complete = await _mapping_rows(
-        org, labels, hidden=hidden, scope=scope, scope_params=scope_params
+        org, labels, hidden=hidden, scope=scope, scope_params=scope_params, principals=True
     )
     targets_of = {
         (r.namespace, r.source_id): {t for label in labels for t in r.reads_as.get(label, ())}
@@ -198,11 +208,7 @@ async def preview(
 
     def targets(row: MappedSource, label: str) -> list[dict[str, Any]]:
         counted = counts[(row.namespace, row.source_id)]
-        # `refused` is left out where it is None; `items` stays, null when not counted.
-        return [
-            t.model_dump(exclude_defaults=True)
-            for t in target_counts(row.reads_as[label], checked, counted)
-        ]
+        return [t.model_dump() for t in target_counts(row.reads_as[label], checked, counted)]
 
     return [
         {

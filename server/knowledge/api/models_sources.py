@@ -2502,9 +2502,13 @@ class ReadsAsTarget(BaseModel):
     # one dry run reads.
     items: int | None
     # Why a user the source already maps admits nothing: `reads_as_person` for one Loom now
-    # knows as a person, `unchecked` for one whose lookup failed. None for a target that
-    # admits the copies counted.
+    # knows as a person, `unchecked` for one whose lookup failed. Left out for a target
+    # that admits the copies counted.
     refused: ReadsAsRefusal | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unrefused(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), ("refused",))
 
 
 class ReadsAsLabel(BaseModel):

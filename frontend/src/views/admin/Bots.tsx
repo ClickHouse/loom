@@ -359,7 +359,7 @@ const REFUSED: Record<NonNullable<BotReadsAsTarget["refused"]>, string> = {
 /** A principal with its copies, or why it has none or was not counted. */
 function targetCount(t: BotReadsAsTarget): string {
   if (t.refused) return `${t.target} (${REFUSED[t.refused]})`;
-  if (t.items === null) return `${t.target} (not counted: its mirror holds too many copies)`;
+  if (t.items === null) return `${t.target} (not counted: past what one dry run reads)`;
   return `${t.target} (${plural(t.items, "item", "items")})`;
 }
 

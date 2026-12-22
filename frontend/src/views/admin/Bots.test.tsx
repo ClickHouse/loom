@@ -294,7 +294,7 @@ describe("Bots detail", () => {
     expect(reads).toHaveTextContent("user:ann@example.com (a person: admits nothing)");
     // A lookup that failed admits nothing too, but is not called a person.
     expect(reads).toHaveTextContent("user:desk@example.com (couldn't be checked: admits nothing for now)");
-    expect(reads).toHaveTextContent("archive/drive: group:support (not counted: its mirror holds too many copies)");
+    expect(reads).toHaveTextContent("archive/drive: group:support (not counted: past what one dry run reads)");
     expect(reads).toHaveTextContent("ops: mapped on no source");
     expect(api.previewBotReadsAs).toHaveBeenCalledWith({ org: "acme", name: "b1", labels: ["support", "ops"] });
   });

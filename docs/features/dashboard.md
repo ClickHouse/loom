@@ -3169,7 +3169,7 @@ that map it. A platform admin also has **Count items** there, which runs the dry
 `loom bot create --reads-as … --dry-run`: each source then shows each principal its
 mapping names, with how many of the source's copies hold a list naming it. A person
 target, and one Loom could not check, is marked as admitting nothing, and a source whose
-mirror holds more copies than one count reads shows its targets as not counted. If the
+mirror is past what one dry run reads shows its targets as not counted. If the
 count fails, the list stays, with the error under it, and **Count items** runs it again.
 
 Every per-namespace field keeps to the reader's view. An org admin who cannot read a

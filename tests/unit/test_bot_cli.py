@@ -561,7 +561,9 @@ def test_a_dry_run_prints_what_the_labels_read_as_and_saves_nothing(
     assert "      group:escalations  1 item\n" in out
     assert "user:lee@acme.example.com  a person: admits nothing" in out
     assert "user:desk@acme.example.com  not checked: admits nothing until its lookup answers" in out
-    assert "    archive/drive\n      group:support-team  not counted: its mirror holds" in out
+    assert (
+        "    archive/drive\n      group:support-team  not counted: past what one dry run reads\n"
+    ) in out
     assert "  billing: mapped on no source" in out
     assert "more sources map these labels than this lists" in out
     args.reads_as = []

@@ -3142,9 +3142,11 @@ records each `<label>:<target>` pair added as widening and each removed as restr
 `bots.create` with `dry_run` (`loom bot create --dry-run`) answers the same counts for
 each source that maps the bot's labels within the caller's org-wide view, at most
 `READS_AS_SOURCES_MAX` (1,000) of them, one statement per mirror under the same bound and
-a few mirrors at a time, so only a mirror past the bound answers `null`; it marks the
-targets that admit nothing the same way, and saves nothing; Users → Bots counts them for a
-platform admin who asks.
+a few mirrors at a time, so a mirror past the bound answers `null` for its own sources
+only. It counts the first 8 mirrors by namespace and answers `null` for the rest, so one
+dry run reads at most 8 times the bound however many namespaces map the labels. It marks
+the targets that admit nothing the same way, and saves nothing; Users → Bots counts them
+for a platform admin who asks.
 
 A replica of a build that stores `reads_as` but does not know `dry_run` stores a mapping
 sent with `dry_run`, unchecked, and names `dry_run` in `ignored_args`. The SDKs raise

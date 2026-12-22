@@ -342,7 +342,7 @@ def _counted(target: dict[str, Any]) -> str:
     if refused := target.get("refused"):
         return _REFUSED[refused]
     if (n := target["items"]) is None:
-        return "not counted: its mirror holds more copies than a dry run reads"
+        return "not counted: past what one dry run reads"
     return f"{n} item" if n == 1 else f"{n} items"
 
 

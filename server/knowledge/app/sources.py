@@ -1474,24 +1474,32 @@ async def _admin_reads(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
     return request_work.mark_mirrored() and await viewer.admin(src)
 
 
-async def _reads_as_shown(src: KnowledgeSource, viewer: _WorkerViewer) -> dict[str, Any]:
+class _ReadsAsShown(NamedTuple):
+    """A source's `reads_as` as inspect answers it: the mapping, and its `user:` targets
+    that admit nothing, those Loom now knows as a person and those whose lookup failed.
+    None each where the mapping is not shown."""
+
+    mapping: dict[str, list[str]] | None = None
+    persons: list[str] | None = None
+    unchecked: list[str] | None = None
+
+
+async def _reads_as_shown(src: KnowledgeSource, viewer: _WorkerViewer) -> _ReadsAsShown:
     """The source's `reads_as` mapping as inspect answers it, with the `user:` targets
-    that admit nothing: those Loom now knows as a person (`reads_as_person`) and those
-    whose lookup failed (`reads_as_unchecked`). To an administrator of its namespace,
-    since its principals name people its lists name, on a deployment that requires sign-in
-    and a call that carries a principal (with sign-in off the grant check passes any
-    role). Nothing for a source that maps no label, which reads no role, and for anyone
-    else."""
+    that admit nothing. To an administrator of its namespace, since its principals name
+    people its lists name, on a deployment that requires sign-in and a call that carries a
+    principal (with sign-in off the grant check passes any role). Nothing for a source
+    that maps no label, which reads no role, and for anyone else."""
     if not src.reads_as or not settings.auth_actually_required() or current_auth() is None:
-        return {}
+        return _ReadsAsShown()
     if not await viewer.admin(src):
-        return {}
+        return _ReadsAsShown()
     checked = await check_persons(src.org, domain.mapped_users(src.reads_as))
-    return {
-        "reads_as": {label: list(named) for label, named in src.reads_as.items()},
-        "reads_as_person": [f"user:{e}" for e in sorted(checked.persons)],
-        "reads_as_unchecked": [f"user:{e}" for e in sorted(checked.unread)],
-    }
+    return _ReadsAsShown(
+        mapping={label: list(named) for label, named in src.reads_as.items()},
+        persons=[f"user:{e}" for e in sorted(checked.persons)],
+        unchecked=[f"user:{e}" for e in sorted(checked.unread)],
+    )
 
 
 async def _owner_shown(src: KnowledgeSource, details: bool, viewer: _WorkerViewer) -> str:
@@ -1872,6 +1880,7 @@ async def handle_knowledge_source_inspect(
             admin=lambda: viewer.admin(src),
             op="knowledge.source.inspect",
         )
+        mapped = await _reads_as_shown(src, viewer)
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=domain.wire_kind(src),
@@ -1896,7 +1905,9 @@ async def handle_knowledge_source_inspect(
             ),
             mine_decisions=domain.mines(src),
             discover_org_wide=src.discover_org_wide,
-            **await _reads_as_shown(src, viewer),
+            reads_as=mapped.mapping,
+            reads_as_person=mapped.persons,
+            reads_as_unchecked=mapped.unchecked,
             repo=src.repo,
             **options_shown(src, shown=details),
             worker=registration.worker,
