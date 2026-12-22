@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
+from datetime import datetime
 from typing import Any, Final, Literal, get_args
 
+from server.core.datetimes import parse_iso_aware
 from server.knowledge.domain import modes, rolling
 from server.knowledge.domain.contract_choice import (
     CACHE_TTL_MAX_S,
@@ -201,11 +203,16 @@ def holds(move: Move, at: DataSetMode) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Advice:
-    """One generation of a source's advice: the window its signals covered and its moves,
-    none when no rule holds."""
+    """One generation of a source's advice: the window its signals covered, its moves
+    (none when no rule holds), when those signals were read (None for a generation that
+    read none), and since when answers have written read receipts without a break, as
+    the daily runs saw it (None while they write none): a missing receipt is a missing
+    read only over a window that starts at or after that time."""
 
     window_days: int
     moves: tuple[Move, ...] = ()
+    read_at: datetime | None = None
+    receipts_since: datetime | None = None
 
 
 def _move_json(move: Move) -> dict[str, Any]:
@@ -219,9 +226,18 @@ def _move_json(move: Move) -> dict[str, Any]:
     }
 
 
+def _time_json(at: datetime | None) -> str | None:
+    return at.isoformat() if at is not None else None
+
+
 def advice_json(advice: Advice) -> str:
     return json.dumps(
-        {"window_days": advice.window_days, "moves": [_move_json(m) for m in advice.moves]},
+        {
+            "window_days": advice.window_days,
+            "moves": [_move_json(m) for m in advice.moves],
+            "read_at": _time_json(advice.read_at),
+            "receipts_since": _time_json(advice.receipts_since),
+        },
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -262,9 +278,14 @@ def parse_advice(raw: str) -> Advice | None:
     moves = value.get("moves") if isinstance(value, dict) else None
     if type(days) is not int or not isinstance(moves, list):
         return None
-    return Advice(days, tuple(m for raw_move in moves if (m := _parse_move(raw_move))))
+    return Advice(
+        days,
+        tuple(m for raw_move in moves if (m := _parse_move(raw_move))),
+        read_at=parse_iso_aware(value.get("read_at")),
+        receipts_since=parse_iso_aware(value.get("receipts_since")),
+    )
 
 
 def without(advice: Advice, data_sets: Sequence[str]) -> Advice:
     """`advice` without the moves of `data_sets`."""
-    return Advice(advice.window_days, tuple(m for m in advice.moves if m.data_set not in data_sets))
+    return replace(advice, moves=tuple(m for m in advice.moves if m.data_set not in data_sets))

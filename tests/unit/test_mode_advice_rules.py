@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -218,7 +218,8 @@ def test_a_generation_reads_back_as_written_and_an_unreadable_move_is_left_out()
         ("reads_high", "capped_by_terms"),
         {"live_calls_per_day": 60.0},
     )
-    advice = mode_advice.Advice(30, (move,))
+    since = AT - timedelta(days=40)
+    advice = mode_advice.Advice(30, (move,), read_at=AT, receipts_since=since)
     assert mode_advice.parse_advice(mode_advice.advice_json(advice)) == advice
     raw = (
         '{"window_days": 30, "moves": [{"data_set": "x"}, '
@@ -227,4 +228,9 @@ def test_a_generation_reads_back_as_written_and_an_unreadable_move_is_left_out()
     assert mode_advice.parse_advice(raw) == advice
     assert mode_advice.parse_advice("not json") is None
     assert mode_advice.parse_advice('{"moves": []}') is None
-    assert mode_advice.without(advice, ["documents"]) == mode_advice.Advice(30)
+    # Without its moves, a generation keeps when its figures were read and its receipts stamp.
+    marker = mode_advice.Advice(30, read_at=AT, receipts_since=since)
+    assert mode_advice.without(advice, ["documents"]) == marker
+    assert mode_advice.parse_advice(mode_advice.advice_json(mode_advice.Advice(30))) == (
+        mode_advice.Advice(30)
+    )

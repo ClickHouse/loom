@@ -1,9 +1,10 @@
-"""The daily advice leg over fake stores: one generation of one row per source, a marker
-row when no move holds, a failed read cancelling the others and carrying the stored
-advice for a day, no reads counted while answers write no receipt, the namespace's lease
-and the pass's deadline, the statement deadline over the reads, nothing written before
-the replicas run the stats table's migration, the governance pass running the leg last,
-and `clear` after an admin's mode change or a Drive source's new window."""
+"""The daily advice leg over fake stores: one generation of one row per source still
+registered, a marker row when no move holds, a failed read cancelling the others and
+carrying the stored moves while their figures stand, no reads counted until answers
+wrote receipts over a whole window, the namespace's lease and the pass's deadline, the
+statement deadline and the org's context over the reads, nothing written before the
+replicas run the stats table's migration, the governance pass running the leg last, and
+`clear` after an admin's mode change or a Drive source's new window."""
 
 from __future__ import annotations
 
@@ -11,8 +12,8 @@ import asyncio
 import contextlib
 import json
 import time
-from collections.abc import AsyncIterator, Iterable
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator, Collection, Iterable
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -47,6 +48,8 @@ from server.knowledge.domain.source_contract import (
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.workers import source_governance
 from server.live.app.broker import LegSignals
+from server.llm import customer
+from server.workers import pass_context
 from tests.unit import test_knowledge_sources as registry
 from tests.unit.card_world import CardWorld, update
 from tests.unit.card_world import src as card_src
@@ -62,6 +65,7 @@ BUSY = LegSignals(
     calls=1800, p95_share=0.6, rate_limited_share=0.0, identity_skips=2, repeat_share=0.0
 )
 COVERED = {"first_full_at": (NOW - timedelta(days=60)).isoformat()}
+RECORDED = NOW - timedelta(days=40)  # answers have written receipts since: a whole window
 
 
 def _src(name: str, **over: Any) -> KnowledgeSource:
@@ -128,18 +132,23 @@ class _World:
     hang: set[str] = field(default_factory=set)  # reads that answer only when cancelled
     cancelled: list[str] = field(default_factory=list)
     receipts: bool = True  # answers write their receipts
+    registry: list[KnowledgeSource] = field(default_factory=list)  # registered at the write
+    retired: set[str] = field(default_factory=set)  # sources removed since the pass read them
     now: datetime = NOW
     busy: bool = False
     fleet: bool = True  # every live replica runs the stats table's migration
     written: list[list[dict[str, Any]]] = field(default_factory=list)
     asked: dict[str, Any] = field(default_factory=dict)
     seen: list[tuple[str, float | None, str]] = field(default_factory=list)
+    billed: set[tuple[str, str]] = field(default_factory=set)  # the org context of each read
     events: list[tuple[str, int]] = field(default_factory=list)
     leases: list[str] = field(default_factory=list)
 
     async def note(self, name: str, namespace: str = NS) -> None:
         """A read ran: under which statement deadline and query tag."""
         self.seen.append((name, ch.statement_timeout_var.get(), ch.current_query_tag()))
+        who = customer.attribution()
+        self.billed.add((who.org, who.namespace))
         if name in self.fail or (name, namespace) in self.broken:
             raise RuntimeError(f"the {name} read failed")
         if name in self.hang:
@@ -180,8 +189,15 @@ class _World:
                 for ns, name in sources
             }
 
+        async def active_sources_in(org: str, namespaces: list[str]) -> Any:
+            await self.note("registered", namespaces[0])
+            return [
+                s for s in self.registry if s.namespace in namespaces and s.name not in self.retired
+            ]
+
         async def write_stats(rows: Any) -> None:
-            self.written.append([dict(r) for r in rows])
+            if rows:  # as the store: no rows, no insert
+                self.written.append([dict(r) for r in rows])
 
         async def source_reads(org: str, ns: str, ids: Any, *, days: int) -> Any:
             await self.note("receipts", ns)
@@ -220,6 +236,7 @@ class _World:
         monkeypatch.setattr(store, "write_stats", write_stats)
         monkeypatch.setattr(store, "source_costs", source_costs)
         monkeypatch.setattr(mode_advice.source_store, "read_states_of", read_states_of)
+        monkeypatch.setattr(mode_advice.source_store, "active_sources_in", active_sources_in)
         monkeypatch.setattr(signals, "source_reads", source_reads)
         monkeypatch.setattr(mode_advice.broker, "leg_signals", leg_signals)
         monkeypatch.setattr(mode_advice.leases, "cluster_lease", cluster_lease)
@@ -234,8 +251,19 @@ class _World:
         return self
 
     def bodies(self) -> dict[str, Advice | None]:
+        """The one generation written, by source name."""
         (rows,) = self.written
         return {r["source_name"]: parse_advice(r["body"]) for r in rows}
+
+    def last(self) -> dict[str, Advice | None]:
+        """The newest generation written, by source name."""
+        return {r["source_name"]: parse_advice(r["body"]) for r in self.written[-1]}
+
+    def recorded(self, *srcs: KnowledgeSource) -> None:
+        """A generation of none two days old for each of `srcs`, from runs that saw
+        answers write receipts since RECORDED."""
+        stored = advice_json(Advice(30, read_at=NOW - timedelta(days=2), receipts_since=RECORDED))
+        self.newest |= {(s.source_id, "advice"): (NOW - timedelta(days=2), stored) for s in srcs}
 
 
 @pytest.fixture
@@ -243,7 +271,8 @@ def world_(monkeypatch: pytest.MonkeyPatch) -> _World:
     return _World().install(monkeypatch)
 
 
-def _advise(srcs: list[KnowledgeSource]) -> int | None:
+def _advise(world: _World, srcs: list[KnowledgeSource]) -> int | None:
+    world.registry = list(srcs)
     return asyncio.run(mode_advice.advise_namespace(ORG, NS, srcs))
 
 
@@ -253,7 +282,7 @@ def test_a_busy_slow_live_source_is_advised_and_a_quiet_one_gets_a_marker(
     busy, quiet = _src("issues"), _src("wiki")
     world_.standings = {"issues": _standing(Rung("live")), "wiki": _standing(Rung("live"))}
     world_.legs = {busy.source_id: BUSY}
-    assert _advise([busy, quiet]) == 1
+    assert _advise(world_, [busy, quiet]) == 1
     (rows,) = world_.written
     assert {r["kind"] for r in rows} == {"advice"} and {r["computed_at"] for r in rows} == {NOW}
     assert all(
@@ -262,7 +291,8 @@ def test_a_busy_slow_live_source_is_advised_and_a_quiet_one_gets_a_marker(
         for r in rows
     )
     bodies = world_.bodies()
-    assert bodies["wiki"] == Advice(30)  # the marker: advised, no move
+    # The marker: advised, no move; receipts seen written from now on.
+    assert bodies["wiki"] == Advice(30, read_at=NOW, receipts_since=NOW)
     advice = bodies["issues"]
     assert advice is not None
     (move,) = advice.moves
@@ -284,6 +314,7 @@ def test_a_failed_read_cancels_the_others_and_carries_the_stored_advice_for_a_da
     advised, fresh = _src("issues"), _src("fresh")
     world_.standings = {"issues": _standing(Rung("live")), "fresh": _standing(Rung("live"))}
     world_.legs = {advised.source_id: BUSY}
+    world_.registry = [advised, fresh]
     stored = _stored(_move(DEFAULT_DATA_SET, Rung("index")))
     world_.newest = {(advised.source_id, "advice"): stored}
     world_.fail, world_.hang = {"receipts"}, {"sync_cost", "live_legs"}
@@ -299,31 +330,65 @@ def test_a_failed_read_cancels_the_others_and_carries_the_stored_advice_for_a_da
     (rows,) = world_.written
     assert {r["source_name"]: (r["computed_at"], r["body"]) for r in rows} == {
         "issues": (NOW, stored[1]),
-        "fresh": (NOW, advice_json(Advice(30))),
+        "fresh": (NOW, advice_json(Advice(30, receipts_since=NOW))),
     }
     assert world_.events == []
     # ...and the namespace waits a day, as one advised does.
     world_.fail, world_.hang = set(), set()
-    assert _advise([advised, fresh]) is None
+    assert _advise(world_, [advised, fresh]) is None
     world_.now = NOW + timedelta(days=1)
-    assert _advise([advised, fresh]) == 1
+    assert _advise(world_, [advised, fresh]) == 1
 
 
-def test_no_reads_are_counted_while_answers_write_no_receipt(world_: _World) -> None:
+def test_a_read_failing_day_after_day_keeps_the_moves_only_while_their_figures_stand(
+    world_: _World,
+) -> None:
+    src = _src("issues")
+    world_.standings = {"issues": _standing(Rung("live"))}
+    given = replace(_given(_move(DEFAULT_DATA_SET, Rung("index"))), read_at=NOW - timedelta(days=4))
+    world_.newest = {(src.source_id, "advice"): (NOW - timedelta(days=1), advice_json(given))}
+    world_.fail = {"live_legs"}
+
+    def failed_day(n: int) -> Advice | None:
+        world_.now = NOW + timedelta(days=n)
+        with pytest.raises(BackendUnavailableError):
+            _advise(world_, [src])
+        return world_.last()["issues"]
+
+    # The moves stand, still dated when their figures were read, through two failed days...
+    assert failed_day(0) == given and failed_day(1) == given
+    # ...until those figures are as old as a catalogue count stands.
+    assert failed_day(2) == Advice(30, receipts_since=RECORDED)
+    assert world_.events == []
+
+
+def test_reads_are_counted_only_once_answers_wrote_receipts_over_a_whole_window(
+    world_: _World,
+) -> None:
     src = _src("archive")
     world_.standings = {"archive": _standing(None)}  # read at index
     world_.details = {"archive": COVERED}
     world_.costs = {src.source_id: (4.0, 2.0)}
-    world_.receipts = False
+
+    def day(n: int, *, receipts: bool = True) -> tuple[int | None, datetime | None]:
+        world_.receipts, world_.now = receipts, NOW + timedelta(days=n)
+        moves = _advise(world_, [src])
+        advice = world_.last()["archive"]
+        assert advice is not None
+        return moves, advice.receipts_since
+
     # Idle and costly by its receipts, which are not written: no move drops its copies,
     # and no receipts statement is sent.
-    assert _advise([src]) == 0
-    assert world_.bodies()["archive"] == Advice(30) and world_.asked["receipts"] == []
-    # The same figures a day later with the receipts written: the copies go.
-    world_.receipts, world_.written = True, []
-    world_.now = NOW + timedelta(days=1)
-    assert _advise([src]) == 1
-    advice = world_.bodies()["archive"]
+    assert day(0, receipts=False) == (0, None) and world_.asked["receipts"] == []
+    # Written from day 1, off on day 2, written again from day 3: the receipts cover a
+    # whole window on day 33 alone, and only then are they asked for.
+    assert day(1) == (0, NOW + timedelta(days=1))
+    assert day(2, receipts=False) == (0, None)
+    assert day(3) == (0, NOW + timedelta(days=3))
+    assert day(32) == (0, NOW + timedelta(days=3)) and world_.asked["receipts"] == []
+    assert day(33) == (1, NOW + timedelta(days=3))
+    assert world_.asked["receipts"] == [src.source_id]
+    advice = world_.last()["archive"]
     assert advice is not None and [m.rule for m in advice.moves] == ["demote_live"]
     assert advice.moves[0].signals["sync_cost_usd"] == 6.0
 
@@ -334,7 +399,8 @@ def test_a_source_still_backfilling_or_mirrored_is_not_demoted(world_: _World) -
     world_.standings = {"fresh": _standing(None), "private": _standing(None)}
     world_.details = {"fresh": {"first_full_at": NOW.isoformat()}, "private": COVERED}
     world_.costs = {s.source_id: (10.0, 0.0) for s in (fresh, mirrored)}
-    assert _advise([fresh, mirrored]) == 0
+    world_.recorded(fresh, mirrored)
+    assert _advise(world_, [fresh, mirrored]) == 0
     # A mirrored source's reads and spend are its mirror's: not asked for here.
     assert world_.asked["receipts"] == [fresh.source_id]
     assert world_.asked["costs"] == ([fresh.source_id], 30)
@@ -344,15 +410,41 @@ def test_a_source_with_two_data_sets_is_given_no_move(world_: _World) -> None:
     src = _src("tracker")
     world_.standings = {"tracker": _standing(Rung("live"), ("issues", "comments"))}
     world_.legs = {src.source_id: BUSY}
-    assert _advise([src]) == 0
+    assert _advise(world_, [src]) == 0
 
 
 def test_the_reads_run_under_the_statement_deadline_and_the_query_tag(world_: _World) -> None:
     world_.standings = {"issues": _standing(Rung("live"))}
-    _advise([_src("issues")])
+    _advise(world_, [_src("issues")])
     names = {name for name, _, _ in world_.seen}
-    assert names == {"newest", "cards", "sync_states", "receipts", "sync_cost", "live_legs"}
+    assert names == {
+        "newest",
+        "cards",
+        "sync_states",
+        "receipts",
+        "sync_cost",
+        "live_legs",
+        "registered",
+    }
     assert {(s, tag) for _, s, tag in world_.seen} == {(60.0, "knowledge.mode_advice")}
+    # In the org's context, so the statements are the org's usage.
+    assert world_.billed == {(ORG, NS)}
+
+
+def test_a_source_removed_or_replaced_since_the_pass_read_it_gets_no_row(
+    world_: _World,
+) -> None:
+    kept, gone = _src("issues"), _src("wiki")
+    world_.standings = {"issues": _standing(Rung("live")), "wiki": _standing(Rung("live"))}
+    world_.legs = {kept.source_id: BUSY, gone.source_id: BUSY}
+    world_.registry = [kept, _src("wiki", source_id="s-wiki-2")]  # replaced under its name
+    assert asyncio.run(mode_advice.advise_namespace(ORG, NS, [kept, gone])) == 1
+    assert [r["source_name"] for r in world_.written[-1]] == ["issues"]
+    assert world_.events == [("issued", 1), ("dismissed", 0)]
+    # A namespace's erasure retires its sources first: no row lands after it.
+    world_.retired, world_.written = {"issues", "wiki"}, []
+    assert _advise(world_, [kept, gone]) is None
+    assert world_.written == []
 
 
 def test_a_namespace_advised_since_the_pass_looked_is_not_advised_again(
@@ -361,12 +453,13 @@ def test_a_namespace_advised_since_the_pass_looked_is_not_advised_again(
     src = _src("issues")
     world_.standings = {"issues": _standing(Rung("live"))}
     world_.newest = {(src.source_id, "advice"): (NOW - timedelta(hours=1), advice_json(Advice(30)))}
-    assert _advise([src]) is None
+    assert _advise(world_, [src]) is None
     assert world_.written == []
 
 
 def _pass(world: _World, srcs: list[KnowledgeSource], stop_at: float) -> mode_advice.Tally:
     world.standings = {s.name: _standing(Rung("live")) for s in srcs}
+    world.registry = list(srcs)
     return asyncio.run(mode_advice.run_pass(_Reads(srcs), stop_at=stop_at))  # type: ignore[arg-type]
 
 
@@ -437,14 +530,18 @@ def test_due_namespaces_go_oldest_first_and_none_starts_past_the_stop(
     assert tally.namespaces == 2
 
 
-def test_the_governance_pass_runs_the_advice_leg_last_with_its_own_stop(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _legs(
+    monkeypatch: pytest.MonkeyPatch, advice: mode_advice.Tally, *, failing: Collection[str] = ()
+) -> list[tuple[str, float | None]]:
+    """The governance pass's legs stubbed, each noting a failure when `failing` names it;
+    the legs run, in order, with the stop each was given."""
     order: list[tuple[str, float | None]] = []
 
     def leg(name: str, answer: Any) -> Any:
         async def run(*_: Any, stop_at: float | None = None, **__: Any) -> Any:
             order.append((name, stop_at))
+            if name in failing:
+                pass_context.note_failure(RuntimeError(name), name)
             return answer
 
         return run
@@ -466,12 +563,38 @@ def test_the_governance_pass_runs_the_advice_leg_last_with_its_own_stop(
         "optout_leg",
         leg("optout", source_governance.attribution_optout.LegTally()),
     )
-    monkeypatch.setattr(mode_advice, "run_pass", leg("advice", mode_advice.Tally(1, 2)))
+    monkeypatch.setattr(mode_advice, "run_pass", leg("advice", advice))
+    return order
+
+
+def test_the_governance_pass_runs_the_advice_leg_last_with_its_own_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order = _legs(monkeypatch, mode_advice.Tally(1, 2))
     counts = asyncio.run(source_governance.run_pass())
     assert [name for name, _ in order] == ["sources", "release", "catalog", "optout", "advice"]
-    # Three statement deadlines in turn and a margin before the pass's end.
-    assert order[-1] == ("advice", 1000.0 + 600 - 240)
+    # Four statement deadlines in turn and a margin before the pass's end.
+    assert order[-1] == ("advice", 1000.0 + 600 - 300)
     assert counts["advice_namespaces"] == 1 and counts["advice_moves"] == 2
+
+
+@pytest.mark.parametrize(
+    ("failing", "skips"), [({"advice"}, True), ({"sources", "advice"}, False), (set(), False)]
+)
+def test_a_pass_whose_only_failures_are_the_advice_legs_waits_the_interval(
+    monkeypatch: pytest.MonkeyPatch, failing: set[str], skips: bool
+) -> None:
+    """A failed advice namespace is due again a day later: no sooner pass repeats the
+    other legs for it, while another leg's failure keeps the sooner retry."""
+    _legs(monkeypatch, mode_advice.Tally(), failing=failing)
+
+    async def run() -> pass_context.PassContext:
+        with pass_context.ensure_pass(source_governance.WORKER) as ctx:
+            await source_governance.run_pass()
+            return ctx
+
+    ctx = asyncio.run(run())
+    assert ctx.count == len(failing) and ctx.skip_partial_retry is skips
 
 
 @dataclass
@@ -492,8 +615,13 @@ class _Release:
         return False
 
 
+def _given(*moves: Move) -> Advice:
+    """A generation whose figures were read three hours ago."""
+    return Advice(30, moves, read_at=NOW - timedelta(hours=3), receipts_since=RECORDED)
+
+
 def _stored(*moves: Move) -> tuple[datetime, str]:
-    return NOW - timedelta(hours=3), advice_json(Advice(30, moves))
+    return NOW - timedelta(hours=3), advice_json(_given(*moves))
 
 
 def _move(data_set: str, to: Rung) -> Move:
@@ -512,7 +640,7 @@ def test_clear_keeps_the_other_data_sets_moves_and_counts_applied_or_dismissed(
     assert [tag for _, _, tag in world_.seen] == ["knowledge.source.update req-1 mode_advice"]
     (rows,) = world_.written
     (row,) = rows
-    assert parse_advice(row["body"]) == Advice(30, (c,))
+    assert parse_advice(row["body"]) == _given(c)
     # A generation one millisecond after the one it replaces: the daily clock stays.
     assert row["computed_at"] == NOW - timedelta(hours=3) + timedelta(milliseconds=1)
     assert sorted(world_.events) == [("applied", 1), ("dismissed", 1)]

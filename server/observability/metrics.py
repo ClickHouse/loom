@@ -2532,10 +2532,12 @@ def record_source_qualification(stage: str, word: str, outcome: str) -> None:
         pass
 
 
+@public_only
 def record_mode_advice(event: str, n: int = 1) -> None:
     """Add `n` moves of the catalogue's mode advice. `event`: issued (a daily run gave a
     move the last one did not), applied (an admin set the move's rung) or dismissed (a
-    move left the advice otherwise). No org, source or rung. Never raises."""
+    move left the advice otherwise). No org, source or rung; a move whose advice was
+    written inside a private scope is not counted. Never raises."""
     try:
         if _mode_advice is not None and n > 0:
             _mode_advice.add(n, attributes={"event": event})

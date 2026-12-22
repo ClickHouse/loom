@@ -545,8 +545,10 @@ and each with a 60-second deadline:
 - the requests that read the source's indexed copies, from both receipt tables, a live
   leg's receipts aside (`mode_signals.source_reads`). While answers write no receipt
   (`read_receipts_enabled` off, or a live replica older than the receipts' migration), a
-  missing receipt is no missing read: the statement is not sent and no source's reads
-  are counted;
+  missing receipt is no missing read, so a source's reads are counted only once answers
+  have written receipts for the whole window, as the daily runs saw it: each generation
+  keeps the time a run first saw them written (`receipts_since`), and a run that sees
+  them off clears it. Until then the statement does not ask for the source;
 - its embedding and extraction spend, the card's ledger read over the window
   (`catalog.source_costs`);
 - its `live.leg` audit rows (`audit_reads.leg_signals`): legs a day, the p95 of a leg's
@@ -568,31 +570,41 @@ data set, the first rule that holds and gives one:
 
 A move's target is one the admin could set: its words proven, at most the lower of the
 capability and terms ceilings (`check_choice`), a cache within the permission bound, and
-above (a promotion) or below (a demotion) the rung the data set is read at now. A figure
-left unread gives no rule that needs it a move. A failed read of the cards, sync states
-or figures cancels the namespace's other reads and writes a generation that carries each
-source's stored advice unchanged: its moves stand, none is counted dismissed, the failure
-is noted on the pass, and the namespace waits a day like any other, so one whose read
-keeps failing never goes first in every pass. A leg, a receipt and a ledger row name no
-data set, so the figures are a source's, and a source that declares more than one data
-set gets no move. A mirrored source's copies are read and paid for in its mirror, which
-the leg does not read, so it is never advised to drop them. A rolling Drive source's mode
-is its window, which only a rolling rung can change.
+above (a promotion) or below (a demotion) the rung the data set is read at now. Every
+move starts or ends at `live`, and `live` and `cache` need `live_ops` proven: no native
+kind's release proves it yet, so today only a source whose worker's qualification report
+proves its live operations is given a move. A figure left unread gives no rule that
+needs it a move. A failed read of the cards, sync states or figures cancels the
+namespace's other reads and writes a generation that carries each source's stored
+moves, with the time their figures were read, while those figures stand as a catalogue
+count does (six days, a day short of the stats table's TTL), and none after that. No
+move is counted dismissed, the failure is noted on the pass, and the namespace waits a
+day like any other, so one whose read keeps failing never goes first in every pass. A
+leg, a receipt and a ledger row name no data set, so the figures are a source's, and a
+source that declares more than one data set gets no move. A mirrored source's copies are
+read and paid for in its mirror, which the leg does not read, so it is never advised to
+drop them. A rolling Drive source's mode is its window, which only a rolling rung can
+change.
 
 Each run writes one generation of one `advice` row per source to
 `loom.knowledge_source_stats`, a generation with no move included, in one insert per
 namespace under the lease `mode-advice:<org>:<namespace>`, which another replica holding
-it leaves to a later pass. A namespace is due when one of its active sources has no
-generation from the last day, the oldest first. The leg runs after every other leg of the
-pass and starts no namespace in its last 240 seconds: a namespace's reads take three
-steps of up to 60 seconds each (its newest advice, its cards and sync states, its
-signals), then the write. The leg reads and writes nothing until every live replica runs
-the stats table's migration, so every build that erases a namespace deletes its advice.
-Only the leg and an admin's mode change write advice; a card read never does.
+it leaves to a later pass, and in the org's context, so its statements count as the
+org's usage. Just before the write, the namespace's active sources are read again: a
+source removed or replaced since the pass read it gets no row, nor does any source of a
+namespace being erased, whose erasure retires its sources before it deletes the
+namespace's stats. A namespace is due when one of its active sources has no generation
+from the last day, the oldest first. The leg runs after every other leg of the pass and
+starts no namespace in its last 300 seconds: a namespace's reads take four steps of up
+to 60 seconds each (its newest advice, its cards and sync states, its signals, its
+registrations read again), then the write. The leg reads and writes nothing until every
+live replica runs the stats table's migration, so every build that erases a namespace
+deletes its advice. Only the leg and an admin's mode change write advice; a card read
+never does.
 
-The card's `mode_advice` holds the newest generation's moves that still apply: a move
-shows while its data set is read at the move's `current` rung and its `to` is a rung the
-admin may set now. A move's `signals` go to a namespace or platform admin alone, since
+The card's `mode_advice` holds the newest generation's moves that still apply, with
+`computed_at` the time their figures were read: a move shows while its data set is read
+at the move's `current` rung and its `to` is a rung the admin may set now. A move's `signals` go to a namespace or platform admin alone, since
 they include spend, and `applicable` is true for a caller with the namespace's admin
 grant, the check `knowledge.source.update` makes. An admin applies a move by sending its
 `to` unchanged, which `RungChoice` takes as it is:

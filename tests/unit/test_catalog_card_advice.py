@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -22,6 +23,7 @@ from tests.unit import test_catalog_cards as cards
 from tests.unit.test_mode_advice_app import _standing
 
 SRC = cards.SHARED
+READ = cards.WRITTEN - timedelta(days=2)  # when the stored generation's figures were read
 PROMOTE = Move(
     "documents",
     Rung("live"),
@@ -56,7 +58,8 @@ def _bounded(standing: Any) -> Any:
 
 
 def _advice(*moves: Move) -> dict[str, Any]:
-    return cards._row(SRC, "advice", cards.NS, body=advice_json(Advice(30, moves)))
+    body = advice_json(Advice(30, moves, read_at=READ))
+    return cards._row(SRC, "advice", cards.NS, body=body)
 
 
 def _ask(**over: Any) -> KnowledgeCatalogOutput:
@@ -87,7 +90,8 @@ def test_a_namespace_admin_reads_the_figures_and_may_apply(world: cards._World) 
     assert move.applicable is True
     (card,) = out.sources
     assert card.mode_advice is not None and card.mode_advice.window_days == 30
-    assert card.mode_advice.computed_at == cards.WRITTEN
+    # When its figures were read, not when a later generation carried them.
+    assert card.mode_advice.computed_at == READ
 
 
 def test_a_platform_admin_reads_the_figures_but_sets_no_mode_without_the_grant(

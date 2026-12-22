@@ -221,14 +221,14 @@ class Standing:
         return {
             ds.name: mode_advice.DataSetMode(
                 data_set=ds,
-                mode=found,
+                mode=mode,
                 caps=self.contract.capabilities,
                 team_namespace=self.flags["team_namespace"],
                 permissioned=self.flags["permissioned"],
                 permissions_s=self.bounds.permissions_s,
                 window=self.window is not None,
             )
-            for ds, _, found in self.data_sets
+            for ds, _, mode in self.data_sets
         }
 
 
@@ -241,13 +241,14 @@ def standing(src: KnowledgeSource, detail: Mapping[str, Any], stored: CardContra
     deletion_max = int(settings.knowledge_source_deletion_lag_max_seconds)
     bounds = contract_choice.effective_bounds(contract.lag_bounds, stored, deletion_max)
     flags = mode_flags(src)
-    found = []
+    data_sets = []
     for ds in contract.data_sets:
         choice = window or stored.choice(ds.name)
         bounded = contract_choice.within_bound(choice, bounds.permissions_s)
-        found.append((ds, choice, modes.mode(contract.capabilities, ds, terms, bounded, **flags)))
+        mode = modes.mode(contract.capabilities, ds, terms, bounded, **flags)
+        data_sets.append((ds, choice, mode))
     return Standing(
-        src, detail, stored, contract, report, terms, bounds, flags, window, tuple(found)
+        src, detail, stored, contract, report, terms, bounds, flags, window, tuple(data_sets)
     )
 
 
@@ -265,8 +266,8 @@ def view_of(st: Standing, *, admin: bool) -> ContractView:
     src, detail, stored = st.src, st.detail, st.stored
     contract, report, terms, bounds = st.contract, st.report, st.terms, st.bounds
     data_sets = [
-        DataSetView(name=ds.name, mode=mode_view(dataclasses.replace(found, admin_choice=choice)))
-        for ds, choice, found in st.data_sets
+        DataSetView(name=ds.name, mode=mode_view(dataclasses.replace(mode, admin_choice=choice)))
+        for ds, choice, mode in st.data_sets
     ]
     caps = contract.capabilities
     digest = caps.spec_digest if admin and contract.engine == "worker" else ""

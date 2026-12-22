@@ -18,8 +18,8 @@ a later pass, since advice is due once a day. A pass that left work it could do 
 source with removals left, a namespace cut by its record bound, a rolling source not
 reached, changed namespaces the pass did not reach, an owner left with copies to retag, a
 listed namespace with maps left to rewrite) marks itself behind, so the next one runs
-`knowledge_source_governance_behind_interval_seconds` later; a pass with nothing left
-waits the worker's interval.
+`knowledge_source_governance_behind_interval_seconds` later; a pass with nothing left, or
+whose only failures are the advice leg's, waits the worker's interval.
 """
 
 from __future__ import annotations
@@ -69,9 +69,14 @@ async def run_pass() -> dict[str, int]:
         set_worker_identity(WORKER)
         optout = await _optout_leg(stop_at=started + MAX_PASS_SECONDS)
         set_worker_identity(WORKER)
+        failed_before = _failures()
         advice = await _advice_leg(
             reads, stop_at=started + MAX_PASS_SECONDS - mode_advice.ADVICE_NAMESPACE_S
         )
+        if failed_before == 0 and _failures() > 0:
+            # The advice leg's failures alone: a failed namespace is due again a day later,
+            # so a sooner pass would repeat every other leg's reads for nothing.
+            pass_context.skip_partial_retry()
         rec.outcome = {
             "sources": tally.counts(),
             "rolling": rolling.counts(),
@@ -107,6 +112,12 @@ async def run_pass() -> dict[str, int]:
         **optout.counts(),
         **advice.counts(),
     }
+
+
+def _failures() -> int:
+    """The failures noted on the pass so far."""
+    ctx = pass_context.current()
+    return ctx.count if ctx is not None else 0
 
 
 async def _sources_leg(

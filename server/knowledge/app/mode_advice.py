@@ -7,8 +7,8 @@ settles (`clear`).
 
 Only the governance pass's advice leg (`run_pass`) and `clear` write: a card read never
 does, and the leg writes nothing until every live replica runs the stats table's
-migration. A read that fails carries the namespace's stored advice to a new generation
-unchanged: its moves stand, and the namespace waits a day like any other.
+migration. A read that fails carries the namespace's stored moves to a new generation
+while the figures they came from stand, and the namespace waits a day like any other.
 """
 
 from __future__ import annotations
@@ -16,13 +16,13 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Awaitable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Final, cast
 
 from server.core import leases, org_registry
 from server.core.background import gather_or_cancel
-from server.core.ch import query_step_tag, query_tag, statement_timeout
+from server.core.ch import query_step_tag, query_tag, sequential_reads, statement_timeout
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import BackendUnavailableError
 from server.knowledge.api.models_catalog import ModeAdvice, ModeMove
@@ -52,23 +52,26 @@ from server.knowledge.store import mode_signals
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.catalog import Clocked, StatKind
 from server.live.app import broker
+from server.llm import customer
 from server.memory.app import read_receipts
 from server.observability import metrics
 from server.settings import settings
 from server.workers import pass_context
+from server.workers.status import set_worker_identity
 
 if TYPE_CHECKING:
     from server.knowledge.app.source_governance import PassReads
 
 log = logging.getLogger(__name__)
 
+WORKER: Final = "knowledge_source_governance"
 ADVICE_EVERY_S: Final = 86_400  # not a setting: the signals are daily figures
 ADVICE_STATEMENT_S: Final = 60  # not a setting: each read's deadline
 # Not a setting: the latest a namespace may start before the pass ends. Its reads run in
-# three steps of ADVICE_STATEMENT_S each (its newest advice, its cards and sync states, its
-# signals), then the lease and the write take the margin.
-ADVICE_NAMESPACE_S: Final = 3 * ADVICE_STATEMENT_S + 60
-LEASE_TTL_S: Final = 300  # not a setting: above a namespace's reads and write
+# four steps of ADVICE_STATEMENT_S each (its newest advice, its cards and sync states, its
+# signals, its registrations read again), then the lease and the write take the margin.
+ADVICE_NAMESPACE_S: Final = 4 * ADVICE_STATEMENT_S + 60
+LEASE_TTL_S: Final = ADVICE_NAMESPACE_S  # not a setting: a namespace's reads and write
 QUERY_TAG: Final = "knowledge.mode_advice"
 
 
@@ -180,28 +183,28 @@ async def _signals(
     srcs: Sequence[KnowledgeSource],
     standings: Mapping[str, contract_view.Standing],
     details: Mapping[str, Mapping[str, object]],
+    receipts_since: Mapping[str, datetime | None],
     *,
     days: int,
     now: datetime,
 ) -> dict[str, Signals]:
     """{source id: its figures}: the three namespace-wide reads at once, the first to fail
     cancelling the others. A mirrored source's indexed reads and spend are its mirror's,
-    which this read does not reach. While answers write no receipt
-    (`read_receipts.recording`), a receipt missing is no read missing, so no source's
-    reads are counted. Unread figures give no move that drops copies."""
+    which this read does not reach. A source's reads are counted, and asked for, only
+    when answers wrote receipts over the whole window (`receipts_since`): before that, a
+    receipt missing is no read missing. Unread figures give no move that drops copies."""
+    since = now - timedelta(days=days)
     own = [s.source_id for s in srcs if s.access == NAMESPACE_ACCESS]
-    counted = read_receipts.recording()
-    asked = own if counted else []  # no source asked, no statement sent
+    counted = {sid for sid in own if (at := receipts_since.get(sid)) is not None and at <= since}
     lags = {sid: st.bounds.permissions_s for sid, st in standings.items()}
     found = await gather_or_cancel(
-        _read("receipts", mode_signals.source_reads(org, namespace, asked, days=days)),
+        _read("receipts", mode_signals.source_reads(org, namespace, sorted(counted), days=days)),
         _read("sync_cost", catalog_store.source_costs(org, namespace, own, days=days)),
         _read("live_legs", broker.leg_signals(org, namespace, days=days, lags=lags)),
     )
     reads = cast(dict[str, int], found[0])
     costs = cast(dict[str, tuple[float, float]], found[1])
     legs = cast(dict[str, broker.LegSignals], found[2])
-    since = now - timedelta(days=days)
     out: dict[str, Signals] = {}
     for src in srcs:
         sid = src.source_id
@@ -212,7 +215,7 @@ async def _signals(
             live_p95_share=leg.p95_share if leg else None,
             rate_limited_share=leg.rate_limited_share if leg else None,
             repeat_share=leg.repeat_share if leg else None,
-            reads_per_week=reads.get(sid, 0) * 7 / days if home and counted else None,
+            reads_per_week=reads.get(sid, 0) * 7 / days if sid in counted else None,
             sync_cost_usd=sum(costs.get(sid, (0.0, 0.0))) if home else None,
             identity_skips=leg.identity_skips if leg else 0,
             window_covered=home and _covered(details.get(sid, {}), since),
@@ -230,10 +233,16 @@ def _moves(standing: contract_view.Standing, signals: Signals, t: Thresholds) ->
 
 
 async def _advice_of(
-    org: str, namespace: str, srcs: Sequence[KnowledgeSource], *, days: int, now: datetime
+    org: str,
+    namespace: str,
+    srcs: Sequence[KnowledgeSource],
+    receipts_since: Mapping[str, datetime | None],
+    *,
+    days: int,
+    now: datetime,
 ) -> dict[str, Advice]:
-    """{source id: its advice now}: the sources' cards and sync states read at once, then
-    their signals."""
+    """{source id: its advice read `now`}: the sources' cards and sync states read at
+    once, then their signals."""
     cards, states = await gather_or_cancel(
         _read(
             "cards",
@@ -256,24 +265,71 @@ async def _advice_of(
         )
         for s in srcs
     }
-    signals = await _signals(org, namespace, srcs, standings, details, days=days, now=now)
+    signals = await _signals(
+        org, namespace, srcs, standings, details, receipts_since, days=days, now=now
+    )
     t = thresholds()
     return {
-        s.source_id: Advice(days, tuple(_moves(standings[s.source_id], signals[s.source_id], t)))
-        for s in srcs
+        sid: Advice(
+            days,
+            tuple(_moves(standings[sid], signals[sid], t)),
+            read_at=now,
+            receipts_since=receipts_since[sid],
+        )
+        for sid in standings
     }
+
+
+def _receipts_since(before: Advice | None, now: datetime) -> datetime | None:
+    """Since when answers have written receipts without a break, as the daily runs saw
+    it: the time the source's newest generation `before` holds while they still do,
+    `now` when it holds none, None while they write none (`read_receipts.recording`)."""
+    if not read_receipts.recording():
+        return None
+    return before.receipts_since if before is not None and before.receipts_since else now
+
+
+def _carried(
+    before: Advice | None, receipts_since: datetime | None, *, days: int, now: datetime
+) -> Advice:
+    """What a run whose reads failed writes for a source whose newest generation is
+    `before`: its moves, and the time their figures were read, while those figures stand
+    as a catalogue count does (`catalog_stats.STANDS_MAX_S`); after that, or with none
+    stored, a generation of none. A namespace whose reads keep failing thus shows no move
+    from figures older than the stats table keeps."""
+    # Imported here: the stats module reaches the source write path, which imports this.
+    from server.knowledge.app import catalog_stats
+
+    stands = timedelta(seconds=catalog_stats.STANDS_MAX_S)
+    if before is None or before.read_at is None or now - before.read_at >= stands:
+        return Advice(days, receipts_since=receipts_since)
+    return replace(before, receipts_since=receipts_since)
+
+
+async def _registered(
+    org: str, namespace: str, srcs: Sequence[KnowledgeSource]
+) -> list[KnowledgeSource]:
+    """The sources among `srcs` still registered under the same source id, read again
+    under the namespace's lease just before a write. A source removed or replaced since
+    the pass read it gets no row, nor does any source of a namespace being erased, whose
+    erasure retires its sources first: the row would land after the erasure deleted the
+    namespace's stats."""
+    with sequential_reads():
+        active = await source_store.active_sources_in(org, [namespace])
+    registered = {(s.name, s.source_id) for s in active}
+    return [s for s in srcs if (s.name, s.source_id) in registered]
 
 
 async def _write(
     org: str,
     namespace: str,
     srcs: Sequence[KnowledgeSource],
-    bodies: Mapping[str, str],
+    advice: Mapping[str, Advice],
     *,
     at: datetime,
 ) -> None:
-    """One generation of the sources' advice computed `at`: a row per source, its body
-    `bodies[source id]`, in one insert."""
+    """One generation of the sources' advice stamped `at`: a row per source, its body
+    `advice[source id]`, in one insert."""
     await catalog_store.write_stats(
         [
             catalog_store.stat_row(
@@ -284,7 +340,7 @@ async def _write(
                 source_name=s.name,
                 kind="advice",
                 computed_at=at,
-                body=bodies[s.source_id],
+                body=advice_json(advice[s.source_id]),
             )
             for s in srcs
         ]
@@ -292,60 +348,70 @@ async def _write(
 
 
 async def advise_namespace(org: str, namespace: str, srcs: Sequence[KnowledgeSource]) -> int | None:
-    """The advice of the namespace's sources `srcs`, one generation of one row per
-    source written in one insert, under the namespace's lease (LeaseBusy when another
-    replica holds it); the moves written, or None when every source was advised within
-    ADVICE_EVERY_S, by another replica since the pass looked. Each statement has
-    ADVICE_STATEMENT_S. A failed read of the cards, sync states or signals writes a
-    generation of each source's stored advice unchanged (the marker for one with none)
-    before the error is raised: the moves stand, none is counted dismissed, and the
-    namespace waits a day, where it would go first in every pass while the read kept
-    failing."""
+    """The advice of the namespace's sources `srcs`, in the org's context under the
+    namespace's lease (LeaseBusy when another replica holds it): one generation of one
+    row per source still registered (`_registered`), written in one insert. The moves
+    written, or None when every source was advised within ADVICE_EVERY_S, by another
+    replica since the pass looked, or none is registered any more. Each statement has
+    ADVICE_STATEMENT_S. A failed read of the cards, sync states or signals writes each
+    source's stored advice again (`_carried`) before the error is raised: no move is
+    counted dismissed, and the namespace waits a day, where it would go first in every
+    pass while the read kept failing."""
     ids = [s.source_id for s in srcs]
-    async with leases.cluster_lease(lease_name(org, namespace), ttl_s=LEASE_TTL_S, wait_s=0):
-        with query_tag(QUERY_TAG), statement_timeout(ADVICE_STATEMENT_S):
-            previous = await catalog_store.newest_of(org, namespace, ids, ("advice",))
-            now = utc_now()
-            if not any(_due(_at(previous, s.source_id), now) for s in srcs):
-                return None
-            days = settings.knowledge_mode_advice_window_days
-            try:
-                advice = await _advice_of(org, namespace, srcs, days=days, now=now)
-            except Exception as e:
-                log.warning(
-                    "mode advice: %s; the stored moves stand for a day",
-                    e,
-                    extra={"org": org, "namespace": namespace},
-                )
-                marker = advice_json(Advice(days))
-                kept = {
-                    sid: row[1] if (row := previous.get((sid, "advice"))) else marker for sid in ids
-                }
-                await _write(org, namespace, srcs, kept, at=now)
-                raise
-            await _write(
-                org, namespace, srcs, {sid: advice_json(a) for sid, a in advice.items()}, at=now
-            )
-    issued = dismissed = 0
-    for sid, new in advice.items():
-        before = _advice(previous.get((sid, "advice")))
-        old = {(m.data_set, m.to) for m in before.moves} if before else set()
-        now_given = {(m.data_set, m.to) for m in new.moves}
-        issued += len(now_given - old)
-        dismissed += len(old - now_given)
-    metrics.record_mode_advice("issued", issued)
-    metrics.record_mode_advice("dismissed", dismissed)
-    moves = sum(len(a.moves) for a in advice.values())
+    with customer.for_org(org, namespace=namespace):
+        set_worker_identity(WORKER, org=org, namespace=namespace)
+        async with leases.cluster_lease(lease_name(org, namespace), ttl_s=LEASE_TTL_S, wait_s=0):
+            with query_tag(QUERY_TAG), statement_timeout(ADVICE_STATEMENT_S):
+                previous = await catalog_store.newest_of(org, namespace, ids, ("advice",))
+                now = utc_now()
+                if not any(_due(_at(previous, sid), now) for sid in ids):
+                    return None
+                days = settings.knowledge_mode_advice_window_days
+                before = {sid: _advice(previous.get((sid, "advice"))) for sid in ids}
+                since = {sid: _receipts_since(b, now) for sid, b in before.items()}
+                try:
+                    advice = await _advice_of(org, namespace, srcs, since, days=days, now=now)
+                except Exception as e:
+                    log.warning(
+                        "mode advice: %s; the stored moves stand while their figures do",
+                        e,
+                        extra={"org": org, "namespace": namespace},
+                    )
+                    carried = {
+                        sid: _carried(before[sid], since[sid], days=days, now=now) for sid in ids
+                    }
+                    kept = await _registered(org, namespace, srcs)
+                    await _write(org, namespace, kept, carried, at=now)
+                    raise
+                kept = await _registered(org, namespace, srcs)
+                await _write(org, namespace, kept, advice, at=now)
+    if not kept:
+        return None
+    _count(before, advice, kept)
+    moves = sum(len(advice[s.source_id].moves) for s in kept)
     log.info(
         "mode advice computed",
-        extra={
-            "org": org,
-            "namespace": namespace,
-            "sources": len(srcs),
-            "moves": moves,
-        },
+        extra={"org": org, "namespace": namespace, "sources": len(kept), "moves": moves},
     )
     return moves
+
+
+def _count(
+    before: Mapping[str, Advice | None],
+    advice: Mapping[str, Advice],
+    written: Sequence[KnowledgeSource],
+) -> None:
+    """The moves of the generation written that the one before did not give (issued) and
+    those it no longer gives (dismissed)."""
+    issued = dismissed = 0
+    for src in written:
+        old = before[src.source_id]
+        held = {(m.data_set, m.to) for m in old.moves} if old else set()
+        given = {(m.data_set, m.to) for m in advice[src.source_id].moves}
+        issued += len(given - held)
+        dismissed += len(held - given)
+    metrics.record_mode_advice("issued", issued)
+    metrics.record_mode_advice("dismissed", dismissed)
 
 
 def _at(rows: Mapping[tuple[str, StatKind], Clocked], source_id: str) -> datetime | None:
@@ -365,10 +431,10 @@ def card_advice(
     applicable: bool,
 ) -> ModeAdvice | None:
     """The newest generation's moves that still apply (`holds`) against each data set's
-    mode now (`at`), the figures to a namespace or platform admin (`admin`) alone; None
-    when none does."""
+    mode now (`at`), with when their figures were read, the figures to a namespace or
+    platform admin (`admin`) alone; None when none does."""
     advice = _advice(row)
-    if row is None or advice is None:
+    if advice is None or advice.read_at is None:
         return None
     moves = [
         ModeMove(
@@ -384,7 +450,7 @@ def card_advice(
     ]
     if not moves:
         return None
-    return ModeAdvice(computed_at=as_aware_utc(row[0]), window_days=advice.window_days, moves=moves)
+    return ModeAdvice(computed_at=advice.read_at, window_days=advice.window_days, moves=moves)
 
 
 async def clear(src: KnowledgeSource, applied: Mapping[str, Rung | None]) -> None:
@@ -410,7 +476,7 @@ async def clear(src: KnowledgeSource, applied: Mapping[str, Rung | None]) -> Non
                 src.org,
                 src.namespace,
                 [src],
-                {src.source_id: advice_json(without(advice, list(applied)))},
+                {src.source_id: without(advice, list(applied))},
                 at=as_aware_utc(row[0]) + timedelta(milliseconds=1),
             )
         for move in gone:

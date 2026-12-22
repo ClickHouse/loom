@@ -2307,7 +2307,8 @@ it to choose where to search.
   namespace admin and is `''` for any other reader.
 - `mode_advice` holds the moves of a data set's mode that its reads, live legs and spend
   over a window advise, computed once a day
-  ([mode advice](../architecture/source-contract.md#mode-advice)): each move's
+  ([mode advice](../architecture/source-contract.md#mode-advice)), with `computed_at` the
+  time those figures were read: each move's
   `data_set`, its rung now (`current`), the rung advised (`to`) and its `reasons` as
   codes. A namespace admin applies a move with `knowledge.source.update`, sending `to`
   unchanged as the data set's `modes` value, or, on a rolling Drive source, which refuses

@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.core.read_envelope import LegState
 from server.live.app import broker
 from server.live.domain.model import LegResult, LegStats
 from server.live.store import audit_reads
@@ -25,7 +26,7 @@ NOW = datetime.now(UTC).replace(microsecond=0)
 def _leg(
     source_id: str,
     *,
-    state: str = "ok",
+    state: LegState = "searched",
     reason: str | None = None,
     elapsed_ms: int = 100,
     digest: str = "op1",
@@ -39,7 +40,7 @@ def _leg(
         engine="native",
         operation_id="search",
         credential_mode="service",
-        state=state,  # type: ignore[arg-type]
+        state=state,
         reason=reason,
         rows=1,
         bytes=10,
