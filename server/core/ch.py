@@ -1481,6 +1481,14 @@ def timeout_cut_a_write(e: TimeoutError) -> bool:
     return bool(getattr(e.__cause__, "write_in_flight", False))
 
 
+def cut_write_undone(e: BaseException) -> None:
+    """Take the mark of `_cut_may_leave_a_write` off `e`, for a caller that has undone what
+    the cut statement may have written and whose statement is not the work a bound guards:
+    a lease's take, which releases its key."""
+    if getattr(e, "write_in_flight", False):
+        e.write_in_flight = False  # type: ignore[attr-defined]
+
+
 @contextmanager
 def _cut_may_leave_a_write(cls: str) -> Iterator[None]:
     """Mark a cancel that leaves the block for `timeout_cut_a_write`, unless the statement
@@ -1972,53 +1980,45 @@ class CHClient:
         seen = int(self._generation)
         try:
             return await self._bounded(op_name, cls, fn)
-        except Exception as e:  # noqa: BLE001 — `_retried` raises what it does not retry
+        except Exception as e:
             with _cut_may_leave_a_write(cls):  # the attempt that failed may have landed
-                return await self._retried(op_name, cls, fn, e, seen)
-
-    async def _retried(
-        self, op_name: str, cls: str, fn: Callable[[], Awaitable[Any]], e: Exception, seen: int
-    ) -> Any:
-        """What follows an attempt that raised `e`: one retry on a new connection after a
-        transient network error, `ch_replica_bound_retries` after a replica-bound server
-        error, and `e` again for anything else."""
-        if is_transient_network_error(e):
-            log.warning(
-                "ch %s: transient %s, reconnecting and retrying",
-                op_name,
-                type(e).__name__,
-            )
-            try:
-                await self._reconnect(seen)
-                return await self._bounded(op_name, cls, fn)
-            except Exception as retry_error:
-                if not is_transient_network_error(retry_error):
+                if is_transient_network_error(e):
+                    log.warning(
+                        "ch %s: transient %s, reconnecting and retrying",
+                        op_name,
+                        type(e).__name__,
+                    )
+                    try:
+                        await self._reconnect(seen)
+                        return await self._bounded(op_name, cls, fn)
+                    except Exception as retry_error:
+                        if not is_transient_network_error(retry_error):
+                            raise
+                        raise BackendUnavailableError(
+                            "ClickHouse is unavailable; check /v1/health and the server logs, "
+                            "then restart it with `loom up`.",
+                            operation=op_name,
+                        ) from retry_error
+                _raise_if_caller_cap(e)
+                if not is_replica_bound_error(e):
                     raise
-                raise BackendUnavailableError(
-                    "ClickHouse is unavailable; check /v1/health and the server logs, "
-                    "then restart it with `loom up`.",
-                    operation=op_name,
-                ) from retry_error
-        _raise_if_caller_cap(e)
-        if not is_replica_bound_error(e):
-            raise e
-        last: BaseException = e
-        for attempt in range(1, settings.ch_replica_bound_retries + 1):
-            log.warning(
-                "ch %s: replica-bound server error (%s), retry %d/%d on a new connection",
-                op_name,
-                str(last)[:80],
-                attempt,
-                settings.ch_replica_bound_retries,
-            )
-            await self._reconnect(int(self._generation))
-            try:
-                return await self._bounded(op_name, cls, fn)
-            except Exception as e2:
-                if not is_replica_bound_error(e2):
-                    raise
-                last = e2
-        raise last from None
+                last: BaseException = e
+                for attempt in range(1, settings.ch_replica_bound_retries + 1):
+                    log.warning(
+                        "ch %s: replica-bound server error (%s), retry %d/%d on a new connection",
+                        op_name,
+                        str(last)[:80],
+                        attempt,
+                        settings.ch_replica_bound_retries,
+                    )
+                    await self._reconnect(int(self._generation))
+                    try:
+                        return await self._bounded(op_name, cls, fn)
+                    except Exception as e2:
+                        if not is_replica_bound_error(e2):
+                            raise
+                        last = e2
+                raise last from None
 
     async def query_one(
         self,

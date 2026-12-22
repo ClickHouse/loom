@@ -530,7 +530,7 @@ async def test_a_bound_that_cuts_a_quorum_insert_between_its_two_sends_knows_it_
     active replicas for its second send."""
     unknown = "Code: 319. DB::Exception: Unknown quorum status. (UNKNOWN_STATUS_OF_INSERT)"
     fake = _FakeAsync(
-        plan={"loom.t": [DatabaseError(unknown)], ch_mod._ACTIVE_REPLICAS[:24]: [asyncio.Event()]}
+        plan={"loom.t": [DatabaseError(unknown)], ch_mod._ACTIVE_REPLICAS: [asyncio.Event()]}
     )
     c = _client(monkeypatch, fake)
 
@@ -547,8 +547,9 @@ async def test_a_bound_that_cuts_an_insert_at_its_re_describe_knows_it_may_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An insert into a table whose rows are projected onto its live columns is sent again
-    with the columns read anew: an insert whose status is unknown may be in force while
-    the client reads them."""
+    with the columns read anew: the insert that failed may be in force while the client
+    reads them. The client does not tell a refusal from a lost answer there, so the cut
+    is marked after either."""
     unknown = "Code: 319. DB::Exception: Unknown status of insert. (UNKNOWN_STATUS_OF_INSERT)"
     fake = _FakeAsync(plan={"loom.t": [DatabaseError(unknown)], "DESCRIBE": [asyncio.Event()]})
     c = _client(monkeypatch, fake)

@@ -273,7 +273,8 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
     replica. A change cut off from a Postgres COMMIT on, or at a ClickHouse write
     or DDL statement whose attempt had started, answers `outcome_unknown`: the write may
     be with its store, and nobody heard its answer. After a cut statement the retry hint
-    is `statement_s`, for as long as the server may still run it."""
+    is `statement_s`, the longest the server runs a statement it waits on; a mutation the
+    statement queued is applied after that."""
     try:
         if change_s <= 0:
             raise TimeoutError

@@ -3045,8 +3045,11 @@ the server runs one it was sent even when nobody waits for the answer. Such a cu
 503 `BACKEND_UNAVAILABLE` with `outcome_unknown: true` (`timeout_cut_a_write`), and so
 does a cut after an attempt that failed: during the reconnect, the retry's wait for its
 slot or an insert's re-describe. Its `retry_after_s` is the statement's bound under that
-claim, for as long as the server may still run it. A cut at a read, or at a statement
-still waiting for its first pool slot, answers `outcome_unknown: false`.
+claim, the longest the server runs a statement it waits on; a mutation the statement
+queued is applied after that. Three cuts answer `outcome_unknown: false`: at a statement
+of the `read` class, which holds `GRANT` and `REVOKE` too; at a statement still waiting
+for its first pool slot; and at the take of a lease, which releases the key it may have
+written.
 
 The request pool is one of five gates in the client. The pool's share stands in front of it
 for work that fans out wider than the pool. Each of the other three keeps one kind of work

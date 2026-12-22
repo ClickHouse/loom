@@ -1102,5 +1102,26 @@ async def test_a_block_cut_off_at_a_clickhouse_write_says_it_may_be_in_force(
             await send(statement)
     assert cut.value.extra["outcome_unknown"] is may_land
     assert ("may be in force" in cut.value.message) is may_land
-    if may_land:  # for as long as the server may still run the statement
+    if may_land:  # the longest the server runs a statement it waits on
         assert cut.value.extra["retry_after_s"] == leases.statement_bound(ttl_s) == 9
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("taken", ["one-key", "a-wave"])
+async def test_a_block_cut_off_while_it_takes_another_lease_left_nothing(
+    lease_table: FakeLockTable, taken: str
+) -> None:
+    """The bound that cuts a block at the lock insert of a lease the block takes cut no
+    write of the block's work: the take releases the key it may have written."""
+    client = ch.CHClient()
+    client._client = UnansweredDriver()  # type: ignore[assignment]
+    ttl_s = 60.0
+    with pytest.raises(leases.ClaimExpired, match="did not finish in time") as cut:
+        async with leases.holding("job:x", ttl_s=ttl_s, ch=lease_table) as held:
+            assert held
+            await asyncio.sleep(ttl_s * leases._WORK_SHARE - 1)
+            if taken == "one-key":
+                await leases.take("job:inner", ttl_s=ttl_s, ch=client, expect_free=True)
+            else:
+                await leases._Keys(client).insert_wave(["job:a", "job:b"], ttl_s, "me")
+    assert cut.value.extra["outcome_unknown"] is False

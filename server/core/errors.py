@@ -1847,7 +1847,8 @@ class BackendUnavailableError(LoomServerError):
     bound cut a Postgres commit's wait or a ClickHouse write or DDL statement whose
     attempt had started (the client cannot tell whether it reached the server): the
     change may be in force, and is read before it is sent again. After a cut statement
-    `retry_after_s` is the statement's bound, for as long as the server may still run it.
+    `retry_after_s` is the statement's bound, the longest the server runs a statement it
+    waits on; a mutation the statement queued is applied after that.
 
     A block that holds a claim of `server.core.leases` (`holding`, `holding_all`) answers
     it when it outruns the claim's bound (`ClaimExpired`), with `outcome_unknown: true`
