@@ -1523,6 +1523,7 @@ def test_an_upload_the_limiter_cannot_meter_is_refused_unless_an_operator_opts_i
         check_caller = check
 
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: _Broken())
+    monkeypatch.setattr(limiter_errors, "_gates", {})
     monkeypatch.setattr(limiter_errors, "_totals", {})
     r = _post(client, SQL)
     assert r.status_code == 503

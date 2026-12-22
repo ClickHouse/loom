@@ -504,6 +504,7 @@ def test_a_limiter_that_fails_refuses_the_handshake_unless_an_operator_opts_in(
     `admit` it is answered and its agent kept. These tokens are service accounts', so
     `admit_interactive`, which admits a person's own reads, refuses them too."""
     limiter = _drawing_from(monkeypatch, RuntimeError("limiter down"))
+    monkeypatch.setattr(limiter_errors, "_gates", {})
     monkeypatch.setattr(limiter_errors, "_totals", {})
 
     refused = _initialize(sessions.client, "alice", _CLIENT, _CHOSEN).json()
