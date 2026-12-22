@@ -397,7 +397,7 @@ def test_no_endpoint_defaults_to_a_deployments_database() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_source_row_carries_its_mapping() -> None:
+async def test_a_source_row_carries_its_mapping(monkeypatch) -> None:
     from server.tracker.app import registry_sources as rs
     from server.tracker.domain import sources
 
@@ -407,12 +407,13 @@ async def test_a_source_row_carries_its_mapping() -> None:
         async def insert(self, table: str, rows: list[dict], *a: Any, **k: Any) -> None:
             inserted.extend(rows)
 
+    monkeypatch.setattr(rs, "encrypt_password", lambda p: "enc")
     src = sources.DbSource(
         org="o", name="n", host="h", port=8443, secure=True, database="d", user="u", password="p"
     )
-    await rs.insert_source(src, ch=_Ch())
+    await rs.insert_source(src, password="p", ch=_Ch())
     await rs.insert_source(
-        sources.DbSource(**{**src.__dict__, "mapping_json": '{"x":1}'}), ch=_Ch()
+        sources.DbSource(**{**src.__dict__, "mapping_json": '{"x":1}'}), password="p", ch=_Ch()
     )
     assert inserted[0]["mapping_json"] == "" and inserted[1]["mapping_json"] == '{"x":1}'
 

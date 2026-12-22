@@ -12,9 +12,9 @@ a registered source of the same name in the same org.
 
 The password is stored encrypted at rest (Fernet, key derived from the
 deployment's JWT secret — the code plane's shape) and never leaves this
-process except toward the source itself. Only an add and a rotation seal one:
-every other version row carries the stored ciphertext unopened. A retired row
-keeps no password.
+process except toward the source itself. Only an add and a rotation seal a new
+one: every other version row carries the stored ciphertext, sealed again only
+when LOOM_JWT_SECRET_PREVIOUS alone opens it. A retired row keeps no password.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from pydantic import ValidationError
 
 from server.core import readiness
 from server.core.datetimes import naive_utc_now_seconds as _now
-from server.core.secrets_at_rest import seal, unseal
+from server.core.secrets_at_rest import resealed, seal, unseal
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import sources
@@ -198,11 +198,19 @@ def _sealed_password(src: DbSource, new: str | None, *, active: bool) -> str:
     """The sealed password a version row of `src` holds. A retired row keeps none: no
     read returns it, and a sealed copy would outlive the source and be sealed again at
     every root secret rotation. `new`, an add's or a credential rotation's, is sealed.
-    Every other row carries the stored one as it is, unopened, so a root secret that does
-    not open it replaces nothing."""
+    Every other row carries the stored one. One only LOOM_JWT_SECRET_PREVIOUS opens is
+    sealed again under the root secret: the row can be newer than the one `loom secrets
+    reseal` wrote, and has to open once the previous secret is removed. One the root
+    secret opens, or neither opens, is written as it is, so a root secret that does not
+    open it replaces nothing."""
     if not active:
         return ""
-    return src.password_enc if new is None else encrypt_password(new)
+    if new is not None:
+        return encrypt_password(new)
+    if src.password and not src.password_enc:
+        # Built by hand, not read from a row: the row would store no password.
+        raise ValueError("a source that holds no sealed password is written with password=")
+    return resealed(_PASSWORD_PURPOSE, src.password_enc) or src.password_enc
 
 
 def _row(src: DbSource, *, password: str | None, active: bool, now: Any) -> dict[str, Any]:
@@ -230,7 +238,8 @@ async def insert_source(
 ) -> None:
     """Write a source (a new version row; the same (org, name) supersedes). `password` is
     a new one, sealed here; without it the row carries the sealed password `src` was read
-    with (`_sealed_password`)."""
+    with (`_sealed_password`), and a `src` that holds a password and no sealed one is
+    refused."""
     from server.core.ch import get_client
 
     client = ch or get_client()

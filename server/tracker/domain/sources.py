@@ -128,7 +128,7 @@ class DbSource:
     database: str
     user: str
     # Opened, for the reads; '' when the stored one does not open.
-    password: str
+    password: str = field(repr=False)
     # namespace → {"repos": [...], "restricted": bool, "join_policy": "" | open | approval,
     #              "audience"?: {"containers": [...], "values": [...]}}
     namespaces: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -140,8 +140,8 @@ class DbSource:
     # Every later version row (rotate, set_mapping, retire) carries it.
     created_at: datetime | None = None
     # The password as the row holds it, sealed; '' for a source no row was read for. A
-    # later version row carries it unopened.
-    password_enc: str = ""
+    # later version row carries it.
+    password_enc: str = field(default="", repr=False)
 
 
 def registry_key(org: str, name: str) -> str:

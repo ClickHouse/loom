@@ -13,11 +13,13 @@ from typing import Any
 
 import pytest
 
+import server.tracker.app.onboarding as ob
 import server.tracker.app.registry_sources as rs
 import server.tracker.app.sources as h
 import server.tracker.domain.sources as qs
 from server.auth.context import current_auth_var
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.secrets_at_rest import resealed
 from server.settings import settings
 from server.tracker.api.models import (
     TrackerSourceRotateInput,
@@ -319,6 +321,49 @@ async def test_a_write_that_sets_no_password_carries_the_stored_one_as_it_is(
         }
     assert qs.credentials_for(KEY) == ("loom_ro", "s3cret" if opens else "")
     monkeypatch.setattr(settings, "jwt_secret", sealed_under)
+    await rs.refresh_db_sources(force=True)
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
+
+
+async def test_a_write_beside_a_reseal_holds_the_password_under_the_root_secret(
+    _cfg, present, monkeypatch
+) -> None:
+    """During a root secret rotation a mapping change reads its row, the reseal writes the
+    next version while the source is probed, and the change's row is the newer one. It
+    holds the password sealed under the root secret, so the password opens once
+    LOOM_JWT_SECRET_PREVIOUS is removed. The row after it carries that ciphertext as it
+    is."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
+    monkeypatch.setattr(settings, "jwt_secret", "the-next-root-secret")
+    probe = ob.probe_credential
+
+    async def _resealed_meanwhile(**kw: Any) -> Any:
+        head = ch.inserted["loom.qa_sources"][-1]
+        moved = resealed("qa_sources.password", head["password_enc"])
+        assert moved is not None
+        # The row `loom secrets reseal` writes: the lowest version above the one it read.
+        await ch.insert(
+            "loom.qa_sources", [{**head, "password_enc": moved, "version": head["version"] + 1}]
+        )
+        return await probe(**kw)
+
+    monkeypatch.setattr(ob, "probe_credential", _resealed_meanwhile)
+    await handle_tracker_source_set_mapping(
+        TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
+    )
+    monkeypatch.setattr(ob, "probe_credential", probe)
+    await _set(PRIVATE, {"containers": ["acme/a"]})
+    _, reseal, mapping, audience = ch.inserted["loom.qa_sources"]
+    assert mapping["version"] > reseal["version"]
+    stamps = {"version", "updated_at"}
+    assert {k: v for k, v in mapping.items() if k not in stamps | {"password_enc"}} == {
+        k: v for k, v in reseal.items() if k not in stamps | {"password_enc"}
+    }
+    assert audience["password_enc"] == mapping["password_enc"]
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    assert rs.decrypt_password(mapping["password_enc"]) == "s3cret"
     await rs.refresh_db_sources(force=True)
     assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
 
