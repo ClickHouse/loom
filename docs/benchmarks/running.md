@@ -549,8 +549,8 @@ you name, search it once per arm and pass, and compare the reports:
   --compare /tmp/kr_baseline.json /tmp/kr_rerank_1.json
 ```
 
-An arm that leaves `rerank` out sends `rerank: "none"`, whatever the deployment default, and
-an arm whose answers contradict what it sent fails. A reranked search calls the server's
+An arm on `knowledge.search` that leaves `rerank` out sends `rerank: "none"`, whatever the
+deployment default, and an arm whose answers contradict what it sent fails. A reranked search calls the server's
 `llm_model` once. The named namespace is kept: the ingest prints the `loom namespaces-gc`
 command that erases it.
 

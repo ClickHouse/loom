@@ -36,9 +36,9 @@ changed only by `loom settings set` ran its arm (`bench/retrieval_gate.py
 knobs of `knowledge.search` (`SEARCH_FIELDS`), so two arms differ by one flag;
 the depth, scope, filters, order and reply shape the harness fixes (`FIXED_FIELDS`)
 and any other key are refused, and a search over a namespace that does not hold exactly
-the fixture's documents fails the run. An arm that leaves `rerank` out runs with
-`rerank="none"`, whatever the deployment default, and an arm whose reranker did
-not run as it says fails (`check_reranked`).
+the fixture's documents fails the run. An arm on `knowledge.search` that leaves
+`rerank` out runs with `rerank="none"`, whatever the deployment default, and an arm
+whose reranker did not run as it says fails (`check_reranked`).
 
 `--op search.query` asks `search.query` for its knowledge section alone and scores
 that section's hits, as an agent gets them: under the similarity floor and with
