@@ -94,6 +94,20 @@ prompt prefix with `cache_control` and the `bedrock` route with cache points
 inference profile without prompt caching can refuse the cache points, which fails every
 answer with `provider_refused`; run such a model with `LOOM_ASSISTANT_PROMPT_CACHE=false`.
 
+In a namespace with documents, an answer's system block also holds the source catalogue
+and the namespace's guide ([corpus context](../architecture/assistant.md#corpus-context)),
+each within a live setting:
+
+| Setting                        | Default | Bounds       | Past the bound                                                                       |
+| ------------------------------ | ------- | ------------ | ------------------------------------------------------------------------------------ |
+| `LOOM_ASSISTANT_CATALOG_CHARS` | 12,000  | 1,000–64,000 | item descriptions, then item names, then counts and dates, with a line counting them |
+| `LOOM_ASSISTANT_GUIDE_CHARS`   | 8,000   | 0–32,000     | the guide is cut at a line break, with a note; 0 leaves it out                       |
+
+Both count toward `LOOM_ASSISTANT_MAX_CONTEXT_BYTES` (100,000 bytes), so at their
+defaults they take up to 20,000 characters of it: raise the context bound before them.
+Each process keeps a catalogue and a guide it read for 60 seconds, so an edit of a
+source's card or of the guide shows in answers within a minute.
+
 Configure the total deadline, model steps, tool count, context, output, token and
 cost bounds in the [configuration reference](../reference/configuration.md).
 The namespace's assistant share and concurrency limit still apply. Real model

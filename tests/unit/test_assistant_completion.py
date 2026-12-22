@@ -286,10 +286,12 @@ def test_a_length_hint_ends_the_question_and_is_clamped_to_the_output_bound(
         played: ScriptedModel = model.model_for("fake", "fake-echo-1")  # the answer's
         return str(played.requests[0][-1]["content"])
 
-    assert asked(AskOptions(answer_chars=400)).endswith("hi\n\nWrite about 400 characters.")
+    # The hint ends the question, and the current time follows it.
+    hinted = asked(AskOptions(answer_chars=400))
+    assert "hi\n\nWrite about 400 characters.\n\nCurrent time: " in hinted
     assert "Write about" not in asked(AskOptions())
     clamped = asked(AskOptions(answer_chars=10**9), assistant_max_output_chars=2000)
-    assert clamped.endswith("Write about 2000 characters.")
+    assert "\n\nWrite about 2000 characters.\n\nCurrent time: " in clamped
 
 
 @pytest.fixture
@@ -331,7 +333,7 @@ def test_the_chat_route_reads_its_options_and_names_the_rest(
     assert r.status_code == 200
     (request,) = scripted
     last = [m for m in request if m["role"] == "user"][-1]
-    assert last["content"].endswith("Write about 400 characters.")
+    assert "\n\nWrite about 400 characters.\n\nCurrent time: " in last["content"]
     if streamed:
         done = _done(_streamed(r.text))
         got, ignored = done["completion"], done["ignored_args"]
@@ -402,7 +404,7 @@ def test_the_op_answers_with_its_completion_under_its_request_id(
     assert got.run_id and got.model == out.model == "fake-echo-1"
     (request,) = scripted
     last = [m for m in request if m["role"] == "user"][-1]
-    assert last["content"].endswith("Write about 300 characters.")
+    assert "\n\nWrite about 300 characters.\n\nCurrent time: " in last["content"]
     assert (columns["out_cost_status"], columns["out_outcome"]) == ("reported", "no_answer")
     assert runtime._running == {}
 

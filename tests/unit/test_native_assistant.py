@@ -279,10 +279,10 @@ def test_the_page_a_question_is_asked_from_stays_out_of_its_plan(
         ("loom_knowledge_search", query),
     ]
     # The model still reads the question as it was sent, its page included, after the
-    # caller's line.
-    assert [m for m in messages if m["role"] == "user"] == [
-        {"role": "user", "content": f"Caller context: viewer\n\n{sent}"}
-    ]
+    # caller's line and before the current time.
+    [asked] = [m for m in messages if m["role"] == "user"]
+    content, now = asked["content"].rsplit("\n\n", 1)
+    assert content == f"Caller context: viewer\n\n{sent}" and now.startswith("Current time: ")
 
 
 @pytest.mark.parametrize(

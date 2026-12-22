@@ -1,30 +1,48 @@
 """The catalogue an answer reads before it plans: the cards of the sources, registrations
 and repository document sets its namespaces hold, as `knowledge.catalog` serves them to
 the answer's token. The cards decide whether the answer runs in corpus mode
-(`corpus_of`). The read is the answer's own and leaves no receipt; one that fails leaves
-the answer outside corpus mode, never in a wider one."""
+(`corpus_of`), and a corpus answer's system block lists the searchable ones
+(`SEARCHABLE_CARDS`) beside the namespace's guide (`guide`). Both reads are the answer's
+own and leave no receipt; a catalogue read that fails leaves the answer outside corpus
+mode, never in a wider one.
+
+Each process keeps what it read for `_CONTEXT_TTL_S`, so answers asked together read the
+catalogue and the guide once and send the same prompt prefix, and an edit of either
+shows in answers within that time. A catalogue is kept per reader (`read`), since the
+cards are what the answer's token may see; a failed read is never kept."""
 
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
 from server.assistant.app.tools import Tools
 from server.assistant.domain import corpus
+from server.core.ch import query_tag
 from server.core.error_summary import error_summary
+from server.core.ttl_cache import TtlCache
+from server.identity.app import namespace_guide
 from server.knowledge.api.models_catalog import CATALOG_NAMESPACES_MAX
 
 log = logging.getLogger(__name__)
 
-# The optional card part an answer reads beside the base fields, with its items counted
-# and not listed: the least request whose reply lists repository document sets beside
-# the sources. Corpus mode reads only each card's type, so the request asks for no
-# other part (`clocks`, `data_sets`) and no item list; a reader of those adds them here.
+# The optional card part an answer reads beside the base fields, with its items listed:
+# the least request whose reply lists repository document sets beside the sources and
+# each source's items, whose names, descriptions and newest dates a corpus answer's
+# catalogue shows (`corpus_context.render_catalogue`). The request asks for no other
+# part (`clocks`, `data_sets`); a reader of those adds them here.
 _FIELDS: Final = ("items",)
 # Not a setting: a guard on a malformed reply, larger than any catalogue the op serves.
 _MAX_BYTES: Final = 2_000_000
+# The cards a corpus answer lists as sources it can search: a source's and a
+# repository document set's, not a live registration's.
+SEARCHABLE_CARDS: Final = frozenset({"source", "repository_set"})
+# How long a process keeps a catalogue or a guide it read.
+# not a setting: an edit of either shows in answers within it
+_CONTEXT_TTL_S: Final = 60.0
 
 
 @dataclass(frozen=True)
@@ -38,7 +56,36 @@ class CatalogueRead:
     failed: bool
 
 
-async def read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
+# The catalogues read, by (org, namespaces, reader digest, mirrored); the guides read, by
+# (org, namespace).
+_cards: TtlCache[tuple[str, tuple[str, ...], str, bool], CatalogueRead] = TtlCache(
+    _CONTEXT_TTL_S, name="assistant.catalogue", maxsize=256
+)
+_guides: TtlCache[tuple[str, str], str] = TtlCache(
+    _CONTEXT_TTL_S, name="assistant.guide", maxsize=256
+)
+
+
+async def read(
+    tools: Tools, namespaces: Sequence[str], *, reader_digest: str, mirrored: bool
+) -> CatalogueRead:
+    """The catalogue of `namespaces` as `_read` reads it, kept for `_CONTEXT_TTL_S` by the
+    org, the namespaces, `reader_digest` (who the answer reads as) and `mirrored` (whether
+    its token reads mirrored documents), so two readers, or one reader whose answers read
+    other namespaces or another mirror admission, never share one. An answer that names
+    no reader reads uncached; a failed read is not kept, so an outage hides the catalogue
+    no longer than it lasts."""
+    key = (tools.org, tuple(namespaces), reader_digest, mirrored)
+    if reader_digest and (kept := _cards.get(key)) is not None:
+        return kept
+    started = time.monotonic()
+    got = await _read(tools, namespaces)
+    if reader_digest and not got.failed:
+        _cards.put(key, got, started=started)
+    return got
+
+
+async def _read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
     """The catalogue of `namespaces`, in set order, one `knowledge.catalog` request per
     1 + CATALOG_NAMESPACES_MAX names: the chunk's first name as `namespace` and the rest
     as `namespaces`. A failed request fails the whole read, so a partial catalogue never
@@ -52,7 +99,7 @@ async def read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
                 "org": tools.org,
                 "namespace": chunk[0],
                 "namespaces": list(chunk[1:]),
-                "include_items": False,
+                "include_items": True,
                 "fields": list(_FIELDS),
             }
             replies.append(await tools.read_op("knowledge.catalog", body, max_bytes=_MAX_BYTES))
@@ -70,6 +117,22 @@ async def read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
     return CatalogueRead(cards, any(r.get("truncated") is True for r in replies), failed=False)
 
 
+async def guide(org: str, namespace: str) -> str | None:
+    """The namespace's guide as its readers read it ('' when it has none), kept for
+    `_CONTEXT_TTL_S`; None when it could not be read, which is not kept."""
+    if (kept := _guides.get((org, namespace))) is not None:
+        return kept
+    started = time.monotonic()
+    with query_tag("assistant.guide.read"):
+        try:
+            text = (await namespace_guide.current_guide(org, namespace)).content
+        except Exception as e:  # noqa: BLE001 — an unread guide leaves a line in the answer, never fails it
+            log.info("assistant guide unread: %s", error_summary(e))
+            return None
+    _guides.put((org, namespace), text, started=started)
+    return text
+
+
 def corpus_of(catalogue: CatalogueRead) -> bool:
     """Whether the answer runs in corpus mode: its catalogue was read and holds a source
     card or a repository document set's (`corpus.CORPUS_CARDS`)."""
@@ -78,4 +141,4 @@ def corpus_of(catalogue: CatalogueRead) -> bool:
     )
 
 
-__all__ = ["CatalogueRead", "corpus_of", "read"]
+__all__ = ["SEARCHABLE_CARDS", "CatalogueRead", "corpus_of", "guide", "read"]
