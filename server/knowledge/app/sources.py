@@ -2626,12 +2626,44 @@ async def sources_lease(
     past `wait_s`: OVERLOADED, retry; a lease store that cannot answer refuses
     (LeaseUnavailable), and a Postgres outage taking the source lock answers 503,
     never writing unlocked."""
+    async with sources_leases(org, (namespace,), wait_s=wait_s, ch=ch):
+        yield
+
+
+@contextlib.asynccontextmanager
+async def sources_leases(
+    org: str,
+    namespaces: Iterable[str],
+    *,
+    wait_s: float = SOURCES_LEASE_WAIT_S,
+    ch: Any = None,
+) -> AsyncIterator[None]:
+    """`sources_lease` of each of `namespaces`, taken in name order so two writes that
+    cross never each hold one and wait for the other. Under Postgres their source locks
+    share one lock session: a write holds one short session however many namespaces it
+    locks. Every wait shares the one `wait_s`."""
     end = time.monotonic() + wait_s
-    async with sources_queue.queued(org, namespace, wait_s) as admitted:
-        if not admitted:
-            raise _busy(namespace)
-        async with _held_sources_lease(org, namespace, end, ch):
+    names = sorted(set(namespaces))
+    async with contextlib.AsyncExitStack() as held:
+        for namespace in names:
+            queue = sources_queue.queued(org, namespace, max(0.0, end - time.monotonic()))
+            if not await held.enter_async_context(queue):
+                raise _busy(namespace)
+            await held.enter_async_context(_held_sources_lease(org, namespace, end, ch))
+        if not pg.enabled():
             yield
+            return
+        # Live source frames hold this lock shared while they hand off a source's bytes.
+        # The lease wait and the lock wait share one wait_s (see pg_source_lock).
+        remaining = max(0.0, end - time.monotonic())
+        async with pg_source_lock.exclusive(org, *names, wait_s=remaining) as lock:
+            try:
+                yield
+            finally:
+                # The lease outlives a send the server has not answered; so must the
+                # lock, or a frame could pass its reread before that write lands.
+                if rmt_carry.unanswered_claim_writes():
+                    lock.keep_s = rmt_carry.send_bound_s()
 
 
 # The sources lease's TTL: it outlives the few reads and inserts of one write with room to
@@ -2650,20 +2682,7 @@ async def _held_sources_lease(org: str, namespace: str, end: float, ch: Any) -> 
     ) as held:
         if not held:
             raise _busy(namespace)
-        if not pg.enabled():
-            yield
-            return
-        # Live source frames hold this lock shared while they hand off a source's bytes.
-        # The lease wait and the lock wait share one wait_s (see pg_source_lock).
-        remaining = max(0.0, end - time.monotonic())
-        async with pg_source_lock.exclusive(org, namespace, wait_s=remaining) as lock:
-            try:
-                yield
-            finally:
-                # The lease outlives a send the server has not answered; so must the
-                # lock, or a frame could pass its reread before that write lands.
-                if rmt_carry.unanswered_claim_writes():
-                    lock.keep_s = rmt_carry.send_bound_s()
+        yield
 
 
 async def _require_free(org: str, namespace: str, name: str, *, owner_subject: str = "") -> None:

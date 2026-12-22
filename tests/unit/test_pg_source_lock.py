@@ -252,6 +252,45 @@ async def test_writes_of_two_namespaces_take_turns_on_one_session(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_write_of_two_namespaces_locks_both_on_one_session(monkeypatch):
+    # The process may open one short session: a card's move, which writes two namespaces'
+    # sources, takes both leases in name order and both locks on that session.
+    monkeypatch.setattr(pg.settings, "pg_dedicated_max_sessions", 1)
+    monkeypatch.setattr(sources.pg, "enabled", lambda: True)
+    leased: list[str] = []
+
+    @asynccontextmanager
+    async def lease(name, *, ttl_s, wait_s, ch, **_kw):
+        leased.append(name)
+        yield True
+
+    monkeypatch.setattr(sources.leases, "holding", lease)
+    opens = Opens(monkeypatch)
+    async with asyncio.timeout(5), sources.sources_leases("org", ("team", "archive", "team")):
+        assert short()["in_use"] == 1
+    (conn,) = opens.opened
+    assert leased == ["knowledge-source:org:archive", "knowledge-source:org:team"]
+    assert conn.kinds() == ["timeouts", "lock", "timeouts", "lock", "unlock"]
+    locks = [args for sql, args in conn.statements if "advisory_lock(" in sql]
+    assert locks == [("org", "archive"), ("org", "team")]
+
+
+@pytest.mark.asyncio
+async def test_a_busy_second_namespace_is_overloaded_and_names_it(monkeypatch):
+    class _SecondBusy(LockConn):
+        async def execute(self, sql: str, *args: Any, **options: Any) -> str:
+            if "pg_advisory_lock(" in sql and args == ("org", "b"):
+                self.statements.append((sql, args))
+                raise asyncpg.LockNotAvailableError("lock timeout")
+            return await super().execute(sql, *args, **options)
+
+    Opens(monkeypatch, _SecondBusy())
+    with pytest.raises(OverloadedError, match="document sources of 'b'"):
+        async with pg_source_lock.exclusive("org", "a", "b", wait_s=1):
+            pytest.fail("the lock was not held")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("unlock", ["lost", "hangs"])
 async def test_a_failed_unlock_terminates_the_session(monkeypatch, unlock):
     monkeypatch.setattr(pg, "_RELEASE_TIMEOUT_S", 0.05)

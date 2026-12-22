@@ -15,7 +15,6 @@ so no build that runs a namespace erasure misses a row."""
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import functools
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -872,14 +871,11 @@ async def _place_card(
     not blank, `to_ns` first takes every registered column of it, a later change's
     included, and the `from_ns` card is written back blank; a blank one moves nothing, so
     a move sent again after it ended keeps the card it moved. The merge refuses before
-    either write. Under both namespaces' sources leases, taken in name order so two moves
-    that cross never each hold one and wait for the other."""
-    from server.knowledge.app.sources import sources_lease  # it imports this module
+    either write. Under both namespaces' sources leases (`sources_leases`)."""
+    from server.knowledge.app.sources import sources_leases  # it imports this module
 
     here, there = (from_ns, key, ""), (to_ns, key, "")  # a set holds no source id
-    async with contextlib.AsyncExitStack() as leases:
-        for namespace in sorted({from_ns, to_ns}):
-            await leases.enter_async_context(sources_lease(org, namespace))
+    async with sources_leases(org, (from_ns, to_ns)):
         with sequential_reads():
             held = await catalog_store.read_cards(org, list(dict.fromkeys((here, there))))
         stored = held.get(there)

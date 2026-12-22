@@ -175,8 +175,10 @@ A request that finds all of them in use waits `pg_acquire_wait_ms` and answers 5
 name for requests and background work, and `proof` for a retirement proof that waited
 past its deadline, which answers no request.
 
-A source write's lock session is reused: once every advisory lock on it is released, it
-stays open on its short place for the next write, for 5 minutes at most. A task that needs a
+A source write holds one lock session, a write of two namespaces' sources (a repository
+card's move) included: it takes both namespaces' locks on it. The session is reused: once
+every advisory lock on it is released, it stays open on its short place for the next write,
+for 5 minutes at most. A task that needs a
 short place ends an idle one at once, and a release that finds a task waiting for a place
 closes its session instead, so the cap and the waits above do not change. The backends open
 do: a process that wrote a document source in the last 5 minutes keeps one or more open.
