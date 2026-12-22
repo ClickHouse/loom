@@ -1460,6 +1460,45 @@ def test_a_copied_text_cut_by_range_names_a_budget_it_is_served_at(lead: str) ->
     assert sent.whole(served) <= least
 
 
+def test_a_copied_text_led_by_whitespace_pages_under_a_budget_its_caller_cannot_raise() -> None:
+    """A copied text led by a run of whitespace the page holds, but not with its first
+    character past the run fenced and the line on the markers: a call's own budget is
+    refused for that reply, which a retry sends; a connection's, which no call raises, is
+    served a page of the run, so a walk goes on."""
+    import asyncio
+
+    from server.core.errors import ReplyBudgetTooSmallError
+    from server.core.read_envelope import ReplyBudget
+    from server.operations.reply_shape import ReplyShape
+    from server.transport.reply_budget import MIN_MARGIN_CHARS, Measure, fit_reply
+
+    sent = Measure(whole=lambda p: len(lean_results.tool_text(None, p)), ascii=True, fenced=True)
+    content = " " * 400 + "c" * 9_000
+    answer = {"source_uri": "doc/harbor", "content": content, "source_class": "imported"}
+
+    def fit(chars: int, bound_by: str) -> Any:
+        return asyncio.run(
+            fit_reply(
+                answer,
+                ReplyBudget(chars, bound_by),  # type: ignore[arg-type]
+                op="knowledge.get",
+                args={},
+                shape=ReplyShape(kind="ranges", paths=("content",)),
+                measure=sent,
+            )
+        )
+
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        fit(50, "call")
+    # The reply that holds one blank character, then room for the run and a little more.
+    chars = refused.value.extra["min_reply_chars"] - MIN_MARGIN_CHARS + 399 + 10
+    with pytest.raises(ReplyBudgetTooSmallError):
+        fit(chars, "call")
+    served = fit(chars, "connection").payload
+    assert served["content"] and content.startswith(served["content"])
+    assert sent.whole(served) <= chars
+
+
 def _named_types(annotation: object) -> Iterator[object]:
     """`annotation` and every type its generic arguments name, at any depth, so a field of
     `list[Output]` or `dict[str, Output]` names `Output`."""

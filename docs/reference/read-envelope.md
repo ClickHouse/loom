@@ -486,9 +486,11 @@ own `cut` (`knowledge.catalog`) keeps its `reason`, and its `dropped` and `clipp
 reply budget's.
 
 A reply that does not fit with one item kept, whole or clipped, or its text through its
-first non-blank character (one character of a text of whitespace alone), and a `whole`
-reply over its budget, is refused `422 VALIDATION_FAILED` with `detail.reason`
-`reply_budget_too_small`:
+first non-blank character, and a `whole` reply over its budget, is refused
+`422 VALIDATION_FAILED` with `detail.reason` `reply_budget_too_small`. Whitespace is never
+fenced, so a text of whitespace alone, a leading run of it longer than the page, and any
+leading run under a connection's budget or the transport ceiling, which no call raises, are
+paged by characters instead. The refusal carries:
 
 | Field             | Meaning                                                                                                                                                            |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

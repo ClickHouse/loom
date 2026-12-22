@@ -375,6 +375,25 @@ async def test_a_retry_at_the_least_budget_serves_an_item_beside_the_cursor_it_n
     assert HTTP_MEASURE.whole(fitted.payload) <= least
 
 
+async def test_a_refusal_after_a_clip_that_overflows_names_the_least_reply() -> None:
+    """A budget past the skeleton that a clip of the first item overflows once the
+    continuation is filled in is refused for the least reply, as a budget below the
+    skeleton is, not for the size of the clip it tried: a retry at it is served."""
+    shape = dataclasses.replace(
+        _PLAIN, resume=_cursor_resume, resume_field=("next_cursor", "cursor")
+    )
+    rows = [{"source_uri": f"doc/{i}", "description": "d" * 3_000} for i in range(3)]
+    payload = {"rows": rows, "next_cursor": None}
+    with pytest.raises(ReplyBudgetTooSmallError) as below:
+        await _fit(payload, 50, shape, op="knowledge.list")
+    least = below.value.extra["min_reply_chars"]
+    with pytest.raises(ReplyBudgetTooSmallError) as clipped:
+        await _fit(payload, 400, shape, op="knowledge.list")
+    assert clipped.value.extra["min_reply_chars"] == least
+    fitted = await _fit(payload, least, shape, op="knowledge.list")
+    assert [r["source_uri"] for r in fitted.payload["rows"]] == ["doc/0"]
+
+
 async def test_a_retry_at_the_least_budget_counts_what_rides_with_an_item_it_cannot_clip() -> None:
     """With the text block the longer half of the reply with no item (a sentence before its
     JSON, here), and an item that cannot be clipped written outside ASCII, the sum the cut
@@ -644,11 +663,11 @@ async def test_a_fetch_cut_by_characters_continues_where_the_served_text_ends():
 
 
 async def test_a_range_cut_names_the_least_reply_with_its_own_continuation() -> None:
-    """A cut of a text led by whitespace keeps it through its first non-blank character,
-    and a refusal names the least reply that does, measured with the continuation it
-    names, here longer than the skeleton's placeholder: a retry at that budget is served,
-    and a budget below that reply is refused, never served a page of whitespace."""
-    text = " " * 200 + "x" * 1_000
+    """A cut of a text led by a run of whitespace the page can hold keeps it through its
+    first non-blank character, and a refusal names the least reply that does, measured
+    with the continuation it names, here longer than the skeleton's placeholder: a retry
+    at that budget is served past the whitespace, and a budget below it is refused."""
+    text = " " * 5 + "x" * 1_000
 
     def resume(_args: Any, _result: Any, kept: int) -> NextCall:
         return NextCall(op="context.fetch", arguments={"offset": kept, "pad": "p" * 300})
@@ -664,11 +683,33 @@ async def test_a_range_cut_names_the_least_reply_with_its_own_continuation() -> 
         await _fit({"content": text}, least - MIN_MARGIN_CHARS - 1, shape, op="context.fetch")
 
 
+async def test_a_leading_whitespace_run_longer_than_the_ceiling_is_paged() -> None:
+    """A fetched text led by more whitespace than the transport ceiling holds is served a
+    page of it, never refused for a budget no call can send."""
+    text = " " * 60_000 + "x"
+    out = ContextFetchOutput(found=True, blob_key="b", content=text, offset=0)
+    fitted = await _fit(
+        out.model_dump(mode="json"),
+        48_000,
+        _fetch_shape(),
+        bound_by="transport_ceiling",
+        measure=MCP_MEASURE,
+        op="context.fetch",
+        args={"blob_key": "b"},
+        result=out,
+    )
+    served = fitted.payload["content"]
+    assert served and not served.strip() and len(served) < 60_000
+    assert fitted.payload["next_offset"] == len(served)
+    assert MCP_MEASURE.whole(fitted.payload) <= 48_000
+
+
 async def test_a_range_cut_whose_continuation_outgrows_its_text_stops_at_its_floor() -> None:
     """A continuation that grows faster than the text a cut keeps sends the cut's retries
-    below the text's first non-blank character: the cut stops there, at the least reply,
-    which the budget a refusal names serves, never at a page of whitespace."""
-    text = " " * 200 + "x" * 1_000
+    below the first non-blank character of a text led by a run of whitespace the page
+    holds: the cut stops there, at the least reply, which the budget a refusal names
+    serves."""
+    text = " " * 5 + "x" * 1_000
 
     def resume(_args: Any, _result: Any, kept: int) -> NextCall:
         return NextCall(op="context.fetch", arguments={"pad": "p" * (2 * kept)})
@@ -678,7 +719,7 @@ async def test_a_range_cut_whose_continuation_outgrows_its_text_stops_at_its_flo
         await _fit({"content": text}, 50, shape, op="context.fetch")
     least = refused.value.extra["min_reply_chars"]
     served = (await _fit({"content": text}, least, shape, op="context.fetch")).payload
-    assert served["content"] == text[:201]
+    assert served["content"] == text[:6]
     assert HTTP_MEASURE.whole(served) <= least
 
 

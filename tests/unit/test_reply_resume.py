@@ -288,7 +288,22 @@ async def test_a_text_of_whitespace_alone_pages_by_characters(blank: str) -> Non
     pages = await _walk(payload, DEFAULT_SHAPE, 2_000)
     assert len(pages) > 1
     assert "".join(page.payload["body"] for page in pages) == payload["body"]
-    assert all(page.payload["cut"]["remaining"] >= 0 for page in pages[:-1])
+    served = 0
+    for page in pages[:-1]:
+        served += len(page.payload["body"])
+        assert page.payload["cut"]["remaining"] == len(payload["body"]) - served
+
+
+@pytest.mark.parametrize(
+    "body",
+    [" " * 5_000 + "x" * 3_000, "a" * 1_000 + " " * 5_000 + "b" * 1_000],
+    ids=["leading", "inside"],
+)
+async def test_a_whitespace_run_longer_than_the_budget_pages_by_characters(body: str) -> None:
+    """A run of whitespace longer than the page, leading the text or reached when a page
+    ends inside it, is paged by characters, so the walk reads every character."""
+    pages = await _walk({"body": body, "title": "t"}, DEFAULT_SHAPE, 2_000)
+    assert "".join(page.payload["body"] for page in pages) == body
 
 
 async def test_a_lead_of_whitespace_alone_is_cut_and_its_items_follow() -> None:
