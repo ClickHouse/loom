@@ -308,6 +308,56 @@ def test_one_phase_alone_needs_a_named_namespace(monkeypatch, phase: str) -> Non
     assert exit_info.value.code == 2  # argparse's usage error, before any request
 
 
+@pytest.mark.parametrize(
+    ("reranked_by", "why"),
+    [("builtin:openai", None), ("", "which was applied to no answer: it did not run$")],
+    ids=["default-applied", "default-applied-to-no-answer"],
+)
+def test_a_search_query_run_records_the_default_reranker_and_is_held_to_it(
+    monkeypatch, tmp_path, reranked_by: str, why: str | None
+) -> None:
+    """Fails when `main` writes a `search.query` report without the default reranker it
+    read, or does not hand that default to the search, so a run whose answers no
+    reranker was applied to under a recorded `builtin:openai` writes a report."""
+    import httpx
+
+    docs, queries = load_fixture(FIXTURE)
+    hit = {"source_uri": docs[0]["source_uri"], "content": "x", "lexical_score": 1.0}
+    hit["similarity"] = 0.5
+    section, coverage = _under(reranked_by)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v1/health":
+            return httpx.Response(200, json={"embedding_model": "m", "embedding_dim_probed": 8})
+        if path == "/v1/knowledge.list":
+            tag = fixture_tag(docs)
+            rows = [{"source_uri": d["source_uri"], "tags": [tag], "chunk_count": 1} for d in docs]
+            return httpx.Response(200, json={"rows": rows})
+        if path == "/v1/admin/settings.list":
+            row = {"name": "knowledge_search_rerank_default", "value": "builtin:openai"}
+            return httpx.Response(200, json={"settings": [row]})
+        assert path == "/v1/search.query", path
+        knowledge = {"results": [hit], **section}
+        return httpx.Response(200, json={"knowledge": knowledge, "coverage": coverage})
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(answer), **kw)
+    )
+    out = tmp_path / "report.json"
+    argv = ["--phase", "search", "--namespace", "knowledge-retrieval-x", "--op", "search.query"]
+    monkeypatch.setattr("sys.argv", ["knowledge_retrieval.py", *argv, "--out", str(out)])
+    if why:
+        with pytest.raises(SystemExit, match=why):
+            main()
+        return
+    assert main() == 0
+    report = json.loads(out.read_text())
+    assert report["settings"] == {"knowledge_search_rerank_default": "builtin:openai"}
+    assert report["reranked"] == len(queries)
+
+
 def test_the_clusters_are_exactly_the_groups_whose_results_move_together() -> None:
     """One question asked of each product is one group, every set of queries sharing a
     gold chunk is one group, and the groups merge transitively: the fixture's clusters
@@ -363,13 +413,13 @@ def _under(reranker: str, state: str = "applied") -> tuple[dict, dict]:
             "none",
             {"builtin:openai": 3},
             3,
-            "^3 answers name a reranker, though the arm names none$",
+            "^a reranker was applied to 3 of the answers, though the arm names none$",
         ),
         (
             "none",
             {"": 2, "builtin:openai": 1},
             0,
-            r"^answers ran under \['builtin:openai'\], though the arm names 'none'$",
+            r"^answers ran under \{'builtin:openai': 1\}, though the arm names 'none'$",
         ),
         (
             "builtin:openai",
@@ -388,13 +438,13 @@ def _under(reranker: str, state: str = "applied") -> tuple[dict, dict]:
             "builtin:openai",
             {"builtin:openai": 2, "builtin:cohere": 1},
             3,
-            r"^answers ran under \['builtin:cohere'\], though the arm names 'builtin:openai'$",
+            r"^answers ran under \{'builtin:cohere': 1\}, though the arm names 'builtin:openai'$",
         ),
         (
             "builtin:openai",
             {"builtin:openai": 1, "": 1},
             1,
-            r"^answers ran under \['none'\], though the arm names 'builtin:openai'$",
+            r"^answers ran under \{'none': 1\}, though the arm names 'builtin:openai'$",
         ),
     ],
     ids=[
@@ -593,7 +643,7 @@ def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
         (
             "builtin:openai",
             "builtin:cohere",
-            r"^answers ran under \['builtin:cohere'\], though knowledge_search_rerank_default"
+            r"^answers ran under \{'builtin:cohere': 1\}, though knowledge_search_rerank_default"
             " names 'builtin:openai'$",
         ),
     ],
@@ -673,7 +723,7 @@ def test_a_search_query_run_is_held_to_the_recorded_default_on_every_answer(
         return
     with pytest.raises(
         SystemExit,
-        match=rf"^answers ran under \['{served}'\], though knowledge_search_rerank_default"
+        match=rf"^answers ran under \{{'{served}': 1\}}, though knowledge_search_rerank_default"
         " names 'builtin:openai'$",
     ):
         run()

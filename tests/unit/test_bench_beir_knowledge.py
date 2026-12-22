@@ -361,7 +361,7 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
     }
     with pytest.raises(
         SystemExit,
-        match=r"^answers ran under \['builtin:cohere'\], though knowledge_search_rerank_default"
+        match=r"^answers ran under \{'builtin:cohere': 1\}, though knowledge_search_rerank_default"
         " names 'builtin:openai'$",
     ):
         bk.search(
@@ -378,6 +378,59 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
         lambda p, b: answer, "o", "beir-x", queries, qrels, {}, "search.query", rerank_default=""
     )
     assert report["reranked"] == 0
+
+
+@pytest.mark.parametrize(
+    ("reranked_by", "why"),
+    [("builtin:openai", None), ("", "which was applied to no answer: it did not run$")],
+    ids=["default-applied", "default-applied-to-no-answer"],
+)
+def test_a_search_query_run_records_the_default_reranker_and_is_held_to_it(
+    monkeypatch, tmp_path: Path, reranked_by: str, why: str | None
+) -> None:
+    """Fails when `main` writes a `search.query` report without the default reranker it
+    read, or does not hand that default to the search, so a run whose answers no
+    reranker was applied to under a recorded `builtin:openai` writes a report."""
+    import httpx
+
+    data = _dataset(tmp_path / "set")
+    docs, queries, _ = bk.load(data)
+    leg: dict[str, Any] = {"leg": "knowledge", "state": "searched"}
+    if reranked_by:
+        leg["rerank"] = {"endpoint": reranked_by, "state": "applied"}
+    hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v1/health":
+            return httpx.Response(200, json={"embedding_model": "m", "embedding_dim_probed": 8})
+        if path == "/v1/knowledge.list":
+            tag = bk.corpus_tag(docs, "m")
+            rows = [{"source_uri": d["source_uri"], "tags": [tag], "chunk_count": 1} for d in docs]
+            return httpx.Response(200, json={"rows": rows})
+        if path == "/v1/admin/settings.list":
+            row = {"name": "knowledge_search_rerank_default", "value": "builtin:openai"}
+            return httpx.Response(200, json={"settings": [row]})
+        assert path == "/v1/search.query", path
+        knowledge = {"results": hits, "reranked_by": reranked_by}
+        return httpx.Response(200, json={"knowledge": knowledge, "coverage": {"legs": [leg]}})
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(answer), **kw)
+    )
+    out = tmp_path / "report.json"
+    argv = ["--data", str(data), "--phase", "search", "--namespace", "beir-x"]
+    argv += ["--op", "search.query", "--out", str(out)]
+    monkeypatch.setattr("sys.argv", ["beir_knowledge.py", *argv])
+    if why:
+        with pytest.raises(SystemExit, match=why):
+            bk.main()
+        return
+    assert bk.main() == 0
+    report = json.loads(out.read_text())
+    assert report["settings"] == {"knowledge_search_rerank_default": "builtin:openai"}
+    assert report["reranked"] == len(queries)
 
 
 def test_a_rerank_arm_is_a_search_field_the_harness_takes() -> None:

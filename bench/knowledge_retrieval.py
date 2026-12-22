@@ -419,14 +419,16 @@ def check_reranked(
     change of the default. A reranker skipped on a query (too few hits, a timeout) leaves
     `reranked_by` empty, so a rerank arm needs one reranked answer, not every one."""
     if rerank == "none" and reranked:
-        raise SystemExit(f"{reranked} answers name a reranker, though {named_by} names none")
+        raise SystemExit(
+            f"a reranker was applied to {reranked} of the answers, though {named_by} names none"
+        )
     if rerank != "none" and not reranked:
         raise SystemExit(
             f"{named_by} names {rerank!r}, which was applied to no answer: it did not run"
         )
-    if others := sorted(set(in_force) - {"" if rerank == "none" else rerank}):
-        served = [name or "none" for name in others]
-        raise SystemExit(f"answers ran under {served}, though {named_by} names {rerank!r}")
+    want = "" if rerank == "none" else rerank
+    if others := {name or "none": n for name, n in sorted(in_force.items()) if name != want}:
+        raise SystemExit(f"answers ran under {others}, though {named_by} names {rerank!r}")
 
 
 def check_arm_reranked(
@@ -486,7 +488,7 @@ def search_hits(post: SyncPost, op: Op, body: dict[str, Any]) -> Hits:
     if unsearched := answer.get("error") or answer.get("cut_off") or answer.get("skipped"):
         raise SystemExit(f"the knowledge section was not searched: {unsearched}")
     legs = (out.get("coverage") or {}).get("legs", ())
-    leg = next((leg for leg in legs if leg["leg"] == "knowledge"), {})
+    leg = next((one for one in legs if one["leg"] == "knowledge"), {})
     literal = leg.get("literal")
     if literal == "dropped":
         raise SystemExit("the literal passes failed on a query: the arm did not run as sent")

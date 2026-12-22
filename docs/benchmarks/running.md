@@ -736,7 +736,8 @@ are `today` on the baseline, then one arm per `--sizes` value (256, 320, 400 and
 by default) on the candidate with the class's setting at that size. For code, tables, chat
 and transcript the cjk setting takes the same size: the server windows CJK text of those
 classes at the smaller of the two windows, the class's own on a tie. A setting is in force
-once the candidate reports it and one `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` more has passed,
+once the candidate reports it and one
+`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` more has passed,
 by when every process has re-read it. Each arm ingests the class's documents into a fresh
 namespace, searches each query with `knowledge.search` (hybrid, `rerank: "none"`), asks
 `loom_search` the same queries over MCP under a token whose home is the namespace, and
