@@ -1762,6 +1762,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("person.alias_add", true, false, &["org"], &[]),
     ("person.alias_remove", true, false, &["org"], &[]),
     ("person.alias_confirm", true, false, &["org"], &[]),
+    ("delegation.consent_link", true, false, &["org"], &[]),
+    ("delegation.grant", false, false, &[], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -3269,6 +3271,8 @@ pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
 pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "admin.users",
     "assistant.ask",
+    "delegation.consent_link",
+    "delegation.grant",
     "erasure.speaker_preview",
     "grants.invite",
     "instance.bundle.get_part",
@@ -37532,6 +37536,96 @@ impl DecisionReviewQueueInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<DecisionReviewQueueOutput>, crate::CallFailure> {
         client.call("decision.review_queue", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DelegationConsentLinkOutput {
+    pub url: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DelegationConsentLinkInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub org: Option<Option<String>>,
+    pub platform_user_hint: String,
+    pub return_url: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub client_state: Option<String>,
+    pub code_challenge: String,
+}
+impl DelegationConsentLinkInput {
+    pub fn new(
+        platform_user_hint: impl Into<String>,
+        return_url: impl Into<String>,
+        code_challenge: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            platform_user_hint: platform_user_hint.into(),
+            return_url: return_url.into(),
+            client_state: None,
+            code_challenge: code_challenge.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(Some(org.into()));
+        self
+    }
+    pub fn org_null(mut self) -> Self {
+        self.org = Some(None);
+        self
+    }
+    pub fn client_state(mut self, client_state: impl Into<String>) -> Self {
+        self.client_state = Some(client_state.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<DelegationConsentLinkOutput>, crate::CallFailure> {
+        client.call("delegation.consent_link", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DelegationGrantOutput {
+    pub redirect_url: String,
+    pub consent_id: String,
+    pub expires_at: String,
+    pub ns_roles: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DelegationGrantInput {
+    pub state: String,
+}
+impl DelegationGrantInput {
+    pub fn new(state: impl Into<String>) -> Self {
+        Self {
+            state: state.into(),
+        }
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<DelegationGrantOutput>, crate::CallFailure> {
+        client.call("delegation.grant", &self, options).await
     }
 }
 

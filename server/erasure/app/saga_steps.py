@@ -66,6 +66,7 @@ from server.erasure.store.mutations import (
     step_scope,
     wait_for_saga_mutations,
 )
+from server.erasure.store.predicates import CONSENT_NS, CONSENT_PERSON
 from server.identity.app import ontology_refs
 from server.knowledge.app import ingest_jobs, source_claims
 from server.knowledge.app import mirrors as knowledge_mirrors
@@ -553,6 +554,47 @@ async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
         await forget_maker(org, principal)
     await principal_steps.delete_grant_rows_of_user(org, user_id)
     return revoked
+
+
+async def _step_delete_consents_by_user(org: str, user_id: str) -> int:
+    """The consents naming the user under any of their spellings, as the person who gave
+    one or as the operator who revoked it: each unended one revoked, then every version
+    deleted. Returns the rows deleted."""
+    return await _delete_consents(
+        org, CONSENT_PERSON, {"spellings": await folded_spellings(org, user_id)}
+    )
+
+
+async def _step_delete_consents_by_ns(org: str, namespace: _NS) -> int:
+    """The consents that name the namespace: one whose newest version names it revoked if
+    unended, then every version deleted; one narrowed since, whose newest version no longer
+    names it, keeps that version, and only its older versions that name it are deleted."""
+    scope = namespace if isinstance(namespace, str) else list(namespace)
+    return await _delete_consents(org, CONSENT_NS, {"ns": scope})
+
+
+async def _delete_consents(org: str, where: str, params: dict[str, Any]) -> int:
+    """The consents with a version `where` matches. One whose newest version matches too
+    is ended: revoked first while unended, an expired one too while a token minted under
+    it may live (`consent.revoke`: its tokens refused, then its tombstone with the
+    restrictive record), then every version deleted, so no older version is served as the
+    consent again. One whose newest version does not match stays as that version, and
+    only its older versions that match are deleted. A consent revoked already is left as
+    it is, so a resumed saga writes nothing twice. Returns the rows deleted."""
+    from server.auth import consent
+    from server.memory.app.provenance import writer_actor
+
+    matched = await principal_steps.matched_consents(org, where, params, unended=consent.UNENDED)
+    revoked = [
+        consent.ConsentKey(c.bot_id, c.person_id, c.consent_id)
+        for c in matched
+        if c.named and c.unended
+    ]
+    await consent.revoke_each(org, revoked, by=writer_actor("-"), reason="erasure")
+    ended = [c.consent_id for c in matched if c.named]
+    narrowed = {c.consent_id: c.version for c in matched if not c.named}
+    deleted = await principal_steps.delete_consents(org, ended)
+    return deleted + await principal_steps.delete_older_versions(org, where, params, narrowed)
 
 
 async def _step_revoke_pg_grants_by_user(org: str, user_id: str) -> int:
@@ -1640,6 +1682,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("pg_grants.revoke", _step_revoke_pg_grants_by_user),
     ("pg_invites.forget_maker", _step_forget_pg_invite_maker_by_user),
     ("grants.revoke", _step_revoke_grants_by_user),
+    # The consents the user gave bots, approved or revoked: each revoked, then deleted.
+    ("delegation_consents.delete", _step_delete_consents_by_user),
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
@@ -1709,6 +1753,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("memory.refusals.delivered", refusal_steps.capture_delivered_by_namespace),
     # Before `pg_knowledge.delete` removes the account rows that name the tokens.
     ("worker_credentials.revoke", _step_revoke_worker_credentials_by_ns),
+    # Early, as a credential's: no bot reads as a person here once the consent is revoked.
+    ("delegation_consents.delete", _step_delete_consents_by_ns),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_namespace),
     ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_namespace),
