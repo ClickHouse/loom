@@ -26,6 +26,7 @@
   {"op": "erasure.suppressions_remove", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "grants.create", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "grants.revoke", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
+  {"op": "identity.members_in", "required_role": "viewer", "scope": "bot", "id_addressed": false, "mcp": "loom_op", "dashboard": "CLIENT_CALL", "doc_page": "docs/guides/audience-scoped-retrieval.md", "kind": "new"},
   {"op": "insights.query", "required_role": "viewer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "AGENT_READ", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.access.explain", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": "docs/features/knowledge.md", "kind": "new"},
   {"op": "knowledge.bulk_add", "required_role": "writer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "CLIENT_CALL", "doc_page": null, "kind": "changed"},

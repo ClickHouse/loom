@@ -1128,8 +1128,9 @@ the namespace, org and credential buckets, never replace them. Over one, the ans
 429 `RATE_LIMITED` with reason `bot_rate`, `bot_daily_requests` or `bot_daily_cost`,
 naming the bot and its bound; a spend that cannot be read, with no read of it within
 `LOOM_BUDGET_SPEND_STALE_SECONDS` to answer instead, answers 503 with reason
-`bot_spend_unread`. `/v1/admin/bots.list` lists each bot's quota as set. Users in the
-dashboard shows it beside each bot with "Include service accounts" on.
+`bot_spend_unread`. `/v1/admin/bots.list` lists each bot's quota as set, and the
+dashboard's Users → Bots shows it in each bot's detail, where a platform admin sets and
+clears it.
 
 **A limiter that fails.** When the limiter itself raises (a shared bucket table it cannot
 read or write), `ratelimit_on_error` decides: `refuse` (the default) answers 503

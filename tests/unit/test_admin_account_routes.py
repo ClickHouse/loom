@@ -1,6 +1,7 @@
 """The platform-admin API for accounts and bots: each route runs the shared
 action the host CLI runs, with the admin as its actor, and only a platform
-admin reaches it."""
+admin reaches it, but for the bots listing, which an org admin reads for its own org,
+each per-namespace field cut to the reader's org-wide view."""
 
 from __future__ import annotations
 
@@ -10,9 +11,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth import machines
+from server.auth import machines, org_view
 from server.auth.jwt import mint_token
-from server.identity.app import account_admin, admin_account_routes
+from server.core.errors import BackendUnavailableError
+from server.identity.app import account_admin, admin_account_routes, bot_view
+from server.identity.store import bot_use
 from server.operations.base import Role
 
 
@@ -103,8 +106,16 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
     async def no_bot(name: str, *, active_only: bool = True) -> None:
         return None  # nothing saved under the name: `bots.create` moves no bot
 
+    async def view_for(info: Any, org: str) -> None:
+        return None  # nothing cut: these cases are about the routes' actions
+
+    async def use_in_view(org: str, bots: Any, **_: Any) -> dict[str, Any]:
+        return {}
+
     monkeypatch.setattr(machines, "listed", listed)
     monkeypatch.setattr(machines, "get", no_bot)
+    monkeypatch.setattr(bot_view, "view_for", view_for)
+    monkeypatch.setattr(bot_use, "use_in_view", use_in_view)
     from server.insights.app import admin_routes
 
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
@@ -115,6 +126,7 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
 def _client() -> TestClient:
     app = FastAPI()
     app.include_router(admin_account_routes.router)
+    app.include_router(admin_account_routes.org_router)
     return TestClient(app)
 
 
@@ -621,3 +633,270 @@ def test_only_a_person_rebinds_how_an_account_signs_in(
     dry = c.post("/v1/admin/sso.adopt", json={"domain": "acme.io"}, headers=auth)
     assert dry.status_code == (200 if admin else 403), dry.text
     assert dry.json().get("applied") is (False if admin else None)
+
+
+# ---- bots.list for org and platform admins ------------------------------------------
+
+# Bots in o1 and o2. `r` is a restricted namespace of each org that no reader here holds a
+# direct grant on, so every reader's view hides it.
+_BOT_FLAGS = {
+    "b1": {},
+    "granter": {"grants_only": 1, "grants_only_max_role": "viewer"},
+    "aud": {"require_audience": 1, "audience_groups": ["group:eng"]},
+}
+_LISTING = (
+    ("aud", "o1", [("n", "viewer")]),
+    ("b1", "o1", [("r", "viewer"), ("n", "viewer")]),
+    ("granter", "o1", [("n", "admin")]),
+    ("b2", "o2", [("r", "writer")]),
+)
+
+
+def _registered_bot(name: str, org: str, ns_roles: list[tuple[str, str]]) -> dict[str, Any]:
+    return {
+        "name": name,
+        "org": org,
+        "active": 1,
+        "ns_roles": ns_roles,
+        "has_key": 1,
+        "issuer": "",
+        "audience": "",
+        "claims": {},
+        "agent_claim": "",
+        "jwks_uri": "",
+        "max_token_s": 3600,
+        "max_agents": 1000,
+        "max_access_token_s": 3600,
+        "platform_admin": 0,
+        "updated_by": "cli:root",
+        **_BOT_FLAGS.get(name, {}),
+    }
+
+
+@pytest.fixture
+def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Auth on, the `_LISTING` registry and every reader's view hiding `r`. `state` holds
+    the orgs the acted-for decision is asked in (`asked`) and refuses (`refused`), and
+    each use read (`use`: org, bots, hidden, readable collections)."""
+    from server.auth import scim
+    from server.auth.org_view import OrgWideView
+    from server.insights.app import admin_routes
+
+    state: dict[str, Any] = {"asked": [], "refused": set(), "use": [], "fleet": False}
+
+    async def listed() -> list[dict[str, Any]]:
+        return [_registered_bot(*bot) for bot in _LISTING]
+
+    async def refuses(auth: Any, *, org: str | None = None) -> bool:
+        state["asked"].append(org)
+        return org in state["refused"]
+
+    async def org_wide_view(auth: Any, org: str) -> OrgWideView:
+        return OrgWideView(hidden=frozenset({"r"}), readable=None)
+
+    async def use_in_view(org: str, bots: Any, **cut: Any) -> dict[str, Any]:
+        state["use"].append(
+            (org, list(bots), cut["hidden"], cut["scope_params"].get("col_readable"))
+        )
+        return {bots[0]: {"requests": 2, "cost_usd": 0.5}}
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return state["fleet"]
+
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(machines, "listed", listed)
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(scim, "refuses_auth", refuses)
+    monkeypatch.setattr(org_view, "org_wide_view", org_wide_view)
+    monkeypatch.setattr(bot_use, "use_in_view", use_in_view)
+    return state
+
+
+def _list_bots(role: str, org: str = "o1", body: Any = None, **claims: Any) -> Any:
+    from server.core.errors import register_exception_handler
+
+    token = mint_token(subject="lee@example.com", org=org, namespaces=["*"], roles=[role], **claims)
+    app = FastAPI()
+    app.include_router(admin_account_routes.org_router)
+    register_exception_handler(app)
+    return TestClient(app).post(
+        "/v1/admin/bots.list", json=body, headers={"Authorization": f"Bearer {token}"}
+    )
+
+
+def _bots(answer: Any) -> dict[str, dict[str, Any]]:
+    assert answer.status_code == 200, answer.text
+    return {b["name"]: b for b in answer.json()["bots"]}
+
+
+def test_an_org_admin_lists_only_its_own_orgs_bots(listing) -> None:
+    assert sorted(_bots(_list_bots("org_admin"))) == ["aud", "b1", "granter"]
+    # Its own org alone is asked: no other org's decision can refuse, or fail, its read.
+    assert set(listing["asked"]) <= {None, "o1"}
+    assert [org for org, *_ in listing["use"]] == ["o1"]
+
+
+def test_an_org_admin_naming_another_org_is_refused(listing) -> None:
+    answer = _list_bots("org_admin", body={"org": "o2"})
+    assert answer.status_code == 403, answer.text
+    assert answer.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert listing["use"] == []
+
+
+def test_a_platform_admin_lists_every_org_or_the_one_it_names(listing) -> None:
+    assert sorted(_bots(_list_bots("platform_admin"))) == ["aud", "b1", "b2", "granter"]
+    assert sorted(_bots(_list_bots("platform_admin", body={"org": "o2"}))) == ["b2"]
+
+
+@pytest.mark.parametrize(
+    ("role", "claims"),
+    [
+        ("viewer", {}),
+        ("admin", {}),
+        ("org_admin", {"ns_roles": {"n": "admin"}}),
+    ],
+)
+def test_a_viewer_a_namespace_admin_and_a_scoped_token_are_refused(
+    listing, role: str, claims: dict[str, Any]
+) -> None:
+    answer = _list_bots(role, **claims)
+    assert answer.status_code == 403, answer.text
+    assert answer.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert listing["use"] == []
+
+
+def test_an_org_admin_refused_in_its_own_org_is_refused(listing) -> None:
+    listing["refused"].add("o1")
+    answer = _list_bots("org_admin")
+    assert answer.status_code == 403, answer.text
+    assert "bots" not in answer.json() and listing["use"] == []
+
+
+def test_a_role_outside_the_view_is_left_out_for_an_org_admin_alone(listing) -> None:
+    assert _bots(_list_bots("org_admin"))["b1"]["namespace_roles"] == ["n=viewer"]
+    platform = _bots(_list_bots("platform_admin"))
+    assert platform["b1"]["namespace_roles"] == ["r=viewer", "n=viewer"]
+    assert platform["b2"]["namespace_roles"] == ["r=writer"]
+
+
+def test_the_use_is_counted_in_the_view_of_every_reader(listing) -> None:
+    org_admin = _bots(_list_bots("org_admin"))
+    _bots(_list_bots("platform_admin"))
+    # The org admin's read and the platform admin's two: each hides `r`.
+    assert sorted((org, hidden, readable) for org, _, hidden, readable in listing["use"]) == [
+        ("o1", ["r"], None),
+        ("o1", ["r"], None),
+        ("o2", ["r"], None),
+    ]
+    assert org_admin["aud"]["use"] == {"requests": 2, "cost_usd": 0.5}
+    assert org_admin["b1"]["use"] == {"requests": 0, "cost_usd": 0.0}
+
+
+def test_a_ledger_that_cannot_be_read_lists_the_bots_without_their_use(
+    listing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unread(org: str, bots: Any, **_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(bot_use, "use_in_view", unread)
+    answer = _list_bots("org_admin")
+    assert answer.json()["use_unread"] is True
+    assert {b["use"] for b in _bots(answer).values()} == {None}
+
+
+@pytest.mark.parametrize("role", ["org_admin", "platform_admin"])
+def test_the_flags_are_the_registrys_in_the_one_wording(listing, role: str) -> None:
+    from server.auth import bot_flags
+
+    bots = _bots(_list_bots(role))
+    granter = bot_flags.from_row(_registered_bot("granter", "o1", []))
+    assert bots["granter"]["flags"] == bot_flags.flags_out(granter, row=True)
+    assert bots["granter"]["label"] == bot_flags.label(granter) == "grants only (max viewer)"
+    assert "requires an audience" in bots["aud"]["label"]
+    assert bots["aud"]["audience_groups"] == ["group:eng"]
+
+
+def test_the_answer_says_whether_every_replica_enforces_the_flags(listing) -> None:
+    answer = _list_bots("org_admin").json()
+    assert answer["bot_flags"] == "pending"
+    assert answer["use_window_s"] == bot_use.WINDOW_S and answer["use_unread"] is False
+    # The quota as set is bot-wide; no bot-wide use figure is listed beside it.
+    assert all("quota_use" not in b and "quota" in b for b in answer["bots"])
+    listing["fleet"] = True
+    assert _list_bots("org_admin").json()["bot_flags"] == "enforced"
+
+
+def _orgs(n: int) -> list[dict[str, Any]]:
+    return [_registered_bot(f"bot-{i:02d}", f"org-{i:02d}", [("n", "viewer")]) for i in range(n)]
+
+
+async def test_at_most_eight_orgs_are_read_at_once_each_with_its_own_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from server.auth.org_view import OrgWideView
+    from server.knowledge.app import source_reads_as
+
+    flying = {"now": 0, "most": 0}
+    seen: list[tuple[str, str, Any]] = []
+
+    async def view_for(info: Any, org: str) -> OrgWideView:
+        flying["now"] += 1
+        flying["most"] = max(flying["most"], flying["now"])
+        await asyncio.sleep(0.001)
+        return OrgWideView(hidden=frozenset({f"hidden-{org}"}), readable=None)
+
+    async def mapped_sources(org: str, labels: Any, **cut: Any) -> Any:
+        seen.append(("mapped", org, cut))
+        return source_reads_as.NO_MAPPINGS
+
+    async def use_in_view(org: str, bots: Any, **cut: Any) -> dict[str, Any]:
+        seen.append(("use", org, cut))
+        await asyncio.sleep(0.001)
+        flying["now"] -= 1
+        return {bots[0]: {"requests": int(org[-2:]), "cost_usd": 0.0}}
+
+    async def listed() -> list[dict[str, Any]]:
+        return _orgs(20)
+
+    async def admitted(info: Any, orgs: Any) -> list[str]:
+        return sorted(set(orgs))
+
+    async def flags_state() -> str:
+        return "enforced"
+
+    from server.auth import bot_flags
+
+    monkeypatch.setattr(machines, "listed", listed)
+    monkeypatch.setattr(admin_account_routes, "admitted_orgs", admitted)
+    monkeypatch.setattr(bot_view, "view_for", view_for)
+    monkeypatch.setattr(source_reads_as, "mapped_sources", mapped_sources)
+    monkeypatch.setattr(bot_use, "use_in_view", use_in_view)
+    monkeypatch.setattr(bot_flags, "state", flags_state)
+    body = admin_account_routes.BotsListInput()
+    answer = await admin_account_routes.bots_list(body, None)
+    assert flying["most"] == 8
+    assert {(kind, org) for kind, org, _ in seen} == {
+        (kind, f"org-{i:02d}") for kind in ("mapped", "use") for i in range(20)
+    }
+    # Both reads of an org keep to its one view, in the same words.
+    assert all(
+        cut == {"hidden": [f"hidden-{org}"], "scope": "", "scope_params": {}}
+        for _, org, cut in seen
+    )
+    monkeypatch.setattr(admin_account_routes, "_ORG_READS_AT_ONCE", 1)
+    flying["most"] = 0
+    assert await admin_account_routes.bots_list(body, None) == answer
+    assert flying["most"] == 1
+
+    async def unreadable(info: Any, org: str) -> OrgWideView:
+        if org == "org-13":
+            raise BackendUnavailableError("the restricted namespaces of an org cannot be read yet")
+        return await view_for(info, org)
+
+    monkeypatch.setattr(bot_view, "view_for", unreadable)
+    with pytest.raises(BackendUnavailableError):
+        await admin_account_routes.bots_list(body, None)
+    # The reads still running when the view failed have stopped: none outlives the request.
+    assert asyncio.all_tasks() == {asyncio.current_task()}

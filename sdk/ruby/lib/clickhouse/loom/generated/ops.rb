@@ -182,6 +182,7 @@ module ClickHouse
         "help.get" => OpSpec.new("help.get", "help", "get", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org path section anchor offset].freeze, %w[path].freeze),
         "help.search" => OpSpec.new("help.search", "help", "search", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org query limit].freeze, %w[query].freeze),
         "hypothesis.record" => OpSpec.new("hypothesis.record", "hypothesis", "record", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id memory_key name depends_on tags sensitivity claim refutation_criterion rationale status include_per_item].freeze, %w[org namespace agent name claim].freeze),
+        "identity.members_in" => OpSpec.new("identity.members_in", "identity_", "members_in", true, true, "viewer", "experimental", %w[org group persons].freeze, %w[group persons].freeze),
         "inbox.list" => OpSpec.new("inbox.list", "inbox", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent mine_everywhere limit include_per_item].freeze, %w[org namespace].freeze),
         "inbox.policy_list" => OpSpec.new("inbox.policy_list", "inbox", "policy_list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace agent inbox].freeze, %w[org namespace inbox].freeze),
         "inbox.policy_set" => OpSpec.new("inbox.policy_set", "inbox", "policy_set", true, false, "admin", "experimental", %w[org namespace agent inbox poster kind mode require_evidence remove].freeze, %w[org namespace inbox poster mode].freeze),
@@ -2183,6 +2184,16 @@ module ClickHouse
         # Required: org, namespace, agent, name, claim.
         def record(body = nil, request_options: nil, **fields)
           call_op("hypothesis.record", body, fields, request_options)
+        end
+      end
+
+      # The `identity.*` operations.
+      class IdentityOps < OpGroup
+        # `identity.members_in` (viewer, read-only, experimental).
+        # Whether every person in a list is a member of `group`, one of this bot's audience groups.
+        # Required: group, persons.
+        def members_in(body = nil, request_options: nil, **fields)
+          call_op("identity.members_in", body, fields, request_options)
         end
       end
 
@@ -5064,6 +5075,7 @@ module ClickHouse
         "grants" => GrantsOps,
         "help" => HelpOps,
         "hypothesis" => HypothesisOps,
+        "identity_" => IdentityOps,
         "inbox" => InboxOps,
         "insights" => InsightsOps,
         "instance" => InstanceOps,
@@ -5201,6 +5213,10 @@ module ClickHouse
 
         def hypothesis
           op_group("hypothesis")
+        end
+
+        def identity_
+          op_group("identity_")
         end
 
         def inbox

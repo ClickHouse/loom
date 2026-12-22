@@ -14156,7 +14156,7 @@ in ClickHouse as before.
        `op_class`, so such a body that reaches an N-1 replica answers 422
        `VALIDATION_FAILED` and stores nothing; set quotas once the rollout ends, or retry
        until an N replica answers. N-1's `bots.list` carries no `quota`, and the
-       dashboard hides the Quota column for that answer.
+       dashboard's Users → Bots shows a dash for a bot's quota in that answer.
      - A limiter that raises refuses the call with 503 on N under the default
        `ratelimit_on_error: refuse`, and is admitted on N-1, so during the roll the same
        failure is refused or admitted by the build of the replica that answers. N-1 does
@@ -15239,6 +15239,25 @@ in ClickHouse as before.
      next pass.
      `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py` and
      `tests/unit/test_code_git_proxy_wire.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+668. **Org admins list their org's bots, cut to their view** (no migration; wire change):
+     N serves `/v1/admin/bots.list` to org admins as well as platform admins and takes an
+     optional body `{org}`; N-1 serves it to platform admins alone and reads no body. An
+     org admin's listing that reaches an N-1 replica answers 403 `AUTH_INSUFFICIENT`, and
+     Users → Bots reads "Bots are listed for org admins once every replica runs this
+     release." for a caller who holds `org_admin`. A platform admin's body naming an org
+     that reaches N-1 is ignored, so N-1 lists every org the caller is admitted in; the
+     dashboard names no org. N reads each listed org's view for a platform admin too and
+     answers 503 `BACKEND_UNAVAILABLE` while the org's restricted namespaces cannot be
+     read, where N-1 answers, so during the roll the same listing answers or refuses by
+     the build of the replica it reaches. N-1's answer has no `bot_flags`, `use_window_s`,
+     `use_unread`, `audience_groups`, `reads_as_complete` or `use`, and its `reads_as`
+     lists the labels alone, where N's lists each label with the sources that map it:
+     the tab shows a dash for use, audience groups and mappings, `attribution` for a row
+     without `flags`, and no narrowing flag in the registration command. Nothing is
+     stored, so a rollback needs no step. `tests/unit/test_admin_account_routes.py` and
+     `frontend/src/views/admin/Bots.test.tsx` check N's side; the mixed-version gate
      does not check this rule.
 
 668. **Receipt seals, removal markers and signed checkpoints**

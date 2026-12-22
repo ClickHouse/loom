@@ -1154,6 +1154,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.live.api.models_sources:LiveSourceRow.attested_objects": "config",
     "server.live.api.models_sources:LiveSourceRow.database": "config",
     "server.live.api.models_sources:LiveSourceRow.engine": "enum",
+    "server.live.api.models_sources:LiveSourceRow.hop_grant_issuer": "config",
     "server.live.api.models_sources:LiveSourceRow.host": "config",
     "server.live.api.models_sources:LiveSourceRow.login": "id",
     "server.live.api.models_sources:LiveSourceRow.objects": "config",

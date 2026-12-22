@@ -377,6 +377,31 @@ async def _held_originals(client: _SettingsRecorder) -> None:
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
+async def _list_ties(client: _SettingsRecorder) -> None:
+    """A list's verified ties, which decide whether a bot answers under a group's audience:
+    the persons' accounts and the verified aliases at their addresses, the admission of an
+    alias found, then the other verified emails of a handle found that was not asked."""
+    record = client.query_all
+    # ada's account, and bob's alias at the other address asked.
+    keys = ("tie_key", "owner_email", "contact_email", "alias")
+    listed = [
+        ("ada@example.com", "ada", "ada@example.com", 0),
+        ("bo@chat.example", "bob", "bo@chat.example", 1),
+    ]
+    found = iter([[dict(zip(keys, row, strict=True)) for row in listed]])
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        return next(found, rows)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        await aliases.verified_ties("acme", ["ada@example.com", "bo@chat.example"], ch=client)
+    assert len(client.sent) == 3
+
+
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
     """The count that closes an org's deletion once it reads zero."""
     record = Deletion(org="acme", stop_from=datetime(2026, 1, 1), d_s=0.0, step=org_delete.COUNT)
@@ -725,6 +750,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The spellings naming a person, verified aliases too, whether one admits them, and the
     # check an alias write runs.
     "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
+    "list's verified ties": _list_ties,
     "alias admission": lambda c: alias_rows.admitted("acme", {("ada", "ada2@example.com")}, c),
     "alias claim check": lambda c: alias_rows.check(
         "acme", [AliasClaim("ada", "ada2@example.com", alias_rows.ADMIN, alias_rows.PENDING)]

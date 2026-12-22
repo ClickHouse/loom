@@ -4,7 +4,15 @@ admin sets a daily request quota, and the bot's call past it answers 429
 of another org answers 404 and keeps no quota of its own; a clear binds a second process
 within one override refresh; and ledger rows naming the bot past its daily cost refuse its
 next call with `bot_daily_cost`. The tokens are signed with the secret this process and
-the servers both read."""
+the servers both read.
+
+A delegation token that reads as a person for the bot, and the bot acting strictly for the
+person, spend the same daily cap through the real routes in this process, where the
+consent that issues a delegation token runs: the call past it answers 429 with a
+`Retry-After` header over HTTP, the delegation token's MCP call past it is refused with
+`retry_after_s`, and another bot of the org is admitted. MCP names no person to act for
+(`X-Loom-On-Behalf-Of` is an HTTP header), so a strict bot calls it with its own token,
+which the first case checks."""
 
 from __future__ import annotations
 
@@ -18,9 +26,17 @@ import httpx
 import pytest
 
 from server.auth.jwt import mint_token
+from server.core import ratelimit
+from server.core import runtime_overrides as ro
+from server.core.ratelimit import Limiter
+from server.settings import settings
+from tests.integration._delegation import World, add_bot, call_op
+from tests.integration._delegation import world as world  # the fixture
 from tests.integration._eventually import budget_read_bound_s, overrides_adopted_sync
 from tests.integration._resources import unique_org
 from tests.integration._spawn import loom_server
+from tests.integration.test_delegation_tokens import _grant_ada, _keyed_bot, _search, _tokens
+from tests.integration.test_delegation_tokens import served as served
 
 pytestmark = pytest.mark.slow
 
@@ -250,3 +266,95 @@ def test_ledger_rows_naming_the_bot_past_its_daily_cost_refuse_its_next_call(
     detail = r.json()["detail"]
     assert (detail["reason"], detail["bot"], detail["limit_usd"]) == ("bot_daily_cost", name, 0.02)
     assert detail["spent_usd"] == pytest.approx(0.03)
+
+
+async def _token_for_ada(w: World, bot: str, shape: str) -> str:
+    """A token of `bot` that reads as ada: a delegation token she consented to, or the
+    bot's own token, flagged to act strictly for a person, which the server trusts to
+    name her."""
+    if shape == "delegation":
+        token, _ = await _tokens(w, bot, await _keyed_bot(w, bot))
+        return token
+    await add_bot(w, bot, delegation="")
+    return mint_token(
+        subject=f"sa:{bot}",
+        org=w.org,
+        namespaces=[w.ordinary, w.restricted],
+        roles=["viewer"],
+        ttl_seconds=600,
+        bot_flags={"acting_for": "strict"},
+    )
+
+
+async def _search_as_ada(w: World, token: str, shape: str) -> httpx.Response:
+    if shape == "delegation":
+        return await _search(w, token, w.ordinary)
+    body = {"org": w.org, "namespace": w.ordinary, "query": "refund"}
+    return await call_op(w, token, "memory.search", body, **{"X-Loom-On-Behalf-Of": w.ada})
+
+
+async def _mcp_search_as_ada(w: World, token: str) -> dict[str, Any]:
+    """The tool result of a delegation token's search over MCP."""
+    search = {"org": w.org, "namespace": w.ordinary, "query": "refund"}
+    call = {"name": "loom_search", "arguments": search}
+    rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    r = await w.client.post("/mcp", json=rpc, headers=headers)
+    assert r.status_code == 200, r.text[:400]
+    return dict(r.json()["result"])
+
+
+async def _capped_bots(
+    w: World, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> tuple[str, str, dict[str, str]]:
+    """Two bots of the org, each with a daily cap of three requests, and each one's token of
+    `shape` that reads as ada: (the bot the test spends, the other, the tokens by bot)."""
+    bot, other = (f"q{uuid.uuid4().hex[:6]}x" for _ in range(2))
+    monkeypatch.setattr(settings, "trusted_callers", f"sa:{bot},sa:{other}")
+    await _grant_ada(w, w.ordinary)
+    tokens = {name: await _token_for_ada(w, name, shape) for name in (bot, other)}
+    # The caps bind once the tokens are made: the consent link a delegation starts from is
+    # a call of the bot too.
+    limiter = Limiter()
+    limiter.adopt({ro.RATELIMIT_SUBJECT: {(w.org, n): {"daily_requests": 3} for n in tokens}})
+    monkeypatch.setattr(ratelimit, "get_limiter", lambda: limiter)
+    return bot, other, tokens
+
+
+@pytest.mark.parametrize("shape", ["delegation", "strict"])
+async def test_a_delegation_and_a_strict_call_spend_the_bots_daily_cap(
+    world: World, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    w = world
+    bot, other, tokens = await _capped_bots(w, monkeypatch, shape)
+
+    answered = [(await _search_as_ada(w, tokens[bot], shape)).status_code for _ in range(3)]
+    assert answered == [200, 200, 200]
+    refused = await _search_as_ada(w, tokens[bot], shape)
+    assert refused.status_code == 429, refused.text[:400]
+    assert int(refused.headers["Retry-After"]) >= 1
+    detail = refused.json()["detail"]
+    assert (detail["reason"], detail["bot"]) == ("bot_daily_requests", bot)
+    admitted = await _search_as_ada(w, tokens[other], shape)
+    assert admitted.status_code == 200, admitted.text[:400]
+
+
+async def test_a_delegation_token_spends_the_bots_daily_cap_on_mcp(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = world
+    bot, other, tokens = await _capped_bots(w, monkeypatch, "delegation")
+
+    answered = [await _mcp_search_as_ada(w, tokens[bot]) for _ in range(3)]
+    assert [a["isError"] for a in answered] == [False, False, False], answered
+    refused = await _mcp_search_as_ada(w, tokens[bot])
+    assert refused["isError"] is True, refused
+    shown = refused["structuredContent"]
+    assert (shown["code"], shown["reason"], shown["bot"]) == (
+        "RATE_LIMITED",
+        "bot_daily_requests",
+        bot,
+    )
+    assert shown["retry_after_s"] >= 1
+    admitted = await _mcp_search_as_ada(w, tokens[other])
+    assert admitted["isError"] is False, admitted

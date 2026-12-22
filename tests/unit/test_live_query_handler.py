@@ -29,6 +29,7 @@ from server.live.domain.model import (
     Leg,
     LegContext,
     LegFailure,
+    LegResult,
     LegStats,
     Param,
     Registration,
@@ -655,6 +656,32 @@ async def test_a_source_whose_checks_are_pending_is_not_serving(
     assert (call.status, call.reason) == ("unavailable", "registration_refused")
     assert call.rewrite == {"text": outcomes.REGISTRATION_REFUSED.format(name="events")}
     assert engine.calls == []
+
+
+def test_an_unreadable_key_says_how_to_fix_it() -> None:
+    """An `obo` source whose sealed key cannot be read is fixed by a re-add, whose new key
+    its upstream pins."""
+    result = LegResult(
+        id="live:events",
+        namespace="team",
+        registration_id="src-events",
+        source_name="events",
+        engine="clickhouse",
+        operation_id="recent",
+        credential_mode="obo",
+        state="unavailable",
+        reason="credential",
+        rows=0,
+        bytes=0,
+        locators=(),
+    )
+    assert query._rewrite("events", result) == {
+        "text": (
+            "Live source events is not serving: its stored key could not be read. A "
+            "namespace admin removes the source and adds it again, which makes a new key, "
+            "then pins its new public key and its new audience upstream."
+        )
+    }
 
 
 @pytest.mark.parametrize(

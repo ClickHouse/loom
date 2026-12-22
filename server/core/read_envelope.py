@@ -144,9 +144,10 @@ REASON_WORDS: Final = {
     "budget": "too many live calls at once",
     "registration_refused": "its checks failed",
     "reach_unverified": "access could not be verified",
+    "credential": "its stored key could not be read",
     "upstream_error": "the source answered with an error",
     "mapping_changed": "its tool changed and needs approval",
-    "owner": "another person's connected account",
+    "owner": "a connected account read only in its owner's own session",
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
 }

@@ -55,6 +55,7 @@ from server.identity.api.models_delegation import (
     DelegationRevokeOutput,
     DelegationRow,
 )
+from server.identity.app import bot_view
 from server.observability import metrics
 from server.settings import settings
 
@@ -252,23 +253,8 @@ async def _person(auth: AuthInfo | None) -> list[str]:
     return await _spellings(auth.org, subject)
 
 
-async def _org_view(auth: AuthInfo | None, org: str) -> org_view.OrgWideView | None:
-    """The caller's org-wide view, a platform admin's included; None, cutting nothing,
-    only with auth off. 503 while the org's restricted namespaces cannot be told."""
-    if auth is None and not settings.auth_actually_required():
-        return None
-    if auth is None:
-        raise AuthInsufficientError(_NOT_A_PERSON)
-    view = await org_view.org_wide_view(auth, org)
-    if view is None:
-        raise BackendUnavailableError(
-            "the restricted namespaces of this org cannot be read yet", retryable=True
-        )
-    return view
-
-
 def _seen(namespaces: tuple[str, ...], view: org_view.OrgWideView | None) -> list[str]:
-    return [ns for ns in namespaces if view is None or org_view.admits_org_wide(ns, view)]
+    return [ns for ns in namespaces if bot_view.in_view(ns, view)]
 
 
 def _cursor(c: consent.Consent) -> str:
@@ -310,7 +296,7 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
         wanted = input.person.strip()
         wanted = wanted.lower() if "@" in wanted else wanted
         persons = await _spellings(input.org, wanted) if wanted else None
-    view = await _org_view(auth, input.org)
+    view = await bot_view.view_for(auth, input.org)
     # Only a caller the checks above let in has its cursor reserved and parsed.
     after = _after(input.cursor)
     consents, more = await consent.listing(
