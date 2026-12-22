@@ -77,11 +77,14 @@ excludes. It also holds every path with a row written since the recorded batch's
 read: the ingest pass rewrites rows that no commit names, such as a dependent file it
 re-extracts, a path the rules at the head now refuse, or a heal. A row's write time is taken
 when the ingest pass builds the row, and the pass inserts a round's rows when the round
-ends, even when the supervisor cancels the pass at `LOOM_CODE_INGEST_MAX_PASS_SECONDS`. So a
-path written within twice that time (30 minutes by default) before a read is sent again by
-the next delta. A path this instance no longer holds is sent as deleted. With the serving
-entry at this instance's head and nothing written or listed since, nothing is sent and the
-run exits 0.
+ends, even when the supervisor cancels the pass at `LOOM_CODE_INGEST_MAX_PASS_SECONDS`.
+Under ClickHouse alone a read can fall between the two, so a path written within twice that
+time (30 minutes by default) before a read is sent again by the next delta. In Postgres mode
+the pass holds the entry's refresh lease from the build to the insert, and the read takes
+that lease, so only a path written within five minutes before the read, a margin for clock
+skew, is sent again. A path this instance no longer holds is sent as deleted. With the
+serving entry at this instance's head and nothing written or listed since, nothing is sent
+and the run exits 0.
 
 ## Exit codes and output
 

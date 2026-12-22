@@ -50,6 +50,7 @@ from server.code.domain.index import path_snapshot
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig
+from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.errors import (
     BackendTimeoutError,
@@ -73,15 +74,21 @@ SENDS = 5  # not a setting: a retry after the wait the deployment names
 _LONGEST_WAIT_S = 300.0  # not a setting: a bound on the wait the deployment names
 # The default spool, under the instance's var directory.
 DEFAULT_SPOOL = "var/code_ship"
+# The read slack in Postgres mode: the skew between a worker's clock and this host's.
+_CLOCK_SLACK_S = 300.0  # not a setting: far above the skew of synchronized clocks
 
 
 def default_read_slack_s() -> float:
     """How long before a shipment's read the row version it records sits, so the next delta
-    sends the paths written this long before the read again. A row's version is taken when
-    the ingest pass builds it, and the pass inserts a round's rows when the round ends
-    (`RoundReads`); under ClickHouse alone the pass takes no refresh lease, so a read can
-    fall between the two. Two pass caps: the supervisor cancels a pass at
-    `code_ingest_max_pass_seconds`, and the round it cancels still inserts its rows."""
+    sends the paths written this long before the read again. A row's version is taken on the
+    worker when the ingest pass builds it, and the pass inserts a round's rows when the
+    round ends (`RoundReads`). In Postgres mode the pass holds the entry's refresh lease,
+    which the read takes, from the build to the insert, so the slack covers clock skew
+    alone. Under ClickHouse alone the pass takes no refresh lease and a read can fall
+    between the two: two pass caps, as the supervisor cancels a pass at
+    `code_ingest_max_pass_seconds` and the round it cancels still inserts its rows."""
+    if pg.enabled():
+        return _CLOCK_SLACK_S
     return 2.0 * settings.code_ingest_max_pass_seconds
 
 

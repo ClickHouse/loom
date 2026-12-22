@@ -35,7 +35,7 @@ from server.code.domain.extract.extractor_stamp import (
 )
 from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index.state import language_stamp_key, stage_stamp_key
-from server.core import leases
+from server.core import leases, pg
 from server.core.errors import BackendTimeoutError, BackendUnavailableError
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
@@ -613,12 +613,14 @@ async def test_a_delta_sends_the_paths_rewritten_since_the_last_applied_batch(
     assert [e["event"] for e in _events(capsys.readouterr().out)] == ["current"]
 
 
-async def test_a_path_written_before_a_read_is_sent_again_by_the_next_delta(
-    world: Any, capsys: pytest.CaptureFixture[str]
+async def test_under_clickhouse_alone_a_path_written_before_a_read_is_sent_again(
+    world: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A row's version is taken when the pass builds it, and its round may insert it after
-    a read, up to two ingest pass caps after the build: what was written that long before a
-    read may not have been read, so the next delta sends it again."""
+    """A row's version is taken when the pass builds it, and under ClickHouse alone its
+    round may insert it after a read, up to two ingest pass caps after the build: what was
+    written that long before a read may not have been read, so the next delta sends it
+    again."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
     world.serving.entry["git_head"] = world.commits.third
     world.indexer.written["src/a.py"] = time.time_ns() - 400 * 10**9
     world.run.read_slack_s = code_ship.default_read_slack_s()
@@ -627,6 +629,22 @@ async def test_a_path_written_before_a_read_is_sent_again_by_the_next_delta(
         assert await code_ship.ship(world.run) == code_ship.SENT
         assert _cut(capsys.readouterr().out)["paths"] == 1
     world.run.read_slack_s = 0
+    assert await code_ship.ship(world.run) == code_ship.SENT
+    assert _cut(capsys.readouterr().out)["paths"] == 1
+    assert await code_ship.ship(world.run) == code_ship.SENT
+    assert [e["event"] for e in _events(capsys.readouterr().out)] == ["current"]
+
+
+async def test_in_postgres_mode_a_path_is_sent_again_only_within_the_clock_slack(
+    world: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """In Postgres mode the read takes the refresh lease the pass holds from a row's build
+    to its insert, so a path written before the clock slack is sent once."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    world.serving.entry["git_head"] = world.commits.third
+    world.indexer.written["src/a.py"] = time.time_ns() - 400 * 10**9
+    world.run.read_slack_s = code_ship.default_read_slack_s()
+    assert world.run.read_slack_s < 400
     assert await code_ship.ship(world.run) == code_ship.SENT
     assert _cut(capsys.readouterr().out)["paths"] == 1
     assert await code_ship.ship(world.run) == code_ship.SENT
