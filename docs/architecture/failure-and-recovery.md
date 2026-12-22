@@ -62,13 +62,14 @@ ops that record their key with what they write
 
 **What a stored answer asks again:** each role the first call's handler was admitted at
 on a namespace, and for a call addressed by a row's id the op's role on the namespace
-that held the row. An admission that is not the gate's check of a role on a namespace
-records nothing: an org-wide or platform role a handler reads from the token, a role map
-or a write claim the handler reads from the token itself, the join rule of
-`namespace.join`, and the right of the owner a first write named to complete that
-namespace's registration. `grants.accept_invite`, which the link's secret and its maker's
-standing admit, keeps no stored answer (`replays=False`): its handler answers every
-repeat ([row-scoped operations](security.md#row-scoped-operations)).
+that held the row. These admissions record nothing: an org-wide or platform role a
+handler reads from the token, a role map or a write claim the handler reads from the
+token itself, the join rule of `namespace.join`, and the right of the owner a first
+write named to complete that namespace's registration. `grants.accept_invite`, which the
+link's secret and its maker's standing admit, keeps no stored answer (`replays=False`):
+its handler answers every repeat. The full list, and the admissions a handler decides
+itself and records, are under
+[row-scoped operations](security.md#row-scoped-operations).
 
 ### The write deadline
 

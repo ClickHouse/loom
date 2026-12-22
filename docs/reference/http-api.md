@@ -749,13 +749,14 @@ however often it is sent with its key:
   handler was admitted on more than 32 such namespaces stores no answer, so its retry
   runs: a retry of `code.repo.remove_all` past the bound answers `NOT_A_REPO` once the
   named branch is retired, and a client reads that as done.
-- An admission that is not the gate's check of a role on a namespace records nothing,
-  and a retry is served the stored answer without it: an org-wide or platform role a
-  handler reads from the token, a role map or a write claim the handler reads from the
-  token itself, the join rule of `namespace.join`, and the right of the owner a first
-  write named to complete that namespace's registration. A retry of a completion that
-  handed the namespace to another owner is therefore served the first call's answer
-  ([row-scoped operations](../architecture/security.md#row-scoped-operations)).
+- These admissions record nothing, and a retry is served the stored answer without
+  them: an org-wide or platform role a handler reads from the token, a role map or a
+  write claim the handler reads from the token itself, the join rule of `namespace.join`,
+  and the right of the owner a first write named to complete that namespace's
+  registration. A retry of a completion that handed the namespace to another owner is
+  therefore served the first call's answer. The
+  [row-scoped operations](../architecture/security.md#row-scoped-operations) section
+  holds the full list, and the admissions a handler decides itself and records.
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,
   `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
   `decision.review`) records the namespace that held the row. A retry gets it once
