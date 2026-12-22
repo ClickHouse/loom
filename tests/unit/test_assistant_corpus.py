@@ -31,6 +31,7 @@ from server.core.errors import AssistantUpstreamError
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.app import namespace_guide
 from server.llm import agent as model
+from server.memory.domain import prompt_fence
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import (
     ASSISTANT_FORCED_ARGS,
@@ -46,6 +47,8 @@ SOURCE = {"type": "source", "namespace": "handbook", "name": "wiki", "kind": "we
 REGISTRATION = {"type": "registration", "namespace": "handbook", "name": "tickets"}
 REPOSITORY_SET = {"type": "repository_set", "namespace": "handbook", "name": "acme/api"}
 QUESTION = "what is the refund policy?"
+# Who an answer reads as (`runtime.Ticket.reader_digest`).
+READER = "reader-a"
 # What a call is sent as its reply budget.
 BUDGET = settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS
 # The most prompt tokens the corpus tools' definitions take, counted as
@@ -114,11 +117,11 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> Seam:
 
     async def read_op(
         self: tools.Tools, op: str, body: dict[str, Any], *, max_bytes: int
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], int]:
         seam.reads.append((op, body))
         if isinstance(seam.catalogue, Exception):
             raise seam.catalogue
-        return seam.catalogue
+        return seam.catalogue, len(json.dumps(seam.catalogue))
 
     async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
         seam.calls.append((name, args))
@@ -169,15 +172,16 @@ def _run(
     monkeypatch: pytest.MonkeyPatch, question: str, replay: Replay | None = None, **run: Any
 ) -> Any:
     """One answer to `question` in `handbook`, its model `replay`; `run` are `agent.run`'s
-    keywords."""
+    keywords, the reader `READER` unless they name one."""
     played = replay or Replay()
     monkeypatch.setattr(model, "model_for", lambda *_: played)
 
     async def answer() -> agent.State:
         state = agent.State()
         history = [{"role": "user", "content": question}]
+        keywords = {"reader_digest": READER, **run}
         async for _ in agent.run(
-            "acme", "handbook", "answer-token", "viewer", history, state, **run
+            "acme", "handbook", "answer-token", "viewer", history, state, **keywords
         ):
             pass
         return state
@@ -269,7 +273,8 @@ def test_the_tools_offered_in_and_outside_corpus_mode(
     assert _names(in_corpus.offered[0]) == _tool_names(corpus.ROSTER) - withheld
     offline.catalogue = {"sources": [REGISTRATION], "truncated": False}
     outside = Replay()
-    _run(monkeypatch, QUESTION, outside)
+    # Another reader, so the catalogue is read again and not served from the kept one.
+    _run(monkeypatch, QUESTION, outside, reader_digest="reader-b")
     assert _names(outside.offered[0]) == _tool_names(context.ROSTER) - withheld
     # `loom_fetch` pages a long document and reads a cited revision in either mode.
     fetch = [
@@ -348,17 +353,17 @@ def _read(
 
     async def read_op(
         self: tools.Tools, op: str, body: dict[str, Any], *, max_bytes: int
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], int]:
         assert op == "knowledge.catalog"
         bodies.append(body)
         reply = replies[len(bodies) - 1]
         if isinstance(reply, Exception):
             raise reply
-        return dict(reply)
+        return dict(reply), len(json.dumps(reply))
 
     monkeypatch.setattr(tools.Tools, "read_op", read_op)
     answer = tools.Tools("acme", namespaces[0], "answer-token", "run-1")
-    read = catalogue.read(answer, namespaces, reader_digest="", mirrored=False)
+    read = catalogue.read(answer, namespaces, reader_digest=READER, mirrored=False)
     return asyncio.run(read), bodies
 
 
@@ -375,7 +380,8 @@ def test_the_catalogue_read_names_each_namespace_once(monkeypatch: pytest.Monkey
         }
     ]
     validate(bodies[0])
-    assert read == catalogue.CatalogueRead((SOURCE,), more=False, failed=False)
+    size = len(json.dumps({"sources": [SOURCE]}))
+    assert read == catalogue.CatalogueRead((SOURCE,), more=False, failed=False, size=size)
 
     names = [f"team-{n}" for n in range(1, 26)]
     replies = [{"sources": [SOURCE]}, {"sources": [], "truncated": True}]
@@ -387,6 +393,7 @@ def test_the_catalogue_read_names_each_namespace_once(monkeypatch: pytest.Monkey
     for body in bodies:
         validate(body)
     assert read.more and not read.failed and read.cards == (SOURCE,)
+    assert read.size == sum(len(json.dumps(reply)) for reply in replies)
 
 
 def test_a_failed_request_fails_the_whole_catalogue_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -394,7 +401,7 @@ def test_a_failed_request_fails_the_whole_catalogue_read(monkeypatch: pytest.Mon
     refused = AssistantUpstreamError("an assistant read was refused", reason="tool_failed")
     read, bodies = _read(monkeypatch, names, [{"sources": [SOURCE]}, refused])
     assert len(bodies) == 2
-    assert read == catalogue.CatalogueRead((), more=False, failed=True)
+    assert read == catalogue.CatalogueRead((), more=False, failed=True, size=0)
     assert not catalogue.corpus_of(read)
 
 
@@ -620,6 +627,11 @@ def _clocked(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     return clock
 
 
+def _guide_block(text: str) -> str:
+    """The guide's block at the default bound, fenced with the nonce of its text."""
+    return corpus_context.render_guide(text, 8_000, prompt_fence.new_nonce(text))
+
+
 def _opening(replay: Replay) -> tuple[str, str]:
     """The system block and the final user message of the answer's first model request."""
     sent = replay.sent[0]
@@ -643,7 +655,9 @@ def test_the_system_block_holds_the_catalogue_then_the_guide_and_the_time_ends_t
             corpus_context.render_catalogue(
                 [DESCRIBED], settings.assistant_catalog_chars, more=False
             ),
-            corpus_context.render_guide(GUIDE, settings.assistant_guide_chars),
+            corpus_context.render_guide(
+                GUIDE, settings.assistant_guide_chars, prompt_fence.new_nonce(GUIDE)
+            ),
         ]
     )
     # A registration is no source an answer searches.
@@ -660,11 +674,11 @@ def test_the_prefix_is_the_same_a_minute_apart_while_the_time_line_moves(
     offline.catalogue = {"sources": [DESCRIBED], "truncated": False}
     offline.guide = GUIDE
     first, second = Replay(), Replay()
-    _run(monkeypatch, QUESTION, first, reader_digest="reader-a")
+    _run(monkeypatch, QUESTION, first)
     clock.advance(60)
     # Read again a minute on, with documents synced since, within the count's bucket.
     offline.catalogue = {"sources": [{**DESCRIBED, "documents": 1_231}], "truncated": False}
-    _run(monkeypatch, QUESTION, second, reader_digest="reader-a")
+    _run(monkeypatch, QUESTION, second)
     assert len(offline.reads) == len(offline.guides) == 2
     (system_a, question_a), (system_b, question_b) = _opening(first), _opening(second)
     route = f"fake:{service.current_definition().model}"
@@ -681,12 +695,12 @@ def test_the_catalogue_and_the_guide_are_read_once_a_minute(
 ) -> None:
     clock = _clocked(monkeypatch)
     offline.guide = GUIDE
-    _run(monkeypatch, QUESTION, reader_digest="reader-a")
+    _run(monkeypatch, QUESTION)
     clock.advance(59)
-    _run(monkeypatch, QUESTION, reader_digest="reader-a")
+    _run(monkeypatch, QUESTION)
     assert (len(offline.reads), len(offline.guides)) == (1, 1)
     clock.advance(2)
-    _run(monkeypatch, QUESTION, reader_digest="reader-a")
+    _run(monkeypatch, QUESTION)
     assert (len(offline.reads), len(offline.guides)) == (2, 2)
 
 
@@ -696,18 +710,18 @@ def test_a_failed_read_is_not_kept(offline: Seam, monkeypatch: pytest.MonkeyPatc
         "an assistant read was refused", reason="tool_failed"
     )
     offline.guide = GUIDE
-    assert not _run(monkeypatch, QUESTION, reader_digest="reader-a").corpus
+    assert not _run(monkeypatch, QUESTION).corpus
     offline.catalogue = {"sources": [SOURCE], "truncated": False}
     offline.guide = OSError("the store did not answer")
     unread = Replay()
-    assert _run(monkeypatch, QUESTION, unread, reader_digest="reader-a").corpus
+    assert _run(monkeypatch, QUESTION, unread).corpus
     offline.guide = GUIDE
     read = Replay()
-    _run(monkeypatch, QUESTION, read, reader_digest="reader-a")
+    _run(monkeypatch, QUESTION, read)
     # The failed catalogue read was read again, then kept; the failed guide read too.
     assert (len(offline.reads), len(offline.guides)) == (2, 2)
     assert _opening(unread)[0].endswith(corpus_context.GUIDE_UNREAD)
-    assert _opening(read)[0].endswith(corpus_context.render_guide(GUIDE, 8_000))
+    assert _opening(read)[0].endswith(_guide_block(GUIDE))
 
 
 def test_failed_reads_leave_lines(offline: Seam, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -774,7 +788,9 @@ def test_the_guide_cannot_change_tools_arguments_or_budgets(
     assert state.turns == 1 and "loom_op" not in {d["function"]["name"] for d in guided.offered[0]}
     # The guide is data under its heading, at the end of the system block.
     system = _opening(guided)[0]
-    assert system.endswith(corpus_context.render_guide(offline.guide, 8_000))
+    assert system.endswith(_guide_block(offline.guide))
+    assert "Writers of this namespace wrote this guide" in system
+    assert f"<<memory namespace_guide {prompt_fence.new_nonce(offline.guide)}>>" in system
 
 
 def test_a_non_corpus_answer_gets_only_the_time_line(
@@ -798,10 +814,11 @@ def test_a_kept_catalogue_serves_only_its_reader_and_mirror_admission(
 
     async def read_op(
         self: tools.Tools, op: str, body: dict[str, Any], *, max_bytes: int
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], int]:
         # Each read serves what its reader may see, told apart by the read's number.
         reads.append(body)
-        return {"sources": [{**SOURCE, "items": [{"key": "k", "name": f"item-{len(reads)}"}]}]}
+        item = {"key": "k", "name": f"item-{len(reads)}"}
+        return {"sources": [{**SOURCE, "items": [item]}]}, 100
 
     monkeypatch.setattr(tools.Tools, "read_op", read_op)
     answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
@@ -811,8 +828,6 @@ def test_a_kept_catalogue_serves_only_its_reader_and_mirror_admission(
         ("admitted", False),
         ("admitted", True),
         ("other", True),
-        ("", True),
-        ("", True),
     ]
 
     async def views() -> list[str]:
@@ -824,14 +839,30 @@ def test_a_kept_catalogue_serves_only_its_reader_and_mirror_admission(
             out.append(got.cards[0]["items"][0]["name"])
         return out
 
-    # Another reader, or the same reader under another mirror admission, reads its own;
-    # an answer that names no reader is never served a kept one.
-    assert asyncio.run(views()) == [
-        "item-1",
-        "item-2",
-        "item-3",
-        "item-1",
-        "item-2",
-        "item-4",
-        "item-5",
-    ]
+    # Another reader, or the same reader under another mirror admission, reads its own.
+    assert asyncio.run(views()) == ["item-1", "item-2", "item-3", "item-1", "item-2"]
+
+
+def test_the_kept_catalogues_weigh_the_bytes_they_were_read_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[dict[str, Any]] = []
+
+    async def read_op(
+        self: tools.Tools, op: str, body: dict[str, Any], *, max_bytes: int
+    ) -> tuple[dict[str, Any], int]:
+        reads.append(body)
+        return {"sources": [SOURCE]}, catalogue._KEPT_BYTES // 2 + 1
+
+    monkeypatch.setattr(tools.Tools, "read_op", read_op)
+    answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
+
+    async def read_as(*readers: str) -> None:
+        for reader in readers:
+            await catalogue.read(answer, ["handbook"], reader_digest=reader, mirrored=False)
+
+    # Two large catalogues are over the bound together: the second reader's read drops
+    # the first's, which reads again.
+    asyncio.run(read_as("first", "second", "second", "first"))
+    assert len(reads) == 3
+    assert catalogue._cards.weight <= catalogue._KEPT_BYTES

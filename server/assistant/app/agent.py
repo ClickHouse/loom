@@ -457,8 +457,10 @@ async def _corpus_system(tools: Tools, instructed: str, read: CatalogueRead) -> 
     """A corpus answer's system block: the instructions, the corpus block naming each
     tool as the answer offers it, the searchable cards of `read` within
     `assistant_catalog_chars`, then the namespace's guide within `assistant_guide_chars`,
-    or a line saying it could not be read. Nothing in it varies per caller or question,
-    and the guide sits under a heading that names it as administrators' data."""
+    or a line saying it could not be read. Nothing in it varies per question or per
+    answer, and the catalogue only with what the caller may read. The guide is fenced
+    under a heading that names it as its writers' data, with a nonce drawn from its text
+    alone, so the block stays the same while the guide does."""
     named = {op: tools.name_of(op) for op in ("search.query", "knowledge.get")}
     searchable = [c for c in read.cards if c.get("type") in catalogue.SEARCHABLE_CARDS]
     parts = [
@@ -468,12 +470,13 @@ async def _corpus_system(tools: Tools, instructed: str, read: CatalogueRead) -> 
             searchable, settings.assistant_catalog_chars, more=read.more
         ),
     ]
-    # A zero bound leaves the guide out, unread and unnamed.
-    if settings.assistant_guide_chars:
+    # Read once: the guide is read and rendered under the same bound, and a zero bound
+    # leaves it out, unread and unnamed.
+    if bound := settings.assistant_guide_chars:
         text = await catalogue.guide(tools.org, tools.namespace)
         if text is None:
             parts.append(corpus_context.GUIDE_UNREAD)
-        elif block := corpus_context.render_guide(text, settings.assistant_guide_chars):
+        elif block := corpus_context.render_guide(text, bound, prompt_fence.new_nonce(text)):
             parts.append(block)
     return "\n\n".join(parts)
 
@@ -487,7 +490,7 @@ async def run(
     state: State,
     *,
     reads_mirrors: bool = False,
-    reader_digest: str = "",
+    reader_digest: str,
     options: AskOptions = NO_OPTIONS,
 ) -> AsyncGenerator[dict[str, Any]]:
     """The answer's host context, then its model turns and the tools they ask for. The

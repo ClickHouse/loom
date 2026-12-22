@@ -9,7 +9,8 @@ mode, never in a wider one.
 Each process keeps what it read for `_CONTEXT_TTL_S`, so answers asked together read the
 catalogue and the guide once and send the same prompt prefix, and an edit of either
 shows in answers within that time. A catalogue is kept per reader (`read`), since the
-cards are what the answer's token may see; a failed read is never kept."""
+cards are what the answer's token may see, and the kept ones weigh `_KEPT_BYTES` at most;
+a failed read is never kept."""
 
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ log = logging.getLogger(__name__)
 # catalogue shows (`corpus_context.render_catalogue`). The request asks for no other
 # part (`clocks`, `data_sets`); a reader of those adds them here.
 _FIELDS: Final = ("items",)
-# Not a setting: a guard on a malformed reply, larger than any catalogue the op serves.
+# not a setting: a guard on a malformed reply, larger than any catalogue the op serves
 _MAX_BYTES: Final = 2_000_000
 # The cards a corpus answer lists as sources it can search: a source's and a
 # repository document set's, not a live registration's.
@@ -43,23 +44,34 @@ SEARCHABLE_CARDS: Final = frozenset({"source", "repository_set"})
 # How long a process keeps a catalogue or a guide it read.
 # not a setting: an edit of either shows in answers within it
 _CONTEXT_TTL_S: Final = 60.0
+# The bytes of the replies the kept catalogues were read from, at most. Each reader keeps
+# a copy of its own, so this bound, not the entry count, holds a large catalogue to a few
+# copies; parsed, a reply takes a few times its bytes.
+# not a setting: a guard on process memory, far above a typical catalogue
+_KEPT_BYTES: Final = 16 << 20
 
 
 @dataclass(frozen=True)
 class CatalogueRead:
     """What the catalogue read returned: every card as served, of every type (`source`,
-    `registration`, `repository_set`), whether a reply was cut short (`more`), and whether
-    the read failed, in which case it holds no card."""
+    `registration`, `repository_set`), whether a reply was cut short (`more`), whether
+    the read failed, in which case it holds no card, and the bytes of the replies it was
+    read from (`size`), which weigh it while it is kept."""
 
     cards: tuple[Mapping[str, Any], ...]
     more: bool
     failed: bool
+    size: int
 
 
 # The catalogues read, by (org, namespaces, reader digest, mirrored); the guides read, by
 # (org, namespace).
 _cards: TtlCache[tuple[str, tuple[str, ...], str, bool], CatalogueRead] = TtlCache(
-    _CONTEXT_TTL_S, name="assistant.catalogue", maxsize=256
+    _CONTEXT_TTL_S,
+    name="assistant.catalogue",
+    maxsize=256,
+    weigh=lambda read: read.size,
+    maxweight=_KEPT_BYTES,
 )
 _guides: TtlCache[tuple[str, str], str] = TtlCache(
     _CONTEXT_TTL_S, name="assistant.guide", maxsize=256
@@ -72,15 +84,14 @@ async def read(
     """The catalogue of `namespaces` as `_read` reads it, kept for `_CONTEXT_TTL_S` by the
     org, the namespaces, `reader_digest` (who the answer reads as) and `mirrored` (whether
     its token reads mirrored documents), so two readers, or one reader whose answers read
-    other namespaces or another mirror admission, never share one. An answer that names
-    no reader reads uncached; a failed read is not kept, so an outage hides the catalogue
-    no longer than it lasts."""
+    other namespaces or another mirror admission, never share one. A failed read is not
+    kept, so an outage hides the catalogue no longer than it lasts."""
     key = (tools.org, tuple(namespaces), reader_digest, mirrored)
-    if reader_digest and (kept := _cards.get(key)) is not None:
+    if (kept := _cards.get(key)) is not None:
         return kept
     started = time.monotonic()
     got = await _read(tools, namespaces)
-    if reader_digest and not got.failed:
+    if not got.failed:
         _cards.put(key, got, started=started)
     return got
 
@@ -92,6 +103,7 @@ async def _read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
     decides corpus mode."""
     step = 1 + CATALOG_NAMESPACES_MAX
     replies: list[dict[str, Any]] = []
+    size = 0
     try:
         for start in range(0, len(namespaces), step):
             chunk = namespaces[start : start + step]
@@ -102,10 +114,12 @@ async def _read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
                 "include_items": True,
                 "fields": list(_FIELDS),
             }
-            replies.append(await tools.read_op("knowledge.catalog", body, max_bytes=_MAX_BYTES))
+            reply, n = await tools.read_op("knowledge.catalog", body, max_bytes=_MAX_BYTES)
+            replies.append(reply)
+            size += n
     except Exception as e:  # noqa: BLE001 — an unread catalogue runs the plan outside corpus mode, never a wider one
         log.info("assistant catalogue unread: %s", error_summary(e))
-        return CatalogueRead((), more=False, failed=True)
+        return CatalogueRead((), more=False, failed=True, size=0)
     cards = tuple(
         card
         for reply in replies
@@ -114,7 +128,8 @@ async def _read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
         for card in listed
         if isinstance(card, dict)
     )
-    return CatalogueRead(cards, any(r.get("truncated") is True for r in replies), failed=False)
+    more = any(r.get("truncated") is True for r in replies)
+    return CatalogueRead(cards, more, failed=False, size=size)
 
 
 async def guide(org: str, namespace: str) -> str | None:

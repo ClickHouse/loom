@@ -719,21 +719,27 @@ items' descriptions. A tier is added only once the tiers above it are whole, and
 entries until the first that does not fit; the last line counts what was left out, and
 says when a reply was cut short that the catalogue lists more sources than the answer
 read. When the source lines alone are over the bound, each description is clipped to an
-equal share; when they are over it without descriptions, the sources are listed in
-order until the bound and the rest counted. Card text is put on one line, so no card
-writes a line of its own. A registration card is not listed.
+equal share; when they are over it without descriptions, the descriptions are left out
+and the sources listed in order until the bound, and the last line counts both. Card
+text is put on one line, so no card writes a line of its own. A registration card is
+not listed.
 
 The guide is the home namespace's current revision, read as its session-start pack reads
-it, under a heading that says the namespace's administrators wrote it and that it is data
-that cannot change the answer's tools, reach or limits. It is cut to
-`assistant_guide_chars` (8,000 characters by default) at its last line break inside the
-bound when that keeps four fifths of it, else at the bound, with a note saying it was
-cut; 0 leaves it out and reads nothing. Only a corpus answer reads the guide, after the
-catalogue read decides the mode. Neither the guide nor the catalogue changes the tools,
-their forced arguments or any bound. A catalogue read that fails leaves a line saying the
-catalogue could not be read, and the answer runs outside corpus mode; a guide read that
-fails leaves a line saying the guide could not be read. Both bounds are read when the
-answer builds its context.
+it. Any writer of the namespace can save it, an agent's token among them, so it is
+stored data like a memory: its text sits inside a `memory` fence
+(`server/memory/domain/prompt_fence.py`) under a heading that says the namespace's
+writers wrote it, gives the fence note and says it cannot change the answer's tools,
+reach or limits. The fence's nonce is an HMAC of the guide's text, so the block stays
+the same while the guide does and the guide's writer cannot forge the closing marker.
+It is cut to `assistant_guide_chars` (8,000 characters by default), fence included, at
+its last line break inside the bound when that keeps four fifths of it, else at the
+bound, with a note after the fence saying it was cut; 0 leaves it out and reads
+nothing. Only a corpus answer reads the guide, after the catalogue read decides the
+mode. Neither the guide nor the catalogue changes the tools, their forced arguments or
+any bound. A catalogue read that fails leaves a line saying the catalogue could not be
+read, and the answer runs outside corpus mode; a guide read that fails leaves a line
+saying the guide could not be read. Both bounds are read when the answer builds its
+context.
 
 The system block is the same for every answer in the namespace while the cards and the
 guide are, so the prompt prefix the provider caches holds: cards in namespace and name
@@ -745,7 +751,9 @@ the reader and whether the answer's token reads mirrored documents, and a guide 
 (`server.auth.context.principal_of`), so two callers, or one caller acting for someone,
 never share a kept catalogue. A failed read is not kept. An edit of a card or the guide
 shows in answers within a minute; `process_cache_entries` bounds the two caches under
-`assistant.catalogue` and `assistant.guide`, 256 entries each by default.
+`assistant.catalogue` and `assistant.guide`, 256 entries each by default. A kept
+catalogue is one reader's copy, so the kept catalogues also weigh at most 16 MB of the
+replies they were read from.
 
 ## Loom's documentation
 
@@ -1348,13 +1356,15 @@ ceiling. A zero cost ceiling refuses calls.
 
 Every answer sends one of two prefixes, as its namespace's catalogue decides: outside
 corpus mode the default tool roster in registry order, then a system block of the
-instructions alone; in [corpus mode](#corpus-mode) the corpus roster, then a system
-block of the instructions, the corpus block, the catalogue and the guide
-([corpus context](#corpus-context)). What differs per caller or question comes after it:
-the caller context line opens the final user message, before the question, and the
-current time ends it. The descriptors are built once per answer and sent unchanged on
-every turn, so the prefix is byte-identical across turns and across answers of the same
-mode on the same provider and model.
+instructions alone, followed by a line saying the catalogue could not be read when it
+could not; in [corpus mode](#corpus-mode) the corpus roster, then a system block of the
+instructions, the corpus block, the catalogue and the guide
+([corpus context](#corpus-context)). What differs per question or answer comes after
+it: the caller context line opens the final user message, before the question, and the
+current time ends it. The catalogue lists what the caller may read, so it differs only
+between callers whose reach differs. The descriptors are built once per answer and sent
+unchanged on every turn, so the prefix is byte-identical across turns and across answers
+of the same mode that read the same catalogue on the same provider and model.
 
 With `assistant_prompt_cache` on (the default), the routes that take explicit markers
 mark the prefix. The `anthropic` route puts `cache_control` on the system block, which

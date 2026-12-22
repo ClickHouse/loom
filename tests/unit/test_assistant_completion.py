@@ -117,7 +117,9 @@ def test_a_failed_check_ends_the_stream_without_a_completion(
 
     monkeypatch.setattr(runtime.citations, "unknown_names", unreadable)
     work = request_work.begin()
-    ticket = runtime.Ticket("acme", "acme-handbook", "answer-token", 1, "viewer", work=work)
+    ticket = runtime.Ticket(
+        "acme", "acme-handbook", "answer-token", 1, "viewer", work=work, reader_digest="reader"
+    )
     turns = ["Deploys freeze on Fridays."]
     answer, events = run_answer(monkeypatch, "hi", turns=turns, ticket=ticket)
     assert events[-1]["error"]["reason"] == "model_failed"
@@ -266,7 +268,13 @@ def test_queue_time_counts_from_arrival_and_duration_from_the_start(
         return {"results": []}
 
     waited = runtime.Ticket(
-        "acme", "acme-handbook", "answer-token", 1, "viewer", received=clock.t - 1.5
+        "acme",
+        "acme-handbook",
+        "answer-token",
+        1,
+        "viewer",
+        received=clock.t - 1.5,
+        reader_digest="reader",
     )
     turns = [Turn(calls=[(SEARCH, {"query": "q"})]), ABSTAIN]
     _, events = run_answer(monkeypatch, "hi", turns=turns, tools_answer=slow, ticket=waited)

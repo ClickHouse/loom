@@ -236,6 +236,7 @@ async def _answer(question: str = QUESTION, *, asker: str = "viewer") -> agent.S
         asker,
         [{"role": "user", "content": question}],
         state,
+        reader_digest="reader",
     ):
         pass
     return state

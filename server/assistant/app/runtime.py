@@ -130,8 +130,8 @@ class Ticket:
     slot_held_by_response: bool = False
     # Who the answer reads as: the caller's principal set digest (`principal_of`), from
     # which its token is delegated. It keys the catalogue the process keeps for the
-    # answer's reads; '' reads it uncached.
-    reader_digest: str = ""
+    # answer's reads, so every ticket names it.
+    reader_digest: str = field(kw_only=True)
 
     def release(self) -> None:
         """Give the answer's slot back unless its response holds it
