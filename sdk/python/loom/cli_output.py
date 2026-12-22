@@ -60,6 +60,8 @@ from loom.session_protection import SessionProtectionUnavailable
 
 # What a request that fails raises, a declared command's withheld answer included.
 FAILURES = (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable)
+# The code of a 404 for a POST to `/v1/<op>` that no route serves.
+UNKNOWN_OP = "UNKNOWN_OP"
 
 
 # The options that select a server, an org, a stored session and the audience its answers
@@ -309,12 +311,13 @@ def report(cmd: str, e: Exception) -> None:
 def refused_call(
     command: str, op: str, e: LoomError, *, what: str, json_out: bool, lines: Sequence[str] = ()
 ) -> int:
-    """A refused call of `op`, and 1. A server without the op (a 404 with no code) gets the
-    line that says it does not serve it, `what` naming whether the call read or changed.
-    Otherwise standard output gets, with --json, the error's code and the server's detail,
-    else `lines`; then standard error gets the server's words and each field the refusal
-    names (`refused_lines`)."""
-    if isinstance(e, NotFound) and not e.detail.get("code"):
+    """A refused call of `op`, and 1. A server without the op gets the line that says it
+    does not serve it, `what` naming whether the call read or changed: its 404 names no
+    code, or `UNKNOWN_OP` from a server that answers a route it lacks itself, which for
+    the one op the command sends can only be that op. Otherwise standard output gets,
+    with --json, the error's code and the server's detail, else `lines`; then standard
+    error gets the server's words and each field the refusal names (`refused_lines`)."""
+    if isinstance(e, NotFound) and e.detail.get("code") in (None, "", UNKNOWN_OP):
         not_served = CLI_TEXT["cli.not_supported"].format(field=op, what=what)
         print(f"{command}: {not_served}", file=sys.stderr)
         return 1

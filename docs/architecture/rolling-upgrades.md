@@ -13832,8 +13832,10 @@ in ClickHouse as before.
      stands in no brackets and its parser, the URL split included, does not refuse
      it. N reads a row N-1 stored with such a remote by the same key and id, adds
      no branch from it (`REMOTE_REFUSED`), and builds no URL of the Forgejo API and
-     no pull request or issue link of a Forgejo entry for it; both builds hand git
-     the remote as stored.
+     no pull request or issue link of a Forgejo entry for it; whether a build starts
+     a clone or a fetch for it is said by the rule "A clone, a fetch or an
+     `ls-remote` of a repository entry starts for a network remote only when
+     `code.repo.add` takes it".
      On both builds the provider of an entry is the one its remote says where the
      parser takes the remote, and the one its name says beside a remote the parser
      refuses. One refusal differs: where N refuses a remote N-1 takes, the refusal
@@ -14647,8 +14649,10 @@ in ClickHouse as before.
      `code.repo.remote_branches` and the check `code.repo.add_branch` makes of an
      operator entry's remote, a network remote that reads as such a name
      (`https://local/<10 hex>/<name>`, `git@local:<10 hex>/<name>`), which N-1 takes;
-     a row N-1 wrote for one is fetched by N from its stored remote, as N-1 fetches
-     it, and N adds no branch to it. With a directory listed that a repository job
+     N adds no branch to a row N-1 wrote for one, and whether a build starts a clone
+     or a fetch for it is said by the rule "A clone, a fetch or an `ls-remote` of a
+     repository entry starts for a network remote only when `code.repo.add` takes
+     it". With a directory listed that a repository job
      mounts, a job of N that reads the local remote of any entry under it mounts the
      listed directory and not the path, so an operator entry whose remote is a link
      under a listed directory to a repository outside it is read by N-1 and not by N.
@@ -15187,6 +15191,55 @@ in ClickHouse as before.
      and that N reads the one sent with `X-Loom-Audience: everyone` for that audience,
      refusing the gate's namespace, which `everyone` does not read, as one that does not
      exist.
+
+667. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
+     remote only when `code.repo.add` takes it** (no migration; no stored form differs):
+     N starts a clone, a fetch or an `ls-remote` for a network remote only when the
+     remote is one `code.repo.add` takes, or an `https://` URL it refuses for its
+     user info alone: a user name, or a user name and a token, that holds no `/`,
+     `?`, `#`, `@`, square bracket, backslash, white space or non-printing character,
+     written or percent-encoded. For any other network remote of an entry, a row of
+     the registry or an operator's, N starts no job and shows the fixed reason
+     `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
+     An entry whose mirror the worker holds records it as the failure of its `fetch`
+     tier (kind `egress`), and Health and `loom doctor` name the entry under
+     `code_tier_failing`. An entry not indexed yet shows it as its stage. An indexed
+     entry on a worker without its mirror shows it in the worker log and the mirror
+     counts. This rule is not asked of a path on the server or a `file:///<path>`
+     URL, which N reads as rule 649 says, an entry added by path among them, nor of
+     an entry another Loom instance indexes, for which neither build starts git.
+     N-1, the build before this rule, starts the job or, for a port written with a
+     digit outside ASCII, fails before one. The row, its key, its id
+     and its mirror are the same on both builds, and neither build rewrites or
+     removes anything. While workers of both builds run passes, a pass on N records
+     the refusal and a pass on N-1 that fetches clears it; a replica of N-1 shows a
+     stage reason N wrote as `git clone failed`, and N's tier record under kind
+     `egress` with its own fix for that kind. The refusal holds on every host once
+     every worker, and every replica that clones or fetches for a read, runs N.
+     Before the upgrade an operator rewrites an entry's `git_remote` that N starts
+     no job for as a path on the server or as a remote `code.repo.add` takes. N
+     starts no job for a network remote `code.repo.add` does not take, other than an
+     `https://` URL it refuses for its user info alone. Among them: `host:path` with
+     no login, a `login@host:path` whose login holds a character outside letters,
+     digits, `_`, `.` and `-`, a scheme other than `https` and `ssh` (`git+ssh://`
+     and `ssh+git://` included), a password under `ssh://`, a query or a fragment, a
+     URL with no repository path, a dot segment in the path, a port that is no
+     number, a host outside ASCII, `git@[address]:path`, a square bracket anywhere
+     but around the address in the host position, written or percent-encoded, an
+     SSH URL whose login holds a percent-encoded `/` or `:`, and a remote that
+     reads as `local/<10 hex>/<name>`, the name of an entry added by path
+     (rule 649). The token goes in
+     `github_token`: an `https://` URL that keeps its user name and token is shown
+     with them to the viewers of the entry's namespace. For an entry added with
+     `code.repo.add` or `code.repo.add_branch` whose remote N starts no job for:
+     where the repository has a remote `code.repo.add` takes, its admin removes the
+     entry, which erases its namespace, and adds it by that remote; where it has
+     none, the operator lists the repository over a path on the server. No fleet
+     gate. After a rollback N-1 starts the jobs again and clears the record at its
+     next pass.
+     `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py` and
+     `tests/unit/test_code_git_proxy_wire.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 667. **Receipt seals, removal markers and signed checkpoints**
      (`350_audit_chain_receipts.sql`, five columns with defaults on

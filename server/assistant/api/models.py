@@ -355,7 +355,7 @@ class AssistantCompletion(BaseModel):
 
 
 # The most calls an answer lists as not checked.
-NOT_CHECKED_MAX: Final = 64
+NOT_CHECKED_MAX: Final = 64  # not a setting: the wire bound of an answer's `not_checked`
 
 
 class AssistantNotChecked(BaseModel):

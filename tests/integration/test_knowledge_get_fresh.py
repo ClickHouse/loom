@@ -17,8 +17,6 @@ import os
 import subprocess
 import sys
 import uuid
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -28,15 +26,13 @@ import pytest
 
 from tests.integration._eventually import wait_until
 from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration.fixtures_live import CREDENTIAL, STORED, fresh_item
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 ROOT = Path(__file__).resolve().parents[2]
-CREDENTIAL = "read-only-source-credential"
 CLOUD = "AKIA" + "Q7" * 8  # a cloud key's shape, which the screen masks
 TAG = chr(0xE0041)  # a tag character, which the screen removes
-STORED = "The plan: the east wing opens on Monday, the west wing on Friday.\n" * 3
-STORED_REVISION = "2026-02-01T09:00:00.000Z"
 
 
 def _rows(ch_client: Any, sql: str, **params: Any) -> list[tuple[Any, ...]]:
@@ -57,67 +53,6 @@ async def _leg_rows(ch_client: Any, org: str, namespace: str) -> list[dict[str, 
             return [json.loads(subject) for (subject,) in rows]
         await asyncio.sleep(0.1)
     return []
-
-
-@asynccontextmanager
-async def _served(
-    mint_test_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch, org: str, ns: str
-) -> AsyncIterator[tuple[httpx.AsyncClient, dict[str, str], str]]:
-    """The server in process with auth on, the namespace registered with a page source
-    `pages` that holds one page, the source's synced copy of that page, and a client with
-    an admin's headers; yields them with the copy's address."""
-    from server.core import background
-    from server.knowledge.app import source_probes
-    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
-    from server.main import app
-    from server.settings import settings
-    from tests.integration import _mirrored_copy
-
-    page_id = str(uuid.uuid4())
-    uri = f"https://notion.example.com/Plan-{page_id}"
-    monkeypatch.setattr(settings, "auth_required", True)
-    monkeypatch.setattr(
-        source_probes, "probe", AsyncMock(return_value=source_probes.Probe(documents=0, items=[]))
-    )
-    token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
-    headers = {"Authorization": f"Bearer {token}"}
-    async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30
-        ) as client:
-            for op, body in (
-                ("namespace.register", {"owner_email": "owner@example.com"}),
-                (
-                    "knowledge.source.add",
-                    {
-                        "name": "pages",
-                        "kind": "notion",
-                        "items": [{"type": "page", "id": page_id}],
-                        "credential": CREDENTIAL,
-                    },
-                ),
-            ):
-                response = await client.post(
-                    f"/v1/{op}", headers=headers, json={"org": org, "namespace": ns, **body}
-                )
-                assert response.status_code == 200, response.text
-            await _mirrored_copy.document(
-                org,
-                ns,
-                uri,
-                STORED,
-                title="Plan",
-                tags=(source_tag("pages"),),
-                actor=SYNC_WORKER_ACTOR,
-                metadata={
-                    "source_kind": "notion",
-                    "source_name": "pages",
-                    "ingested_from": page_id,
-                    "source_revision": STORED_REVISION,
-                },
-            )
-            yield client, headers, uri
-        assert await background.drain_task_sets(timeout_s=10)
 
 
 def _page_now(
@@ -159,7 +94,7 @@ async def test_a_synced_page_answers_its_source_now_and_no_table_keeps_it(
     read_with, blocks_read = _page_now(
         monkeypatch, f"Plan {canary}", f"The plan moved: {canary} opens the east wing."
     )
-    async with _served(mint_test_token, monkeypatch, org, ns) as (client, headers, uri):
+    async with fresh_item(mint_test_token, monkeypatch, org, ns) as (client, headers, uri):
         body = {"org": org, "namespace": ns, "source_uri": uri, "fresh": True}
         response = await client.post("/v1/knowledge.get", headers=headers, json=body)
         plain = await client.post(
@@ -195,7 +130,7 @@ async def test_what_the_source_holds_now_is_served_as_the_screen_serves_it(
     person = mint_test_token(
         org=org, namespaces=["*"], roles=["writer"], subject="ana", is_service_account=False
     )
-    async with _served(mint_test_token, monkeypatch, org, ns) as (client, agent, uri):
+    async with fresh_item(mint_test_token, monkeypatch, org, ns) as (client, agent, uri):
         body = {"org": org, "namespace": ns, "source_uri": uri, "fresh": True}
         answers = [
             await client.post("/v1/knowledge.get", headers=agent, json=body),
@@ -223,7 +158,7 @@ async def test_an_uploaded_document_answers_no_binding_and_reads_no_source(
 
     org, ns = unique_org("get-fresh-upload"), "get-fresh-upload"
     monkeypatch.setattr(notion, "page", AsyncMock(side_effect=AssertionError("read")))
-    async with _served(mint_test_token, monkeypatch, org, ns) as (client, headers, _):
+    async with fresh_item(mint_test_token, monkeypatch, org, ns) as (client, headers, _):
         added = await client.post(
             "/v1/knowledge.add",
             headers=headers,
@@ -249,7 +184,7 @@ async def test_a_source_that_refuses_for_its_rate_answers_rate_limited(
     monkeypatch.setattr(
         notion, "page", AsyncMock(side_effect=notion.RateLimited("slow down", status=429))
     )
-    async with _served(mint_test_token, monkeypatch, org, ns) as (client, headers, uri):
+    async with fresh_item(mint_test_token, monkeypatch, org, ns) as (client, headers, uri):
         body = {"org": org, "namespace": ns, "source_uri": uri, "fresh": True}
         response = await client.post("/v1/knowledge.get", headers=headers, json=body)
 

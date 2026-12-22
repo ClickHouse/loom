@@ -26,15 +26,17 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Required, TypedDict, Unpack
+from urllib.parse import unquote
 
 from server.code.app.index import git_proxy, output_mask
-from server.code.domain.index.remote import remote_host
+from server.code.domain.index.remote import CredentialInUrl, parse_remote, remote_host
 from server.code.domain.index.state import (
     EGRESS_PROXY_REFUSAL,
     EGRESS_REMOTE_REFUSAL,
     GIT_PROXY_SANDBOX_REFUSAL,
     SANDBOX_REQUIRED_REFUSAL,
     UNCHECKED_NETWORK_REFUSAL,
+    UNREAD_REMOTE_REFUSAL,
 )
 from server.core import hosts, readiness
 from server.core.errors import EgressRefused
@@ -1194,12 +1196,67 @@ class SandboxRequiredError(RuntimeError):
     cannot run the sandbox."""
 
 
+# What the user info of an `https://` remote may not hold, written or percent-encoded:
+# the characters a reader of a URL ends its authority or starts its host by, and a space.
+_USER_INFO_MARKS = "/?#@[]\\ "
+
+
+def _refused_for_user_info_alone(remote: str) -> bool:
+    """Whether `parse_remote` refuses the `https://` URL `remote` for its user info and
+    nothing else, the form an operator's entry holds a user name or a token in. The URL
+    without the user info is one the parser takes, and the user info, percent-decoded
+    once, is printable and holds none of `_USER_INFO_MARKS`: the host and the port that
+    follow it are then read alike with it and without."""
+    if not remote.startswith("https://"):
+        return False
+    rest = remote.removeprefix("https://")
+    authority = rest
+    for end in "/?#":
+        authority = authority.partition(end)[0]
+    user_info, at, _host = authority.rpartition("@")
+    decoded = unquote(user_info)
+    if not at or not decoded.isprintable() or any(mark in decoded for mark in _USER_INFO_MARKS):
+        return False
+    try:
+        parse_remote("https://" + rest[len(user_info) + 1 :])
+    except ValueError:
+        return False
+    return True
+
+
+def unread_remote_refusal(job: Mapping[str, object]) -> str:
+    """Why a git job's remote is not one a job is started for, '' when it is, and for a
+    job that names none. `job` is `run_job`'s options, or `gitrepo.remote_access` alone
+    for a caller that asks before it writes anything about the job. A network remote is
+    one `parse_remote` takes, the rule `code.repo.add` asks of a network remote it
+    stores, or an `https://` URL that rule refuses for its user info alone
+    (`_refused_for_user_info_alone`): the host and the port a job is checked by are read
+    from a remote that rule takes. A job that reads a path on this host names no network
+    remote (`gitrepo.remote_access` sorts the two by `gitrepo.is_local_remote`) and is
+    not asked: `local_paths.path_entry_skip` and the mount decide an entry added by
+    path. A fixed sentence that holds no part of the remote."""
+    named: str = getattr(job.get("network_git"), "remote", "")
+    if not named:
+        return ""
+    try:
+        parse_remote(named)
+    except CredentialInUrl:
+        return "" if _refused_for_user_info_alone(named) else UNREAD_REMOTE_REFUSAL
+    except ValueError:
+        return UNREAD_REMOTE_REFUSAL
+    return ""
+
+
 async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     """A repository job: inside the sandbox when the host has one, else a plain
     child process with the same environment, timeout and process-group kill,
     unless LOOM_CODE_SANDBOX_REQUIRED says to refuse instead. Without the
     sandbox a process that left the job's session (setsid) is not killed, and
     while it holds the job's output the job ends as a timeout.
+
+    A job that names a network remote (`network_git`) starts only for a remote
+    `unread_remote_refusal` passes: EgressRefused with `state.UNREAD_REMOTE_REFUSAL`
+    for any other, before the sandbox, the outbound host check or the git proxy is asked.
 
     Network git (`network_git`) under LOOM_CODE_GIT_PROXY_URL runs here, as a plain
     process, with the proxy and its credentials in a copy of the environment
@@ -1214,6 +1271,8 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     or puts it in an error; when one of them is too short to mask, the job's output
     is withheld whole (`_withheld`). stdout as printed stays in the result for the
     tiers' failure classification alone (`JobResult.printed`)."""
+    if refused := unread_remote_refusal(job):
+        raise EgressRefused(refused)
     if sandbox_available():
         done = await run_sandboxed(argv, **job)
     else:
@@ -1325,4 +1384,5 @@ __all__ = [
     "sandbox_state",
     "seccomp_filter",
     "tool_mounts",
+    "unread_remote_refusal",
 ]

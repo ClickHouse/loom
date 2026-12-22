@@ -79,6 +79,7 @@ log = logging.getLogger(__name__)
 AUDIENCE_MIGRATION: Final = 347
 AUDIENCE_HEADER: Final = "X-Loom-Audience"
 # The longest address a person audience names.
+# not a setting: an input bound, the longest a mail address can be
 _ADDRESS_MAX_CHARS: Final = 254
 _ADDRESS: Final = re.compile(r"[^\s@:,]+@[^\s@:,]+")
 

@@ -128,29 +128,63 @@ async def active_sources(
     if not namespaces:
         return []
     if pg.enabled():
-        found = await pg_sources.mirrored_registrations(org, namespaces, mappings=mappings)
         return [
             {k: v for k, v in r.items() if k != "config_json"}
-            for r in found
-            if r["credential_mode"] != "worker"
-            or _assigned(r)
-            or (workers and _copied_worker(str(r["config_json"])))
+            for r in await _pg_active(org, namespaces, workers, mappings=mappings)
         ]
+    return await (ch or _default_client()).query_all(
+        "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, "
+        "owner_subject, worker_subject, "
+        "JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide"
+        f"{', options_json' if mappings else ''} FROM loom.knowledge_sources FINAL "
+        f"WHERE {_active_where(workers)} ORDER BY namespace, name",
+        params={"org": org, "names": sorted(set(namespaces))},
+    )
+
+
+async def holds_active_sources(
+    org: str, namespaces: list[str], *, workers: bool = False, ch: _CHClient | None = None
+) -> bool:
+    """Whether `namespaces` hold a registration `active_sources` returns, read by one
+    statement that stops at the first row."""
+    if not namespaces:
+        return False
+    if pg.enabled():
+        return bool(await _pg_active(org, namespaces, workers))
+    row = await (ch or _default_client()).query_one(
+        f"SELECT 1 AS held FROM loom.knowledge_sources FINAL WHERE {_active_where(workers)} "
+        "LIMIT 1",
+        {"org": org, "names": sorted(set(namespaces))},
+    )
+    return row is not None
+
+
+def _active_where(workers: bool) -> str:
+    """The WHERE of `active_sources` over loom.knowledge_sources, binding `org` and
+    `names`."""
     native = f"NOT {WORKER_HISTORY}"
     rows = (
         f"({native} OR {_COPIED_WORKER} OR {_ASSIGNED_MIRRORED})"
         if workers
         else f"({native} OR {_ASSIGNED_MIRRORED})"
     )
-    return await (ch or _default_client()).query_all(
-        "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, "
-        "owner_subject, worker_subject, "
-        "JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide"
-        f"{', options_json' if mappings else ''} FROM loom.knowledge_sources FINAL "
-        "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
-        f"AND active AND access = 'mirrored' AND {rows} ORDER BY namespace, name",
-        params={"org": org, "names": sorted(set(namespaces))},
+    return (
+        "org = {org:String} AND namespace IN {names:Array(String)} "
+        f"AND active AND access = 'mirrored' AND {rows}"
     )
+
+
+async def _pg_active(
+    org: str, namespaces: list[str], workers: bool, *, mappings: bool = False
+) -> list[dict[str, Any]]:
+    """The Postgres rows `active_sources` returns, each with its `config_json`."""
+    return [
+        r
+        for r in await pg_sources.mirrored_registrations(org, namespaces, mappings=mappings)
+        if r["credential_mode"] != "worker"
+        or _assigned(r)
+        or (workers and _copied_worker(str(r["config_json"])))
+    ]
 
 
 async def listings(
