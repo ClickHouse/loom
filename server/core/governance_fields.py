@@ -128,8 +128,8 @@ _BOT_REDO = "/v1/admin/bots.create"
 BOT_FLAG_COLUMNS_MIGRATION: Final = 321
 _SETTINGS_REDO = "/v1/admin/settings.set"
 _CONSENT_REDO = "delegation.grant"
-# schemas/migrations/333_delegation_consents.sql, which creates the consents table.
-_CONSENTS_SINCE: Final = 333
+# schemas/migrations/334_delegation_consents.sql, which creates the consents table.
+_CONSENTS_SINCE: Final = 334
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}

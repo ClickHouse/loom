@@ -809,7 +809,7 @@ is approved once: a second approval answers 409 and records nothing.
 Nothing is issued until `LOOM_AUTH_DELEGATION_ENABLED` is on: the link answers 403
 `AUTH_INSUFFICIENT` with `reason: delegation_disabled`, and the page says bots cannot use
 Loom as people here. The link, the page and `delegation.grant` also wait until every replica
-runs migration 333 (503 `rollout_incomplete` until then). A replace of a consented bot sends
+runs migration 334 (503 `rollout_incomplete` until then). A replace of a consented bot sends
 `--delegation consented` and its `--redirect-uri` values again, or it is refused unless it
 passes `--clear-flags`, so a key rotation never turns delegation off by omission. To stop
 one bot reading as people, disable it (`loom bot disable`) and create it again with
