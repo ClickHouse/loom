@@ -31,9 +31,12 @@ client's included, or an org admin, never a token that reads as the person
 (`reads_as_creator`), so a bot never lists or revokes the consents of the person it reads
 as. Every row is cut to the caller's org-wide view, the person's own included, so a
 namespace the caller cannot read is never named; the cut is stated in the listing's
-statement, so a consent the view reaches none of is not read at all. A revoke by anyone
-but the consent's person, an org admin whose view reaches it or an admin of a namespace it
-names answers as for an unknown id. The listing's last use is the newest
+statement, so a consent the view reaches none of is not read at all. A view whose
+restricted namespaces cannot be told, or that a failed read cut (a sharing read that fails
+leaves only the caller's own collection), lists nothing: the listing answers 503, never a
+shorter list. A revoke by anyone but the consent's person, an org admin whose view reaches
+it or an admin of a namespace it names answers as for an unknown id; when a check it needed
+could not be read and none passed, that answer counts as the server's failure. The listing's last use is the newest
 `auth.delegation_token` audit row of the consent within 30 days, read on the audit log's
 key; there is no last-use column, since keeping one would write a version of the consent
 at every exchange. That read parses every token row of the org in those 30 days, so its

@@ -252,17 +252,33 @@ async def _person(auth: AuthInfo | None) -> list[str]:
     return await _spellings(auth.org, subject)
 
 
+async def _view_read(auth: AuthInfo, org: str) -> tuple[org_view.OrgWideView | None, bool]:
+    """The caller's org-wide view (None when it cannot be told), and whether a read it
+    needs failed without an outage, which leaves the view cut rather than None
+    (`sharing.readable` keeps only the caller's own collection): what a cut view leaves
+    out was not read as out of reach. A failure noted earlier in the request stays noted."""
+    noted = fail_closed.unreadable()
+    fail_closed.reset()
+    try:
+        return await org_view.org_wide_view(auth, org), fail_closed.unreadable()
+    finally:
+        if noted:
+            fail_closed.note_unreadable()
+
+
 async def _org_view(auth: AuthInfo | None, org: str) -> org_view.OrgWideView | None:
     """The caller's org-wide view, a platform admin's included; None, cutting nothing,
-    only with auth off. 503 while the org's restricted namespaces cannot be told."""
+    only with auth off. 503 while the org's restricted namespaces cannot be told or a read
+    the view needs failed: never a shorter list."""
     if auth is None and not settings.auth_actually_required():
         return None
     if auth is None:
         raise AuthInsufficientError(_NOT_A_PERSON)
-    view = await org_view.org_wide_view(auth, org)
-    if view is None:
+    view, cut = await _view_read(auth, org)
+    if view is None or cut:
         raise BackendUnavailableError(
-            "the restricted namespaces of this org cannot be read yet", retryable=True
+            "the restricted namespaces or shared collections of this org cannot be read yet",
+            retryable=True,
         )
     return view
 
@@ -360,17 +376,7 @@ async def _revoker(auth: AuthInfo | None, c: consent.Consent) -> str:
     except BackendUnavailableError:
         unread = True
     if authz.org_wide_admin(auth, c.org):
-        # A read the view needs that fails without an outage is noted, and the view comes
-        # back cut (`sharing.readable` keeps only the caller's own collection): what it
-        # leaves out was not read as out of reach. A failure noted before stays noted.
-        noted = fail_closed.unreadable()
-        fail_closed.reset()
-        try:
-            view = await org_view.org_wide_view(auth, c.org)
-            cut = fail_closed.unreadable()
-        finally:
-            if noted:
-                fail_closed.note_unreadable()
+        view, cut = await _view_read(auth, c.org)  # a cut view's reach still admits
         if view is not None and _seen(c.namespaces, view):
             return "org_admin"
         unread = unread or view is None or cut
