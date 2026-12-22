@@ -105,8 +105,8 @@ _TEXT = {
     "alias_kept": (
         "Not registered: {name} would serve {source} alias {alias}, which is already {held} "
         "of {kind_word} {other}; remove the alias from {name} in the same write: in "
-        "Structure, by sending `aliases: {rest}`, or by adding `--remove-alias {remove}` to "
-        "`{set}`; or {fix}: in Structure, or with `{command}`."
+        "Structure, or by sending `aliases: {rest}`{by_set}; or {fix}: in Structure, or with "
+        "`{command}`."
     ),
     "alias_seed": (
         "Not registered: with no other relation field set, {name} follows the seed "
@@ -480,7 +480,8 @@ def _unsent_alias(
     alias and the term holding it. Its first fix changes no other term: the same write
     sending `rest`, the aliases the term would serve less `alias`, unless the relation
     verb serves `alias` even so (`_serves_without`), when the write keeps another relation
-    field or alias set. Its second has `other` give the word up."""
+    field or alias set. The `loom ontology set` flag that sends `rest` is named only for a
+    write that command makes. Its second fix has `other` give the word up."""
     commands = _commands(other, input.namespace)
     if theirs is None:
         fix, command = f"retire {other['name']}", commands["retire"]
@@ -492,12 +493,17 @@ def _unsent_alias(
         return "alias_seed", words
     # The write keeps the stored aliases only when it sends none.
     stored_alias = input.aliases is None and alias in ((stored or {}).get("aliases") or ())
+    by_set = ""
+    # `loom ontology set` sends no relation field but aliases: `--remove-alias` added to it
+    # is the same write only for a write it makes, and would drop any other relation field.
+    if set(input.relation_fields()) <= {"aliases"}:
+        own_set = _commands({"kind": input.kind, "name": input.name}, input.namespace)["set"]
+        by_set = f", or by adding `--remove-alias {shlex.quote(alias)}` to `{own_set}`"
     return "alias_kept", {
         **words,
         "source": "its stored" if stored_alias else "the seed relation's",
         "rest": json.dumps(rest, ensure_ascii=False),
-        "remove": shlex.quote(alias),
-        "set": _commands({"kind": input.kind, "name": input.name}, input.namespace)["set"],
+        "by_set": by_set,
     }
 
 

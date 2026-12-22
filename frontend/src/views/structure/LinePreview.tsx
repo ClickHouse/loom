@@ -95,7 +95,7 @@ export function useLinePreview<R>(
   scope: { org: string; namespace: string },
   ask: PreviewAsk | null,
   place: (e: unknown, ask: PreviewAsk) => R | null,
-  typing = false,
+  typing: boolean,
 ): PreviewState<R> {
   const key = ask ? JSON.stringify(ask) : "";
   const [good, setGood] = useState<Rendered | null>(null);
