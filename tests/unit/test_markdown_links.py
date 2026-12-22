@@ -1,5 +1,4 @@
-"""The Markdown page helper: links outside fences, GitHub anchors, docs-site ids and the tags
-and braces the docs site's build stops at."""
+"""The Markdown page helper: links outside fences, GitHub anchors and docs-site ids."""
 
 from __future__ import annotations
 
@@ -7,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.markdown_links import anchors, links, site_ids, uncompiled_tags
+from tests.unit.markdown_links import anchors, bare_angles, links, site_ids
 
 PAGE = """# Install
 
@@ -78,121 +77,70 @@ def test_site_ids_are_the_docs_site_ids() -> None:
     ]
 
 
-DIAGRAM = "```mermaid\nflowchart LR\n```\n\n"
-STEPS = "## 1. Install\n\n"
-ACCEPTED = """A placeholder in a code span, `<name>`, in a wrapped one, `loom get <id>
-<id> --namespace <ns>`, escaped \\<name> and as entities &lt;name&gt;.
+ANGLES = """---
+description: Install Loom in <5 minutes.
+---
 
-<!-- a comment -->
+# Install <version>
 
-<!-- a comment
-over two lines -->
+Send <name>, then <source URI> or <report_id>, while depth<=3 and <5 remain, or a <
+b holds: 1 < 2. <a id="here"></a> breaks<br>here <!-- a <note> -->, at
+<https://example.com>, as `--org <org>`, as a span that `wraps <its>
+line` before <time>, as \\<escaped> and as &lt;entity>.
 
-An autolink <https://example.com/page>, a break<br>here, a < b and SQL <-> C++.
+| Flag | Meaning |
+| --- | --- |
+| `--all` | |
+| `--to <ns>` | Moves to <ns> |
 
-A brace in a code span, `{name}`, escaped \\{name\\}, as entities &#123;name&#125;, closing
-alone } and in a link's destination, [a page](https://example.com/{id}); the two the
-preparation replaces, ({name, value}) and ({name, clear: true}).
-
-Closed elements H<sub>2</sub>O and <b>bold
-over two lines</b>.
-
-<div class="anchors" aria-hidden="true">
-  <a id="one"></a>
-</div>
-
-<details>
-<summary>Summary</summary>
-
-Body with `<name>`.
-
-- An item with `<id>`.
-
-</details>
-
-| Cell           | Cell         |
-| -------------- | ------------ |
-| `a \\| <name>` | <sup>1</sup> |
-| less than <    | a < b        |
-
-```text
-<name> in a fence
+```bash
+loom --org <org>
 ```
+
+    loom --org <org>
+
+<div class="note">
+<detail> or <!-- a <hidden>
+one --> or a < b
+</div>
 """
 
 
-# Each case is what the site's own preparation and compiler do with it on a real page: a
-# case with stops fails the compile at the first of them, a case with none compiles.
-ON_A_DIAGRAM_PAGE = [
-    ('It reads "live source\n<name>", and more.', [(6, "<name>")]),
-    ("The phrase is <leg words> here.", [(5, "<leg words>")]),
-    ("Keep <3 rows.", [(5, "<3")]),
-    ("An arrow, A <-> B.", [(5, "<->")]),
-    ("Less than <", [(5, "<")]),
-    ("<details>\n\nBody.", [(5, "<details>")]),
-    ("Bold <b>starts\n\nhere</b>.", [(5, "<b>"), (7, "</b>")]),
-    ("- An item\n  <details>\n\n</details>", [(6, "<details>"), (8, "</details>")]),
-    # A line that holds only a tag is a block of its own, also inside a wrapped code span.
-    ("Run `loom get\n<id>\n--namespace x` now.", [(6, "<id>")]),
-    # MDX has no indented code, and a pipe ends a table cell also inside a code span.
-    ("Indented by four spaces:\n\n    <thing> here.", [(7, "<thing>")]),
-    ("| Command | Reads |\n| --- | --- |\n| `loom get | <name>` | x |", [(7, "<name>")]),
-    # A `{` opens a JavaScript expression: one that does not parse, one that names nothing
-    # defined, also in a link's text, and one that never closes, also at the end of a cell.
-    ("It takes {name: 1} here.", [(5, "{name: 1}")]),
-    ("Call POST /v1/{op} now.", [(5, "{op}")]),
-    ("See [the {op} page](https://example.com/page).", [(5, "{op}")]),
-    ("An open { brace.", [(5, "{")]),
-    ("| Left | Right |\n| --- | --- |\n| open { | y |", [(7, "{")]),
-    # No numbered steps, so nothing escapes an uppercase placeholder.
-    ("Set <NAME> first.", [(5, "<NAME>")]),
-    # What the preparation leaves as written: an autolink after a parenthesis, an email
-    # one, a void element over two lines, a comment that never closes, and an autolink
-    # it takes for code because it masks code one line at a time.
-    ("See (<https://example.com>) here.", [(5, "<https://example.com>")]),
-    ("Write to <team@example.com>.", [(5, "<team@example.com>")]),
-    ('An <img\nsrc="a.png"> here.', [(5, '<img\nsrc="a.png">')]),
-    ("An open <!-- comment", [(5, "<!--")]),
-    (
-        "A `wrapped\nspan` then <https://example.com> and `more`.",
-        [(6, "<https://example.com>")],
-    ),
-    (ACCEPTED, []),
-]
-BY_KIND_OF_PAGE = [
-    # Numbered steps and the landing page are MDX with uppercase placeholders escaped.
-    (STEPS + ACCEPTED + "\nSet <NAME> on <YYYY-MM-DD>.\n", False, []),
-    (STEPS + "Run it with <thing> now.\n", False, [(3, "<thing>")]),
-    (STEPS + "A `wrapped\nspan` then <NAME> and `more`.\n", False, [(4, "<NAME>")]),
-    ("Set <NAME> first.\n", True, []),
-    ("Run it with <thing> now.\n", True, [(1, "<thing>")]),
-    # An admonition makes the page MDX.
-    ('!!! note "Title"\n    Body.\n\nRun it with <thing> now.\n', False, [(4, "<thing>")]),
-    # Any other page stays Markdown: a diagram shown inside a longer fence and a numbered
-    # heading inside a list item or an HTML block change nothing.
-    ("Run it with <thing> now.\n", False, []),
-    ("````markdown\n" + DIAGRAM + "````\n\nRun it with <thing> now.\n", False, []),
-    ("- An item\n\n  ## 1. Nested\n\nRun it with <thing> now.\n", False, []),
-    ("<div>\n## 1. In HTML\n</div>\n\nRun it with <thing> now.\n", False, []),
-    # A brace stops a page with steps as it stops one with a diagram, and no other page.
-    (STEPS + "Call POST /v1/{op} now.\n", False, [(3, "{op}")]),
-    ("Call POST /v1/{op} now.\n", False, []),
-]
+def test_bare_angles_are_the_placeholders_and_comparisons_outside_code() -> None:
+    assert bare_angles(ANGLES) == [
+        (5, "<version>"),
+        (7, "<name>"),
+        (7, "<source URI>"),
+        (7, "<report_id>"),
+        (7, "<=3"),
+        (7, "<5"),
+        (10, "<time>"),
+        (15, "<ns>"),
+        (24, "<detail>"),
+    ]
 
 
-@pytest.mark.parametrize(("body", "stops"), ON_A_DIAGRAM_PAGE)
-def test_a_page_with_a_diagram_stops_at_a_tag_mdx_cannot_pair(
-    tmp_path: Path, body: str, stops: list[tuple[int, str]]
+@pytest.mark.parametrize(
+    ("page", "bare"),
+    [
+        pytest.param("Fewer than <\n", [(1, "<")], id="at the end of a paragraph"),
+        pytest.param("Fewer than <*n* or <`n`.\n", [(1, "<"), (1, "<")], id="before markup"),
+        pytest.param("Fewer than <\nthis, or <  \nthat.\n", [], id="before a line break"),
+        pytest.param("An open <a href, or <br.\n", [(1, "<a"), (1, "<br.")], id="no tag"),
+        pytest.param("![the <shot> view](shot.png)\n", [(1, "<shot>")], id="an image's label"),
+        pytest.param(
+            "Run `loom <id>`\n<id> names it, as ` a `` <b> `` c `\n<b> does.\n",
+            [(2, "<id>"), (3, "<b>")],
+            id="on the line after a code span that holds the same",
+        ),
+        pytest.param(
+            "| A | B | C |\n| --- | --- | --- |\n| `a | <b>` | `a \\| <c>` |\n",
+            [(3, "<b>")],
+            id="a table cell ends a code span at a pipe",
+        ),
+    ],
+)
+def test_bare_angles_follow_the_page_as_markdown_reads_it(
+    page: str, bare: list[tuple[int, str]]
 ) -> None:
-    page = tmp_path / "page.md"
-    page.write_text(DIAGRAM + body + "\n")
-    assert uncompiled_tags(page) == stops
-
-
-@pytest.mark.parametrize(("text", "landing", "stops"), BY_KIND_OF_PAGE)
-def test_only_a_page_the_site_compiles_as_mdx_has_stops(
-    tmp_path: Path, text: str, landing: bool, stops: list[tuple[int, str]]
-) -> None:
-    page = tmp_path / "page.md"
-    page.write_text(text)
-    assert uncompiled_tags(page, landing=landing) == stops
+    assert bare_angles(page) == bare
