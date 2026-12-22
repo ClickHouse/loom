@@ -598,14 +598,14 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   once the pass has run to its end with every write landed, so a resumed run, or a rerun
   after an interrupted pass, still runs it. A `--limit` sample never clears it: its pass
   resolved the sample's files only, so the next full run runs the whole pass. A file
-  whose parse ran and failed in the pass is skipped and keeps its edges, as the index
-  phase kept it. Any other file that fails in the pass, or in that second resolution, is
-  named on stderr and counted in `errors`, once for each of the index phase, the pass and
-  the rounds of the second resolution it fails in: a parse that timed out or could not
-  run, an extraction that failed, a read that timed out. It does not keep the pass owed,
-  whatever made it fail, and also when the errors make the command exit 1. A full rerun
-  runs the pass again, as `--edges-second-pass` does on any run; a rerun with
-  `--no-edges-second-pass` skips it.
+  whose parse ran and failed in the pass, including one that ran past its limit, is
+  skipped and keeps its edges, as the index phase kept it. Any other file that fails in
+  the pass, or in that second resolution, is named on stderr and counted in `errors`,
+  once for each of the index phase, the pass and the rounds of the second resolution it
+  fails in: a parse that could not run, an extraction that failed, a read that timed
+  out. It does not keep the pass owed, whatever made it fail, and also when the errors
+  make the command exit 1. A full rerun runs the pass again, as `--edges-second-pass`
+  does on any run; a rerun with `--no-edges-second-pass` skips it.
   The `code_ingest` worker's first index of a self-service entry ends with the same pass,
   so both builders store the same edges for a commit, but for the confidence of a few
   inherited calls (see `--workers` above) and for the edges that bind to rows of a tree

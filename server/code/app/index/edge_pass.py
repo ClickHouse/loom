@@ -225,7 +225,8 @@ class _Resolver:
                 logger.warning("edge pass: %s %s: %s", self.cfg.label, path, e)
                 return
         # An extraction that failed is returned, not raised. A parse that ran and
-        # failed is skipped: the index phase kept the file, and its live edges stay.
+        # failed, including one that ran past its limit, is skipped: the index phase kept
+        # the file, and its live edges stay. Only a parse that could not run is counted.
         if stats.error and not stats.skipped:
             self.failed.append(path)
             logger.warning("edge pass: %s %s: %s", self.cfg.label, path, stats.error)

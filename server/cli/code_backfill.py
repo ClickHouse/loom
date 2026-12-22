@@ -277,7 +277,9 @@ class _Run:
                 print(f"  ! second pass {path}: {type(e).__name__}: {e}", file=sys.stderr)
                 return
             # An extraction that failed is returned, not raised. A parse that ran and
-            # failed is skipped: the index phase kept the file, and its live edges stay.
+            # failed, including one that ran past its limit, is skipped: the index phase
+            # kept the file, and its live edges stay. Only a parse that could not run is
+            # counted.
             if stats.error and not stats.skipped:
                 self.edges["errors"] += 1
                 print(f"  ! second pass {path}: {stats.error}", file=sys.stderr)

@@ -35,7 +35,6 @@ from server.code.app.index.ingest_headers import forget_header
 from server.code.app.index.ingest_parse import (
     _facets_ride_symbols,
     _statement_records_on,
-    parse_timed_out,
     parse_with_outcome,
 )
 from server.code.app.index.ingest_reconcile import (
@@ -195,7 +194,9 @@ async def ingest_file(
     left alone (no reads, no embedding, no description) and just edges + declined sites
     are re-derived and key-diffed. A file whose parse degrades in this mode writes
     nothing: a parser fault must not retire edges the last full ingest derived. It is
-    `skipped` unless its parse timed out or could not run, which a later parse may change."""
+    `skipped` when its parse ran and failed, including one that ran past its limit: the
+    same source fails the same way again. Only a parse that could not run is not
+    `skipped`, so the caller retries and counts it."""
     stats = FileIngestStats(path=path, edges_only=edges_only)
     rules = denylist if denylist is not None else default_denylist()
     refused, declared_only = await _refused(
@@ -220,7 +221,7 @@ async def ingest_file(
         return stats
     if edges_only:
         if stats.error:
-            stats.skipped = ran and not parse_timed_out(stats.error)
+            stats.skipped = ran
             return stats
         await _reconcile_edges_and_misses(repo, org, ns, pf, path, commit_sha, stats)
         return stats

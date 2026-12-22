@@ -14,7 +14,7 @@ import pytest
 
 from server.cli import code_backfill
 from server.cli.code_backfill import edge_pass_owed
-from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout
+from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout, _not_ran
 from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
 from tests.unit.code_fixtures import free_leases, repo_config
 
@@ -149,27 +149,23 @@ async def test_a_parse_the_edges_only_ingest_declined_is_not_an_error(
     assert code_backfill.backfill_index_exit_code(1, run.edges["errors"]) == 0
 
 
-def _not_ran(e: BaseException) -> BaseException:
-    e.ran = False  # type: ignore[attr-defined]
-    return e
-
-
 @pytest.mark.parametrize(
     ("error", "errors"),
     [
-        pytest.param(lambda: ParseTimeout("parse ran past 1 CPU seconds"), 1, id="timeout"),
+        pytest.param(lambda: ParseTimeout("no answer", ran=False), 1, id="timeout-not-ran"),
         pytest.param(lambda: LockGaveUp("the wait for the lock ran out"), 1, id="lock"),
         pytest.param(lambda: _not_ran(RuntimeError("the parse process failed")), 1, id="not-ran"),
         pytest.param(lambda: ValueError("grammar failed"), 0, id="ran"),
+        pytest.param(lambda: ParseTimeout("parse ran past 1 CPU seconds"), 0, id="timeout"),
     ],
 )
 @pytest.mark.asyncio
-async def test_an_edges_only_parse_that_timed_out_or_did_not_run_is_an_error(
+async def test_an_edges_only_parse_that_did_not_run_is_an_error(
     monkeypatch: pytest.MonkeyPatch, error: Any, errors: int
 ) -> None:
-    """A parse that timed out or could not run may pass on a later run: the file counts
-    as an error, so the run's exit code says its edges were not resolved. One that ran
-    and failed fails the same way again, and is skipped."""
+    """A parse that could not run may pass on a later run: the file counts as an error,
+    so the run's exit code says its edges were not resolved. One that ran and failed,
+    including one that ran past its limit, fails the same way again, and is skipped."""
     from server.code.app.index import ingest_parse
 
     def parse(path: str, source: bytes) -> Any:
