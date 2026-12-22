@@ -891,10 +891,23 @@ async def test_a_call_sets_the_start_and_keeps_the_end(wired, by_id: bool) -> No
 @_BOTH_OPS
 @pytest.mark.asyncio
 async def test_clear_valid_to_reopens_the_row(wired, by_id: bool) -> None:
-    ch = wired([_cand(_ID_A)], _row(valid_at=_START, valid_to=_END))
-    assert (await _revise(by_id, clear_valid_to=True)).updated
+    # The row is expired too (`_END` is past), so the reopening also needs `revive`, which
+    # clears the expiry on the version row and the search document alike.
+    ch = wired([_cand(_ID_A)], _row(valid_at=_START, valid_to=_END, expires_at=_END))
+    assert (await _revise(by_id, clear_valid_to=True, revive=True)).updated
     version, document = _written(ch)
-    assert [(r["valid_at"], r["valid_to"]) for r in (version, document)] == [(_START, None)] * 2
+    assert [(r["valid_at"], r["valid_to"], r["expires_at"]) for r in (version, document)] == [
+        (_START, None, None)
+    ] * 2
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_revive_clears_the_expiry_on_the_version_and_the_document(wired, by_id: bool) -> None:
+    ch = wired([_cand(_ID_A)], _row(expires_at=_END))
+    assert (await _revise(by_id, revive=True)).updated
+    version, document = _written(ch)
+    assert [r["expires_at"] for r in (version, document)] == [None, None]
 
 
 @_BOTH_OPS

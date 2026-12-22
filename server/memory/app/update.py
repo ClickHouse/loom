@@ -503,8 +503,8 @@ def _update_embedding_row(
     """The loom.memory_embeddings row mirroring an update's version row `memory_row`.
 
     Each column the version row decides (value, run, confidence, tags, concepts, validity,
-    status, provenance, attestation) is read from it; the rest are carried from `existing`, else
-    FINAL surfaces zeroed columns over the prior real values."""
+    expiry, status, provenance, attestation) is read from it; the rest are carried from
+    `existing`, else FINAL surfaces zeroed columns over the prior real values."""
     import server.memory.store as memory_repo
     from server.memory.domain.trust import CONFIRMED_STATES, verification_state
 
@@ -529,7 +529,7 @@ def _update_embedding_row(
         created_at=naive_utc_now(),
         valid_at=memory_row["valid_at"],
         valid_to=memory_row["valid_to"],
-        expires_at=getattr(existing, "expires_at", None),
+        expires_at=memory_row["expires_at"],
         tags=memory_row["tags"],
         entities=list(memory_row["entities"]),
         files=list(getattr(existing, "files", None) or []),
