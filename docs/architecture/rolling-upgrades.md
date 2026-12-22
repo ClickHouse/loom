@@ -14489,7 +14489,30 @@ in ClickHouse as before.
      `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the
      mixed-version gate does not check this rule.
 
-645. **The ledger's digest of a call leaves its credential out** (no migration, no
+645. **A session whose stored identity provider token does not open ends at its
+     refresh, and with single sign-on off so does one that carries a verified email**
+     (`oauth._refresh_session`, `oauth.issue_first_tokens`; no migration, no stored
+     form): on N a refresh of a session whose stored identity provider refresh token
+     opens with neither `LOOM_JWT_SECRET` nor `LOOM_JWT_SECRET_PREVIOUS` is refused and
+     its refresh token retired, so no build serves that token again, and a code or a
+     device grant whose token does not open is refused at its exchange and stays spent.
+     With single sign-on off, N refuses the refresh of a grant that came through no org
+     connection and carries a verified email as it refuses one that holds a token, and
+     retires its refresh token the same way. On N a sign-in in flight whose record holds
+     a token that does not open starts again at the account link, the org-host hand-off
+     and the org chooser, and its connect approval mints no code. A device approval in
+     flight when the root secret is replaced answers the expired page on both builds,
+     since the user code that finds its record is keyed with that secret, and its device
+     code lapses; N saves an approval whose record it finds with a token that does not
+     open as a denial, which every build answers `access_denied`. A call is answered by
+     the build of the replica it reaches, so each holds for every call once every replica
+     runs N. A refresh grant, a code, a device grant and a sign-in record are the same on
+     both builds, and the mark of a token that does not open is computed at each read
+     and stored nowhere, so a rollback needs no step. `tests/unit/test_device_login.py`,
+     `tests/unit/test_platform_signin.py` and `tests/unit/test_secrets_at_rest.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+646. **The ledger's digest of a call leaves its credential out** (no migration, no
      statement; the stored form is `args['_sha256']` of a `loom.agent_events` row): N
      builds the `args` map of a call without the input fields its op marks as carrying a
      credential, at any depth, without every argument that an op which takes a
