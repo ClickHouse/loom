@@ -56,9 +56,9 @@ from server.live.domain.model import (
     LegContext,
     LegFailure,
     LegStats,
-    Limits,
     Operation,
     SourceRow,
+    estimate_ceiling,
 )
 from server.live.domain.spec import statement_of, window_of
 from server.live.store import remote_clickhouse
@@ -646,13 +646,6 @@ def _raised(
 # ---- the estimate
 
 
-def estimate_ceiling(op: Operation | None, limits: Limits) -> int:
-    """The most rows a call may read: the lower of its operation's own bound and the live
-    source's, the live source's alone for an ad hoc statement (`op` None)."""
-    own = op.estimate_max_rows if op is not None else None
-    return min(limits.estimate_max_rows, own or limits.estimate_max_rows)
-
-
 async def estimate(
     row: SourceRow, ctx: LegContext, sql: str, params: Mapping[str, Any], op: Operation | None
 ) -> tuple[Estimate, bool]:
@@ -919,19 +912,7 @@ async def _after_estimate(
         upstream_calls=before + 1,
         remote_query_id=sent["query_id"],
     )
-    stopped = builder.stopped
-    if stopped == "budget" and builder.rows == 0:
-        return EngineAnswer(stats=stats, state="skipped", reason="budget", estimate=shown)
-    cut = stopped in ("bytes", "budget")
-    return EngineAnswer(
-        table=builder.build(exact=stopped is None),
-        bytes=builder.bytes,
-        stats=stats,
-        state="cut_off" if cut else "searched",
-        reason="bytes" if cut else None,
-        as_of=as_of,
-        estimate=shown,
-    )
+    return builder.answer(stats=stats, as_of=as_of, estimate=shown)
 
 
 async def run_operation(leg: Leg, ctx: LegContext) -> EngineAnswer:

@@ -728,12 +728,18 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
   to 13 read the catalog on the login's connection in one read-only transaction, each
   statement under its own savepoint and `SET LOCAL statement_timeout = '10s'`, and
   `server/live/domain/pgcheck.py` judges them: read-only by default, no attribute that
-  bypasses privileges, no listed predefined role, no write privilege on a table or
-  sequence, no `SELECT` outside the objects, no `CREATE` on a schema or the database, no
-  foreign server or `dblink` function it may use, a statement timeout of the role's own
-  at most `max_execution_s`, a connection limit of 1 to 32, and each object readable. A failing item names up to 10
-  of what it found and the statements that fix them, every name quoted. A catalog read
-  that fails fails its item as unread.
+  bypasses privileges, no listed predefined role and no other role it can switch to with
+  `SET ROLE`, no write privilege on a table or sequence, no `SELECT` outside the objects,
+  no `CREATE` on a schema or the database, no foreign server or `dblink` function it may
+  use, a statement timeout of the role's own at most `max_execution_s`, a connection
+  limit of 1 to 32, and each object readable, a column grant included, its readable
+  columns alone described. A failing item names up to 10 of what it found and the
+  statements that fix them, every name quoted. A catalog read that fails fails its item
+  as unread. A login the role's connection limit refuses runs no check: add, rotate and
+  approve answer 503 `connections_in_use` and store nothing, and a re-check writes only
+  `checked_at`, as a run cut at its bound does. A re-add that changes `database` moves
+  the source, as another host does: the database decides which tables a connection
+  sees.
 - **Calls.** A pool per (org, source id, generation, pinned address) and process, at
   most 64, up to `limits.max_in_flight` connections each, opened as calls need them and
   closed after 60 s idle. A call draws on the upstream budget before it takes a
@@ -748,7 +754,9 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
   alone, and no server message is logged or answered.
 - **Golden check.** Each operation, bound to its golden parameters, is prepared in one
   read-only transaction on one connection; the attributes the server describes must
-  equal the declared columns, one row is fetched, and the transaction rolls back.
+  equal the declared columns, one row is fetched, and the transaction rolls back. The
+  connection follows a call's rule: a plain one to an address that is not loopback fails
+  the TLS item, and a deadline met after the login fails the golden item as `timeout`.
 
 ### Specs and approval
 

@@ -466,6 +466,12 @@ def name_of(token: Token) -> str:
     return token.text[1:-1].replace(quote * 2, quote)
 
 
+def unqualified_in(database: str, dialect: Dialect) -> str:
+    """Where an unqualified table name is read: the live source's `database` on ClickHouse,
+    and on Postgres the `public` schema, which the default search path reads."""
+    return "public" if dialect == "postgres" else database
+
+
 def qualify(name: str, default_db: str) -> str:
     """`name` as `db.table`, an unqualified one in `default_db`; its case kept, as
     ClickHouse matches table names."""

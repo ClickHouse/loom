@@ -67,6 +67,9 @@ OTHER_HOST_FUNCTIONS: Final = (
 _WRITES: Final = ("INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 # The server version from which a table has the MAINTAIN privilege.
 _MAINTAIN_SINCE: Final = 170000
+# The server version from which a membership may be granted without the right to
+# `SET ROLE` to it (`WITH SET FALSE`); before it every membership carries that right.
+_SET_OPTION_SINCE: Final = 160000
 # A relation as the checks name it: the tables, partitioned tables, views, materialized
 # views and foreign tables outside the system schemas.
 _RELATIONS: Final = (
@@ -91,10 +94,6 @@ TIMEOUT_SQL: Final = (
 ROLE_SQL: Final = (
     "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication, rolconnlimit "
     "FROM pg_roles WHERE rolname = current_user"
-)
-LISTED_ROLES_SQL: Final = (
-    "SELECT r.rolname FROM pg_roles r WHERE r.rolname = ANY($1::text[]) "
-    "AND pg_has_role(current_user, r.oid, 'MEMBER') ORDER BY 1"
 )
 SELECT_OUTSIDE_SQL: Final = (
     "SELECT n.nspname AS schema, c.relname AS name "
@@ -123,7 +122,7 @@ OTHER_HOSTS_SQL: Final = (
 OBJECTS_SQL: Final = (
     "SELECT n.nspname AS schema, c.relname AS name, c.relkind::text AS kind, "
     "obj_description(c.oid, 'pg_class') AS comment, "
-    "has_table_privilege(current_user, c.oid, 'SELECT') AS readable "
+    "has_any_column_privilege(current_user, c.oid, 'SELECT') AS readable "
     "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
     f"WHERE {_RELATIONS} AND (n.nspname || '.' || c.relname) = ANY($1::text[]) "
     "ORDER BY 1, 2"
@@ -137,8 +136,24 @@ COLUMNS_SQL: Final = (
     "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
     "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped "
     f"WHERE {_RELATIONS} AND (n.nspname || '.' || c.relname) = ANY($1::text[]) "
+    "AND has_column_privilege(current_user, c.oid, a.attnum, 'SELECT') "
     f"ORDER BY 1, 2, a.attnum LIMIT {COLUMNS_READ_MAX}"
 )
+
+
+def listed_roles_sql(server_version_num: int) -> str:
+    """The statement that lists the roles the login must not reach: a listed predefined
+    role it is a member of in any way, and any other role it can switch to with `SET ROLE`,
+    which a read-only transaction allows. The other items read the login's own privileges,
+    and those of the roles it inherits, so a role it can switch to without inheriting it
+    (`WITH INHERIT FALSE`, a `NOINHERIT` login) would escape them."""
+    switch = "SET" if server_version_num >= _SET_OPTION_SINCE else "MEMBER"
+    return (
+        "SELECT r.rolname FROM pg_roles r WHERE r.rolname <> current_user "
+        "AND ((r.rolname = ANY($1::text[]) AND pg_has_role(current_user, r.oid, 'MEMBER')) "
+        f"OR pg_has_role(current_user, r.oid, '{switch}')) "
+        f"ORDER BY 1 LIMIT {LISTED_MAX}"
+    )
 
 
 def write_privileges_sql(server_version_num: int) -> str:
@@ -205,9 +220,11 @@ def role_attributes(role: Mapping[str, Any], login: str) -> CheckResult:
 
 
 def listed_roles(names: Sequence[str], login: str) -> CheckResult:
-    """Item 6: the role is a member of no listed predefined role."""
+    """Item 6: the role is a member of no listed predefined role and can switch to no
+    other role (`listed_roles_sql`)."""
     fix = _fix([f"REVOKE {pg_ident(n)} FROM {pg_ident(login)};" for n in names])
-    return _result("pg_listed_roles", not names, subject=_subject(names), fix=fix)
+    capped = len(names) >= LISTED_MAX
+    return _result("pg_listed_roles", not names, subject=_subject(names, capped=capped), fix=fix)
 
 
 def write_privileges(rows: Sequence[Mapping[str, Any]], login: str) -> CheckResult:
@@ -300,9 +317,10 @@ def objects_result(
     login: str,
 ) -> tuple[CheckResult, str]:
     """Item 13 and the objects' description: (whether every registered table exists and
-    the role reads it, the description as JSON). `tables` are `OBJECTS_SQL`'s rows and
-    `columns` `COLUMNS_SQL`'s; a column read that stopped at `COLUMNS_READ_MAX` marks the
-    tables it cut."""
+    the role reads it, or some of its columns, the description as JSON, which names the
+    columns the role reads). `tables` are `OBJECTS_SQL`'s rows and `columns`
+    `COLUMNS_SQL`'s; a column read that stopped at `COLUMNS_READ_MAX` marks the tables it
+    cut."""
     found = {
         f"{t['schema']}.{t['name']}": {
             "database": t["schema"],

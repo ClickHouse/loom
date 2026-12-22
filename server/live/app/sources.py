@@ -109,6 +109,10 @@ APPROVE_CHECK_S: Final = 60.0
 _FINDINGS_MAX: Final = 20
 # The `reason` of every add refusal that asks for the credential.
 CREDENTIAL_REQUIRED: Final = "credential_required"
+# Why a re-check wrote no verdict: cut at `CHECKLIST_S`, or its login refused at the
+# login's connection limit. Each is the metric's `reason` too.
+_CUT: Final = "timeout"
+_BUSY: Final = "connections_in_use"
 _OTHER_ENGINE = "remove this source first to register another engine under its name"
 _CHANGED = "the source changed while it was checked; nothing was stored; send it again"
 _CHANGED_UNDER_CHECK = "the source changed while it was checked; nothing was stored; check it again"
@@ -298,9 +302,12 @@ async def _checked(
     return results, version, objects_json
 
 
-def _moved(candidate: Candidate, head: SourceRow) -> bool:
+def _moved(a: EngineAdapter, candidate: Candidate, head: SourceRow) -> bool:
     """Whether `candidate` connects to another target than `head`: another host, port,
-    TLS, login or replica hosts."""
+    TLS, login or replica hosts, or another database where the engine logs in to one
+    (`EngineAdapter.database_moves`)."""
+    if a.database_moves and candidate.database != head.database:
+        return True
     return checklist.target(candidate) != checklist.target(head)
 
 
@@ -495,7 +502,7 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
     # any connection.
     wanted = bool(input.ad_hoc_sql) if "ad_hoc_sql" in sent else None
     # The claim below refuses a head other than `live`, so this holds for the head too.
-    moved = live is not None and _moved(candidate, live)
+    moved = live is not None and _moved(a, candidate, live)
     ad_hoc = _ad_hoc_switch(current_auth(), org, wanted, live, moved=moved)
     needed = a.needs_secret(candidate)
     secret = _secret(merged, live, needed, moved=moved)
@@ -552,7 +559,7 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
     if not a.needs_secret(candidate):
         raise ValidationError("this source holds no credential")
     # The claim below refuses a head other than `old`, so this holds for the head too.
-    moved = _moved(candidate, old)
+    moved = _moved(a, candidate, old)
     ad_hoc_sql, ad_hoc_sql_by = _ad_hoc_switch(current_auth(), org, None, old, moved=moved)
     results, version, objects_json = await _checked(a, candidate, input.credential)
     async with registrations.writing(org, ns):
@@ -579,12 +586,11 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
     return await _answer(SourceRow.of(row))
 
 
-async def _rechecked(
-    a: EngineAdapter, head: SourceRow
-) -> tuple[list[CheckResult], str, str] | None:
+async def _rechecked(a: EngineAdapter, head: SourceRow) -> tuple[list[CheckResult], str, str] | str:
     """The engine's checklist on the stored registration within `CHECKLIST_S`: (results,
-    version, objects' description), or None when the run was cut. A stored credential
-    that cannot be opened fails the login with no connection."""
+    version, objects' description), or why it judged nothing: `_CUT` for a run cut at the
+    bound, `_BUSY` for a login refused at the login's connection limit. A stored
+    credential that cannot be opened fails the login with no connection."""
     c = checklist.candidate_of(head)
     secret = ""
     if a.needs_secret(c):
@@ -595,17 +601,28 @@ async def _rechecked(
         async with asyncio.timeout(CHECKLIST_S):
             return await a.checklist(c, secret, principal=checklist.SERVICE_PRINCIPAL)
     except TimeoutError:
-        return None
+        return _CUT
+    except checklist.ConnectionsInUse:
+        return _BUSY
 
 
-def _timeout_text(row: SourceRow) -> str:
+def _not_judged(why: str, row: SourceRow) -> ValidationError | checklist.ConnectionsInUse:
+    """The refusal of a re-check that judged nothing (`_rechecked`), saying until when the
+    last passing check stands."""
     _, expires = registrations.serving_state(row, utc_now())
     stands = (
         f"the last passing check stands until {as_aware_utc(expires):%Y-%m-%d %H:%M} UTC."
         if expires is not None
         else "this live source has no passing check."
     )
-    return f"The checklist did not finish within {CHECKLIST_S:.0f} seconds; {stands}"
+    if why == _BUSY:
+        return checklist.ConnectionsInUse(
+            f"The login's connection limit is in use, so the checklist did not run; {stands}"
+        )
+    return ValidationError(
+        f"The checklist did not finish within {CHECKLIST_S:.0f} seconds; {stands}",
+        reason="check_timeout",
+    )
 
 
 async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, Any] | None:
@@ -614,7 +631,9 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
     registration is gone, or changed or went while it was checked, so nothing was written.
     A failed run keeps the stored `check_ok_at` and objects, so a refused registration's
     age is never restarted; a run cut at `CHECKLIST_S` writes only `checked_at`, which puts
-    the registration behind the others due, and refuses with `check_timeout`. With
+    the registration behind the others due, and refuses with `check_timeout`, and so does
+    a run whose login the target refused at the login's connection limit, which refuses
+    with `ConnectionsInUse`: a busy role is no verdict on the registration. With
     `notify`, every run that reads refused tells the owners (`notices.notify_owner`): the
     inbox keeps one notice per registration and UTC day, and the audit row and the metric
     count the turn to refused once. Under `enforce` with the implicit listing on it refuses
@@ -646,10 +665,10 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
             return None
         now = naive_utc_now_ms()
         actor = writer_actor(SYSTEM_ACTOR)
-        if ran is None:
+        if isinstance(ran, str):
             await registrations.write_next(current, started, checked_at=now, actor=actor)
-            metrics.record_live_check_failure(reason="timeout")
-            raise ValidationError(_timeout_text(current), reason="check_timeout")
+            metrics.record_live_check_failure(reason=ran)
+            raise _not_judged(ran, current)
         results, version, objects_json = ran
         golden = [
             r

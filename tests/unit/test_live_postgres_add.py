@@ -1,17 +1,21 @@
 # ruff: noqa: F811 — the `store` fixture is imported and named in signatures
 """A Postgres registration through the add handler: the port defaults to 5432, the
-database is required, ClickHouse's own options are refused before any connection, and a
-refusal names each failing item with what it found and the statement that fixes it."""
+database is required, ClickHouse's own options are refused before any connection, a
+refusal names each failing item with what it found and the statement that fixes it, a
+login refused at the role's connection limit stores nothing and says so, and another
+database moves the source as another host does."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import asyncpg
 import pydantic
 import pytest
 
-from server.core.errors import LoomServerError
+from server.core.errors import BackendUnavailableError, LoomServerError
 from server.live.api.models_sources import LiveSourceAddInput
 from server.live.app import checklist, engines
 from server.live.app import sources as handlers
@@ -122,3 +126,39 @@ async def test_a_refusal_names_the_privilege_and_its_fix(store: Store, faked: Ch
     ]
     assert e.message == "The role can write."
     assert store.rows == []
+
+
+async def test_a_login_at_the_connection_limit_stores_nothing_and_says_so(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def busy(**_: Any) -> Any:
+        raise asyncpg.TooManyConnectionsError("too many connections for role")
+
+    monkeypatch.setattr(asyncpg, "connect", busy)
+    e = await _refusal(handlers.handle_add(LiveSourceAddInput(**_FIRST)))
+    assert isinstance(e, BackendUnavailableError)
+    assert (e.extra["reason"], e.extra["retry_after_s"]) == ("connections_in_use", 10)
+    assert e.message == (
+        "The login's connection limit is in use, so the check did not run; nothing was "
+        "stored. Try again shortly."
+    )
+    assert store.rows == []
+
+
+async def test_another_database_moves_the_source(store: Store, faked: Checklist) -> None:
+    """The database decides which tables a Postgres connection sees: the approval waits for
+    the golden check there, and the stored password does not follow without being sent."""
+    await handlers.handle_add(LiveSourceAddInput(**_FIRST))
+    golden = checks.items_of([*faked.results, checks.result("golden", True, engine="postgres")])
+    added = {k: v for k, v in store.rows[-1].items() if k != "version"}
+    store.seed(
+        **added | {"active_spec": "d1", "check_items": json.dumps(golden), "check_state": "ready"}
+    )
+    e = await _refusal(
+        handlers.handle_add(LiveSourceAddInput(**{**_FIRST, "credential": None, "database": "b"}))
+    )
+    assert e.extra["reason"] == "credential_required"
+    await handlers.handle_add(LiveSourceAddInput(**{**_FIRST, "database": "b"}))
+    new = store.rows[-1]
+    assert "golden" not in new["check_items"] and new["database"] == "b"
+    assert (new["check_state"], new["active_spec"], new["pending_spec"]) == ("pending", "d1", "d1")

@@ -40,7 +40,10 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 - The connection limit must be 1 to 32. Each Loom process keeps up to the source's
   `limits.max_in_flight` connections and closes one left unused for a minute, and the
   role's limit caps the connections of every process together. A call the limit refuses
-  reads `skipped: budget`, and the source's breaker stays closed.
+  reads `skipped: budget`, and the source's breaker stays closed. A check whose login the
+  limit refuses does not run: an add, a rotate or an approval answers 503 with `reason`
+  `connections_in_use` and stores nothing, and a check, on the schedule or by
+  `live.source.check`, keeps the source's state and records only when it ran.
 - Set `default_transaction_read_only` and `statement_timeout` on the role, or on the
   database for the role (`ALTER ROLE ... IN DATABASE ...`). The timeout must be above 0 and
   at most the source's `limits.max_execution_s`. A session can turn the read-only default
@@ -51,6 +54,11 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
   `pg_write_server_files`, `pg_execute_server_program`, `pg_read_all_data`,
   `pg_write_all_data`, `pg_signal_backend`, `pg_checkpoint`, `pg_create_subscription` and
   `pg_maintain`.
+- The role can switch to no other role. `SET ROLE` runs inside a read-only transaction,
+  and a role switched to brings privileges and attributes the checklist, which reads the
+  login's own and those it inherits, never judges. Grant the privileges to the login
+  itself. From Postgres 16, `GRANT <group> TO loom_live_reader WITH SET FALSE` lends the
+  login a group's privileges, which the other items then judge, without the switch.
 - A privilege the role holds through `PUBLIC` or another role counts as its own. The
   checklist names the table and the privilege, and its statement revokes it from the
   login: revoke it from the role that holds it instead.
@@ -75,7 +83,10 @@ loom live source add --namespace shop --name orders --engine postgres host=db.ex
 source may read (up to 256). The port defaults to 5432. `required_filters`,
 `value_columns`, `attested_objects`, `cluster_reads` and `replica_hosts` are ClickHouse's
 and are refused. The password options work as for a ClickHouse source
-([register the source](live-clickhouse-registration.md#register-the-source)).
+([register the source](live-clickhouse-registration.md#register-the-source)). The
+database decides which tables a connection sees, so a re-add that changes it moves the
+source, as another host does: send the password again, and the active spec waits for
+approval there.
 
 Loom then runs the checklist on one connection, in a read-only transaction that rolls
 back, each statement bounded at 10 seconds. Each failing item reads one fixed sentence,
@@ -90,18 +101,19 @@ text is never shown or logged. The command prints each failing item as
 | 3 `login`                     | The server accepts the login over TLS with a certificate valid for the host; a refused login, a certificate and an unreachable host each read their own sentence. | Check the login, the password and the certificate.              |
 | 4 `pg_read_only_default`      | `default_transaction_read_only` is on.                                                                                                                            | `ALTER ROLE "<login>" SET default_transaction_read_only = on;`  |
 | 5 `pg_role_attributes`        | The role holds no attribute that bypasses privileges.                                                                                                             | `ALTER ROLE "<login>" NOSUPERUSER ...;`                         |
-| 6 `pg_listed_roles`           | The role is a member of no role listed above.                                                                                                                     | `REVOKE <role> FROM "<login>";`                                 |
+| 6 `pg_listed_roles`           | The role is a member of no role listed above and can switch to no other role.                                                                                     | `REVOKE <role> FROM "<login>";`                                 |
 | 7 `pg_write_privileges`       | The role holds no table privilege that writes, no column `INSERT`, `UPDATE` or `REFERENCES`, and no sequence `UPDATE`.                                            | `REVOKE <privilege> ON <table> FROM "<login>";`                 |
 | 8 `pg_select_outside_objects` | The role reads no table or column of a table outside `objects`.                                                                                                   | `REVOKE SELECT ON <table> FROM "<login>";`                      |
 | 9 `pg_schema_create`          | The role creates nothing, in any schema or in the database.                                                                                                       | `REVOKE CREATE ON SCHEMA <schema> FROM PUBLIC, "<login>";`      |
 | 10 `pg_other_hosts`           | The role can use no foreign server and run no `dblink` function.                                                                                                  | `REVOKE EXECUTE ON FUNCTION <function> FROM PUBLIC, "<login>";` |
 | 11 `pg_statement_timeout`     | The role's own `statement_timeout` is above 0 and at most `limits.max_execution_s`.                                                                               | `ALTER ROLE "<login>" SET statement_timeout = '60s';`           |
 | 12 `pg_connection_limit`      | The role's connection limit is 1 to 32 (-1, none, fails).                                                                                                         | `ALTER ROLE "<login>" CONNECTION LIMIT 16;`                     |
-| 13 `pg_objects`               | Each table in `objects` exists and the role reads it.                                                                                                             | `GRANT SELECT ON <table> TO "<login>";`                         |
+| 13 `pg_objects`               | Each table in `objects` exists and the role reads it, or some of its columns.                                                                                     | `GRANT SELECT ON <table> TO "<login>";`                         |
 
 Item 14, `golden`, runs when a namespace admin approves a spec. A subject lists the first
-ten entries that fail and how many more there are. A passing run stores each table's
-columns, types, primary key and comments, from which Loom writes the source's
+ten entries that fail and how many more there are. A passing run stores, for each table,
+the columns the role reads with their types, primary key and comments, from which Loom
+writes the source's
 [schema cards](live-clickhouse-registration.md#schema-cards). The schedule, rotation and
 removal work as for a ClickHouse source
 ([checks on a schedule](live-clickhouse-registration.md#checks-on-a-schedule)).
@@ -144,7 +156,9 @@ Approval runs item 14 on one connection, in a read-only transaction that rolls b
 statement bounded at 10 seconds: each operation's statement is prepared, the columns it
 returns are compared with `columns`, and it runs with its golden parameters to its first
 row. A failing check names the operation and, for a column mismatch, the first column that
-differs ("column note: the target reports text, the spec declares varchar").
+differs ("column note: the target reports text, the spec declares varchar"). The approval
+connects as a call does: a plain connection to an address that is not loopback fails
+item 2, and one cut at the approval's deadline names the operation it did not finish.
 
 ## Ad hoc SQL
 

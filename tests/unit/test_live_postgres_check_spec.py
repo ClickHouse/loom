@@ -1,17 +1,22 @@
 """The Postgres golden check proves each operation on one connection, in a read-only
 transaction that rolls back: each statement prepared once, its header compared with the
 declared columns, then run with its golden parameters. It runs no leg, so it draws no
-budget and holds no result bytes."""
+budget and holds no result bytes. A plain connection to an address that is not loopback
+is refused before any login, a deadline met once the login succeeded fails the golden
+item, and a login refused at the role's connection limit runs no check at all."""
 
 from __future__ import annotations
 
+import asyncio
 import time
+from dataclasses import replace
 from typing import Any
 
+import asyncpg
 import pytest
 
 from server.clients import upstream_draw
-from server.live.app import broker, registrations
+from server.live.app import broker, checklist, registrations
 from server.live.app.engines import postgres
 from server.live.app.registrations import Pinned
 from server.live.domain import checks
@@ -25,6 +30,7 @@ from tests.fixtures.live.postgres import (
 )
 
 ROW = pg_source_row(postgres_registration())
+_REAL_CONNECT = postgres._connect
 
 
 def _spec(*ops: Any) -> Spec:
@@ -111,4 +117,72 @@ async def test_a_refused_pin_fails_the_host_and_connects_nowhere(
     monkeypatch.setattr(registrations, "pin", refused)
     result = await _check(_spec(pg_operation()))
     assert (result.code, result.ok, result.item) == ("host", False, 1)
+    assert con.calls == []
+
+
+async def test_a_plain_connection_to_an_address_off_loopback_fails_tls_and_connects_nowhere(
+    con: FakeConnection,
+) -> None:
+    """The host resolved to loopback when the checklist ran, and elsewhere now: the login
+    and its password are never sent in plain text."""
+    plain = replace(ROW, secure=False)
+    result = await postgres.check_spec(
+        plain, _spec(pg_operation()), deadline=time.monotonic() + 5, principal="p-alice"
+    )
+    assert (result.code, result.ok, result.item) == ("tls", False, 2)
+    assert con.calls == []
+
+
+async def test_a_deadline_met_after_the_login_fails_the_golden_item(
+    monkeypatch: pytest.MonkeyPatch, con: FakeConnection
+) -> None:
+    async def hang(sql: str, *args: Any) -> str:
+        await asyncio.Event().wait()
+        return ""
+
+    monkeypatch.setattr(con, "execute", hang)
+    result = await postgres.check_spec(
+        ROW,
+        _spec(pg_operation("b"), pg_operation("a")),
+        deadline=time.monotonic() + 0.2,
+        principal="p-alice",
+    )
+    # Cut before any operation started: the first, not reached, is named.
+    assert (result.code, result.ok, result.detail, result.operation) == (
+        "golden",
+        False,
+        "timeout",
+        "a",
+    )
+    assert con.calls[-2:] == [("rollback",), ("close",)]
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        # The driver could not encode a golden parameter: nothing reached the server.
+        (asyncpg.DataError("invalid input for query argument $1"), "golden_params_invalid"),
+        # The server's own data exception: the statement failed, not its parameters.
+        (asyncpg.PostgresError.new({"C": "22012", "M": "division by zero", "S": "ERROR"}), "other"),
+    ],
+)
+async def test_a_data_exception_is_told_apart_from_a_value_the_driver_refused(
+    con: FakeConnection, error: BaseException, code: str
+) -> None:
+    con.script = Script(error=error, raise_at="cursor")
+    result = await _check(_spec(pg_operation()))
+    assert (result.ok, result.detail, result.operation) == (False, code, "by_id")
+
+
+async def test_a_login_refused_at_the_connection_limit_runs_no_check(
+    monkeypatch: pytest.MonkeyPatch, con: FakeConnection
+) -> None:
+    async def busy(**_: Any) -> Any:
+        raise asyncpg.TooManyConnectionsError("too many connections for role")
+
+    monkeypatch.setattr(postgres, "_connect", _REAL_CONNECT)
+    monkeypatch.setattr(asyncpg, "connect", busy)
+    with pytest.raises(checklist.ConnectionsInUse) as e:
+        await _check(_spec(pg_operation()))
+    assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == ("connections_in_use", 10)
     assert con.calls == []

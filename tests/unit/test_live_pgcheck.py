@@ -104,9 +104,17 @@ def test_a_read_only_role_passes_items_4_to_13_in_order() -> None:
             {"listed": [{"rolname": "pg_write_server_files"}]},
             6,
             "The role is a member of a role that reads or writes server files, runs programs "
-            "or reads or writes all data.",
+            "or reads or writes all data, or can switch to another role.",
             "pg_write_server_files",
             'REVOKE "pg_write_server_files" FROM "loom_reader";',
+        ),
+        (
+            {"listed": [{"rolname": "reporting"}]},
+            6,
+            "The role is a member of a role that reads or writes server files, runs programs "
+            "or reads or writes all data, or can switch to another role.",
+            "reporting",
+            'REVOKE "reporting" FROM "loom_reader";',
         ),
         (
             {"writes": [{"schema": "public", "name": "t", "priv": "INSERT", "sequence": False}]},
@@ -248,6 +256,25 @@ def test_a_long_list_names_ten_then_how_many_more() -> None:
     assert pgcheck.write_privileges(capped[: pgcheck.LISTED_MAX], LOGIN).subject.endswith(
         "and at least 40 more"
     )
+
+
+@pytest.mark.parametrize(("version", "switch"), [(150013, "'MEMBER'"), (160004, "'SET'")])
+def test_item_6_lists_every_role_the_login_can_switch_to(version: int, switch: str) -> None:
+    """A role reached by `SET ROLE` lends its privileges and attributes without the login
+    inheriting them, so items 5, 7, 8 and 10 never see them: from Postgres 16 a membership
+    may withhold the switch (`WITH SET FALSE`), before it every membership grants it."""
+    sql = pgcheck.listed_roles_sql(version)
+    assert f"OR pg_has_role(current_user, r.oid, {switch})" in sql
+    assert "r.rolname <> current_user" in sql and f"LIMIT {pgcheck.LISTED_MAX}" in sql
+
+
+def test_a_registered_table_read_through_a_column_grant_is_readable() -> None:
+    """Item 13 takes a grant on some columns as a read, as item 8 does; only the columns
+    the role reads are described."""
+    assert "has_any_column_privilege(current_user, c.oid, 'SELECT') AS readable" in (
+        pgcheck.OBJECTS_SQL
+    )
+    assert "has_column_privilege(current_user, c.oid, a.attnum, 'SELECT')" in pgcheck.COLUMNS_SQL
 
 
 def test_a_statement_that_failed_fails_its_item_with_fixed_words() -> None:

@@ -22,7 +22,7 @@ from ipaddress import IPv4Address, IPv6Address
 from typing import Any, Final, Literal
 from uuid import UUID
 
-from server.live.domain.model import JsonValue, ResultTable
+from server.live.domain.model import EngineAnswer, Estimate, JsonValue, LegStats, ResultTable
 
 # not a setting: the largest integer a JSON reader holds exactly; a wider one is sent as
 # its text.
@@ -229,4 +229,25 @@ class TableBuilder:
             total_exact=exact,
             sizes=tuple(self._sizes),
             rows_sha256=self._sha.hexdigest(),
+        )
+
+    def answer(
+        self, *, stats: LegStats, as_of: datetime | None, estimate: Estimate | None
+    ) -> EngineAnswer:
+        """The leg's answer once the read ended: `skipped: budget` when the process refused
+        the first row's bytes, `cut_off: bytes` when a byte bound cut the rows, else the
+        rows `searched`, with `stats`, when the upstream read them (`as_of`) and the
+        estimate the call carries."""
+        stopped = self.stopped
+        if stopped == "budget" and not self._rows:
+            return EngineAnswer(stats=stats, state="skipped", reason="budget", estimate=estimate)
+        cut = stopped in ("bytes", "budget")
+        return EngineAnswer(
+            table=self.build(exact=stopped is None),
+            bytes=self.bytes,
+            stats=stats,
+            state="cut_off" if cut else "searched",
+            reason="bytes" if cut else None,
+            as_of=as_of,
+            estimate=estimate,
         )

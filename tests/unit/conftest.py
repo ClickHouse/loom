@@ -126,10 +126,10 @@ def _no_live_broker_state() -> Iterator[None]:
     which follow the process's memory share, and the upstream calls identical legs share
     per process, and writes audit rows; the ClickHouse runner keeps its clients and the
     Postgres one its pools. Each test starts with none, and the rows go nowhere unless the
-    test captures `broker._emit` itself. A shared call runs on after the legs that waited for it end,
-    and the tests share one event loop: one left running is cancelled, so a later test
-    neither joins it nor finds its result in the cache. Set by hand, not through
-    `monkeypatch`, which would then undo the test's settings after their check."""
+    test captures `broker._emit` itself. A shared call runs on after the legs that waited
+    for it end, and the tests share one event loop: one left running is cancelled, so a
+    later test neither joins it nor finds its result in the cache. Set by hand, not
+    through `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
     from server.live.app.engines import clickhouse, postgres
 

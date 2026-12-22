@@ -189,18 +189,37 @@ async def test_a_header_that_drifted_from_the_spec_is_refused(
         ("57014", "timeout"),
         ("54000", "limit"),
         ("42601", "other"),
+        ("22012", "other"),
     ],
 )
 async def test_a_server_error_answers_its_class_and_no_text(
     monkeypatch: pytest.MonkeyPatch, sqlstate: str, cls: str
 ) -> None:
-    error = asyncpg.PostgresError.new({"C": sqlstate, "M": 'relation "zq-canary" does not exist'})
+    error = asyncpg.PostgresError.new(
+        {"C": sqlstate, "S": "ERROR", "M": 'relation "zq-canary" does not exist'}
+    )
     held = FakePool(Script(error=error))
     serve(monkeypatch, ROW, held)
     [result] = await _run(_leg())
     assert (result.state, result.reason) == ("unavailable", "upstream_error")
     assert result.detail == {"class": cls, "identifier": ""}
     assert "zq-canary" not in repr(result)
+
+
+async def test_a_value_the_driver_could_not_send_leaves_the_breaker_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The driver's own data error, raised before anything is sent, carries no severity:
+    it says nothing of the database. A data exception the server raised has one, and is
+    judged as any statement's failure."""
+    monkeypatch.setattr(settings, "live_breaker_failures", 1)
+    unsent = asyncpg.DataError("invalid input for query argument $1: 'x'")
+    serve(monkeypatch, ROW, FakePool(Script(error=unsent, raise_at="cursor")))
+    for _ in range(settings.live_breaker_failures + 1):
+        [result] = await _run(_leg())
+        assert (result.state, result.reason) == ("unavailable", "upstream_error")
+        assert result.detail == {"class": "other", "identifier": ""}
+    assert broker._breaker(REG).state == "CLOSED"
 
 
 async def test_an_unknown_name_the_source_declares_is_named(

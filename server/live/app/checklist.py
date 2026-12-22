@@ -47,7 +47,7 @@ from server.core import remote_ch
 from server.core.background import bounded_gather
 from server.core.ch_errors import UNKNOWN_DATABASE_CODE, UNKNOWN_TABLE_CODE, error_code
 from server.core.datetimes import utc_now
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.secrets_at_rest import unseal
 from server.live.app import registrations
 from server.live.domain import checks, digests
@@ -74,6 +74,27 @@ from server.settings import settings
 from server.tracker.app.onboarding import review_grants
 
 log = logging.getLogger(__name__)
+
+# not a setting: how long a check refused at the login's connection limit asks a client to
+# wait, as long as a few calls take
+CONNECTIONS_IN_USE_RETRY_S: Final = 10
+
+
+class ConnectionsInUse(BackendUnavailableError):
+    """The target refused a check's login because every connection the login may hold is
+    in use: the check did not run, which says nothing of the registration. Nothing was
+    stored; resend once a connection is free."""
+
+    def __init__(
+        self,
+        message: str = (
+            "The login's connection limit is in use, so the check did not run; nothing was "
+            "stored. Try again shortly."
+        ),
+    ) -> None:
+        super().__init__(
+            message, reason="connections_in_use", retry_after_s=CONNECTIONS_IN_USE_RETRY_S
+        )
 
 
 @dataclass(frozen=True, slots=True)

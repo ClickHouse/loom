@@ -368,6 +368,13 @@ class Estimate:
         )
 
 
+def estimate_ceiling(op: Operation | None, limits: Limits) -> int:
+    """The most rows a call may read: the lower of its operation's own bound and the live
+    source's, the live source's alone for an ad hoc statement (`op` None)."""
+    own = op.estimate_max_rows if op is not None else None
+    return min(limits.estimate_max_rows, own or limits.estimate_max_rows)
+
+
 @dataclass(frozen=True, slots=True)
 class LegContext:
     """What a runner knows of its leg's run. Never the caller's token or reach."""

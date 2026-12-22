@@ -71,6 +71,11 @@ class EngineAdapter:
     sql_runner: Runner | None = None
     # How the ad hoc guard reads a statement's text (`sqltext`).
     dialect: Dialect = "clickhouse"
+    # Whether the database is where the login connects, so a re-add that changes it moves
+    # the source, as another host does: its approval waits for the golden check there.
+    # Postgres's decides which tables a connection sees; ClickHouse's only names the
+    # default for an unqualified table.
+    database_moves: bool = False
 
 
 def _always(_: Candidate) -> bool:
@@ -113,9 +118,17 @@ ENGINES: dict[str, EngineAdapter] = {
         runner=postgres.run,
         sql_runner=postgres.run,
         dialect="postgres",
+        database_moves=True,
     ),
 }
 
 
 def adapter(engine: str) -> EngineAdapter | None:
     return ENGINES.get(engine)
+
+
+def dialect_of(engine: str) -> Dialect:
+    """The dialect `engine`'s statements are read in: ClickHouse's for an engine this build
+    does not serve, whose text is read only for a refusal's suggestions."""
+    a = adapter(engine)
+    return a.dialect if a is not None else "clickhouse"

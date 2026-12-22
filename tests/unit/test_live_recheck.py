@@ -2,9 +2,9 @@
 """Checking a stored live source again (`sources.recheck`, `live.source.check`): the golden
 item stays as approval left it, a failed run keeps the passing check's time and the stored
 objects, tells the owners' inbox on every run and audits only the turn to refused, a run
-cut at its bound writes only when it ran, a registration changed under the check, or
-removed before it, is left as it is, and under `enforce` no check runs before the process
-reads the approved live hosts."""
+cut at its bound or whose login met the role's connection limit writes only when it ran,
+a registration changed under the check, or removed before it, is left as it is, and under
+`enforce` no check runs before the process reads the approved live hosts."""
 
 from __future__ import annotations
 
@@ -13,11 +13,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+import asyncpg
 import pytest
 
 from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
 from server.live.api.models_sources import LiveSourceCheckInput
-from server.live.app import egress_hosts, notices
+from server.live.app import checklist, egress_hosts, notices
 from server.live.app import sources as handlers
 from server.memory.app import reminders
 from server.settings import settings
@@ -210,6 +211,42 @@ async def test_a_check_cut_at_its_bound_writes_only_when_it_ran(
     changed = {k for k in after if after[k] != before[k]}
     assert changed == {"version", "checked_at", "updated_at", "actor"}
     assert failures == ["timeout"]
+
+
+async def test_a_postgres_login_at_its_connection_limit_keeps_the_source_ready(
+    store: Store, told: Told, failures: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loom's own pools may hold every connection the role is allowed: the check could not
+    log in, which is no verdict, so the source stays ready and nobody is told."""
+
+    async def busy(**_: Any) -> Any:
+        raise asyncpg.TooManyConnectionsError("too many connections for role")
+
+    monkeypatch.setattr(asyncpg, "connect", busy)
+    before = _ready(
+        store,
+        engine="postgres",
+        host="pg.example.com",
+        port=5432,
+        database="app",
+        objects=["public.orders"],
+    )
+    with pytest.raises(checklist.ConnectionsInUse) as e:
+        await handlers.recheck("acme", "team", "events", notify=True)
+    assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == ("connections_in_use", 10)
+    assert e.value.message == (
+        "The login's connection limit is in use, so the checklist did not run; the last "
+        "passing check stands until 2026-01-02 05:04 UTC."
+    )
+    after = store.rows[-1]
+    assert {k for k in after if after[k] != before[k]} == {
+        "version",
+        "checked_at",
+        "updated_at",
+        "actor",
+    }
+    assert after["check_state"] == "ready" and told == Told()
+    assert failures == ["connections_in_use"]
 
 
 async def test_the_objects_are_read_at_most_max_in_flight_at_once(store: Store) -> None:

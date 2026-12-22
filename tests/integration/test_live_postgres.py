@@ -1,18 +1,23 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
 """Postgres live sources against real roles on LOOM_PG_DSN's server, through the real HTTP
-router in this process: a role that can write, holds a listed predefined role or has no
-connection limit is refused naming the privilege and the statement that fixes it, and
-nothing is stored; a named operation runs with typed parameters, and a declared column
-type the database does not report is refused at approval; ad hoc text that writes is
-refused by the guard, and with the guard bypassed by the database, and the table is
-unchanged; what one call leaves in its session does not reach the next, even when the
-call is cut at its deadline; a caller of another namespace opens no connection; and the
-role's password reaches no log record, span or Loom table."""
+router in this process: a role that can write, holds a listed predefined role, can switch
+to another role or has no connection limit is refused naming the privilege and the
+statement that fixes it, through the API and the `loom` command, and nothing is stored;
+a table read through a column grant is described by the columns the role reads; a named
+operation runs with typed parameters, and a declared column type the database does not
+report is refused at approval; ad hoc text that writes is refused by the guard, and with
+the guard bypassed by the database, and the table is unchanged; what one call leaves in
+its session does not reach the next, even when the call is cut at its deadline; a caller
+of another namespace opens no connection; and the role's password reaches no log record,
+span or Loom table."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -147,6 +152,115 @@ async def test_a_role_that_can_write_or_holds_a_listed_role_is_refused_naming_it
     assert sources.status_code == 200, sources.text[:800]
     assert sources.json()["sources"] == []
     assert await head(org, NS, NAME) is None
+
+
+async def test_a_role_that_can_switch_to_another_role_is_refused(
+    pg_served: Any, live_pg: LivePg, mint_test_token: Any
+) -> None:
+    """A membership granted `WITH INHERIT FALSE` lends the login none of its privileges, so
+    items 7 and 8 never see them, yet the login could `SET ROLE` to it inside a call's
+    read-only transaction and read what it reads: item 6 refuses the switch."""
+    schema = ident(live_pg.schema)
+    other = f"live_other_{live_pg.suffix}"
+    live_pg.roles.append(other)
+    await live_pg.execute(
+        f"CREATE TABLE {schema}.private (note text)",
+        f"CREATE ROLE {ident(other)} NOLOGIN",
+        f"GRANT USAGE ON SCHEMA {schema} TO {ident(other)}",
+        f"GRANT SELECT ON {schema}.private TO {ident(other)}",
+    )
+    switcher = await live_pg.role(
+        "live_switch", grants=[f"GRANT {ident(other)} TO {{role}} WITH INHERIT FALSE"]
+    )
+    org, _, refused = await _add(pg_served, mint_test_token, switcher, "live-pg-switch")
+    assert refused.status_code == 422, refused.text[:800]
+    assert _failing(refused) == [(6, "pg_listed_roles")]
+    item = _item(refused, "pg_listed_roles")
+    assert item["subject"] == other
+    assert item["statement"] == f"REVOKE {ident(other)} FROM {ident(switcher['login'])};"
+    assert await head(org, NS, NAME) is None
+
+
+async def test_the_cli_names_the_write_privilege(
+    pg_served: Any,
+    live_pg: LivePg,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """`loom live source add --engine postgres` with a role that can write exits 1 and
+    prints the failing item, the privilege and the statement that fixes it, as the Live
+    tab shows them. The command runs in a thread, its requests answered by this process's
+    router on this loop."""
+    import httpx
+    from loom import cli
+
+    table = f"{ident(live_pg.schema)}.t"
+    writer = await live_pg.role("live_rw", grants=["GRANT INSERT ON {table} TO {role}"])
+    org = unique_org("live-pg-cli")
+    loop = asyncio.get_running_loop()
+    dropped = {"host", "content-length", "transfer-encoding"}
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent = pg_served.request(
+            request.method,
+            request.url.raw_path.decode(),
+            content=request.content,
+            headers={k: v for k, v in request.headers.items() if k.lower() not in dropped},
+            timeout=60.0,
+        )
+        got = asyncio.run_coroutine_threadsafe(sent, loop).result(timeout=120)
+        kept = {"content-type": got.headers.get("content-type", "application/json")}
+        return httpx.Response(got.status_code, content=got.content, headers=kept)
+
+    real_client = httpx.AsyncClient
+
+    def client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(answer)
+        kwargs.pop("http2", None)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr("loom.transport.httpx.AsyncClient", client)
+    for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOOM_BASE_URL", "http://loom.invalid")
+    monkeypatch.setenv("LOOM_API_KEY", token(mint_test_token, org, NS, "admin"))
+    monkeypatch.setenv("LIVE_PG_PW", writer["credential"])
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
+    argv = [
+        *("live", "source", "add", "--org", org, "--namespace", NS, "--name", NAME),
+        *("--engine", "postgres", f"host={writer['host']}", f"port:={writer['port']}"),
+        *("secure:=false", f"database={writer['database']}", f"login={writer['login']}"),
+        f"objects:={json.dumps(writer['objects'])}",
+        *("--credential-env", "LIVE_PG_PW"),
+    ]
+    capsys.readouterr()
+    code = await asyncio.to_thread(cli.main, argv, "loom")
+    printed = capsys.readouterr()
+    assert code == 1, printed.err[:800]
+    assert "failed: 7: The role can write." in printed.out
+    assert f"INSERT on {live_pg.table}" in printed.out
+    assert f"run: REVOKE INSERT ON {table} FROM {ident(writer['login'])};" in printed.out
+    assert writer["credential"] not in printed.out + printed.err
+    assert await head(org, NS, NAME) is None
+
+
+async def test_a_column_grant_reads_the_table_and_describes_its_columns(
+    pg_served: Any, live_pg: LivePg, mint_test_token: Any
+) -> None:
+    """A grant on some columns of a registered table is a read, the least a role needs:
+    the stored description names those columns alone."""
+    reader = await live_pg.role(
+        "live_cols", table_select=False, grants=["GRANT SELECT (id) ON {table} TO {role}"]
+    )
+    org, _, added = await _add(pg_served, mint_test_token, reader, "live-pg-cols")
+    assert added.status_code == 200, added.text[:800]
+    stored = await head(org, NS, NAME)
+    assert stored is not None
+    [described] = json.loads(stored["objects_json"])
+    assert [c["name"] for c in described["columns"]] == ["id"]
 
 
 async def test_role_without_connection_limit_refused(

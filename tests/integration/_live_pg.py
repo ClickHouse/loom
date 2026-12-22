@@ -91,10 +91,11 @@ class LivePg:
         *,
         connection_limit: int = CONNECTION_LIMIT,
         grants: Sequence[str] = (),
+        table_select: bool = True,
     ) -> dict[str, Any]:
         """A login role of the run's database, as a live source body names it.
         `connection_limit`: -1 for none; `grants`: statements run after `GRANT SELECT` on
-        the table, with `{role}` and `{table}`."""
+        the table (none without `table_select`), with `{role}` and `{table}`."""
         name, password = f"{label}_{self.suffix}", uuid.uuid4().hex
         role, table = ident(name), f"{ident(self.schema)}.t"
         self.roles.append(name)
@@ -104,7 +105,7 @@ class LivePg:
             f"ALTER ROLE {role} SET statement_timeout = '{STATEMENT_TIMEOUT}'",
             f"ALTER ROLE {role} SET work_mem = '{WORK_MEM}'",
             f"GRANT USAGE ON SCHEMA {ident(self.schema)} TO {role}",
-            f"GRANT SELECT ON {table} TO {role}",
+            *([f"GRANT SELECT ON {table} TO {role}"] if table_select else []),
             *(g.format(role=role, table=table) for g in grants),
         )
         host, port = _host(self.admin_dsn)

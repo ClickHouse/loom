@@ -199,9 +199,9 @@ PG_CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
             "pg_listed_roles",
             6,
             "The role is a member of no role that reads or writes server files, runs "
-            "programs or reads or writes all data",
+            "programs or reads or writes all data, and can switch to no other role",
             "The role is a member of a role that reads or writes server files, runs programs "
-            "or reads or writes all data.",
+            "or reads or writes all data, or can switch to another role.",
         ),
         CheckItem("pg_write_privileges", 7, "The role cannot write", "The role can write."),
         CheckItem(

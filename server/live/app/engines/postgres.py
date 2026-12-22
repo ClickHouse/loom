@@ -36,7 +36,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 import asyncpg
@@ -63,6 +63,7 @@ from server.live.domain.model import (
     Operation,
     SourceRow,
     Spec,
+    estimate_ceiling,
 )
 from server.live.domain.spec import Bound, bind, statement_of
 from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
@@ -243,11 +244,18 @@ async def _close_pool(pool: asyncpg.Pool) -> None:
 _POOLS = _Pools()
 
 
+def _plain_off_loopback(row: SourceRow, pinned: Pinned) -> bool:
+    """Whether a connection to `pinned` would go in plain text to an address that is not
+    loopback, which the TLS item refuses: the host may resolve elsewhere than it did when
+    the checklist ran."""
+    return not row.secure and not ipaddress.ip_address(pinned.address).is_loopback
+
+
 async def _pinned(row: SourceRow) -> Pinned:
     """The registration's host vetted again; a refusal, or a plain connection to an
     address that is not loopback, refuses the leg."""
     pinned = await registrations.pin(row)
-    if pinned.refusal or not (row.secure or ipaddress.ip_address(pinned.address).is_loopback):
+    if pinned.refusal or _plain_off_loopback(row, pinned):
         raise LegFailure("unavailable", "registration_refused", breaker=False)
     return pinned
 
@@ -316,6 +324,13 @@ def error_class(exc: BaseException) -> outcomes.UpstreamClass:
     return "other"
 
 
+def _unsent(exc: BaseException) -> bool:
+    """Whether `exc` is the driver's refusal of a parameter value it could not encode:
+    nothing was sent, so no server set its severity. A data exception the server raised
+    (a division by zero, a failed cast) has one."""
+    return isinstance(exc, asyncpg.DataError) and getattr(exc, "severity", None) is None
+
+
 def _identifier(exc: BaseException, row: SourceRow, op: Operation | None) -> str:
     """The first name the error reports that the source declares, else ""; the message is
     read for that match only."""
@@ -339,7 +354,7 @@ def _failure(e: BaseException, ctx: LegContext, row: SourceRow, op: Operation | 
         return LegFailure(
             "unavailable", "upstream_error", detail={"class": "timeout", "identifier": ""}
         )
-    if isinstance(e, asyncpg.DataError):
+    if _unsent(e):
         # A value the driver could not send: nothing ran, so the database is not judged.
         detail = {"class": "other", "identifier": ""}
         return LegFailure("unavailable", "upstream_error", detail=detail, breaker=False)
@@ -366,7 +381,7 @@ def _failure(e: BaseException, ctx: LegContext, row: SourceRow, op: Operation | 
 @dataclass(frozen=True, slots=True)
 class _Read:
     builder: jsonrows.TableBuilder
-    as_of: Any
+    as_of: datetime
 
 
 async def _read(
@@ -425,10 +440,7 @@ async def run(leg: Leg, ctx: LegContext) -> EngineAnswer:
     terminates its connection, and the leg answers at once."""
     row = await registrations.leg_row(leg.registration)
     op = leg.operation
-    own = op.estimate_max_rows if op is not None else None
-    shown = Estimate.unestimated(
-        min(row.limits.estimate_max_rows, own or row.limits.estimate_max_rows)
-    )
+    shown = Estimate.unestimated(estimate_ceiling(op, row.limits))
     if leg.estimate_only:
         return EngineAnswer.estimated(shown, upstream_calls=0)
     if op is not None:
@@ -453,21 +465,8 @@ async def run(leg: Leg, ctx: LegContext) -> EngineAnswer:
         raise
     except Exception as e:  # noqa: BLE001 — every driver failure becomes a fixed class, never its text
         raise _failure(e, ctx, row, op) from None
-    builder = read.builder
     stats = LegStats(elapsed_ms=int((time.monotonic() - started) * 1000), upstream_calls=1)
-    stopped = builder.stopped
-    if stopped == "budget" and builder.rows == 0:
-        return EngineAnswer(stats=stats, state="skipped", reason="budget", estimate=shown)
-    cut = stopped in ("bytes", "budget")
-    return EngineAnswer(
-        table=builder.build(exact=stopped is None),
-        bytes=builder.bytes,
-        stats=stats,
-        state="cut_off" if cut else "searched",
-        reason="bytes" if cut else None,
-        as_of=read.as_of,
-        estimate=shown,
-    )
+    return read.builder.answer(stats=stats, as_of=read.as_of, estimate=shown)
 
 
 # ---- the checklist
@@ -487,11 +486,15 @@ async def _connect(
     target: Candidate | SourceRow, host: str, address: str, password: str
 ) -> asyncpg.Connection | str:
     """One connection to `target` for a check, or the login's refusal in fixed words:
-    the driver's text can name the login and the address."""
+    the driver's text can name the login and the address. Raises `ConnectionsInUse` when
+    every connection the role may hold is taken, as by Loom's own pools under load: the
+    check cannot run now, which says nothing of the login."""
     try:
         return await asyncpg.connect(
             **_connect_args(target, host, address, password), timeout=CONNECT_S
         )
+    except asyncpg.TooManyConnectionsError:
+        raise checklist.ConnectionsInUse() from None
     except (asyncpg.PostgresError, OSError, TimeoutError) as e:
         log.info("live postgres login failed: %s", type(e).__name__)
         return _login_refusal(e)
@@ -540,7 +543,7 @@ async def _catalog(con: asyncpg.Connection, objects: list[str]) -> tuple[pgcheck
             timeout=timeout,
             read_only=_first(await _rows(con, pgcheck.READ_ONLY_SQL)),
             role=_first(await _rows(con, pgcheck.ROLE_SQL)),
-            listed=await _rows(con, pgcheck.LISTED_ROLES_SQL, list(pgcheck.LISTED_ROLES)),
+            listed=await _rows(con, pgcheck.listed_roles_sql(number), list(pgcheck.LISTED_ROLES)),
             writes=await _rows(con, pgcheck.write_privileges_sql(number)),
             outside=await _rows(con, pgcheck.SELECT_OUTSIDE_SQL, objects),
             creates=await _rows(con, pgcheck.SCHEMA_CREATE_SQL),
@@ -558,8 +561,9 @@ async def check(
 ) -> tuple[list[CheckResult], str, str]:
     """The Postgres checklist before the golden check, items 1 to 13: (results, the
     server's version, the objects' description as JSON). Items 3 to 13 share one
-    connection, which closes after them. `principal` is unused: Postgres counts a role's
-    statements, never a principal's."""
+    connection, which closes after them. A login refused at the role's connection limit
+    raises `ConnectionsInUse`: nothing was judged. `principal` is unused: Postgres counts
+    a role's statements, never a principal's."""
     results, address = await checklist.reach(c)
     if not address:
         return results, "", "[]"
@@ -599,55 +603,64 @@ async def _golden(con: asyncpg.Connection, op: Operation, row: SourceRow) -> tup
                 return "columns_mismatch", checks.column_difference(op.columns, header)
             async for _ in stmt.cursor(*args_of(op, bound.values), prefetch=1):
                 break
-    except asyncpg.DataError:
-        return "golden_params_invalid", ""
     except asyncpg.PostgresError as e:
+        if _unsent(e):
+            return "golden_params_invalid", ""
         log.info("live postgres golden check: operation %s failed: sqlstate %s", op.id, e.sqlstate)
         return error_class(e), ""
     return None
 
 
-async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: str) -> CheckResult:
-    """The golden check of `spec` on the stored registration `row`: each operation in id
-    order on one connection to the pinned host, in a read-only transaction that rolls
-    back, each statement bounded by `GOLDEN_STATEMENT_S`, until `deadline` (monotonic).
-    It draws no budget and holds no result bytes. A failure names the first operation that
-    failed and its fixed code, one not reached by the deadline reading `timeout`; a
-    connection that cannot be made fails the item of its cause instead, the host (1) or
-    the login (3). `principal` is unused."""
+async def check_spec(
+    row: SourceRow, proposed: Spec, *, deadline: float, principal: str
+) -> CheckResult:
+    """The golden check of `proposed` on the stored registration `row`: each operation in
+    id order on one connection to the pinned host, in a read-only transaction that rolls
+    back, each statement bounded by `GOLDEN_STATEMENT_S`, until `deadline` (monotonic). It
+    draws no budget and holds no result bytes. A failure names the first operation that
+    failed and its fixed code; a deadline met once the connection is open reads `timeout`,
+    naming the operation it cut, or the first when none had started. A connection that
+    cannot be made fails the item of its cause instead: the host (1), TLS (2) for a plain
+    connection to an address that is not loopback, or the login (3). A login refused at
+    the role's connection limit raises `ConnectionsInUse`. `principal` is unused."""
     pinned = await registrations.pin(row)
     if pinned.refusal:
         return checks.result("host", False, detail=pinned.refusal)
+    if _plain_off_loopback(row, pinned):
+        return checks.result("tls", False)
     password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
     if not password:
         return checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)
-    current = ""
-    failed: tuple[str, str] | None = None
     try:
         async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
             con = await _connect(row, pinned.host, pinned.address, password)
-            if isinstance(con, str):
-                return checks.result("login", False, detail=con)
-            try:
-                tr = con.transaction(readonly=True)
-                await tr.start()
-                try:
-                    await con.execute(_CHECK_TIMEOUT)
-                    for op in sorted(spec.operations.values(), key=lambda o: o.id):
-                        current = op.id
-                        if (failed := await _golden(con, op, row)) is not None:
-                            break
-                finally:
-                    await _rollback(tr)
-            finally:
-                await _close(con)
     except TimeoutError:
-        if not current:
-            return checks.result("login", False, detail=checks.LOGIN_UNREACHABLE)
+        return checks.result("login", False, detail=checks.LOGIN_UNREACHABLE)
+    if isinstance(con, str):
+        return checks.result("login", False, detail=con)
+    ops = sorted(proposed.operations.values(), key=lambda o: o.id)
+    # The operation running; before any runs, the first, which is not reached yet.
+    current = ops[0].id if ops else ""
+    failed: tuple[str, str] | None = None
+    try:
+        async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+            tr = con.transaction(readonly=True)
+            await tr.start()
+            try:
+                await con.execute(_CHECK_TIMEOUT)
+                for op in ops:
+                    current = op.id
+                    if (failed := await _golden(con, op, row)) is not None:
+                        break
+            finally:
+                await _rollback(tr)
+    except TimeoutError:
         failed = ("timeout", "")
     except Exception as e:  # noqa: BLE001 — the check fails by the error's class; the driver's text can name the target
         log.info("live postgres golden check failed: %s", type(e).__name__)
         failed = (error_class(e), "")
+    finally:
+        await _close(con)
     if failed is not None:
         code, subject = failed
         return checks.result(
