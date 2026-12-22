@@ -36,7 +36,12 @@ from server.knowledge.api.models_source_push import (
 from server.knowledge.app import source_draw, sources
 from server.knowledge.domain import source_push as domain
 from server.knowledge.domain.source_push import DeliveryRefused, PushRegistration
-from server.knowledge.domain.sources import KnowledgeSource, is_worker_source, json_object
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    is_worker_source,
+    json_object,
+    reads_issues,
+)
 from server.knowledge.store import source_push as store
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as source_store
@@ -159,7 +164,7 @@ async def retire(src: KnowledgeSource) -> None:
 
 async def reseal_registry(*, dry_run: bool, ch: Any = None) -> tuple[int, list[str]]:
     """Re-read under the lifecycle lease; a scanned row cannot recreate an erased one. A
-    setup the page holds under the current seal root needs nothing and takes no lease."""
+    setup the page holds under the sealing root needs nothing and takes no lease."""
     after = ("", "", "")
     count = 0
     lost: list[str] = []
@@ -352,7 +357,8 @@ async def receive(
             raise DeliveryRefused("unverifiable delivery")
         if reg.status == "active":
             relevant = _relevant(reg, _secrets(reg), raw, headers)
-            await _fresh(reg, current=reg)
+            src = await _fresh(reg, current=reg)
+            relevant = relevant or _reads_issue(reg, raw, src)
             # Proven, but about nothing a turn writes, or a request already waits on the
             # request worker: the sync state is not read.
             if not relevant or await request_markers.read(reg.org, reg.namespace, reg.name):
@@ -383,8 +389,15 @@ async def receive(
                         )
                     )
                 return
-            if _relevant(current, data, raw, headers):
+            if _relevant(current, data, raw, headers) or _reads_issue(current, raw, fresh):
                 await request_sync(fresh)
+
+
+def _reads_issue(reg: PushRegistration, raw: bytes, src: KnowledgeSource) -> bool:
+    """Whether a proven delivery is an issue or a comment that the tracker source `src`,
+    of team or workspace items, reads: those types are on the deny-list for any other
+    source, so this is asked only after `_relevant` and its proof."""
+    return reg.provider == "linear" and reads_issues(src) and domain.about_issues(raw)
 
 
 def _relevant(

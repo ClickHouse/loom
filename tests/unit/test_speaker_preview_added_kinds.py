@@ -1,11 +1,12 @@
 """What a person preview lists beyond meetings and chats: a written thread's documents with
 the person's role in each, an edit the source credits to another author, a source whose
-items name authors by an account no map keys, a repository's change-history rows by the
-person's login, counted under the org bound, a history read elsewhere answered as not
-searched, and suggestions that never name a bot. CH-free."""
+items name authors by an account the preview does not match, a repository's change-history
+rows by the person's login, counted under the org bound, a history read elsewhere answered
+as not searched, and suggestions that never name a bot. CH-free."""
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -142,7 +143,8 @@ async def test_a_document_holding_the_persons_own_passage_is_listed_and_not_coun
     assert [u.reason for u in block.unchecked] == []
 
 
-@pytest.mark.parametrize("kind", ["linear", "notion"])
+# A GitHub source keys each author by user id, which the preview does not match yet.
+@pytest.mark.parametrize("kind", ["github", "linear", "notion"])
 async def test_a_source_whose_items_name_unresolved_accounts_is_one_line(
     world: World, kind: str
 ) -> None:
@@ -158,6 +160,20 @@ async def test_a_source_whose_items_name_unresolved_accounts_is_one_line(
     # A name finds what a name can; the line is about emails and ids.
     out = await _preview(world, identifiers=_ids(speaker_names=["Ana Ruiz"]))
     assert out.namespaces[0].unchecked == []
+
+
+async def test_a_tracker_source_of_teams_reading_issues_alone_is_one_line(world: World) -> None:
+    """Its issues' authors are keyed `uid:linear:<id>`, a key the preview does not match
+    yet, so a team source that reads issues alone is a line as a project source is."""
+    issues = dataclasses.replace(
+        _source("Work", "linear"), items=[{"type": "workspace", "include": ["issues"]}]
+    )
+    world.sources = docs.SpeakerSources(
+        ORG, (), {("eng", "Work"): "linear"}, frozenset(), served=(issues,)
+    )
+    out = await _preview(world)
+    [line] = out.namespaces[0].unchecked
+    assert (line.reason, line.source_name) == ("no_author_ids", "Work")
 
 
 async def test_a_source_whose_items_name_unresolved_accounts_suggests_its_labels(

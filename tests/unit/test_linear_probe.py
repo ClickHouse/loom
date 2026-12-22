@@ -23,6 +23,7 @@ OTHER = "7e3f9c10-8a2b-4d5e-b6f7-0123456789ab"
 CONFIG = {"project_ids": [PROJECT, OTHER]}
 KEY = "lin_api_unit-test-key"
 SECRET_TEXT = "Roadmap for the private launch"
+DOC_A, DOC_B, DOC_C = (f"5c1d2e3f-4a5b-4c6d-8e7f-00000000000{n}" for n in (1, 2, 3))
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Request]:
@@ -48,11 +49,13 @@ def _tracker(request: httpx.Request) -> httpx.Response:
     if project == PROJECT:
         return _page(
             [
-                {"id": "a", "title": "Older", "updatedAt": "2026-01-01T00:00:00.000Z"},
-                {"id": "b", "title": "Newer", "updatedAt": "2026-02-01T00:00:00.000Z"},
+                {"id": DOC_A, "title": "Older", "updatedAt": "2026-01-01T00:00:00.000Z"},
+                {"id": DOC_B, "title": "Newer", "updatedAt": "2026-02-01T00:00:00.000Z"},
+                # Not an id the tracker hands out: never counted, sampled or fetched.
+                {"id": "a", "title": "Not a tracker id", "updatedAt": "2026-03-01T00:00:00.000Z"},
             ]
         )
-    return _page([{"id": "c", "title": "Other", "updatedAt": "2026-01-15T00:00:00.000Z"}], True)
+    return _page([{"id": DOC_C, "title": "Other", "updatedAt": "2026-01-15T00:00:00.000Z"}], True)
 
 
 def _probe() -> source_probes.Probe:

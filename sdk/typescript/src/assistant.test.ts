@@ -131,6 +131,8 @@ describe("loom.assistant.stream", () => {
         coverage: null,
         completion: null,
         ignoredArgs: [],
+        wrappedUp: false,
+        notChecked: [],
       },
     });
     expect(out).toHaveLength(3);
@@ -236,6 +238,27 @@ describe("loom.assistant.stream", () => {
       "all sources (kind wiki; under docs/)",
     ]);
     expect(last?.type === "answer" && last.answer.coverage).toEqual(coverage);
+  });
+
+  it("reads whether the answer wrapped up and what it did not check", async () => {
+    const stream = sse(chunk("Deploys freeze on Fridays."), {
+      object: "loom.citations",
+      id: "chatcmpl-1",
+      citations: [],
+      wrapped_up: true,
+      not_checked: [
+        { op: "memory.search", label: "Searching memories" },
+        { op: "knowledge.search" },
+        "Searching documents",
+      ],
+    });
+    const { loom } = client(() => new Response(body(stream)));
+    const last = (await collect(loom)).at(-1);
+    expect(last?.type === "answer" && last.answer.wrappedUp).toBe(true);
+    // An entry without a label is skipped.
+    expect(last?.type === "answer" && last.answer.notChecked).toEqual([
+      { op: "memory.search", label: "Searching memories" },
+    ]);
   });
 
   it("skips a loom event it does not know, so a newer server's event changes nothing", async () => {

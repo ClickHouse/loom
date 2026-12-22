@@ -1617,20 +1617,22 @@ def start_probe_listener() -> Listener | None:
     return cell_probe.start_listener()
 
 
-async def open_sealed_values() -> asyncio.Task[None]:
+async def open_sealed_values() -> list[asyncio.Task[None]]:
     """Start the sealing root's refresh (`server.auth.sealing`), then load the active model
     configuration, the first stored value a process opens: every read after this may unseal
     one. While the key manager has not unwrapped the root, a configuration sealed under it
     holds model work until the refresh loop applies it, and the snapshots of stored values
     load those under it unopened until `reopen_sealed_snapshots` reads them again. The
-    refresh's task."""
+    refresh's task, tracked by the process's retirement gate; none without a key manager's
+    root."""
     from server.auth import sealing
+    from server.core.retirement import get_gate
     from server.insights.app.provider_runtime import load_active_configuration
 
     sealing.on_unwrap(reopen_sealed_snapshots)
     task = await sealing.start_refresh_loop()
     await load_active_configuration(hold_sealed=True)
-    return task
+    return [get_gate().track(task)] if task else []
 
 
 async def reopen_sealed_snapshots() -> None:

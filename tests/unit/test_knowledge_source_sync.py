@@ -168,6 +168,8 @@ class _World:
         # Whether every replica keeps a rolling window, and each read of it.
         self.rolling_fleet = True
         self.fleet_reads: list[int] = []
+        # The `limit` of each read of a tracker source's addresses by container.
+        self.address_reads: list[int] = []
 
     # store
     async def all_active_sources(self) -> list[KnowledgeSource]:
@@ -220,6 +222,7 @@ class _World:
                 "access_json": d.get("access_json", ""),
                 "searchable": "1" if d.get("chunks", True) else "",
                 "derived_at": d["metadata"].get("derived_at", ""),
+                "source_container": d["metadata"].get("source_container", ""),
             }
             for uri, d in sorted(self.docs.items())
             if d["actor"] == SYNC_WORKER_ACTOR
@@ -243,6 +246,22 @@ class _World:
 
     async def count_documents(self, org: str, ns: str, tag: str) -> int:
         return len(await self.source_documents(org, ns, tag))
+
+    async def container_counts(self, org: str, ns: str, tag: str) -> dict[str, int]:
+        copies = await self.source_documents(org, ns, tag)
+        return dict(Counter(d["source_container"] for d in copies))
+
+    async def addresses_in(
+        self, org: str, ns: str, tag: str, containers: Any, *, after: str = "", limit: int
+    ) -> list[str]:
+        self.address_reads.append(limit)
+        copies = await self.source_documents(org, ns, tag)
+        found = sorted(
+            d["source_uri"]
+            for d in copies
+            if d["source_container"] in containers and d["source_uri"] > after
+        )
+        return found[:limit]
 
     # the folder store
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -306,6 +325,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "revisions_at",
         "source_documents",
         "count_documents",
+        "container_counts",
+        "addresses_in",
     ):
         monkeypatch.setattr(source_sync.store, name, getattr(w, name))
     monkeypatch.setattr(source_ops, "store", source_sync.store)
@@ -6030,7 +6051,7 @@ def test_a_turn_that_raises_still_purges_and_records_its_own_error(
     async def _holds_fail(*_: Any) -> None:
         raise ValueError("holds")
 
-    monkeypatch.setattr(source_sync, "_turn_holds", _holds_fail)
+    monkeypatch.setattr(source_sync, "turn_holds", _holds_fail)
     r.at(52)  # derived again at day 26: due again
     asyncio.run(source_sync.run_sync(full=True))
     assert r.revisions == {DOC1: 3} and len(r.purges) == 1

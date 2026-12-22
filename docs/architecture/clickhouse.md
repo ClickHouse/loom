@@ -79,8 +79,8 @@ objects in it, gets every feature back. On the filesystem: the code plane's git 
 under `var/code_repos`, a cache of the remotes ClickHouse records that a host without them
 re-clones. The root secrets are in the env: `LOOM_SEALING_SECRET` (or a key manager's
 `LOOM_SEALING_KMS_KEY`), which seals the signing keys, the audit key and stored
-credentials once set, and `LOOM_JWT_SECRET`, which signs tokens and seals them until then. Process caches and file locks are listed in [system
-overview](system-overview.md#deployment-topology).
+credentials, and `LOOM_JWT_SECRET`, which signs tokens. Process caches and file locks are
+listed in [system overview](system-overview.md#deployment-topology).
 
 ## Conventions every table follows
 

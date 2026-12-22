@@ -318,10 +318,13 @@ probe: an error with a code, an end at the target's own time limit, and a run st
 kill at the deadline that the target confirmed. What the target answered for a reader's
 statement thus never opens the breaker that the source's named operations share. A plan or
 estimate statement cut at the deadline, a kill the target did not confirm, a dropped
-connection and a client timeout still count: they are how a hung target answers. A
-`search.query` leg of a live source's search operation frees the probe on an error the
-target answered with a code, which the search's words can cause (a needle or a pattern the
-statement refuses); its cut at the deadline still counts.
+connection and a client timeout still count: they are how a hung target answers. So does
+a Postgres server's own failure, whatever the statement was: a session that a shutdown, a
+crash or an operator ended, a system error and corrupted data. A `search.query` leg of a
+live source's search operation frees the probe on an error the target answered with a
+code, or on Postgres with another SQLSTATE, which the search's words can cause (a needle
+or a pattern the statement refuses); its end at the target's time limit and its cut at
+the deadline still count.
 
 Outside [private work](#private-work), each transition is written as a `live.breaker`
 audit row with its `from` and `to` states, under the registration's name and namespace as
@@ -714,6 +717,82 @@ never ran there, and the registration reads `pending` until its spec is approved
 new target. `live.source.add`, `.rotate` and `.remove` are kept off MCP: the first two
 carry a credential, and a person removes a source.
 
+### Postgres
+
+`server/live/app/engines/postgres.py` registers the Postgres engine
+([guide](../guides/live-postgres-registration.md)): a service login, port 5432 by
+default, `database`, `login` and `objects` required, and ClickHouse's own fields
+(`cluster_reads`, `required_filters`, `value_columns`, `attested_objects`,
+`replica_hosts`) refused. Its adapter names its SQL dialect, which the guard, the spec
+parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
+
+- **Checklist.** Items 1 to 3 are the host, TLS and login items above; TLS verifies the
+  certificate against the registered host on a connection to the pinned address. Items 4
+  to 13 read the catalog on the login's connection in one read-only transaction, each
+  statement under its own savepoint and `SET LOCAL statement_timeout = '10s'`, and
+  `server/live/domain/pgcheck.py` judges them: read-only by default, no attribute that
+  bypasses privileges, no listed predefined role and no other role it can switch to with
+  `SET ROLE`, no write privilege on a table or sequence, no `SELECT` outside the objects,
+  no `CREATE` on a schema or the database, no foreign server or `dblink` function it may
+  use, a statement timeout of the role's own at most `max_execution_s`, a connection
+  limit of 1 to 32, and each object readable with `USAGE` on its schema, a column grant
+  included, its readable columns alone described. The read-only default and the
+  statement timeout are read from `pg_db_role_setting`, the most specific of the
+  settings stored for the role in the database, for the role and for the database,
+  which every new login applies; a session keeps the values of its own login, so the
+  session's are never judged. A failing item names up to 10 of what it found and the
+  statements that fix them, every name quoted. A catalog read that fails fails its item
+  as unread. A login the role's connection limit refuses runs the check on an idle
+  connection of the process's pool for the same login and password, at an address the
+  host still resolves to, as a call's pool is kept at, which is reset on its return:
+  Loom's own pools are what fill that limit. That connection judges
+  items 4 to 13 but not the login, which the checklist answers as not judged, since no
+  new login ran: a failing item refuses as on a new login, a re-check keeps the stored
+  passing login result and does not renew `check_ok_at`, or writes nothing when none is
+  stored, and an add or a rotate it passes stores nothing and answers 503
+  `connections_in_use`. With none idle, the check does not run: add, rotate, check and
+  approve answer 503 `connections_in_use` and store nothing, and the worker tries again
+  on its next pass. A limit of 0 refuses every new login but leaves open the sessions
+  that logged in before it: a check that finds one of them idle fails item 12 on it, and
+  without one the 503's message says to raise the limit. A re-add that changes
+  `database` moves the source, as another host does: the database decides which tables a
+  connection sees.
+- **Calls.** A pool per (org, source id, generation, host) and process, at most 64, up
+  to `limits.max_in_flight` connections each, opened as calls need them and closed after
+  60 s idle. A pool connects to the address pinned when it was built, and is kept while
+  the host still resolves to it, so a resolver that rotates its answer moves no pool. A
+  newer generation, or an address the host no longer resolves to, retires the pool, as
+  does the least recently used past the bound; a retired pool closes once the calls on
+  it end. The pools and the ClickHouse clients share this cache
+  (`server/live/app/pinned_clients.py`), though a ClickHouse client is keyed by its
+  pinned address too, so another answer builds another client. A call draws on the
+  upstream budget before it takes a pool, then runs `BEGIN READ ONLY`, prepares its one
+  statement through the extended protocol, which refuses a second command, checks an
+  operation's header against its declared columns, reads 256 rows at a time and rolls
+  back. The released connection runs `DISCARD ALL`, or is terminated when that fails.
+  Every connection starts with `standard_conforming_strings` on, so the server reads a
+  string as the guard did. A Postgres leg has no cancel window: the broker cuts it at its
+  deadline, and the leg answers at once while the driver cancels the statement behind it
+  (`cancel_confirmed` null). The role's connection limit reads `skipped: budget` and
+  counts no breaker failure; a failure is classed by its SQLSTATE alone, and no server
+  message is logged or answered. The server's own failure, whatever the statement was,
+  runs once more and counts, as a dropped connection does: a session that a shutdown, a
+  crash or an operator ended (class 57 but the statement timeout), a system or I/O error
+  (class 58) and corrupted data or index (`XX001`, `XX002`). `XX000` is not one: the
+  server raises it for any error without a code of its own, which a statement's input
+  can reach. An ad hoc statement's other error that carries a SQLSTATE, its end at the
+  role's statement timeout included, frees the breaker's probe, as an error with a code
+  does on ClickHouse; its cut at the deadline, which no cancel confirms, counts, as a
+  client timeout does. Every ad hoc reader shares the source's
+  role, which may read and end its own sessions without a grant, so the guard refuses a
+  statement that names the session view or functions, or a function that runs a query
+  written in a string (`pg_refused_name`).
+- **Golden check.** Each operation, bound to its golden parameters, is prepared in one
+  read-only transaction on one connection; the attributes the server describes must
+  equal the declared columns, one row is fetched, and the transaction rolls back. The
+  connection follows a call's rule: a plain one to an address that is not loopback fails
+  the TLS item, and a deadline met after the login fails the golden item as `timeout`.
+
 ### Specs and approval
 
 A registration's named operations are its spec (`server/live/domain/spec.py`).
@@ -772,14 +851,17 @@ own run, never the pass. The write reads the head again under the namespace's cl
 drops the verdict when the credential, the target or the objects changed meanwhile. A
 failing run writes `refused` and keeps `check_ok_at` and `objects_json` from the last
 passing one; a run cut at its bound writes only `checked_at`, which moves the registration
-behind the others due. A worker run that turns a registration refused writes a
-`live.source.notice` audit row, and each worker run that reads it refused, when its
-namespace names a reminder inbox, sends a `live.source.refused` inbox event, stored once
-per registration and UTC day, so a notice a failed read or delivery lost goes out on a
-later run. Under `enforce`, a process that has not read the approved live hosts yet runs
-no re-check: item 1 would refuse a host only they list, and the refused state would stand
-until the next run, so the pass checks nothing and `live.source.check` answers
-`BACKEND_UNAVAILABLE` with a 30 s wait
+behind the others due. A Postgres run whose login the role's connection limit refused,
+with no idle pooled connection to run on, writes nothing, so the next pass tries it
+again; one that ran on an idle pooled connection keeps the stored passing login result
+and `check_ok_at`, or writes nothing when none is stored. A worker run that turns a
+registration refused writes a `live.source.notice` audit row, and each worker run that
+reads it refused, when its namespace names a reminder inbox, sends a
+`live.source.refused` inbox event, stored once per registration and UTC day, so a notice
+a failed read or delivery lost goes out on a later run. Under `enforce`, a process that
+has not read the approved live hosts yet runs no re-check: item 1 would refuse a host
+only they list, and the refused state would stand until the next run, so the pass checks
+nothing and `live.source.check` answers `BACKEND_UNAVAILABLE` with a 30 s wait
 ([approved live hosts](security.md#approved-live-hosts)).
 
 `registrations.serving_state` is the one rule for whether a registration serves, read by
@@ -1008,6 +1090,10 @@ runs this build. A `live.source.list` whose `fields` names a column an earlier b
 not serve, such as a namespace admin's `breaker`, `rate` or `pending`, is refused there
 with 422 naming it in `unknown_fields`; the dashboard's Health → Sources then reads the
 list again with every column, which that build answers without the column.
+A Postgres registration adds no column: an earlier build refuses `engine: postgres` at
+add with 422, its check pass leaves the row alone, and a call to the source reads
+`unavailable: registration_refused`, as for any engine a build does not serve, so add a
+Postgres source once every replica runs this build.
 
 A live source's cards add no table: the schema cards are knowledge documents and the
 catalogue lines are rows of the catalogue index. An earlier build has no live provider,

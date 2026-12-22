@@ -879,7 +879,6 @@ def test_a_refusal_loom_wrote_during_a_repair_is_the_problem(
 ) -> None:
     # A replica with no secrets loaded repairs by loading them; a row that does
     # not open answers with Loom's own text, which names the fix.
-    from server.settings import settings
 
     _clean_ran(monkeypatch)
     monkeypatch.setattr(app, "_loaded", None)
@@ -894,12 +893,7 @@ def test_a_refusal_loom_wrote_during_a_repair_is_the_problem(
     asyncio.run(app.reprobe())
     ready_now, problem, _ = app.analysis_state()
     assert ready_now is False
-    assert "does not open with LOOM_JWT_SECRET or LOOM_JWT_SECRET_PREVIOUS" in problem
-    # Once a sealing root is configured, the remedy names the sealing roots.
-    monkeypatch.setattr(settings, "sealing_secret", "s" * 40)
-    asyncio.run(app.reprobe())
-    problem = app.analysis_state()[1]
-    assert "LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS" in problem
+    assert "does not open with LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS" in problem
     assert "LOOM_JWT_SECRET" not in problem
 
 

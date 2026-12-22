@@ -81,7 +81,7 @@ takes the old value off the list and out of the count.
 
 With `credential_max_age_days` above 0, a credential older than that is marked overdue,
 and the hourly count raises [`LoomCredentialRotationDue`](../operations/alerts.md#loomcredentialrotationdue).
-"Sealed under" names the root secret a sealed value opens under: the signing secret, or
+"Sealed under" names the root secret a sealed value opens under: the sealing root, or
 the previous one during a rotation, which a reseal moves it off. A value that opens under
 neither has to be entered again.
 

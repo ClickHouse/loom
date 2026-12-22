@@ -241,8 +241,8 @@ async def reseal_registry(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
     lease and written only while no erasure has reached the namespace since: a row erased
     since the scan is not written back. Such an erasure stops the reseal with
     ERASURE_RUNNING naming the namespace, and a lease held past its wait with OVERLOADED;
-    either way, run it again. A registration the scan read under the current seal root
-    needs nothing and takes no lease. How many were resealed (with `dry_run`, would be), and
+    either way, run it again. A registration the scan read under the sealing root needs
+    nothing and takes no lease. How many were resealed (with `dry_run`, would be), and
     the keys of those neither root opens."""
     count = 0
     lost: list[str] = []

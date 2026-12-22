@@ -158,7 +158,7 @@ def _health_provider_fields(
             otel_metrics_unindexed=otel_metrics_unindexed,
             revocation_age_s=revocation.snapshot_age_seconds(),
             keyring=keyring.status(),
-            sealing_state=secrets_at_rest.sealing_state()[0],
+            sealing_state=secrets_at_rest.sealing_state(),
             sealing_refusal=sealing.configuration_refusal(),
             config_drift=tuple(deployment_config.drift()),
             repo_sandbox=sandbox_state(),

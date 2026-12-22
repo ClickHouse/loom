@@ -2122,13 +2122,14 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   at once across the deployment. A name opens the source's details under its row: its
   connection, its checklist with each failing item's sentence and the statement that fixes
   it, its active and pending spec, and the operations the reader's audience admits with
-  their probe state. A namespace admin adds a source, edits it (a save sends only the
-  fields changed), rotates its credential, runs its checklist with **Check**, sets a spec,
-  approves a pending one by the digest the dialog shows after reading what approving it
-  changes and the hosts it lets the source reach, and removes a source after reading the
-  server's summary and typing its name; a source removed since the list was read shows
-  the summary that nothing was removed, with nothing to confirm. A server that does not
-  serve live sources reads so, and the tab reads nothing more.
+  their probe state. A namespace admin adds a source, of ClickHouse or
+  [Postgres](../guides/live-postgres-registration.md#from-the-dashboard), edits it (a save
+  sends only the fields changed), rotates its credential, runs its checklist with
+  **Check**, sets a spec, approves a pending one by the digest the dialog shows after
+  reading what approving it changes and the hosts it lets the source reach, and removes a
+  source after reading the server's summary and typing its name; a source removed since
+  the list was read shows the summary that nothing was removed, with nothing to confirm. A
+  server that does not serve live sources reads so, and the tab reads nothing more.
 
 All documents, **My files** and a repository's trunk have no document sources of their
 own: opened there, the panel says so.
@@ -2454,7 +2455,10 @@ in), a help citation found in the build's
 docs linking its section on the docs site, and any citation not found reading "not
 confirmed" with why, linking nowhere, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. An abstention lists, before any sources, what it
+such as a greeting or an abstention. An answer that wrapped up before a hard budget says
+so next, "I stopped early; not checked: Searching memories." or, when no call was refused,
+"I stopped early." ([wrap-up](../architecture/assistant.md#wrap-up)). An abstention lists,
+before any sources, what it
 searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
 any reason ("Not searched: conversations (cut off: ran out of time)"), by
 [one rule](../architecture/assistant.md#what-an-abstention-lists). When the answer's reads

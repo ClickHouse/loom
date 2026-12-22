@@ -1,6 +1,5 @@
 """The sealing root in a Loom process (`server.core.secrets_at_rest`): the key manager's
-unwrap of LOOM_SEALING_KMS_KEY, the fleet gate that decides when values are sealed under the
-root, and the readiness check that refuses a configuration.
+unwrap of LOOM_SEALING_KMS_KEY and the readiness check that refuses a configuration.
 
 LOOM_SEALING_SECRET is the root itself. LOOM_SEALING_KMS_KEY is the root wrapped by an
 external key manager: LOOM_SEALING_KMS_COMMAND unwraps it, once per process, then on a
@@ -8,9 +7,8 @@ backoff after a failure. A key manager that does not answer leaves readiness gre
 seal or unseal that needs the root answers 503 `sealing_unavailable`, Health raises
 `sealing_root`, and tokens and every other read keep serving. A snapshot a process loads
 meanwhile holds the values under the root unopened and is read again once the key manager
-answers (`on_unwrap`). Values are sealed under the root once every live replica runs
-SEALING_MIGRATION; until then, and whenever the fleet read fails, under the signing root,
-which every build opens."""
+answers (`on_unwrap`). A server with auth on and neither setting fails readiness: the
+signing root opens no stored value."""
 
 from __future__ import annotations
 
@@ -22,18 +20,15 @@ import logging
 import os
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any, Final
+from typing import Final
 
-from server.auth import machines
 from server.core import readiness
 from server.core.provider_keys import KEY_NAMES, RERANK_KEY_NAMES
 from server.core.secrets_at_rest import (
     KMS_ROOT,
-    SEALING_MIGRATION,
     configured,
     sealing_root,
     sealing_state,
-    set_seal_target,
     set_sealing_root,
 )
 from server.settings import settings
@@ -46,6 +41,12 @@ _UNWRAP_TIMEOUT_S: Final = 30
 # key manager more than once a step
 _BACKOFF_S: Final = (30, 60, 120, 300, 600)
 MIN_ROOT_BYTES: Final = 32
+# An auth-on server with no sealing root opens no stored value, so it is refused.
+NO_ROOT: Final = (
+    "auth is on and no sealing root is set: set LOOM_SEALING_SECRET (or "
+    "LOOM_SEALING_KMS_KEY); an upgrade from a release that sealed stored credentials under "
+    "LOOM_JWT_SECRET runs `loom secrets reseal` on that release first"
+)
 
 _failures = 0
 _retry_at = 0.0  # time.monotonic() before which no unwrap runs again
@@ -148,11 +149,10 @@ def on_unwrap(reopen: Callable[[], Awaitable[object]]) -> None:
         _reopen.append(reopen)
 
 
-async def refresh(ch: Any = None) -> None:
-    """Unwrap a key-manager root again once its backoff has passed, then read whether every
-    live replica runs SEALING_MIGRATION, which decides the root a value is sealed under. A
-    fleet read that fails answers False: values stay under the signing root."""
-    if sealing_state()[0] == "unavailable" and time.monotonic() >= _retry_at:
+async def refresh() -> None:
+    """Unwrap a key-manager root again once its backoff has passed, and read again what
+    was loaded unopened meanwhile."""
+    if sealing_state() == "unavailable" and time.monotonic() >= _retry_at:
         missed = _failures > 0
         await unwrap_once()
         if missed and sealing_root():
@@ -161,21 +161,17 @@ async def refresh(ch: Any = None) -> None:
                     await reopen()
                 except Exception as e:  # noqa: BLE001 — one snapshot's read must not stop the next
                     log.warning("reading a snapshot again after the unwrap failed: %s", e)
-    if not configured():
-        set_seal_target(False)
-        return
-    from server.core.ch import get_client
-
-    set_seal_target(await machines.fleet_at(ch or get_client(), SEALING_MIGRATION))
 
 
-async def start_refresh_loop() -> asyncio.Task[None]:
-    """Refresh now, so this process seals under the gate's answer from its first request,
-    then every `jwt_keyring_refresh_seconds`."""
-    from server.core.ch import query_tag, set_query_tag
+async def start_refresh_loop() -> asyncio.Task[None] | None:
+    """Refresh now, so this process holds a key manager's root from its first request,
+    then every `jwt_keyring_refresh_seconds`. None without LOOM_SEALING_KMS_KEY: a root set
+    as LOOM_SEALING_SECRET, or none, never changes in a process."""
+    from server.core.ch import set_query_tag
 
-    with query_tag("sealing.refresh"):
-        await refresh()
+    if not settings.sealing_kms_key:
+        return None
+    await refresh()
 
     async def _run() -> None:
         set_query_tag("sealing.refresh")
@@ -190,20 +186,22 @@ async def start_refresh_loop() -> asyncio.Task[None]:
 
 
 def _signing_clash(name: str, root: str) -> str:
-    """Why `root` cannot seal: it equals a signing root."""
-    signing = (
-        ("LOOM_JWT_SECRET", str(settings.jwt_secret)),
-        ("LOOM_JWT_SECRET_PREVIOUS", str(settings.jwt_secret_previous)),
-    )
-    for env, value in signing:
-        if value and hmac.compare_digest(root.encode(), value.encode()):
-            return f"{name} equals {env}: the sealing root must differ from the signing root"
+    """Why `root` cannot seal: it equals the signing root while auth is on. With auth off a
+    token grants nothing a call without one lacks, so a sealing root equal to the signing
+    root opens nothing more to whoever holds it."""
+    signing = str(settings.jwt_secret)
+    if not settings.auth_actually_required() or not signing:
+        return ""
+    if hmac.compare_digest(root.encode(), signing.encode()):
+        return f"{name} equals LOOM_JWT_SECRET: the sealing root must differ from the signing root"
     return ""
 
 
 def configuration_refusal() -> str:
     """Why this process's sealing configuration is refused, '' when it is not. A key
     manager that has not answered is no refusal."""
+    if not configured():
+        return NO_ROOT if settings.auth_actually_required() else ""
     if settings.sealing_secret and settings.sealing_kms_key:
         return "set LOOM_SEALING_SECRET or LOOM_SEALING_KMS_KEY, not both"
     if settings.sealing_kms_key and not settings.sealing_kms_command:
@@ -221,7 +219,8 @@ def configuration_refusal() -> str:
 
 
 def readiness_check() -> readiness.CheckResult:
-    """Required and a startup gate: refuses a configuration, never a key manager outage."""
+    """Required and a startup gate: refuses a configuration, an auth-on server with no
+    sealing root among them, never a key manager outage."""
     refusal = configuration_refusal()
     return readiness.result(not refusal, refusal)
 

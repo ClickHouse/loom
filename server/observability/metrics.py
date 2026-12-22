@@ -141,6 +141,8 @@ _assistant_cost_status: Any = None
 _assistant_first_step: Any = None
 _assistant_turn_key_unchecked: Any = None
 _assistant_duplicate_turns: Any = None
+_assistant_wrap_ups: Any = None
+_assistant_recoverable: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -1304,6 +1306,7 @@ def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
     global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
+    global _assistant_wrap_ups, _assistant_recoverable
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1349,6 +1352,25 @@ def _init_assistant_instruments(meter: Any) -> None:
         description=(
             "Answer requests refused because their turn key's answer was running or"
             " completed, by state"
+        ),
+        unit="1",
+    )
+    # Answers asked to finish from what they held before a hard budget ended them, by the
+    # budget that asked: a rise of one names the bound questions keep running into.
+    _assistant_wrap_ups = meter.create_counter(
+        name="loom.assistant.wrap_ups",
+        description=(
+            "Native assistant answers asked to finish from the evidence they held, by the"
+            " budget that asked (steps, tool_calls, tokens, cost or time)"
+        ),
+        unit="1",
+    )
+    # Tool calls refused as the model can correct and shown to it, by Loom's code: a rise
+    # of one names the argument the model keeps getting wrong.
+    _assistant_recoverable = meter.create_counter(
+        name="loom.assistant.recoverable",
+        description=(
+            "Native assistant tool calls refused as the model can correct, by the refusal's code"
         ),
         unit="1",
     )
@@ -1482,6 +1504,30 @@ def record_assistant_cost_status(status: str) -> None:
         return
     try:
         _assistant_cost_status.add(1, attributes={"status": status})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_wrap_up(trigger: str) -> None:
+    """One tick of `loom.assistant.wrap_ups`; `trigger` is a `budgets.WrapTrigger`. Never
+    raises."""
+    if _assistant_wrap_ups is None:
+        return
+    try:
+        _assistant_wrap_ups.add(1, attributes={"trigger": trigger})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_recoverable(code: str) -> None:
+    """One tick of `loom.assistant.recoverable`; `code` is a Loom error code, which bounds
+    the label. Never raises."""
+    if _assistant_recoverable is None:
+        return
+    try:
+        _assistant_recoverable.add(1, attributes={"code": code})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
