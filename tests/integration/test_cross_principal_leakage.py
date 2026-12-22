@@ -275,6 +275,7 @@ _REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
     "code.repo.remote_branches": "the read that prepares code.repo.add",
     "erasure.export": "names a scope, not a namespace, so the gate has none to check",
     "erasure.speaker_preview": "names a list of namespaces, which its handler checks one by one",
+    "knowledge.source.list_org": "an org admin's list of the org's sources: it names no namespace",
 }
 # blacklist / erasure / grants: each is seeded with a canary and probed as
 # tenant B. The id-addressed ops (blacklist.remove / sweep, erasure.status)
@@ -2017,7 +2018,11 @@ def test_a_withheld_private_team_s_issue_is_found_by_no_principal(
                     assert word not in r.text, f"{who} found {word} in {namespace}"
         address = {"org": seed.org, "namespace": seed.ns_a, "source_uri": private_uri}
         r = _past_own_pace(control_plane_url, tokens[who], "knowledge.get", address)
-        assert r.status_code in (403, 404), f"{who} {r.status_code}: {r.text[:200]}"
+        if who == "a_writer":
+            # A reader of the namespace is answered as for an address no document holds.
+            assert r.status_code == 200 and r.json()["found"] is False, r.text[:200]
+        else:
+            assert r.status_code in (403, 404), f"{who} {r.status_code}: {r.text[:200]}"
         assert private not in r.text
 
 
@@ -7675,8 +7680,10 @@ def test_set_access_inheritance_answers_a_caller_without_rights_as_an_unknown_na
             for body in ({"dry_run": True}, {"preview_sha256": "0" * 64}):
                 hidden, unknown = call(token, branch, **body), call(token, ghost, **body)
                 assert hidden.status_code == unknown.status_code, (who, body, hidden.text[:300])
-                assert hidden.text.replace(branch, ghost) == unknown.text, (who, body)
-                assert trunk not in hidden.text, (who, body)
+                # The branch's name, which the refusal echoes, starts with the trunk's.
+                echoed = hidden.text.replace(branch, ghost)
+                assert echoed == unknown.text, (who, body)
+                assert trunk not in echoed, (who, body)
         assert _in_process.run(stored) == inheritance.NO
     finally:
         _in_process.run(unregister)
@@ -7722,6 +7729,7 @@ async def _stale_vocabulary_entry(r: _AnchoredRepo, ns: str, commit: str) -> Non
             "code_refs": [changed, unresolved],
             "transitive": 0,
             "ever_accepted": 1,
+            "entity_spec": "",
         }
     )
     entry = {

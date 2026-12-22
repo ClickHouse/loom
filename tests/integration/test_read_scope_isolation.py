@@ -66,13 +66,13 @@ _OK = {200, 404}
 # Required fields whose name other ops use for another shape: filled only when the
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
-# its host ids, a copy rule's conditions, a review's content hash, a worker upload's
-# text hash and type, a report's evidence references, a change list's earlier bound,
-# a schema check's declared columns, an amended period's two ends, a consolidation's
-# previewed clusters, a tune's selected drafts, a comparison's two versions, a plan's
-# repository, an import's batch id, a hook's events, an offer's id, a legal hold's id,
-# a suppression entry's id, a removal's target, a hold's targets, the namespaces named,
-# a speaker's identifiers).
+# its host ids, a worker's approved modes, a copy rule's conditions, a review's content
+# hash, a worker upload's text hash and type, a report's evidence references, a change
+# list's earlier bound, a schema check's declared columns, an amended period's two ends,
+# a consolidation's previewed clusters, a tune's selected drafts, a comparison's two
+# versions, a plan's repository, an import's batch id, a hook's events, an offer's id, a
+# legal hold's id, a suppression entry's id, a removal's target, a hold's targets, the
+# namespaces named, a speaker's identifiers).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # A schema's fields, or a record's values by field name (memory.record.write).
     "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
@@ -81,6 +81,9 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "files": {list: [{"path": "SKILL.md", "text": "canary"}]},
     "selection": {list: [{"type": "resource", "id": "doc:canary"}], str: "selected"},
     "items": {list: [{"id": "doc:canary"}]},
+    # knowledge.source.worker_approve: the modes it approves. The assignment ops' optional
+    # `modes` is a map of data sets, left unset.
+    "modes": {list: ["live"]},
     # knowledge.suites.publish: the gate refuses it before any rule on the document.
     "memory_key_prefixes": {list: []},
     "cases": {list: []},
@@ -496,7 +499,6 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         # worker, profile and account need not exist.
         "worker_id": str(uuid.uuid4()),
         "profile_digest": "a" * 64,
-        "modes": ["live"],
         "expected_generation": "0",
         "connection_id": str(uuid.uuid4()),
         "connection_generation": "1",
@@ -509,6 +511,12 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "profile_digests": ["a" * 64],
         # instance.export: the gate refuses it before the platform-admin check.
         "orgs": [seed.org],
+        # live.query: a stored result's handle, and the delegation ops: a PKCE challenge
+        # and a consent id, each of the shape the server issues, so each model accepts
+        # the body and the answer is the gate's.
+        "handle": "lh_canary_" + "0" * 32,
+        "code_challenge": "a" * 43,
+        "consent_id": "0" * 32,
         # The corrections ops: a reference to V's fact, and an id of the shape the server
         # issues, so each model accepts the body and the answer is the gate's.
         "inputs": [f"memory:{seed.memory_ids_v[0]}"],
@@ -725,23 +733,36 @@ def test_a_pinned_token_cannot_save_or_unsave_vs_saved_message(
         {**conv, "user_id": W, "message_ids": [msg["message_id"]]},
     )
     assert status_w["saved"] == [], status_w
-    rows = ch_client.query(
-        """
-        SELECT user_id, content, is_saved, tombstoned_at IS NULL
-        FROM loom.conversations
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND thread_id = {tid:String} AND msg_id = {mid:String}
-        """,
-        parameters={
-            "org": seed.org,
-            "ns": seed.ns,
-            "tid": seed.conversation_id,
-            "mid": msg["message_id"],
-        },
-    ).result_rows
-    assert [tuple(r) for r in rows] == [
-        (V, f"{seed.entity} saved the vault code {seed.nonce_v}", True, True)
-    ], rows
+    rows = [
+        tuple(r)
+        for r in ch_client.query(
+            """
+            SELECT user_id, content, is_saved, tombstoned_at IS NULL
+            FROM loom.conversations
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND thread_id = {tid:String} AND msg_id = {mid:String}
+            """,
+            parameters={
+                "org": seed.org,
+                "ns": seed.ns,
+                "tid": seed.conversation_id,
+                "mid": msg["message_id"],
+            },
+        ).result_rows
+    ]
+    if pg.enabled():
+        # Under Postgres the saved state is the message's Postgres head; ClickHouse keeps
+        # the message's text.
+        from server.knowledge.store import pg_conversation_states
+
+        key = (seed.org, seed.ns, (seed.conversation_id, "a", msg["message_id"]))
+        heads = _in_process.run(lambda: pg_conversation_states.read_by_keys([key]))
+        rows = [
+            (heads[key].user_id, content, heads[key].is_saved, heads[key].tombstoned_at is None)
+            for _user, content, _saved, _live in rows
+            if key in heads
+        ]
+    assert rows == [(V, f"{seed.entity} saved the vault code {seed.nonce_v}", True, True)], rows
 
 
 @pytest.mark.parametrize("other_user", ["*", V])
@@ -1214,9 +1235,17 @@ def _v_ledgers(ch: Any, seed: _Seed, tags: dict[str, str]) -> dict[str, list[tup
         # Under Postgres a thread is its Postgres head, which every write reads and changes;
         # a lane this server does not run publishes its ClickHouse row.
         from server.knowledge.store import pg_threads
+        from server.memory.store import pg_context_offloads
 
         head = _in_process.run(lambda: pg_threads.fetch_head(seed.org, seed.ns, tags["thread"]))
         ledgers["thread"] = [] if head is None else [(head.user_id, head.title, head.metadata)]
+        # And an offload is its Postgres head, whose bytes ClickHouse keeps under another key.
+        blob = _in_process.run(lambda: pg_context_offloads.read(seed.org, seed.ns, tags["blob"]))
+        ledgers["blob"] = (
+            []
+            if blob is None
+            else [(blob.user_id, blob.sha256, str(blob.write_id), str(blob.expires_at))]
+        )
     return ledgers
 
 

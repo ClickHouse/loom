@@ -317,8 +317,10 @@ def registered(op: str) -> bool:
 
 
 def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
-    """The integer leaves of an answer by path, but for times and versions, which differ
-    between two orgs whatever they hold."""
+    """The integer leaves of an answer by path, but for times, versions and the
+    assistant's model usage, which differ between two orgs whatever they hold."""
+    if path in _UNCOUNTED_PATHS:
+        return
     if isinstance(value, dict):
         for key, inner in value.items():
             yield from counts(inner, f"{path}.{key}")
@@ -333,6 +335,10 @@ def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
 
 
 _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
+# The tokens the assistant's model was sent: the offline provider counts the bytes of its
+# messages, whose search results carry each stage's timings, so two asks of one
+# namespace differ by a byte or two.
+_UNCOUNTED_PATHS = frozenset({".completion.usage"})
 
 
 def _unsent(answer: httpx.Response, sent: Iterable[Any]) -> str:
