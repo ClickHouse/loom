@@ -21,12 +21,13 @@ SERVED_OR_MIRRORED_SLACK_ROW = (
     f" AND {_SHARED_NATIVE}"
 )
 
+# A row's kind as `sources._source` merges it from the two kind columns: `source_kind`, or
+# `kind` where a build without that column wrote the row. Postgres reads the same text.
+MERGED_KIND = "(CASE WHEN source_kind = '' THEN kind ELSE source_kind END)"
+
 # The kind a listing answers for a row (`sources.wire_kind`): `mcp` for any worker marker,
-# else `source_kind`, or `kind` where a build without that column wrote the row. Postgres
-# reads the same text.
-WIRE_KIND = (
-    f"CASE WHEN {WORKER_HISTORY} THEN 'mcp' WHEN source_kind <> '' THEN source_kind ELSE kind END"
-)
+# else `MERGED_KIND`. Postgres reads the same text.
+WIRE_KIND = f"CASE WHEN {WORKER_HISTORY} THEN 'mcp' ELSE {MERGED_KIND} END"
 
 # Matches a native connected row bound to `{kind:String}`, never a worker row; callers
 # add the organization and owner predicates.

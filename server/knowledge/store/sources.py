@@ -78,6 +78,7 @@ from server.knowledge.domain.live_chunks import (
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
+    MERGED_KIND,
     NATIVE_ACCOUNT_BINDING,
     SERVED_OR_MIRRORED_SLACK_ROW,
     SERVED_ROW,
@@ -166,8 +167,6 @@ _COVERAGE_COLUMNS = (
 _SELECTION_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
 )
-# A row's kind as `_source` reads it: an older row holds it in the legacy column alone.
-_KIND_SQL = "if(source_kind = '', kind, source_kind)"
 
 
 async def crawl_approval_page(
@@ -585,7 +584,7 @@ async def selectable_sources_in(
         found = await pg_sources.selection_rows(org, namespaces, names=names, kinds=kinds)
         return [_source(r) for r in found]
     within, bound = ch_params.one_of("namespace", namespaces, "names")
-    for column, values, param in (("name", names, "named"), (_KIND_SQL, kinds, "kinds")):
+    for column, values, param in (("name", names, "named"), (MERGED_KIND, kinds, "kinds")):
         if values:
             term, more = ch_params.one_of(column, values, param)
             within, bound = f"{within} AND {term}", {**bound, **more}
@@ -769,7 +768,7 @@ async def removed_sources(
     else:
         found = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
-            f"WHERE NOT active AND {_KIND_SQL} IN {{kinds:Array(String)}} "
+            f"WHERE NOT active AND {MERGED_KIND} IN {{kinds:Array(String)}} "
             "ORDER BY org, namespace, name",
             params={"kinds": list(kinds)},
         )

@@ -23,6 +23,7 @@ from server.core.errors import ValidationError
 from server.core.naming import NOT_RESERVED_PG
 from server.knowledge.domain.assigned_source import ASSIGNMENT
 from server.knowledge.domain.source_bindings import (
+    MERGED_KIND,
     SERVED_OR_MIRRORED_SLACK_ROW,
     SERVED_ROW,
     WIRE_KIND,
@@ -86,9 +87,6 @@ _UNVERIFIABLE = (
     "(owner_subject = '' OR connection_id = '00000000-0000-0000-0000-000000000000' "
     "OR connection_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')"
 )
-# A row's kind as `sources._source` reads it (`sources._KIND_SQL`): an older row holds it
-# in the legacy column alone.
-_KIND = "(CASE WHEN source_kind = '' THEN kind ELSE source_kind END)"
 # The version a write stamps, above the row's own: the Postgres clock in nanoseconds, as
 # ClickHouse's column DEFAULT stamps the servers' clocks.
 _NOW_NS = "(extract(epoch FROM clock_timestamp()) * 1000000000)::bigint"
@@ -130,9 +128,9 @@ async def rows(
 
 
 async def removed_of_kinds(kinds: Sequence[str]) -> list[dict[str, Any]]:
-    """Every inactive row of a kind in `kinds` (`_KIND`), by org, namespace and name: a
+    """Every inactive row of a kind in `kinds` (`MERGED_KIND`), by org, namespace and name: a
     name holds one row, its latest."""
-    return await rows(f"NOT active AND {_KIND} = ANY($1::text[])", _names(kinds))
+    return await rows(f"NOT active AND {MERGED_KIND} = ANY($1::text[])", _names(kinds))
 
 
 async def by_key(org: str, namespace: str, name: str, *, active: bool) -> dict[str, Any] | None:
@@ -183,7 +181,7 @@ async def selection_rows(
     if not spaces or not _held(org):
         return []
     where, args = "org = $1 AND namespace = ANY($2::text[]) AND active", [org, spaces]
-    for column, values in (("name", names), (_KIND, kinds)):
+    for column, values in (("name", names), (MERGED_KIND, kinds)):
         if values:
             args.append(_names(values))
             where += f" AND {column} = ANY(${len(args)}::text[])"

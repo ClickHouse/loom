@@ -187,7 +187,7 @@
  "selectable_sources_in_named": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND name IN {named:Array(String)} AND if(source_kind = '', kind, source_kind) IN {kinds:Array(String)} AND active ORDER BY namespace, name",
+   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND name IN {named:Array(String)} AND (CASE WHEN source_kind = '' THEN kind ELSE source_kind END) IN {kinds:Array(String)} AND active ORDER BY namespace, name",
    "",
    {
     "kinds": [
@@ -561,7 +561,7 @@
  "org_sources_page_kinds": [
   [
    "query_all",
-   "\nSELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version\nFROM loom.knowledge_sources FINAL\nWHERE org = {org:String} AND active\n  AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  ) AND namespace IN {ns_list:Array(String)}\n  AND (namespace, name) > ({after_ns:String}, {after_name:String})\n  AND CASE WHEN (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') THEN 'mcp' WHEN source_kind <> '' THEN source_kind ELSE kind END IN {kinds:Array(String)}\nORDER BY namespace, name\nLIMIT {limit:UInt32}\n",
+   "\nSELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version\nFROM loom.knowledge_sources FINAL\nWHERE org = {org:String} AND active\n  AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  ) AND namespace IN {ns_list:Array(String)}\n  AND (namespace, name) > ({after_ns:String}, {after_name:String})\n  AND CASE WHEN (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') THEN 'mcp' ELSE (CASE WHEN source_kind = '' THEN kind ELSE source_kind END) END IN {kinds:Array(String)}\nORDER BY namespace, name\nLIMIT {limit:UInt32}\n",
    "",
    {
     "after_name": "",

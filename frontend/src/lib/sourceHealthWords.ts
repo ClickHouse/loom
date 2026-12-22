@@ -34,6 +34,10 @@ export const STATE_WORDS: Readonly<Record<string, string>> = {
   failed: "Failed",
 };
 
+/** The states a source reads, in the order the State filter offers them; `failed` is a live
+ *  registration's alone, which no source filter takes. */
+export const SOURCE_STATES = ["current", "behind", "not_syncing", "paused", "unknown"] as const;
+
 /** Characters of a last error shown before "Show all". */
 export const DETAIL_CUT = 120;
 
@@ -88,6 +92,7 @@ export const PROBE_REASON_WORDS: Readonly<Record<string, string>> = {
   rate_limited: "rate limit reached",
   budget_unavailable: "rate limit could not be checked",
   upstream_disabled: "upstream API turned off",
+  unknown_user: "a person it reads is unknown to the upstream",
 };
 
 // The probe statuses its failure count counts.

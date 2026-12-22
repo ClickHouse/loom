@@ -11,6 +11,7 @@ import {
   outcomeWord,
   PROBE_WORDS,
   probeCell,
+  SOURCE_STATES,
   STATE_WORDS,
   stateWords,
   SYNCED_COLUMNS,
@@ -40,6 +41,11 @@ describe("stateWords", () => {
       expect(stateWords(state)).toBe(STATE_WORDS[state]);
     expect(stateWords("drifting")).toBe("drifting");
     expect(stateWords("constructor")).toBe("constructor");
+  });
+
+  it("lists the five source states for the filter, each worded, and not a live card's failed", () => {
+    expect(SOURCE_STATES).toEqual(["current", "behind", "not_syncing", "paused", "unknown"]);
+    for (const state of SOURCE_STATES) expect(stateWords(state)).not.toBe(state);
   });
 });
 
@@ -102,6 +108,9 @@ describe("probeCell", () => {
     expect(probeCell(probe("failed", 1, "unreachable")).words).toBe("Failed: unreachable");
     expect(probeCell(probe("skipped", 0, "rate_limited")).words).toBe("Skipped: rate limit reached");
     expect(probeCell(probe("skipped", 0, "budget_unavailable")).words).toBe("Skipped: rate limit could not be checked");
+    expect(probeCell(probe("failed", 3, "unknown_user")).words).toBe(
+      "Failed ×3: a person it reads is unknown to the upstream",
+    );
     expect(probeCell(probe("timeout", 1, "timeout")).words).toBe("Timed out");
     expect(probeCell(probe("timeout", 4, "timeout")).words).toBe("Timed out ×4");
     expect(probeCell(probe("unconfigured", 0, "kind_unsupported")).words).toBe("No probe for this kind");

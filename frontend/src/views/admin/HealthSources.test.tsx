@@ -390,6 +390,18 @@ describe("HealthSources for an org admin", () => {
     expect(screen.getByText("7 sources · 2 failing")).toBeInTheDocument();
   });
 
+  // Fails when the filter offers a state no source reads, such as a live registration's
+  // Failed, which the server refuses as a filter.
+  it("offers every source state and no other in the State filter", async () => {
+    answer(() => page({ sources: [synced()] }));
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    await userEvent.click(screen.getByLabelText(/^State$/));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    const offered = [...options.querySelectorAll("[cui-select-item]")].map((item) => item.textContent);
+    expect(offered).toEqual(["All states", "Current", "Behind", "Not syncing", "Paused", "Unknown"]);
+  });
+
   // Fails when the filter keeps the cursor of the page shown, or Next drops the filter.
   it("sends a picked state from the first page, and Next sends the page's next arguments", async () => {
     const next = { org: "acme", rows: "synced" as const, page_size: 50, states: ["paused"], cursor: "p2" };

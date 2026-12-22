@@ -18,7 +18,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
@@ -28,7 +28,7 @@ from server.auth.context import OrgScopeFilter
 from server.auth.jwt import AuthInfo
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.errors import AuthInsufficientError, ValidationError
-from server.core.read_envelope import Envelope, NextCall
+from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.api.models_source_health import (
     OrgLiveRow,
     OrgSourceRow,
@@ -44,6 +44,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import source_health, sync_health
 from server.knowledge.app.sync_health import RateState
+from server.knowledge.domain.source_probe_state import REASONS
 from server.knowledge.domain.sources import (
     DISABLED_ACTION,
     MIRRORED_ACCESS,
@@ -852,8 +853,9 @@ async def test_the_postgres_page_binds_its_kinds_after_the_scope(
     [(sql, args)] = seen
     assert "AND namespace = ANY($4::text[]) AND CASE WHEN" in sql
     assert (
-        "THEN 'mcp' WHEN source_kind <> '' THEN source_kind ELSE kind END = ANY($5::text[])" in sql
-    )
+        "THEN 'mcp' ELSE (CASE WHEN source_kind = '' THEN kind ELSE source_kind END) END "
+        "= ANY($5::text[])"
+    ) in sql
     assert sql.endswith("ORDER BY namespace, name LIMIT $6")
     assert args == (ORG, "", "", ["a"], ["mcp"], 3)
 
@@ -901,3 +903,24 @@ def test_the_namespace_tab_counts_failing_sources_by_the_passed_statuses() -> No
     found = re.search(r"const PASSED_STATUSES = new Set\(\[(.*?)\]\)", tab.read_text(), re.S)
     assert found is not None, f"PASSED_STATUSES is no longer a Set literal in {tab.name}"
     assert sorted(re.findall(r'"([^"]*)"', found.group(1))) == sorted(PASSED_STATUSES)
+
+
+_WORDS = Path(__file__).resolve().parents[2] / "frontend/src/lib/sourceHealthWords.ts"
+
+
+def test_the_state_filter_offers_the_states_the_op_takes() -> None:
+    """Fails when the dashboard's State filter offers a state `states` refuses, or leaves
+    out one it takes."""
+    found = re.search(r"const SOURCE_STATES = \[(.*?)\] as const", _WORDS.read_text(), re.S)
+    assert found is not None, f"SOURCE_STATES is no longer an array literal in {_WORDS.name}"
+    assert re.findall(r'"([^"]*)"', found.group(1)) == list(get_args(SourceState))
+
+
+def test_the_dashboard_words_every_probe_reason_its_status_does_not() -> None:
+    """Fails when a probe records a reason the Probe cell has no words for, so it reads a
+    failure without its cause: every code but a passing probe's, a timeout's and a kind's
+    with no probe, which their status already words."""
+    found = re.search(r"PROBE_REASON_WORDS[^=]*= \{(.*?)\};", _WORDS.read_text(), re.S)
+    assert found is not None, f"PROBE_REASON_WORDS is no longer an object literal in {_WORDS.name}"
+    worded = re.findall(r"^\s*(\w+):", found.group(1), re.M)
+    assert sorted(worded) == sorted(REASONS - {"", "timeout", "kind_unsupported"})

@@ -6,7 +6,7 @@ this process on a server that requires a token: an org admin's pages over two na
 sources never; a cursor read back for another org or the other table refused; a namespace
 admin refused and a platform admin listed; a standing registration's live leg out of the
 caller's scope left out; the first page's totals and the state and kind filters within the
-same scope; and a registration whose breaker three failing `live.query` calls opened in
+same scope; a kind filter matching each row by the kind it shows; and a registration whose breaker three failing `live.query` calls opened in
 this process, listed open with its outcomes by another server process on the same
 stores."""
 
@@ -288,6 +288,42 @@ async def test_the_totals_and_the_filters_stay_within_the_caller_s_scope(
     assert whole.status_code == 200, whole.text[:400]
     assert _names(whole.json()) == [(w["a"], "alpha"), (w["restricted"], "secret")]
     assert whole.json()["totals"] == {"sources": 4, "failing": 2}
+
+
+async def test_the_kind_filter_lists_the_rows_by_the_kind_they_show(
+    served: Any, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A kind filter lists the rows that show one of its kinds: a native source by the kind
+    its row holds, and a source a worker syncs as `mcp` alone, though its kind column says
+    `gdrive`."""
+    w = await _world(ch_client)
+    org = w["org"]
+    put_source(
+        ch_client,
+        {
+            "org": org,
+            "namespace": w["b"],
+            "name": "worker",
+            "source_id": str(uuid.uuid4()),
+            "kind": "gdrive",
+            "credential_mode": "worker",
+            "created_by": "ana@example.com",
+            "active": True,
+        },
+    )
+    admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin"], subject="oa@example.com"
+    )
+
+    async def kinds(*wanted: str) -> list[tuple[str, str, str]]:
+        r = await _list(served, admin, {"org": org, "kinds": list(wanted)})
+        assert r.status_code == 200, r.text[:400]
+        return [(row["namespace"], row["name"], row["kind"]) for row in r.json()["sources"]]
+
+    native = [(w["a"], "alpha", "gdrive"), (w["a"], "beta", "gdrive"), (w["b"], "gamma", "gdrive")]
+    assert await kinds("gdrive") == native
+    assert await kinds("mcp") == [(w["b"], "worker", "mcp")]
+    assert await kinds("mcp", "gdrive") == [*native, (w["b"], "worker", "mcp")]
 
 
 async def test_a_namespace_admin_is_refused_and_a_platform_admin_listed(

@@ -48,7 +48,7 @@ import {
   orgCapLine,
   outcomeSummary,
   probeCell,
-  STATE_WORDS,
+  SOURCE_STATES,
   stateWords,
   SYNCED_COLUMNS,
   totalsLine,
@@ -253,9 +253,9 @@ function OrgSources({ org, onRefused }: { org: string; onRefused: () => void }) 
           <div className="min-w-[200px]">
             <Select label="State" value={state ?? ALL_STATES} onSelect={(v) => setState(v === ALL_STATES ? null : v)}>
               <Select.Item value={ALL_STATES}>All states</Select.Item>
-              {Object.entries(STATE_WORDS).map(([code, words]) => (
+              {SOURCE_STATES.map((code) => (
                 <Select.Item key={code} value={code}>
-                  {words}
+                  {stateWords(code)}
                 </Select.Item>
               ))}
             </Select>
