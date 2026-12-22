@@ -4769,6 +4769,9 @@ type PrecisionBucket = wire.PrecisionBucket
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
 
+// ProbeOut is a model used by Loom operations.
+type ProbeOut = wire.ProbeOut
+
 // ProbeView is a model used by Loom operations.
 type ProbeView = wire.ProbeView
 

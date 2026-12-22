@@ -1000,7 +1000,7 @@ there.
 - To keep a branch's readers its own, give it a join rule stricter than its trunk's, or
   another classification, with `code.repo.set_access`.
 - Branches take their trunk's readers only once every live Loom process runs migration
-  337 ([upgrades](../../operations/upgrades.md#branches-take-their-trunks-readers)).
+  339 ([upgrades](../../operations/upgrades.md#branches-take-their-trunks-readers)).
 
 `code.repos` lists each branch's `inherits_trunk_access`, `inheritance` (`inherits`,
 `from_upgrade` or `off`) and, for `off`, `inheritance_blocked_by`, and the repository's card

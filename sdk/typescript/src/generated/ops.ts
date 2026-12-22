@@ -7875,7 +7875,7 @@ export interface CatalogCard {
   engine: "native" | "worker";
   authority?: "primary" | "authoritative" | "corroborating" | "unrated";
   owner: "namespace" | "person" | "worker";
-  state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
+  state: "current" | "behind" | "not_syncing" | "paused" | "unknown" | "failed";
   description?: string | null;
   tags?: string[];
   date_kind?: string;
@@ -9099,6 +9099,7 @@ export interface KnowledgeGetInput {
   chars?: CharRange | null;
   reply_unit?: "chars" | "passages" | null;
   reply_participant_offset?: number | null;
+  fields?: string[] | null;
   include_hidden?: boolean;
   include_turns?: boolean;
   turns_cursor?: string | null;
@@ -10888,6 +10889,9 @@ export interface KnowledgeSearchInput {
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
   live_sources?: LiveSourceRef[];
   coverage?: "summary" | "full";
+  snippet_chars?: number | null;
+  fields?: string[] | null;
+  format?: "objects" | "table";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
   machine_authored?: "demote" | "include" | "exclude";
   include_hidden?: boolean;
@@ -10927,6 +10931,7 @@ export interface SearchHit {
   span_end?: number;
   span_similarity?: number;
   siblings_folded?: number;
+  snippet_truncated?: boolean;
   alternates?: Alternate[];
   agent?: string;
   session_id?: string;
@@ -10999,6 +11004,9 @@ export interface KnowledgeLiveResults {
   results?: KnowledgeLiveHit[];
   sources?: LiveSourceOutcome[];
   reason?: "" | "not_declared" | "not_served";
+  columns?: string[] | null;
+  rows?: unknown[][] | null;
+  constants?: Record<string, unknown> | null;
 }
 
 export interface KnowledgeLiveHit {
@@ -11049,6 +11057,9 @@ export interface KnowledgeSearchOutput {
   applied?: Applied[];
   dedupe_collapsed?: Record<string, number>;
   abstain_code?: string | null;
+  columns?: string[] | null;
+  rows?: unknown[][] | null;
+  constants?: Record<string, unknown> | null;
 }
 
 export interface KnowledgeSourceCrawlOptions {
@@ -11584,6 +11595,8 @@ export interface KnowledgeSourceSync {
   dependency_hold?: DependencyHoldOut | null;
   /** With status upstream_disabled: the reason, what an admin does and when it was recorded; null otherwise. */
   disabled?: KnowledgeSourceDisabled | null;
+  /** The source's last probe: a passing check that released it from upstream_disabled, or a scheduled probe while its last turn failed or its upstream API is turned  */
+  probe?: ProbeOut | null;
   /** The source's failed items by class; null before a turn that read its waits, and for a source whose copies are in a mirror. */
   failed_counts?: FailedCountsOut | null;
   /** Which bound cut the last sync pass short: documents (the worker pass's document limit), time (the worker pass's time limit), rate_limited (the source limited th */
@@ -11623,6 +11636,17 @@ export interface KnowledgeSourceDisabled {
   action: string;
   /** When Loom recorded the disabled answer, ISO UTC. */
   at: string;
+}
+
+export interface ProbeOut {
+  /** How the probe ended: ok, failed, timeout (past its bound), unconfigured (the source's kind has no probe) or skipped (it told nothing of whether the upstream wor */
+  status: "ok" | "failed" | "timeout" | "unconfigured" | "skipped";
+  /** When the probe ended, ISO UTC. */
+  at: string;
+  /** The failed and timed-out probes since the last passing probe or the last turn that ended ok, whichever is later. */
+  failures?: number;
+  /** A fixed code: credential_invalid, credential_refused, unreachable, unknown_user, upstream_disabled, timeout, rate_limited, budget_unavailable or kind_unsupporte */
+  reason?: string;
 }
 
 export interface FailedCountsOut {
@@ -22689,6 +22713,9 @@ export interface SearchQueryInput {
   include_turns?: boolean;
   sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker" | "catalog"> | null;
   coverage?: "summary" | "full";
+  snippet_chars?: number | null;
+  fields?: string[] | null;
+  format?: "objects" | "table";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
   exclude?: string[];
   dedupe?: boolean;
@@ -22711,7 +22738,10 @@ export interface SearchQueryInput {
 export interface LiveSearchResults {
   live?: true;
   results?: LiveSearchHit[];
-  rows?: LiveRowHit[];
+  op_results?: LiveRowHit[];
+  columns?: string[] | null;
+  rows?: unknown[][] | null;
+  constants?: Record<string, unknown> | null;
 }
 
 export interface LiveSearchHit {
@@ -22740,6 +22770,9 @@ export interface SearchSection {
   results?: SearchSectionHit[];
   error?: string;
   cut?: Cut;
+  columns?: string[];
+  rows?: unknown[][];
+  constants?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -22768,6 +22801,9 @@ export interface CatalogSearchSection {
   error?: string;
   skipped?: string;
   cut_off?: string;
+  columns?: string[];
+  rows?: unknown[][];
+  constants?: Record<string, unknown>;
 }
 
 export interface CatalogSearchHit {
@@ -22777,7 +22813,7 @@ export interface CatalogSearchHit {
   kind: string;
   description?: string | null;
   mode?: string | null;
-  state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
+  state: "current" | "behind" | "not_syncing" | "paused" | "unknown" | "failed";
   source_uri?: string;
   ref?: string;
   matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title">;

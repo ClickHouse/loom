@@ -15920,12 +15920,12 @@ async def test_a_live_search_operation_serves_no_row_outside_its_reach(
 
     org = await _searchable(served, mint_test_token, live_targets, ["role:writer"])
     writer = _live_targets.token(mint_test_token, org, NS, "writer")
-    rows = (await _live_search(served, writer, org, NS))["live"]["rows"]
+    rows = (await _live_search(served, writer, org, NS))["live"]["op_results"]
     assert [r["id"] for r in rows] == ["1"], rows
     for role, ns in (("viewer", NS), ("writer", "other")):
         bearer = _live_targets.token(mint_test_token, org, ns, role)
         out = await _live_search(served, bearer, org, ns)
-        assert not (out.get("live") or {}).get("rows") and _live_legs(out) == {}, out
+        assert not (out.get("live") or {}).get("op_results") and _live_legs(out) == {}, out
         assert "errors.example.com" not in json.dumps(out), (role, ns)
 
 

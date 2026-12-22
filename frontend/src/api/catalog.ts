@@ -313,7 +313,9 @@ export interface CatalogCard {
   engine: string;
   authority: string;
   owner: string;
-  /** How current its copies are: `current`, `behind`, `not_syncing`, `paused`, `unknown`. */
+  /** How current its copies are: `current`, `behind`, `not_syncing`, `paused`, `unknown`; or
+   *  `failed` for a live registration one of whose operations failed its scheduled probe three
+   *  times in a row. */
   state: string;
   description: string | null;
   tags: string[];

@@ -31,6 +31,7 @@ const STATE_TONE: Readonly<Record<string, BadgeState>> = {
   current: "success",
   behind: "warning",
   not_syncing: "danger",
+  failed: "danger",
 };
 
 function ItemRow({ item }: { item: CatalogItem }) {

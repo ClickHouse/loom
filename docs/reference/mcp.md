@@ -575,6 +575,11 @@ carrying every one of several tags there too.
 ([live connected sources](../features/unified-search.md#live-connected-sources)). A toolset
 with a `coding` or `tasks` part does not list it; a call that sends it is served.
 
+`snippet_chars`, `fields` and `format` make the answer's structured content smaller
+([shaping a reply](../features/unified-search.md#shaping-a-reply)); the text summary is
+rendered from the whole hits. A toolset with a `coding` or `tasks` part does not list
+them; a call that sends them is served.
+
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
 names what was not searched,

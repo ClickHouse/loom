@@ -121,7 +121,7 @@ knowledge_search = Operation(
     reply_shape=ReplyShape(
         kind="items",
         paths=("results",),
-        narrow=("top_k",),
+        narrow=("top_k", "fields", "snippet_chars"),
         # The fold count counts the copies of every hit the answer held: a page of the cut
         # counts those of the hits it serves.
         derived=(("results", ("dedupe_collapsed",)),),
