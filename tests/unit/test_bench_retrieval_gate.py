@@ -215,7 +215,7 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
     )
     with pytest.raises(SystemExit, match="search_fusion_rrf_k"):
         gate(base, moved, arm_setting=WEIGHTS)
-    # The server strips the default reranker's name, so a padded copy is the same setting.
+    # The server strips the default reranker's name, so a padded copy is the same arm.
     setting = "knowledge_search_rerank_default"
     named, padded = ({setting: "builtin:openai"}, {setting: "builtin:openai "})
     with pytest.raises(SystemExit, match=f"do not differ in {setting}"):
