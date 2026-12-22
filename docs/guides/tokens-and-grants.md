@@ -1252,14 +1252,11 @@ A bot registered with `--delegation consented`
 ([Bots that read as a person](../operations/sso.md#bots-that-read-as-a-person)) asks each
 person for consent before it reads as them. It sends the person a link it gets from
 `delegation.consent_link`; the person signs in on the page the link opens, sees the bot, the
-namespaces and the role it would hold as them on each, and the expiry, and approves or
-denies. What the page lists is the bot's roles on the namespaces the person reads themself,
-through their own grants, each at the lower of the bot's role and the person's: a namespace
-the person cannot read is not named, even to an org admin, whose role reaches past their
-grants. The consent records each namespace at the role shown. Under it the bot holds, on
-each namespace, the lowest of that role, the bot's role then and the person's role then
-(`consent.delegated_roles`), so a later replace that raises the bot's roles or drops its
-read-only flag gives it no more as the person. The consent lasts
+namespaces it asks for with a role on each, and the expiry, and approves or denies. What
+the page lists is the bot's roles on the namespaces the person reads themself, through
+their own grants, each at the lower of the bot's role and the person's: a namespace the
+person cannot read is not named, even to an org admin, whose role reaches past their
+grants. The consent records each namespace at the role shown. The consent lasts
 `LOOM_AUTH_DELEGATION_MAX_DAYS` (90 days by default), and the link
 `LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s). The feature is off until
 `LOOM_AUTH_DELEGATION_ENABLED` is on. No endpoint exchanges the approval's code for a token:

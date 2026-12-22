@@ -1,6 +1,6 @@
 """The authorization page a bot's consent link opens (`server.auth.consent`): the person signs
-in, sees the bot, the namespaces and the role it would hold as them on each, the audiences
-and the expiry, and approves or denies.
+in, sees the bot, the namespaces it asks for with a role on each, the audiences and the
+expiry, and approves or denies.
 
 1. `GET /oauth/delegate?state=` reads the link and starts a sign-in of its own kind,
    `delegation`, at the identity provider, or shows the password form, which posts to
@@ -51,7 +51,7 @@ router = APIRouter()
 
 KIND = "delegation"
 PATH = consent.PAGE_PATH
-_TITLE = "Let a bot read as you"
+_TITLE = "Approve a bot"
 _UNRECORDED = "Loom could not record this now. Ask the bot for a new link and approve again."
 
 
@@ -74,7 +74,7 @@ def _not_a_link(shown: str = "") -> Response:
 
 def _turned_off(shown: str = "") -> Response:
     return _said(
-        "Bots cannot read as people on this server",
+        "Bots cannot use Loom as people on this server",
         "Ask your Loom administrator to turn it on.",
         403,
         shown=shown,
@@ -119,7 +119,7 @@ def _wrong_account(shown: str) -> Response:
 
 def _bot_gone(shown: str) -> Response:
     return _said(
-        "This bot cannot read as you from this link",
+        "This bot cannot use Loom as you from this link",
         "It is no longer registered to ask for consent here, or no longer at the address "
         "this link returns to. Ask the bot for a new link.",
         403,
@@ -187,7 +187,7 @@ async def delegate(request: Request, state: str = "") -> Response:
     return oauth.html_page(
         _TITLE,
         f"""<h2>Sign in to answer <b>{html.escape(link.bot)}</b></h2>
-<p>The bot asks to read Loom as you. Sign in to see what it would read.</p>
+<p>The bot asks to use Loom as you. Sign in to see what it asks for.</p>
 <form method="post" action="{PATH}">
 <input type="hidden" name="state" value="{html.escape(state)}">
 <input name="identifier" placeholder="email or namespace" autocomplete="username" required>
@@ -258,8 +258,9 @@ async def consent_page(
     pending: dict[str, Any], identity: Identity, email: str, *, request_id: str = ""
 ) -> Response:
     """The authorization page for the person `identity` signed in as (with the verified
-    `email` of an identity provider sign-in, '' for a password one): what the bot would
-    read as them, and a single-use ticket for Approve and Deny. Records nothing."""
+    `email` of an identity provider sign-in, '' for a password one): the namespaces the bot
+    asks for with a role on each, and a single-use ticket for Approve and Deny. Records
+    nothing."""
     from server.core.logging_config import request_id_var
 
     rid = request_id or request_id_var.get() or ""

@@ -457,7 +457,7 @@ def test_with_delegation_off_the_page_says_so(
 ) -> None:
     monkeypatch.setattr(settings, "auth_delegation_enabled", False)
     r = _client().get(consent.PAGE_PATH, params={"state": _link()})
-    assert r.status_code == 403 and "Bots cannot read as people on this server" in r.text
+    assert r.status_code == 403 and "Bots cannot use Loom as people on this server" in r.text
 
 
 def test_before_every_replica_serves_the_page_it_waits(

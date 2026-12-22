@@ -2,8 +2,8 @@
 
 A bot registered with `delegation: consented` asks for a person's consent link, which opens
 an authorization page; the person approves there, or with `delegation.grant` from their own
-sign-in session. A consent lets the bot act as the person until it expires, on each
-namespace at the lowest of the role the person approved, the bot's role and the person's own.
+sign-in session. A consent records the namespaces the person approved, each at the role
+the page showed, until it expires.
 """
 
 from __future__ import annotations

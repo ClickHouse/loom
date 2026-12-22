@@ -773,11 +773,10 @@ link starts with the server's own address, so a server that sets neither
 `LOOM_PUBLIC_BASE_URL` nor `LOOM_OAUTH_ISSUER` answers 409 with `reason: no_public_address`.
 The person opens it and signs in through the org's identity provider (or the deployment's,
 under `oauth_login_provider: oidc`), or with a password otherwise. The page names the bot
-and its org, the namespaces and the role it would hold as the person on each, the
-audiences and the expiry (`LOOM_AUTH_DELEGATION_MAX_DAYS`, 90 days by default), and says
-who is signed in. It
-asks to let the bot read as the person when every role it lists is viewer, and to act as
-them otherwise.
+and its org, the namespaces it asks for with a role on each, the audiences and the expiry
+(`LOOM_AUTH_DELEGATION_MAX_DAYS`, 90 days by default), and says who is signed in. It asks
+to let the bot read as the person when every role it lists is viewer, and to act as them
+otherwise.
 Approve records the consent in `loom.delegation_consents` and sends the browser back to the
 redirect URI with a single-use code, which lasts 60 s, and the bot's state; Deny records
 nothing and sends `error=access_denied`. Either answer spends the link, so a second answer
@@ -790,10 +789,8 @@ sign-in's claims: a namespace of the bot's the person cannot read, a restricted 
 collection among them, is left out with no name or count, and each role shown is the lower
 of the bot's and the person's. An org admin's or platform admin's reach past their grants
 counts for nothing here. Approve records each namespace shown that the bot still holds a
-role on, at the role shown, and records nothing when it holds none of them any more. Under
-the consent the bot holds, on each namespace, the lowest of the role recorded, the bot's
-role then and the person's role then (`consent.delegated_roles`), so a later replace that
-raises the bot's roles or drops its read-only flag gives it no more as the person. A
+role on, at the role shown, and records nothing when it holds none of them any more. The
+consent is a record of what the person approved: the bot still reads with its own roles. A
 person other than the one the link was made for, or of another org, gets a refusal page
 and nothing is recorded; `loom.auth.delegation{outcome="hint_mismatch"}` counts them. A
 person whose sign-in Loom has revoked, outright or by a cutoff after the sign-in, gets a
@@ -802,8 +799,8 @@ while the revocation list is not loaded the page answers 503 and records nothing
 is approved once: a second approval answers 409 and records nothing.
 
 Nothing is issued until `LOOM_AUTH_DELEGATION_ENABLED` is on: the link answers 403
-`AUTH_INSUFFICIENT` with `reason: delegation_disabled`, and the page says bots cannot read
-as people here. The link, the page and `delegation.grant` also wait until every replica
+`AUTH_INSUFFICIENT` with `reason: delegation_disabled`, and the page says bots cannot use
+Loom as people here. The link, the page and `delegation.grant` also wait until every replica
 runs migration 327 (503 `rollout_incomplete` until then). A replace of a consented bot sends
 `--delegation consented` and its `--redirect-uri` values again, or it is refused unless it
 passes `--clear-flags`, so a key rotation never turns delegation off by omission. To stop

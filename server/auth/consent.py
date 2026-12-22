@@ -19,10 +19,6 @@ and the authorization code an approval answers.
    nonce spent once, the consent row (`grant`), and a redirect to the bot with an
    authorization code and its state. Deny (`deny`) spends the nonce too, so a link gets
    one answer.
-4. What the bot may do as the person under a consent is, on each namespace it names, the
-   lowest of the role the person approved there, the bot's current role and the person's
-   own current role (`delegated_roles`), so a replace that raises the bot's roles or drops
-   read-only never raises what it does as the person.
 
 The link and the code are artifacts signed by the keyring for audiences of their own
 (`jwt.sign_artifact`), which `verify_token` refuses as bearers. A consent is rows of
@@ -68,7 +64,7 @@ from server.core.datetimes import as_aware_utc, iso_utc_ms, naive_utc_now_ms, to
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.versions import next_version
 from server.observability import audit
-from server.operations.base import GRANT_ROLES, Role, grant_rank
+from server.operations.base import GRANT_ROLES, Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -720,22 +716,6 @@ async def approve(
             by=person,
         )
     return consent, redirect(state, {"code": _code(consent, state, now)})
-
-
-async def delegated_roles(consent: Consent, person: AuthInfo) -> list[tuple[str, str]]:
-    """What a token minted under `consent` holds now, for the exchange that redeems an
-    approval's code: on each namespace the consent names, the lowest of the role the person
-    approved there, the bot's current role (viewer for a read-only bot) and the person's own
-    current role (`offered`), and nothing where any of the three is gone. A replace that
-    raises the bot's roles or drops read-only never raises what it does as the person.
-    BotNotConsented when the bot no longer delegates in the consent's org;
-    ConsentUnavailable when a read fails. The gate reads the bound caller: bind `person`
-    first."""
-    m = await consented_bot(consent.org, consent.bot)
-    now = dict(await offered(m, person))
-    return [
-        (ns, min(approved, now[ns], key=grant_rank)) for ns, approved in consent.roles if ns in now
-    ]
 
 
 async def deny(state: LinkState) -> str:

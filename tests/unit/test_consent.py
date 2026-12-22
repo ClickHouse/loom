@@ -843,9 +843,9 @@ async def test_an_approval_records_only_what_the_bot_still_holds(
 async def test_an_approval_records_each_namespace_at_the_role_shown(
     store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a consent keeps the namespaces alone: the token exchange would read the
-    bot's current role as what the person approved, so a replace that raises it would
-    raise what the bot does as the person."""
+    """Fails when a consent keeps the namespaces alone: the record would not say which
+    role the person approved on each, and a later replace of the bot could not be told
+    apart from what the page showed."""
     from server.auth import oauth
 
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
@@ -859,51 +859,6 @@ async def test_an_approval_records_each_namespace_at_the_role_shown(
     assert store.rows[0]["ns_roles"] == [("support", "writer"), ("faq", "viewer")]
     found = await consent.live("acme", "helpdesk", "ada")
     assert found is not None and found.roles == c.roles
-
-
-def _given(*roles: tuple[str, str]) -> consent.Consent:
-    return consent.Consent(
-        org="acme",
-        bot="helpdesk",
-        person="ada",
-        consent_id="c" * 32,
-        kind="person",
-        group="",
-        roles=roles,
-        audiences=(),
-        client_kind="confidential",
-        granted_at=_now(),
-        expires_at=_now() + timedelta(days=1),
-        revoked=False,
-    )
-
-
-async def test_a_replace_that_raises_a_role_or_drops_read_only_never_widens_a_consent(
-    gate: dict[str, bool], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a token minted under a consent takes the bot's current role, or the
-    person's, past the role the person approved: a replace that raises the bot's role or
-    drops read-only while the consent is in force would raise what it does as them."""
-    ada = principal("writer", subject="ada", service_account=False)
-    # Approved while the bot was read-only on faq: viewer, though ada is admin there.
-    approved = _given(("faq", "viewer"), ("support", "viewer"))
-    raised = _bot(ns_roles=[("support", "admin"), ("faq", "admin")], read_only=False)
-    monkeypatch.setattr(machines, "get", AsyncMock(return_value=raised))
-    assert await consent.delegated_roles(approved, ada) == [
-        ("faq", "viewer"),
-        ("support", "viewer"),
-    ]
-    # Approved at writer: the bot raised to admin and ada an admin herself, still writer.
-    assert await consent.delegated_roles(_given(("faq", "writer")), ada) == [("faq", "writer")]
-    # The person's own role, and the bot's current one, cut it too; a namespace either
-    # lost is gone, and one the bot gained since is not added.
-    lowered = _bot(ns_roles=[("support", "admin"), ("faq", "viewer"), ("secret", "admin")])
-    monkeypatch.setattr(machines, "get", AsyncMock(return_value=lowered))
-    wide = _given(("support", "admin"), ("faq", "admin"), ("gone", "viewer"))
-    assert await consent.delegated_roles(wide, ada) == [("support", "viewer"), ("faq", "viewer")]
-    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot(delegation="")))
-    with pytest.raises(consent.BotNotConsented):
-        await consent.delegated_roles(approved, ada)
 
 
 @pytest.mark.parametrize("how", ["outright", "cutoff"])

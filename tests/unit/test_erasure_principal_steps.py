@@ -354,6 +354,7 @@ def test_a_user_erasure_ends_the_consents_the_user_revoked_for_others(tmp_path: 
                 version("by-admin", "bob", revoked_by="admin:ada", n=2),
                 version("by-op", "cy", revoked_by="human:user:ada"),
                 version("by-adam", "dee", revoked_by="admin:adam"),
+                version("by-admin-user", "fay", revoked_by="admin:user:ada"),
                 version("live", "eve"),
             ]
         ),
@@ -366,7 +367,28 @@ def test_a_user_erasure_ends_the_consents_the_user_revoked_for_others(tmp_path: 
     assert {c.consent_id: (c.version, c.unended, c.named) for c in matched} == {
         "by-admin": (2, False, True),
         "by-op": (1, False, True),
+        "by-admin-user": (1, False, True),
     }
+
+
+def test_the_consent_predicate_reads_an_operator_signed_in_as_a_user_principal() -> None:
+    """Fails when the revoker's prefixes are stripped one at a time: a bot's disable writes
+    `admin:<subject>`, and a subject of `user:<id>` would leave `user:<id>`, which no
+    spelling of the user matches, so the operator's erasure would keep it. The patterns
+    are the ones `CONSENT_PERSON` sends, read with Python's `re` as ClickHouse reads them."""
+    import re
+
+    from server.erasure.store.predicates import CONSENT_PERSON, CONSENT_PREFIXES, PRINCIPAL_KINDS
+
+    assert f"replaceRegexpOne(revoked_by, '{CONSENT_PREFIXES}', '')" in CONSENT_PERSON
+
+    def named(column: str) -> bool:
+        bare = re.sub(PRINCIPAL_KINDS, "", re.sub(CONSENT_PREFIXES, "", column, count=1), count=1)
+        return bare.lower() == "ada"
+
+    names = ["ada", "user:ada", "admin:ada", "admin:user:ada", "human:user:ada", "admin:ADA"]
+    assert [c for c in names if not named(c)] == []
+    assert [c for c in ["admin:adam", "user:admin:ada", "admin:bob"] if named(c)] == []
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

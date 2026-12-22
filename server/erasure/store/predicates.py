@@ -339,15 +339,18 @@ def names_user(column: str) -> str:
     )
 
 
+# What a consent column puts before the user's spelling, beyond `names_user`'s kinds. The
+# person and the approver are stored as a sign-in names them, bare or as the `user:`
+# principal; the revoker after `admin:` from the admin routes (a bot's disable revokes its
+# consents), where the operator's subject may itself be `user:<id>`, or after `human:` or
+# `process:` from an op (`trust.actor_for`).
+CONSENT_PREFIXES = f"^(admin:)?({USER})?"
 # A consent the user gave a bot, approved or revoked, under any of their spellings, as
-# `names_user` compares them. The person and the approver are stored as a sign-in names
-# them, bare or as the `user:` principal; the revoker after `admin:` from the admin routes
-# (a bot's disable revokes its consents), or after `human:` or `process:` from an op
-# (`trust.actor_for`).
+# `names_user` compares them.
 CONSENT_PERSON = (
     "("
     + " OR ".join(
-        names_user(f"replaceRegexpOne({c}, '^(admin:|{USER})', '')")
+        names_user(f"replaceRegexpOne({c}, '{CONSENT_PREFIXES}', '')")
         for c in ("person_id", "granted_by", "revoked_by")
     )
     + ")"
