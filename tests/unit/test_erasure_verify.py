@@ -148,8 +148,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # catalogue's counts and clocks of each source, the links, aliases, facet values,
     # derivation records and audit samples derived from its items, the catalogue's index
     # lines, the vocabulary refs anchored in a code namespace, the staged shipments of an
-    # index another Loom instance built, and the records of its entity kinds
-    assert len(out) == 167 and sum(out.values()) == 0
+    # index another Loom instance built, the records of its entity kinds, and the consents
+    # that let a bot read the namespace as a person
+    assert len(out) == 168 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -278,7 +279,9 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert {"loom.item_links", "loom.document_facet_items", "loom.link_audit_labels"} <= set(out)
     # the memories of any writer, and their history, that name the user as their verifier
     assert set(erasure_census.VERIFIER_RESIDUE) <= set(out)
-    assert len(out) == 109
+    # the consents the user gave a bot, or revoked
+    assert "loom.delegation_consents" in out
+    assert len(out) == 110
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
@@ -456,7 +459,10 @@ def test_every_predicate_column_exists_on_its_table() -> None:
         cols = columns(table)
         for pred in (sub.ns_pred or "namespace = {ns:String}", user_pred or ""):
             outer = strip_subqueries(pred)
-            for ident in re.findall(r"\b([a-z_]+)\s*(?:=|IS|IN)", outer):
+            # A lambda's parameter names no column: `CONSENT_NS` names its parameter
+            # `namespace`, so a list scope's rewrite of `namespace = {ns:String}` reaches it.
+            bound = set(re.findall(r"\b([a-z_]+)\s*->", outer))
+            for ident in set(re.findall(r"\b([a-z_]+)\s*(?:=|IS|IN)", outer)) - bound:
                 assert ident in cols, (
                     f"{table}: predicate names {ident!r}, columns are {sorted(cols)}"
                 )
