@@ -2061,6 +2061,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
 | `terms` | `TermsInput \| None` | `None` | Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. |
+| `deletion_lag_action` | `Literal['flag', 'withhold'] \| None` | `None` | Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's documents out of every read, and searches of its namespace scan instead of… |
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | `None` | Namespace admins only, and for a connected source its owner, sent with no other change (beside `paused` for a source assigned to a worker): the source's declared upstream rate; {} clears it, null leaves it as stored. |
 | `secret_policy` | `Literal['', 'redact', 'hold', 'refuse'] \| None` | `None` | Namespace admins only, sent with no other change but `secret_allow_patterns`: what the source's document writes do with a credential-shaped value. redact masks it, hold keeps it out of search and fetch behind a placeholder, refuse stores… |
 | `secret_allow_patterns` | `list[str] \| None` | `None` | Namespace admins only, sent with no other change but `secret_policy`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pattern matches whole is kept as written. [] clears them; null leaves them as… |
@@ -2303,6 +2304,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
 | `terms` | `TermsInput \| None` | `None` | Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. |
+| `deletion_lag_action` | `Literal['flag', 'withhold'] \| None` | `None` | Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's documents out of every read, and searches of its namespace scan instead of… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -2342,6 +2344,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
 | `terms` | `TermsInput \| None` | `None` | Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. |
+| `deletion_lag_action` | `Literal['flag', 'withhold'] \| None` | `None` | Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's documents out of every read, and searches of its namespace scan instead of… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
