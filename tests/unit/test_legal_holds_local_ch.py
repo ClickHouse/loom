@@ -1095,7 +1095,7 @@ def test_a_namespace_erasure_keeps_a_stored_heads_original_that_an_erasable_head
     ch, _ = _owed_world(tmp_path, monkeypatch)
     asyncio.run(ch.execute(_OWED_SHARED))
     erasable_heads = asyncio.run(
-        ch.query_all(steps_held._originals_sql(held=False), d.held_params(ORG, ["team"], owners={}))
+        ch.query_all(steps_held.originals_sql(held=False), d.held_params(ORG, ["team"], owners={}))
     )
     assert ("team", _o("m")) in {(r["namespace"], r["sha"]) for r in erasable_heads}
 

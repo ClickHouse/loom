@@ -44,6 +44,7 @@ from server.knowledge.domain.legal_holds import (
     held_params,
     held_set_in,
     hold_from_row,
+    originals_sql,
     source_name_of,
     source_names_of,
 )
@@ -357,23 +358,6 @@ def _in_user_scope(user: bool) -> str:
     return f" AND (namespace, source_uri) IN ({scope_addresses_sql(user=True)})" if user else ""
 
 
-def _originals_sql(*, held: bool, stored: bool = False, among: bool = False) -> str:
-    """The (namespace, sha) of the originals and artifacts of the held namespaces'
-    documents a hold keeps (`held`), else of those it does not keep: those their heads
-    name, or with `stored` those every stored version of them names, as a user's scope
-    reads the kept ones. A hold keeps a document's stored versions, so for a held
-    document whose held head ClickHouse stores, the original of an older version stays
-    while its row does. With `among`, only those of the hashes bound as `{shas}`."""
-    final = "" if stored else " FINAL"
-    return (
-        "SELECT DISTINCT namespace, sha FROM (SELECT namespace, "
-        f"arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents{final} "
-        f"WHERE org = {{org:String}} AND namespace IN {_HELD_NS} "
-        f"AND (namespace, source_uri) {'' if held else 'NOT '}IN ({HELD_DOCUMENTS_SQL})"
-        ") WHERE sha != ''" + (" AND sha IN {shas:Array(String)}" if among else "")
-    )
-
-
 def _own_originals_sql() -> str:
     """The (namespace, sha) of a user's own originals of the held namespaces that no
     stored version of a held document names (binds `{uid}`): those the user's upload
@@ -387,7 +371,7 @@ def _own_originals_sql() -> str:
         f"WHERE {ORG_UID} AND namespace IN {_HELD_NS} UNION ALL "
         "SELECT namespace, arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents "
         f"WHERE {ORG_UID} AND namespace IN {_HELD_NS}"
-        f") WHERE sha != '' AND (namespace, sha) NOT IN ({_originals_sql(held=True, stored=True)})"
+        f") WHERE sha != '' AND (namespace, sha) NOT IN ({originals_sql(held=True, stored=True)})"
     )
 
 
@@ -542,14 +526,14 @@ def held_rows_sql(kind: Kind, *, user: bool = False, unpublished: str = "") -> s
             f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL}))"
         )
     if kind == "blob" and user:
-        stored = f"(namespace, toString(sha256)) IN ({_originals_sql(held=True, stored=True)})"
+        stored = f"(namespace, toString(sha256)) IN ({originals_sql(held=True, stored=True)})"
         named = f"({stored} OR {unpublished})" if unpublished else stored
         return f"(namespace IN {_HELD_NS} AND {named})"
     if kind == "blob":
         return (
             f"(namespace IN {_HELD_NS} AND ((namespace, toString(sha256)) IN "
-            f"({_originals_sql(held=True)}) OR (namespace, toString(sha256)) NOT IN "
-            f"({_originals_sql(held=False)})))"
+            f"({originals_sql(held=True)}) OR (namespace, toString(sha256)) NOT IN "
+            f"({originals_sql(held=False)})))"
         )
     return "0"
 
@@ -572,7 +556,7 @@ async def _stored_at(
 ) -> list[dict[str, Any]]:
     """The originals and artifacts the versions ClickHouse stores at the addresses of
     the `_unpublished` heads name, the scope's and the rest: a document held only through
-    such a head is not among the documents ClickHouse lists, so `_originals_sql` reads
+    such a head is not among the documents ClickHouse lists, so `originals_sql` reads
     none of them. For a user's scope every stored version, the head ClickHouse stores
     there and each older one whose row is still stored; for a namespace's that head
     alone. Read after the heads, as `held_scope` orders its reads, with one statement
@@ -586,7 +570,7 @@ def _named_originals(
     rows: Sequence[Mapping[str, Any]], unpublished: Unpublished
 ) -> set[tuple[str, str]]:
     """The (namespace, sha) of the originals and artifacts the held documents name: the
-    `rows` of `_originals_sql(held=True)`, which for a user's scope reads every stored
+    `rows` of `originals_sql(held=True)`, which for a user's scope reads every stored
     version, with those of `_stored_at` where the caller reads them, and those of every
     `_unpublished` head. Each part holds every writer's
     documents, for a user scope too: a hold keeps an original whoever uploaded the same
@@ -623,7 +607,7 @@ async def held_originals_among(
 ) -> set[str]:
     """Of the hashes `shas` of one held namespace, the originals and artifacts a
     namespace's scope keeps: those a held head names, one committed in Postgres and not
-    yet published (`_unpublished`) or one ClickHouse stores (`_originals_sql(held=True)`
+    yet published (`_unpublished`) or one ClickHouse stores (`originals_sql(held=True)`
     cut to the hashes). Postgres once and first, then ClickHouse with one statement per
     64 KiB of hashes, as `held_scope` orders them: a head published between the two is
     stored at the second. HoldsUnreadable when either cannot be read."""
@@ -631,7 +615,7 @@ async def held_originals_among(
         org, [namespace], (), owners=holds.owners, sets=holds.sets, ch=ch
     )
     rows = await _read(
-        _originals_sql(held=True, among=True),
+        originals_sql(held=True, among=True),
         {**held_params(org, [namespace], owners=holds.owners), "shas": sorted(set(shas))},
         ch=ch,
         sliced="shas",
@@ -680,7 +664,7 @@ async def held_addresses(
     originals: list[tuple[str, str]] = []
     uploaded = await _own_postgres_originals(org, str(scope), held_ns) if user else []
     if uploaded:
-        named = await _read(_originals_sql(held=True, stored=True), params, ch=ch)
+        named = await _read(originals_sql(held=True, stored=True), params, ch=ch)
         at_owed = await _stored_at(org, unpublished, user=True, ch=ch)
         originals = _held_uploads(_named_originals([*named, *at_owed], unpublished), uploaded)
     return held_ns, sorted(pairs), originals
@@ -761,10 +745,10 @@ async def held_scope(
         params,
         ch=ch,
     )
-    blobs = await _read(_originals_sql(held=True, stored=user), params, ch=ch)
+    blobs = await _read(originals_sql(held=True, stored=user), params, ch=ch)
     at_owed = await _stored_at(org, unpublished, user=user, ch=ch)
     erasable = await _read(
-        _own_originals_sql() if user else _originals_sql(held=False),
+        _own_originals_sql() if user else originals_sql(held=False),
         {**params, "uid": user_id},
         ch=ch,
     )

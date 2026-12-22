@@ -460,7 +460,7 @@ def test_held_addresses_names_the_held_originals_a_user_uploaded_and_none_for_a_
     held, fresh, theirs = "doc://held.md", "doc://fresh.md", "doc://theirs.md"
     published, original, artifact, shared = "c" * 64, "a" * 64, "b" * 64, "d" * 64
     older = "f" * 64
-    originals = steps_held._originals_sql(held=True, stored=True)
+    originals = steps_held.originals_sql(held=True, stored=True)
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if sql.startswith("SELECT DISTINCT namespace FROM loom.legal_holds"):
@@ -666,7 +666,7 @@ def test_a_users_erasable_originals_are_their_own_that_no_held_version_names(
     assert written.startswith(
         f"SELECT namespace, arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents {mine}"
     )
-    kept = steps_held._originals_sql(held=True, stored=True)
+    kept = steps_held.originals_sql(held=True, stored=True)
     assert sql.endswith(f") WHERE sha != '' AND (namespace, sha) NOT IN ({kept})")
     assert params["uid"] == "ana" and params["held_ns"] == [NS]
     assert held.erasable_blobs == own
@@ -729,7 +729,7 @@ def test_a_users_held_originals_are_those_of_every_stored_version(
         return {sql for sql, _ in ch.statements if _reads_kept_originals(sql)}
 
     user: dict[str, Any] = {"spellings": ["ana"]}
-    text = steps_held._originals_sql(held=True, stored=True)
+    text = steps_held.originals_sql(held=True, stored=True)
     assert _OF_STORED in text and _OF_HEADS not in text
     of_step = kept(
         lambda ch: steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", ch=ch, **user)  # type: ignore[arg-type]
@@ -738,7 +738,7 @@ def test_a_users_held_originals_are_those_of_every_stored_version(
     assert of_step == {text} and of_census == {text}
 
     of_namespace = kept(lambda ch: steps_held.held_scope(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
-    assert of_namespace == {steps_held._originals_sql(held=True)}
+    assert of_namespace == {steps_held.originals_sql(held=True)}
     [text] = of_namespace
     assert _OF_HEADS in text and _OF_STORED not in text
 
@@ -774,7 +774,7 @@ def test_a_page_of_a_catalog_walk_reads_the_originals_the_held_heads_name_among_
 
     assert kept == {stored, fresh, theirs}
     [(sql, params)] = ch.statements
-    of_heads = steps_held._originals_sql(held=True)
+    of_heads = steps_held.originals_sql(held=True)
     assert sql == of_heads + " AND sha IN {shas:Array(String)}" and _OF_HEADS in sql
     assert params == {"org": ORG, "held_ns": [NS], "held_mirrors": [], "shas": sorted(shas)}
     [read] = given
@@ -791,9 +791,9 @@ def test_a_users_census_leaves_out_only_the_originals_a_held_version_names() -> 
     assert "toString(sha256)) NOT IN (" not in of_user and "{uid:String}" not in of_user
     assert of_user == (
         "(namespace IN {held_ns:Array(String)} AND (namespace, toString(sha256)) IN "
-        f"({steps_held._originals_sql(held=True, stored=True)}))"
+        f"({steps_held.originals_sql(held=True, stored=True)}))"
     )
-    kept, erasable = steps_held._originals_sql(held=True), steps_held._originals_sql(held=False)
+    kept, erasable = steps_held.originals_sql(held=True), steps_held.originals_sql(held=False)
     assert steps_held.held_rows_sql("blob") == (
         "(namespace IN {held_ns:Array(String)} AND ((namespace, toString(sha256)) IN "
         f"({kept}) OR (namespace, toString(sha256)) NOT IN ({erasable})))"
@@ -843,7 +843,7 @@ def test_a_users_census_leaves_out_the_upload_record_of_an_original_an_unpublish
     [(uploads, bound)] = [c for c in counts if " FROM loom.blob_uploads WHERE " in c[0]]
     kept = steps_held.held_rows_sql("blob", user=True, unpublished=_UNPUBLISHED)
     assert uploads.endswith(f" AND NOT ({kept})")
-    stored = steps_held._originals_sql(held=True, stored=True)
+    stored = steps_held.originals_sql(held=True, stored=True)
     assert kept == (
         "(namespace IN {held_ns:Array(String)} AND ((namespace, toString(sha256)) IN "
         f"({stored}) OR {_UNPUBLISHED}))"
@@ -1382,7 +1382,7 @@ def test_the_versions_stored_at_an_unpublished_held_heads_address_are_read_after
     namespace one an erasable head also names is not among the erasable originals."""
     owed, original, stored = "doc://owed.md", "a" * 64, "b" * 64
     order: list[str] = []
-    of_erasable_heads = steps_held._originals_sql(held=False)
+    of_erasable_heads = steps_held.originals_sql(held=False)
 
     async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
         order.append("unpublished")

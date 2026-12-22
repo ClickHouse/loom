@@ -6214,7 +6214,10 @@ answers one of two fields beside its copy:
   served. The title is masked as a write masks a title, the link is served only when a
   stored link would be, and the whole field takes at most 1,024 characters of the reply:
   past that, the link, then the revision and the status, are left out while the rest
-  does not fit without the title, and the title is cut to the room left.
+  does not fit without the title, and the title is cut to the room left. Over MCP the
+  `fresh` revision, title and link of a copied document are fenced as its other
+  [copied text](provenance.md#copied-text-reaching-a-model) is, the link exactly as
+  written, and the 1,024 characters hold their fences.
 - **`fresh_unavailable`**: why the source was not read, the copy being served as stored:
   `no_binding` for a document no source sync wrote (an upload, an agent's write, a
   catalogue card) or one whose source has no reader for it, `rate_limited` when the
