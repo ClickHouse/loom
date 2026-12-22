@@ -845,6 +845,35 @@ test("the tracker answers an issue search once per query with no event, and stan
   }
 });
 
+test("a degraded duplicate check denies an issue search only for a duplicate it found", async () => {
+  const command = 'gh issue list --search "merge hangs"';
+  const judgeSearch = (dir) => judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample());
+  // A degraded none or related is no clearance: gh runs at once, and the query keeps its denial.
+  for (const [verdict, items] of [
+    ["none", []],
+    ["related", [{ number: 7, title: "merge stalls", score: 0.3 }]],
+  ]) {
+    let epistemic = "degraded";
+    const answer = { "/v1/tracker.duplicate_check": () => ({ verdict, epistemic, items }) };
+    await inSession(answer, {}, async ({ dir }) => {
+      assert.deepEqual(await judgeSearch(dir), { action: "allow", events: [] }, verdict);
+      epistemic = "calibrated";
+      assert.equal((await judgeSearch(dir)).action, "deny", `${verdict}: no denial was spent`);
+    });
+  }
+  const dup = {
+    verdict: "duplicate_of",
+    epistemic: "degraded",
+    items: [{ number: 7, title: "merge hangs", score: 0.9 }],
+  };
+  await inSession({ "/v1/tracker.duplicate_check": dup }, {}, async ({ dir }) => {
+    const first = await judgeSearch(dir);
+    assert.equal(first.action, "deny");
+    assert.match(first.text, /"merge hangs" IS already reported \(verdict duplicate_of, degraded\)/);
+    assert.equal((await judgeSearch(dir)).action, "allow", "the same command passes on the next try");
+  });
+});
+
 // ---- no full answer ----
 
 test("a lookup that gives no full answer names why, and a whole file's miss is asked about once", async () => {

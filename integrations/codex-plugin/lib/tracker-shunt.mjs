@@ -43,10 +43,11 @@ function trackerShuntOn() {
  * on this checkout's namespace (the server binds it to the tracker namespace
  * it may read). Denied once per query with the verdict and the closest items;
  * the same command passes on the next try, and anything the record cannot
- * answer (unbound, unauthorized, timeout) passes at once. null when the
- * tracker shunt does not apply (off, the hook off for the repository by `git
- * config loom.codeShunt`, outside an indexed checkout, no namespace): the code
- * rules judge the command then. `ctx.deadline` bounds every request.
+ * answer (unbound, unauthorized, timeout, a degraded check that found no
+ * duplicate) passes at once. null when the tracker shunt does not apply (off,
+ * the hook off for the repository by `git config loom.codeShunt`, outside an
+ * indexed checkout, no namespace): the code rules judge the command then.
+ * `ctx.deadline` bounds every request.
  */
 export async function judgeTracker(call, search, ctx) {
   if (!trackerShuntOn()) return null;
@@ -85,7 +86,8 @@ export async function judgeTracker(call, search, ctx) {
         },
         { timeoutMs: checkMs },
       ));
-    const answer = res ? trackerAnswerText(res, { query: search.query, namespace: target.namespace }) : "";
+    const answer =
+      res && answersSearch(res) ? trackerAnswerText(res, { query: search.query, namespace: target.namespace }) : "";
     // A denial is given only when its spend was written (readCapCounts).
     if (answer && writeCapCounts(sessionId, spendCapBudget(counts, key))) {
       return {
@@ -100,6 +102,15 @@ export async function judgeTracker(call, search, ctx) {
   }
   // A search the record could not answer runs.
   return ALLOW;
+}
+
+/** Whether a duplicate check's answer is worth a denial. A `degraded` check (a
+ *  leg, or one of the trackers read, did not answer) cannot clear a draft: its
+ *  `none` or `related` leaves the GitHub search to run, and only a duplicate it
+ *  found answers the question. */
+function answersSearch(result) {
+  const verdict = String(result.verdict || "");
+  return result.epistemic !== "degraded" || verdict === "duplicate_of" || verdict === "duplicate";
 }
 
 /** The repository a gh search asks about when it is not the checkout's own:
@@ -139,10 +150,14 @@ function fencedItems(lines) {
 
 /** The tracker record's answer to an issue search, or "" when the record could
  *  not answer (tracker_unavailable, an error shape, no verdict): then gh runs.
- *  The heads are the plugin's; the item lines go inside recalled-data blocks. */
+ *  Every verdict names an `epistemic` short of `calibrated` (`uncalibrated`,
+ *  `degraded`). The heads are the plugin's; the item lines go inside
+ *  recalled-data blocks. */
 export function trackerAnswerText(result, { query = "", namespace = "" } = {}) {
   if (!result || typeof result !== "object" || result.tracker_unavailable || !result.verdict) return "";
   const verdict = String(result.verdict);
+  const epistemic = String(result.epistemic || "calibrated");
+  const doubt = epistemic === "calibrated" ? "" : `, ${epistemic}`;
   const items = Array.isArray(result.items) ? result.items : [];
   const lines = trackerItemLines(items);
   const read = Array.isArray(result.namespaces) && result.namespaces.length > 1 ? result.namespaces.join(" + ") : "";
@@ -154,16 +169,16 @@ export function trackerAnswerText(result, { query = "", namespace = "" } = {}) {
   const nearest = trackerItemLines(Array.isArray(result.nearest) ? result.nearest : []);
   const nearestHead = "nearest reported issues, below the related line (NOT duplicates — check by eye):";
   if (verdict === "duplicate_of" || verdict === "duplicate") {
-    head = `tracker record${where}: ${q} IS already reported — ${lines.length ? `the same defect (${lines.length}):` : "a duplicate exists."}`;
+    head = `tracker record${where}: ${q} IS already reported${doubt ? ` (verdict ${verdict}${doubt})` : ""} — ${lines.length ? `the same defect (${lines.length}):` : "a duplicate exists."}`;
   } else if (lines.length) {
-    head = `tracker record${where}: ${q} has no likely duplicate (verdict ${verdict}); the closest reported items (${lines.length}):`;
+    head = `tracker record${where}: ${q} has no likely duplicate (verdict ${verdict}${doubt}); the closest reported items (${lines.length}):`;
   } else if (nearest.length) {
     return [
-      `tracker record${where}: ${q} has no likely duplicate (verdict ${verdict}, ${result.epistemic || "calibrated"}); ${nearestHead}`,
+      `tracker record${where}: ${q} has no likely duplicate (verdict ${verdict}, ${epistemic}); ${nearestHead}`,
       ...fencedItems(nearest),
     ].join("\n");
   } else {
-    head = `tracker record${where}: ${q} has no likely duplicate in the tracker index (verdict ${verdict}, ${result.epistemic || "calibrated"}${result.undecided ? ", undecided" : ""}).`;
+    head = `tracker record${where}: ${q} has no likely duplicate in the tracker index (verdict ${verdict}, ${epistemic}${result.undecided ? ", undecided" : ""}).`;
   }
   return [head, ...fencedItems(lines), ...(nearest.length ? [nearestHead, ...fencedItems(nearest)] : [])].join("\n");
 }
