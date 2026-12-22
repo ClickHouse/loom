@@ -18737,6 +18737,11 @@ fn code_paths_status() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.paths_status:language_stamps"
     );
+    assert_eq!(
+        encoded["settings"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.paths_status:settings"
+    );
 }
 #[test]
 fn code_reindex() {

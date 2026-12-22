@@ -637,9 +637,13 @@ table. Requirements, as the module meets them:
   under it; the part stored in the bucket under the job's own prefix or in ClickHouse
   `code_paths_parts`; then recorded under the row lock, where a part of a batch the apply
   has taken, or started more than six days ago, is refused. A job is due once it has
-  recorded every part, at its `created_at`. `code_pg_retention_sweep` deletes the jobs 30
-  days after their enqueue, a job counting its header row and hash rows toward the
-  statement's bound, and then the prefix each deleted bucket job recorded. Under the
+  recorded every part, at its `created_at`. The apply (`code_paths_apply`) claims a
+  namespace's oldest created due job on a workers pod whose shard group holds the
+  namespace, reads each part by the hash the job recorded, saves its cursor in the payload
+  under the job's token and, when a pass ends first, hands the job back at that cursor.
+  `code_pg_retention_sweep` deletes the jobs 30 days after their enqueue, a job counting
+  its header row and hash rows toward the statement's bound, and then the prefix each
+  deleted bucket job recorded. Under the
   ClickHouse authority the batches stay in `code_paths_batches` and `code_paths_parts`. A
   batch staged there is not carried when a deployment moves to the Postgres authority: its
   indexer ships the entry again.
