@@ -144,9 +144,11 @@ from server.transport.mcp_outcome import (
     _success_response,
 )
 from server.transport.mcp_primer import (
+    ACTIVATE_WITHOUT_PROFILE_OP,
     _render_primer_and_emit,
     audience_bound,
     audience_refusal,
+    profile_withheld,
 )
 from server.transport.mcp_refusals import refusal_result, refusal_text, server_failure
 from server.transport.mcp_schemas import compact_shapes, resolve_schema_profile
@@ -950,13 +952,14 @@ async def _resolve_tool(
     or the tool is unknown / hidden)."""
     # loom_activate is answered before the registry lookup (it is no op); it
     # still emits observability so its calls aren't invisible. It serves the primer the
-    # `loom` prompt does, so it refuses an audience-bound token as the prompt does.
+    # `loom` prompt does, so it refuses an audience-bound token as the prompt does. Its
+    # row counts as a profile read, so a primer without the caller's profile
+    # (`profile_withheld`) records its row under a name that counts none.
     if name == _LOOM_ACTIVATE_TOOL_NAME:
         if audience_bound(auth):
             return _ok(req_id, refusal_result(audience_refusal()))
-        primer = await _render_primer_and_emit(
-            auth, client_name, "loom_activate", toolset, schema_profile
-        )
+        op_name = ACTIVATE_WITHOUT_PROFILE_OP if profile_withheld(auth) else "loom_activate"
+        primer = await _render_primer_and_emit(auth, client_name, op_name, toolset, schema_profile)
         return _ok(
             req_id,
             {
@@ -1381,7 +1384,8 @@ async def _call_reach(
     """The call's reach (`gates.audience`): its `audience` argument or the token's claim.
     A connection that sends the header was refused before any call
     (`mcp_auth._audience_header_refused`), so no argument conflicts with one. Returns the
-    reach, or the refusal as a tool result: VALIDATION_FAILED (`audience_unresolved`) or
+    reach, or the refusal as a tool result: VALIDATION_FAILED (`audience_unresolved`, and
+    `audience_required` for a bot that must name an audience and named none) or
     AUTH_INSUFFICIENT (`audience_bound`)."""
     try:
         return await gates.audience(op, auth, input_obj, None, transport="mcp")

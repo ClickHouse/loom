@@ -13846,17 +13846,28 @@ in ClickHouse as before.
      it as no candidate, from the plugin version that carries the rule. The user info
      of a URL under `http://` or `https://`, written in lower case, is cut before
      that test, so a bracket there changes no host, and a remote with a square
-     bracket and a character that renders as nothing is no candidate either. The
-     reduction that gives a capture its `repo:<id>` is unchanged, and reads such a
-     remote by the text after its last `@`. No fleet gate. After a rollback N-1 reads
+     bracket and a character that renders as nothing is no candidate either. A
+     checkout whose remote, a URL whose scheme is not `http` or `https` or a remote
+     with no scheme, holds a `/` or a square bracket, written or percent-encoded, in
+     the text before its host names no repository in the coding-agent plugins and in
+     the `loom` commands that read a checkout, each from the version that carries the
+     rule: its captures carry no `repo:<id>` and the lookup takes it as no candidate.
+     From that plugin version the lookup also takes no candidate from a remote whose
+     URL, as it reads it from the line `git remote -v` prints, holds a character that
+     renders as nothing or white space at an end, from one that starts with no scheme
+     and holds a `://`, and from one with no scheme and no brackets where a `:` stands
+     before the last `@` of the text before its first `/`. The reading and the
+     reduction of a reference an op takes are unchanged. No
+     fleet gate. After a rollback N-1 reads
      the rows N stored as above, registers no further repository it clones on such a
      host, and stores a further entry another Loom instance indexes without the
      brackets.
      `tests/unit/test_code_remote_spec.py`, `tests/unit/test_code_repo_self_service.py`,
      `tests/unit/test_code_repo_add_external.py`,
-     `tests/unit/test_code_repo_remote_branches.py` and
-     `tests/unit/test_code_path_snapshot.py` check N's side, and
-     `integrations/claude-code-plugin/tests/fork-upstream.test.mjs` the plugins; the
+     `tests/unit/test_code_repo_remote_branches.py`,
+     `tests/unit/test_code_path_snapshot.py` and `tests/unit/test_checkout.py` check
+     N's side, and `integrations/claude-code-plugin/tests/fork-upstream.test.mjs` and
+     `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
 
 620. **A recording source read by scope** (`334_recording_scope_gate.sql`, no
@@ -14680,10 +14691,15 @@ in ClickHouse as before.
      `loom_op` routes writes and a tool called by name is served by the token's role. N
      refuses all three on `context`. The read-only routing holds once every replica runs
      N: an operator who relies on it finishes the upgrade before handing out `context`
-     connections. A `LOOM_MCP_TOOLSET=context` default is set after the upgrade too,
-     since N-1 reads it as unknown and lists `core`. Nothing is written, so a rollback
-     leaves nothing behind. `tests/unit/test_mcp_context_toolset.py` checks N's side;
-     the mixed-version gate does not check this rule.
+     connections. The setups that N's token dialog and `loom token create --toolset`
+     hand out to anyone whose request N serves are not the operator's to hold back: one
+     made during the upgrade lists write tools on each request N-1 serves, where its
+     writes stay within the token's grants as on any URL, and lists the read tools alone
+     once every replica runs N, with the same URL. A `LOOM_MCP_TOOLSET=context` default
+     is set after the upgrade too, since N-1 reads it as unknown and lists `core`.
+     Nothing is written, so a rollback leaves nothing behind.
+     `tests/unit/test_mcp_context_toolset.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 652. **A document read from its source now** (no migration; wire change). N's
      `knowledge.get` takes `fresh`, and each document it serves then answers `fresh` or
@@ -15131,7 +15147,52 @@ in ClickHouse as before.
      check N's side, and the mixed-version gate checks the listing and the former name
      (`context_listing_across`).
 
-665. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
+665. **Fitted, labelled caller history** (no migration, no stored form; wire change:
+     `name` and `speaker` on each earlier message, `history_budget_chars` on
+     `assistant.ask` and in the chat route's `loom` object, `history_used` on the answer).
+     N fits the caller's earlier messages into a budget of UTF-8 bytes and sends them to
+     the model fenced with their labels at the start of the question's message; N-1 names
+     `history_budget_chars` in `ignored_args` (as `loom.history_budget_chars` on the chat
+     route), drops `name` and `speaker`, sends the history as role turns, and refuses a
+     history over its context bound as it always did. A client tells the builds apart by
+     `history_used`, which only N sends; N's Python and TypeScript SDKs read it as None
+     and null from N-1. N refuses a label it cannot read with 422 `history_invalid`, which
+     N-1 never sends. `assistant_history_share` is a live setting N-1 does not read.
+     Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_assistant_history.py` and `tests/unit/test_sdk_assistant_client.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+666. **A bot that must name an audience is registered once every process refuses its
+     calls that answer content without one** (`349_require_audience_gate.sql`, no statement;
+     `bot_flags.REQUIRE_AUDIENCE_MIGRATION`). N enforces `require_audience`: such a bot's
+     call that answers content and names no audience by its field, the `X-Loom-Audience`
+     header or its token answers 400 `VALIDATION_FAILED` (`reason: audience_required`)
+     before any read, and the watch stream, which serves task content and takes no
+     audience, refuses its token 403 `audience_unsupported`. N-1 refuses a token that
+     carries the flag with 503 `AUTH_UNAVAILABLE` (`reason: bot_flags_pending`,
+     `Retry-After: 30`; rule 598). The flag waits for its own migration, not for rule
+     600's or 660's: a fleet past those still holds N-1 processes that would refuse the
+     bot. So N sets the flag only once
+     `machines.fleet_at` says every live process runs migration 349: until then
+     `bots.create` answers 422 naming the migration and `loom bot create` exits 2. Setting
+     or dropping the flag is a replace, which ends the bot's earlier tokens (rule 600). A
+     rollback to N-1 needs no check, since N-1 refuses the bot's tokens 503; a rollback
+     past N-1 lists the bot with the other flagged bots, as `docs/operations/upgrades.md`
+     says. The Python and TypeScript SDKs and `loom call` send an audience as the header,
+     the Ruby, Rust and Go SDKs as the field, and each takes an answer without its echo
+     as not applied. N-1 reads the audience and echoes it; a build before rule 660's gate
+     answers without the echo, and the mixed-version gate's `audience_across`, run
+     against such a base build, checks that the Python SDK built with an audience raises
+     `NotAppliedError` there.
+     `tests/unit/test_reach_require_audience.py`, `tests/unit/test_bearer_audience.py`,
+     `tests/unit/test_account_admin_replace.py` and `tests/unit/test_bot_cli.py` check N's
+     side; the mixed-version gate checks N-1's 503, N's 422 while N-1 serves, the
+     registration once it stops, N's refusal of the bot's search that names no audience,
+     and that N reads the one sent with `X-Loom-Audience: everyone` for that audience,
+     refusing the gate's namespace, which `everyone` does not read, as one that does not
+     exist.
+
+667. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
      remote only when `code.repo.add` takes it** (no migration; no stored form differs):
      N starts a clone, a fetch or an `ls-remote` for a network remote only when the
      remote is one `code.repo.add` takes, or an `https://` URL it refuses for its
@@ -15147,7 +15208,8 @@ in ClickHouse as before.
      counts. This rule is not asked of a path on the server or a `file:///<path>`
      URL, which N reads as rule 649 says, an entry added by path among them, nor of
      an entry another Loom instance indexes, for which neither build starts git.
-     N-1, the build before this rule, starts the job. The row, its key, its id
+     N-1, the build before this rule, starts the job or, for a port written with a
+     digit outside ASCII, fails before one. The row, its key, its id
      and its mirror are the same on both builds, and neither build rewrites or
      removes anything. While workers of both builds run passes, a pass on N records
      the refusal and a pass on N-1 that fetches clears it; a replica of N-1 shows a
@@ -15335,9 +15397,17 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the fleet seals under it (`sealed_values_across`, rule 658);
 - a `knowledge.search` sent with `audience` in the field or the `X-Loom-Audience`
   header is served by a base build without the audience gate for the caller alone, with
-  no echo and the field in `ignored_args`, while this build narrows it, refuses the
-  namespace as one that does not exist and reports `audience: pending`
-  (`audience_across`, rule 660; skipped where the base build has the gate);
+  no echo and the field in `ignored_args`, which the Python SDK built with that audience
+  raises as `NotAppliedError`, while this build narrows it, refuses the namespace as one
+  that does not exist and reports `audience: pending` (`audience_across`, rules 660 and
+  666; skipped where the base build has the gate);
+- while a base build without the require-audience gate serves, this build refuses to
+  register a bot that must name an audience with a 422 naming the migration, and the base
+  build refuses such a bot's token 503 `bot_flags_pending` with a 30-second retry; once
+  the base build stops, this build registers the bot, refuses its search that names no
+  audience 400 `audience_required`, and reads one sent with an audience for that
+  audience (`audience_required_bots_wait_for_the_fleet`, rule 666; skipped where the base
+  build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

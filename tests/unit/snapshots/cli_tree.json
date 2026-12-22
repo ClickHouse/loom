@@ -387,6 +387,7 @@
         "server",
         "data",
         "org",
+        "audience",
         "namespace",
         "method",
         "run_id",
@@ -501,6 +502,21 @@
       },
       {
        "option_strings": [
+        "--audience"
+       ],
+       "dest": "audience",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--namespace"
        ],
        "dest": "namespace",
@@ -582,7 +598,7 @@
     "token": {
      "prog": "loom token",
      "usage": null,
-     "description": "Your tokens for agents, scripts and CI, as the dashboard's Settings make\nthem. With no --namespace a token reads every namespace you belong to, now and\nlater; with some, it reads only those, in the order you name them (first =\nsearched first), at a role no higher than your sign-in can give. The answer\nholds the token once, each MCP client's setup, and where calls that name no\nnamespace save (`saves_to`).\n\n  loom token create                                  # everything you belong to\n  loom token create --name ci --namespace-role support=writer --namespace docs\n  loom token create --name nightly --namespace support --ttl-days 0   # never expires\n  loom token create --name notes --namespace handbook --namespace mine --saves-to mine\n  loom token list\n  loom token revoke --name ci\n",
+     "description": "Your tokens for agents, scripts and CI, as the dashboard's Settings make\nthem. With no --namespace a token reads every namespace you belong to, now and\nlater; with some, it reads only those, in the order you name them (first =\nsearched first), at a role no higher than your sign-in can give. The answer\nholds the token once, each MCP client's setup, and where calls that name no\nnamespace save (`saves_to`).\n\n  loom token create                                  # everything you belong to\n  loom token create --name ci --namespace-role support=writer --namespace docs\n  loom token create --name nightly --namespace support --ttl-days 0   # never expires\n  loom token create --name notes --namespace handbook --namespace mine --saves-to mine\n  loom token create --name reader --toolset context --namespace docs\n  loom token create --personal --toolset coding+context --namespace app --namespace app-notes\n  loom token list\n  loom token revoke --name ci\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -661,7 +677,9 @@
             "entries",
             "entries",
             "saves_to",
-            "ttl_days"
+            "ttl_days",
+            "toolset",
+            "personal"
            ]
           }
          ],
@@ -786,6 +804,36 @@
            "type": "builtins:int",
            "required": false,
            "help": "days it lives (default 90; 0: never expires)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--toolset"
+           ],
+           "dest": "toolset",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli:_toolset_name",
+           "required": false,
+           "help": "the MCP listing the printed setups mount, such as context, core+context or coding+context (default: coding for coding agents, the server's for other clients); a setup, never a grant",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--personal"
+           ],
+           "dest": "personal",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "a My coding agent token that acts as you; needs the session `loom login` stores",
            "metavar": null
           }
          ]
@@ -22461,7 +22509,7 @@
         "query": {
          "prog": "loom live query",
          "usage": null,
-         "description": "Run one named operation of a live source (live.query) and print its estimate and rows.\nName it as <namespace>/<live source>/<operation>, as a catalogue hit or `loom live source\nlist` shows it, with its parameters as `name=text` or `name:=json` for a typed value\n(`limit:=100`, 'services:=[\"checkout\"]'). The server checks the parameters: a refusal\nprints its status, its reason and the fix it names. --estimate-only asks for the estimate\nalone and reads no rows, and --max-rows N returns at most N rows. --calls-json PATH\n(- reads standard input) sends a JSON array of calls as written, each with its `op` and\n`params` and any other call field, in one request.\n\n  loom live query analytics/events/errors_by_service start=now-1h service=checkout\n  loom live query --calls-json calls.json --json\n\nExit 0 when every call answered rows; 1 when a call or the request was refused, the server\ndid not answer, or it did not apply --max-age-s; 2, before any request, for an address\nthat is not one, a parameter that is not a token, or flags that do not go together.\n",
+         "description": "Run one named operation of a live source (live.query) and print its rows, after its\nestimate where the source estimates or withheld the counts. Name it as\n<namespace>/<live source>/<operation>, as a catalogue hit or `loom live source list`\nshows it, with its parameters as `name=text` or `name:=json` for a typed value\n(`limit:=100`, 'services:=[\"checkout\"]'). The server checks the parameters: a refusal\nprints its status, its reason and the fix it names, and each operation the fix suggests\nas a `try:` line with the command that runs it. --estimate-only asks for the estimate\nalone, prints it and reads no rows, and --max-rows N returns at most N rows.\n--calls-json PATH (- reads standard input) sends a JSON array of calls as written, each\nwith its `op` and `params` and any other call field, in one request.\n\n  loom live query analytics/events/errors_by_service start=now-1h service=checkout\n  loom live query --calls-json calls.json --json\n\nExit 0 when every call answered rows; 1 when a call or the request was refused, the server\ndid not answer, or it did not apply --max-age-s; 2, before any request, for an address\nthat is not one, a parameter that is not a token, or flags that do not go together.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -27659,6 +27707,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -27727,6 +27776,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -27936,6 +28000,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -27995,6 +28060,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -28187,6 +28267,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -28245,6 +28326,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -28441,6 +28537,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -28518,6 +28615,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -28867,6 +28979,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -28925,6 +29038,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -29092,6 +29220,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -29173,6 +29302,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -29454,6 +29598,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -29511,6 +29656,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -29672,6 +29832,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -29728,6 +29889,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -29874,6 +30050,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -29931,6 +30108,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -30090,6 +30282,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -30144,6 +30337,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -30245,6 +30453,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -30299,6 +30508,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -30400,6 +30624,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -30453,6 +30678,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -30541,6 +30781,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -30595,6 +30836,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -30711,6 +30967,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -30766,6 +31023,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -30897,6 +31169,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -30952,6 +31225,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -31083,6 +31371,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -31137,6 +31426,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -31253,6 +31557,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -31307,6 +31612,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -31423,6 +31743,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -31476,6 +31797,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -31580,6 +31916,7 @@
             "help",
             "namespace",
             "org",
+            "audience",
             "server",
             "profile",
             "json",
@@ -31634,6 +31971,21 @@
            "type": null,
            "required": false,
            "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audience"
+           ],
+           "dest": "audience",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE)",
            "metavar": null
           },
           {
@@ -66693,6 +67045,7 @@
             "read_only",
             "grants_only",
             "acting_for",
+            "require_audience",
             "delegation",
             "redirect_uri",
             "reads_as",
@@ -66829,7 +67182,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "CI trust: the audience its token must name",
+           "help": "CI trust: the OIDC audience its token must name",
            "metavar": null
           },
           {
@@ -66986,6 +67339,21 @@
            "type": null,
            "required": false,
            "help": "strict: acting for a person reads only what that person may read, within the bot's roles",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--require-audience"
+           ],
+           "dest": "require_audience",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Answer audience: refuse this bot's calls that answer content and name no audience",
            "metavar": null
           },
           {

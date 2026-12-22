@@ -2945,11 +2945,17 @@ def _render_checked_pack(
 def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
     """The pack's coverage in the summary view: one leg per section it lists
     (`_listed`), in pack order (`_pack_leg`); the sources of the namespaces its knowledge
-    section searched; and the copies that section's reads left out for their state
-    (`st.tally`). `empty` says no section rendered anything."""
+    section searched; and the copies that section's reads left out for their state and
+    the chunks they left out for the audience (`st.tally`). `empty` says no section
+    rendered anything. When the request lost a namespace to its audience, every leg reads
+    partly searched for it but the knowledge leg, whose reads counted what the audience
+    cost them: that one reads so when part of it went uncounted."""
     cut = reach.audience_cut()
     legs = [
-        audience_marked(_pack_leg(st, name), cut)
+        audience_marked(
+            _pack_leg(st, name),
+            st.tally.audience_uncounted if name == "knowledge" else cut,
+        )
         for name in _PACK_SECTIONS
         if _listed(st.wanted, st.input, name)
     ]

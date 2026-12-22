@@ -140,3 +140,49 @@ def test_the_gate_s_own_refusal_answers_as_the_route_always_did(
     detail = r.json()["detail"]
     assert (detail["code"], detail["message"]) == ("AUTH_INSUFFICIENT", "no viewer on team-alerts")
     assert "reason" not in detail
+
+
+@pytest.mark.parametrize("header", [None, "group:g"])
+def test_a_bot_that_must_name_an_audience_downloads_only_under_one(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, header: str | None
+) -> None:
+    """Fails when a bot registered to require an audience downloads a document kept to no
+    one, or is refused one it names an audience for. The refusal is 400 `audience_required`
+    before any read, counted as the op endpoint counts it."""
+    from server.auth.bot_flags import BotFlags
+    from server.knowledge.app import download_routes
+    from server.observability.metrics import auth_refusal_reason
+    from tests.unit.principals import principal
+
+    flagged = principal(
+        "viewer",
+        org="acme",
+        namespaces=("team-alerts",),
+        bot_flags=BotFlags(require_audience=True),
+    )
+
+    async def verify(*_: Any, **__: Any) -> Any:
+        return flagged
+
+    counted: list[str] = []
+    monkeypatch.setattr(download_routes, "verify_bearer_header", verify)
+    monkeypatch.setattr(
+        download_routes,
+        "record_auth_refusal",
+        lambda error, **_: counted.append(auth_refusal_reason(error)),
+    )
+    _serve(monkeypatch, _row() if header else None)
+
+    r = client.get(URL, headers={reach.AUDIENCE_HEADER: header} if header else {})
+
+    if header is None:
+        assert r.status_code == 400, r.text
+        detail = r.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("VALIDATION_FAILED", "audience_required")
+        assert detail["message"].startswith("this bot must name an audience")
+        assert "audience argument" in detail["message"]
+        assert counted == ["audience_required"]
+    else:
+        assert r.status_code == 200, r.text
+        assert r.headers[reach.AUDIENCE_HEADER] == "group:g"
+        assert counted == []
