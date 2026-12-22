@@ -190,14 +190,15 @@ export function trackerAnswerText(result, { query = "", namespace = "" } = {}) {
 }
 
 /** The gh-search denial when the tracker record answered: the answer, then the
- *  calibrated follow-up, then the way to GitHub for a deliberate search. The
- *  follow-up is a `loom_op` call: a plugin's listing carries no tracker tool. */
+ *  follow-up for a draft report, then the way to GitHub for a deliberate search.
+ *  The follow-up is a `loom_op` call: a plugin's listing carries no tracker tool. */
 export function denyGhSearchWithAnswer(ctx, answer) {
   const scope = ctx && ctx.namespace ? `, "namespace": ${JSON.stringify(String(ctx.namespace))}` : "";
   return (
     `loom-code-shunt: this GitHub search is answered by Loom's tracker record — the issues and PRs of this ` +
     `repository, searched by meaning, stack frames and words, not by exact phrase.\n${answer}\n` +
-    `For the calibrated verdict on a draft report call loom_op with {"op": "tracker.duplicate_check", ` +
+    `For the verdict on a draft report (its title, body and frames) call loom_op with ` +
+    `{"op": "tracker.duplicate_check", ` +
     `"arguments": {"title": …, "body": …, "frames": […]${scope}}}; the op tracker.similar ranks more ` +
     `candidates. Re-run this exact gh command to search GitHub anyway ` +
     `(it passes on the next try), or set LOOM_TRACKER_SHUNT=off.`

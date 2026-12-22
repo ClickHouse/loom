@@ -875,6 +875,17 @@ test("a degraded duplicate check denies an issue search only for a duplicate it 
     assert.equal((await judgeSearch(dir)).action, "allow", "the same command passes on the next try");
     assert.equal(checks(seen), 1);
   });
+  // An uncalibrated check heard every leg: its related is denied, labelled.
+  const uncalibrated = {
+    verdict: "related",
+    epistemic: "uncalibrated",
+    items: [{ number: 7, title: "merge stalls", score: 0.3 }],
+  };
+  await inSession({ "/v1/tracker.duplicate_check": uncalibrated }, {}, async ({ dir }) => {
+    const v = await judgeSearch(dir);
+    assert.equal(v.action, "deny");
+    assert.match(v.text, /\(verdict related, uncalibrated\)/);
+  });
 });
 
 // ---- no full answer ----
