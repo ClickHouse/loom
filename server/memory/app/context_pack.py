@@ -546,7 +546,8 @@ class _PackState:
         _budget_chars = (
             _section_budget(input, name, default_section_tokens.get(name, 300)) + extra_chars
         )
-        trimmed, was_truncated = _trim(body, _budget_chars - (fence_room(name) if copied else 0))
+        room = fence_room(name) if copied else 0
+        trimmed, was_truncated = _trim(body, _budget_chars - room)
         self.sections[name] = trimmed
         self.truncated = self.truncated or was_truncated
         self.extra_chars[name] = extra_chars
@@ -556,9 +557,9 @@ class _PackState:
             "truncated": was_truncated,
             "char_count": len(trimmed),
             # Per-section pressure: how much of this section's own budget the
-            # body used BEFORE trimming (>1.0 means it was cut).
+            # body used BEFORE trimming, its fence counted (>1.0 means it was cut).
             "tokens_budget": _budget_chars // 4,
-            "fill_ratio": round(len(body) / _budget_chars, 3) if _budget_chars else 0.0,
+            "fill_ratio": round((len(body) + room) / _budget_chars, 3) if _budget_chars else 0.0,
         }
         if copied:
             meta["copied"] = True

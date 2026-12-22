@@ -326,6 +326,25 @@ def test_a_fenced_section_without_a_list_is_cut_inside_its_budget(
     assert 400 - 16 < len(body) <= 400
 
 
+@pytest.mark.parametrize(
+    ("extra", "cut"), [(-1, False), (0, False), (1, True), (16, True)], ids=str
+)
+def test_a_fenced_section_s_fill_ratio_counts_its_fence(extra: int, cut: bool) -> None:
+    """A copied section's `fill_ratio` counts its fence, so it passes 1.0 exactly when the
+    section was cut: a body that fits its budget less the fence reads at most 1.0, one
+    past it more."""
+    st = context_pack._PackState(
+        ContextPackInput(
+            org="o", namespace="ns", agent="a", section_token_budgets={"decisions": 100}
+        ),
+        _DEFAULT_SECTION_TOKENS["task"],
+    )
+    st.put("decisions", "d" * (400 - fence_room("decisions") + extra), copied=True)
+    meta = st.section_meta["decisions"]
+    assert meta["truncated"] is cut
+    assert (meta["fill_ratio"] > 1.0) is cut, meta
+
+
 def test_a_section_served_on_top_of_the_budget_adds_its_fence_too() -> None:
     """`added_chars` counts a copied section's fence with its body and tags."""
     body = "- [memory:team/rule] text"

@@ -1096,9 +1096,10 @@ def _fenced_bounds(
     seen: frozenset[str] = frozenset(),
     scoped: frozenset[str] = frozenset(),
 ) -> Iterator[str]:
-    """The `maxLength` of each field a fence lengthens (`UNTRUSTED_TEXT_FIELDS`, and on a
-    record under a key of `UNTRUSTED_FIELDS_UNDER` its fields there, `scoped`), and of
-    anything under one, its references followed, in an `outputSchema` node."""
+    """The `maxLength` of each field a fence lengthens (`UNTRUSTED_TEXT_FIELDS`,
+    `UNTRUSTED_ANY_CLASS_FIELDS`, and on a record under a key of `UNTRUSTED_FIELDS_UNDER`
+    or `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, `scoped`), and of anything
+    under one, its references followed, in an `outputSchema` node."""
     if isinstance(node, list):
         for item in node:
             yield from _fenced_bounds(item, defs, fenced, seen, scoped)
@@ -1112,8 +1113,15 @@ def _fenced_bounds(
     for key, value in node.items():
         if key == "properties" and isinstance(value, dict):
             for name, sub in value.items():
-                inside = fenced or name in prompt_fence.UNTRUSTED_TEXT_FIELDS or name in scoped
-                under = prompt_fence.UNTRUSTED_FIELDS_UNDER.get(name, frozenset())
+                inside = (
+                    fenced
+                    or name in prompt_fence.UNTRUSTED_TEXT_FIELDS
+                    or name in prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS
+                    or name in scoped
+                )
+                under = prompt_fence.UNTRUSTED_FIELDS_UNDER.get(
+                    name, frozenset()
+                ) | prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER.get(name, frozenset())
                 yield from (f"{name}: {b}" for b in _fenced_bounds(sub, defs, inside, seen, under))
         else:
             yield from _fenced_bounds(value, defs, fenced, seen, scoped)
