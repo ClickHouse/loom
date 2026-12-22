@@ -8876,12 +8876,15 @@ class AssistantAskInput(TypedDict, total=False):
     history: NotRequired[list["AssistantMessage"]]
     answer_chars: NotRequired[Optional[int]]
     turn_key: NotRequired[Optional[str]]
+    history_budget_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class AssistantMessage(TypedDict, total=False):
     role: Required[Literal["user", "assistant"]]
     content: Required[str]
+    name: NotRequired[str]
+    speaker: NotRequired[Optional[Literal["asker", "person", "bot", "assistant"]]]
 
 
 class AssistantAskBody(TypedDict, total=False):
@@ -8891,6 +8894,7 @@ class AssistantAskBody(TypedDict, total=False):
     history: NotRequired[list["AssistantMessage"]]
     answer_chars: NotRequired[Optional[int]]
     turn_key: NotRequired[Optional[str]]
+    history_budget_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -8906,6 +8910,7 @@ class AssistantAskOutput(TypedDict, total=False):
     coverage: NotRequired[Optional["Coverage"]]
     wrapped_up: NotRequired[bool]
     not_checked: NotRequired[list["AssistantNotChecked"]]
+    history_used: NotRequired["AssistantHistoryUsed"]
     completion: NotRequired[Optional["AssistantCompletion"]]
 
 
@@ -9148,6 +9153,14 @@ class AssistantNotChecked(TypedDict, total=False):
 
     op: Required[str]
     label: Required[str]
+
+
+class AssistantHistoryUsed(TypedDict, total=False):
+    "What the answer did with the caller's earlier messages to fit its history budget."
+
+    read: NotRequired[int]
+    left_out: NotRequired[int]
+    cut: NotRequired[int]
 
 
 class AssistantCompletion(TypedDict, total=False):

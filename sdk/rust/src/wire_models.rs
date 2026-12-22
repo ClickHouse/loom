@@ -13488,6 +13488,17 @@ pub struct AssistantNotChecked {
     pub label: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantHistoryUsed {
+    #[serde(default = "default_assistant_history_used_read")]
+    pub read: Integer,
+    #[serde(default = "default_assistant_history_used_left_out")]
+    pub left_out: Integer,
+    #[serde(default = "default_assistant_history_used_cut")]
+    pub cut: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum AssistantCompletionCostStatus {
@@ -13569,6 +13580,8 @@ pub struct AssistantAskOutput {
     pub wrapped_up: bool,
     #[serde(default = "default_assistant_ask_output_not_checked")]
     pub not_checked: Vec<AssistantNotChecked>,
+    #[serde(default = "default_assistant_ask_output_history_used")]
+    pub history_used: AssistantHistoryUsed,
     #[serde(default = "default_assistant_ask_output_completion")]
     pub completion: Option<AssistantCompletion>,
 }
@@ -13582,18 +13595,57 @@ pub enum AssistantMessageRole {
     Assistant,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantMessageSpeaker {
+    #[serde(rename = "asker")]
+    Asker,
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "bot")]
+    Bot,
+    #[serde(rename = "assistant")]
+    Assistant,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AssistantMessage {
     pub role: AssistantMessageRole,
     pub content: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub speaker: Option<Option<AssistantMessageSpeaker>>,
 }
 impl AssistantMessage {
     pub fn new(role: AssistantMessageRole, content: impl Into<String>) -> Self {
         Self {
             role,
             content: content.into(),
+            name: None,
+            speaker: None,
         }
+    }
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+    pub fn speaker(mut self, speaker: AssistantMessageSpeaker) -> Self {
+        self.speaker = Some(Some(speaker));
+        self
+    }
+    pub fn speaker_null(mut self) -> Self {
+        self.speaker = Some(None);
+        self
     }
 }
 
@@ -13636,6 +13688,12 @@ pub struct AssistantAskInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub history_budget_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl AssistantAskInput {
@@ -13647,6 +13705,7 @@ impl AssistantAskInput {
             history: None,
             answer_chars: None,
             turn_key: None,
+            history_budget_chars: None,
             include_per_item: None,
         }
     }
@@ -13676,6 +13735,14 @@ impl AssistantAskInput {
     }
     pub fn turn_key_null(mut self) -> Self {
         self.turn_key = Some(None);
+        self
+    }
+    pub fn history_budget_chars(mut self, history_budget_chars: impl Into<Integer>) -> Self {
+        self.history_budget_chars = Some(Some(history_budget_chars.into()));
+        self
+    }
+    pub fn history_budget_chars_null(mut self) -> Self {
+        self.history_budget_chars = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -136048,6 +136115,18 @@ fn default_assistant_ask_output_wrapped_up() -> bool {
 }
 fn default_assistant_ask_output_not_checked() -> Vec<AssistantNotChecked> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_assistant_history_used_read() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_assistant_history_used_left_out() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_assistant_history_used_cut() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_assistant_ask_output_history_used() -> AssistantHistoryUsed {
+    serde_json::from_str("{\"read\":0,\"left_out\":0,\"cut\":0}").expect("schema default")
 }
 fn default_assistant_usage_reasoning() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
