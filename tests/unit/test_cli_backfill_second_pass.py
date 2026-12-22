@@ -429,22 +429,34 @@ def test_a_first_index_the_run_leaves_unfinished_is_pinned_at_its_commit(
     assert store.state["backfill_head:index"] == ""
 
 
-@pytest.mark.parametrize(("stage", "settled"), [("indexing", "ready"), ("error", "error")])
+@pytest.mark.parametrize(
+    ("cursor", "stage", "settled", "batches"),
+    [
+        ("450", "indexing", "ready", []),  # stopped in its edge pass, resumed here
+        ("", "indexing", "ready", _ALL),  # re-pinned after a force-push, no file counted
+        ("450", "error", "error", []),  # a stage the worker's index does not write
+    ],
+)
 def test_a_run_that_finishes_the_worker_s_first_index_moves_its_stage_on(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, stage: str, settled: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    cursor: str,
+    stage: str,
+    settled: str,
+    batches: list[str],
 ) -> None:
-    """The worker's first index stopped in its edge pass at the commit the run resumes:
-    the run's watermark ends it, so its `indexing` stage settles from the coverage, and
-    a stage the worker's index does not write is left to its writer."""
+    """The run's first watermark ends the worker's first index at the commit it pinned,
+    wherever its cursor stood: its `indexing` stage settles from the coverage, and a
+    stage the worker's index does not write is left to its writer."""
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
     store.state |= {
-        "backfill_cursor:index": "450",
+        "backfill_cursor:index": cursor,
         "backfill_head:index": "f" * 40,
         "backfill_edges_owed:index": "first-index:120:5:0:0:",
         "bootstrap_stage": stage,
     }
     assert _backfill() == 0
-    assert plan["batches"] == [] and plan["edges"] == 1
+    assert plan["batches"] == batches and plan["edges"] == 1
     assert store.state["git_head"] == "f" * 40
     assert store.state["bootstrap_stage"] == settled
 
@@ -469,6 +481,31 @@ def test_a_sample_cut_in_its_edge_pass_leaves_a_cursor_a_full_run_resumes(
     assert _backfill() == 0
     assert plan["batches"] == ["z.h", "a.cpp"]
     assert store.state["git_head"] == "f" * 40
+
+
+def test_a_full_run_after_a_completed_sample_moves_the_worker_s_stage_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A sample that completes clears the cursor, and writes no watermark: the full run
+    after it still ends the worker's first index, which its stage alone shows."""
+    store, plan = _harness(monkeypatch, tmp_path, [])
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _BACKFILL_PATHS)
+
+    async def _tree(*_a: object) -> tuple[list[str], list[str]]:
+        return ["a.cpp", "z.h"], ["a.cpp", "z.h"]
+
+    monkeypatch.setattr(code_backfill, "_tree_paths_with_coverage", _tree)
+    store.state |= {
+        "backfill_cursor:index": "1",
+        "backfill_head:index": "f" * 40,
+        "backfill_edges_owed:index": "first-index",
+        "bootstrap_stage": "indexing",
+    }
+    assert _backfill(limit=1) == 0
+    assert store.state["backfill_cursor:index"] == "" and "git_head" not in store.state
+    assert _backfill() == 0
+    assert store.state["git_head"] == "f" * 40
+    assert store.state["bootstrap_stage"] == "ready"
 
 
 def test_a_file_that_fails_in_the_edge_pass_does_not_keep_the_pass_owed(

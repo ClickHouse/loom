@@ -46,7 +46,21 @@ def test_a_queued_entry_with_vectors_missing_goes_to_embedding(
     assert store.state[STAGE_KEY] == "embedding"
 
 
-@pytest.mark.parametrize("stage", ["indexing", "ready", "error", "failed", ""])
+def test_a_worker_s_first_index_the_first_watermark_ends_moves_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Only the worker's first index writes `indexing`, and no slice runs once a watermark
+    is written, so the run settles the stage even with no pin or cursor beside it (one an
+    older build's worker left)."""
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    store.state[STAGE_KEY] = "indexing"
+    _coverage(store, embeddable=10, embedded=10)
+    assert _backfill() == 0
+    assert store.state["git_head"] == "f" * 40
+    assert store.state[STAGE_KEY] == "ready"
+
+
+@pytest.mark.parametrize("stage", ["ready", "error", "failed", ""])
 def test_an_entry_in_another_stage_is_not_touched(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, stage: str
 ) -> None:

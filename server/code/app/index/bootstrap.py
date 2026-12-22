@@ -922,31 +922,26 @@ async def _write_embed_stage(repo: Any, org: str, ns: str, **detail: Any) -> str
 
 
 async def enter_embedding(
-    repo: Any, org: str, ns: str, *, configured: bool = False, handoff: bool = False
+    repo: Any, org: str, ns: str, *, configured: bool = False, first: bool = False
 ) -> bool:
     """A full backfill has ended its index phase: an entry still `queued` is `embedding`
     from here, and so is a `configured` entry still `cloning`: the backfill indexed it
     from its own checkout, so no worker pass clones it or moves it on, while the worker
-    clones and builds a registry entry itself and owns its `cloning` stage. On a `handoff`
-    the backfill ends a first index the worker had under way, whose `indexing` stage no
-    pass moves on once the watermark is written. Written BEFORE
-    the first watermark, so a run that ends after the watermark leaves a stage
-    `maybe_finish_embedding` finishes for a registry entry, and a rerun of the full
-    backfill settles for a configured one; a `queued` entry with a watermark and no such write
-    is what an older build's `--limit` sample leaves, and no pass may certify it. Any other
-    stage is left to its writer. Returns whether the entry is `embedding` now, moved here
-    or already there.
+    clones and builds a registry entry itself and owns its `cloning` stage. The `first`
+    watermark also ends a first index the worker began: only its slices write `indexing`,
+    and none runs once a watermark is written. Written BEFORE the first watermark, so a
+    run that ends after the watermark leaves a stage `maybe_finish_embedding` finishes for
+    a registry entry, and a rerun of the full backfill settles for a configured one; a
+    `queued` entry with a watermark and no such write is what an older build's `--limit`
+    sample leaves, and no pass may certify it. Any other stage is left to its writer.
+    Returns whether the entry is `embedding` now, moved here or already there.
 
     The stage is read with sequential consistency: a replica that has not seen the
     `queued` row of a new entry yet answers with no stage, the run would then write the
     watermark over it, and no pass moves a `queued` entry that has a watermark."""
     with sequential_reads():
         stage = await repo.get_state(org, ns, STAGE_KEY)
-    if (
-        stage == "queued"
-        or (configured and stage == "cloning")
-        or (handoff and stage == "indexing")
-    ):
+    if stage == "queued" or (configured and stage == "cloning") or (first and stage == "indexing"):
         await set_stage(repo, org, ns, "embedding")
         return True
     return bool(stage == "embedding")
