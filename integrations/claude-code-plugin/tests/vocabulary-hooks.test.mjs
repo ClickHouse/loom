@@ -29,7 +29,7 @@ const SILENT = { code: 0, out: "", err: "" };
 const STATUS = Symbol("status");
 /** An answer with an HTTP status other than 200. */
 const reply = (status, body = {}) => ({ [STATUS]: status, body });
-/** The server's 401 to a revoked or expired token. */
+/** The server's 401 to a revoked token, less its `message`; refusedToken reads only its status. */
 const REVOKED = reply(401, { detail: { code: "AUTH_INVALID", reason: "revoked", category: "auth", retryable: false } });
 /** The server's 403 to a token without the op's role, and to one whose grant check could
  *  not read its store (`retryable`: the same request can pass once the store answers). */
