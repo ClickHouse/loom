@@ -2214,8 +2214,9 @@ def sources_moved_for(
     also import it by its own name, by its `exports`, and a `#` import by its `imports`,
     with no link and no alias, under the resolutions that read them
     (`InEffect.package_scoped`, or where a config's options are unknown), and through a
-    link that leads from a config the package holds back to it, from any of its files, one
-    whose nearest `package.json` is another among them: the configs the package
+    link back to it in a `node_modules` in or above the directory of a config the package
+    holds, or of a package scope inside it, from any of its files, one whose nearest
+    `package.json` is another among them: the configs the package
     holds innermost, whose directory holds it, or whose `include` or `files`, its own or
     those its `extends` chain gives it, reach into it (`_self_named`,
     `_included_elsewhere`), reach it so, each with its own
@@ -2253,7 +2254,8 @@ def sources_moved_for(
     # those configs by the suffixes each tries (None where unknown) and whether it reads an
     # output path as its source (`_emitted`)
     named: dict[Path, tuple[tuple[str, Path, dict[str, Any]], dict[_Tries, set[str]]]] = {}
-    # of those, the ones a link from a config they hold innermost leads back to (`_linked`)
+    # of those, the ones a link leads back to from the directory of a config they hold
+    # innermost or of a package scope inside them (`_linked`)
     linked_back: set[Path] = set()
     # one number for each set of alias keys and suffixes the patched configs have
     shapes: dict[tuple[frozenset[str], tuple[str, ...]], int] = {}
@@ -2278,6 +2280,16 @@ def sources_moved_for(
         for pkg in scopes
         if (pkg[0] and pkg[2].get("exports") is not None) or isinstance(pkg[2].get("imports"), dict)
     ]
+    # the package scopes inside each package, and whether a link from one of them leads
+    # back to it (`_linked`), read once for every config that reaches it
+    nested: dict[Path, list[Path]] = {}
+    for _name, scope_dir, _data in scoped:
+        for parent in scope_dir.parents:
+            if parent in by_dir:
+                nested.setdefault(parent, []).append(scope_dir)
+            if parent == root:
+                break
+    nested_back: dict[Path, bool] = {}
     # each of `configs`, and each config a reference of one reaches, which the indexer
     # builds under its own options and the rewrite patches only where it is one of them
     todo, visited = list(configs), set[Path]()
@@ -2302,11 +2314,23 @@ def sources_moved_for(
             for top in (config, *_included_elsewhere(config, config_file, root)):
                 for pkg in _self_named(top, rewrite.owner(top, scoped), fielded):
                     reached[pkg[1]] = (pkg, False)
-        # a link back to the holder leads a file of it whose nearest `package.json` is
-        # another to it, by the entries its own name reads where that reaches it too
-        if holder in by_dir and _linked(root, config, by_dir[holder][0], holder, held):
-            linked_back.add(holder)
-            reached.setdefault(holder, (by_dir[holder], True))
+        # a file of the holder, or of a package the config reaches by its own name, whose
+        # nearest `package.json` is another resolves the package's name through a link
+        # from its own directory: one from a package scope inside the package, or for the
+        # holder from the config's directory, leads it back, by the entries its own name
+        # reads where that reaches it too, else by every entry
+        for pkg_dir in {*reached, *([holder] if holder in by_dir else [])}:
+            pkg = reached[pkg_dir][0] if pkg_dir in reached else by_dir[pkg_dir]
+            if not pkg[0]:
+                continue
+            if pkg_dir not in nested_back:
+                inner = nested.get(pkg_dir, ())
+                nested_back[pkg_dir] = any(_linked(root, s, pkg[0], pkg_dir, held) for s in inner)
+            if nested_back[pkg_dir] or (
+                pkg_dir == holder and _linked(root, config, pkg[0], holder, held)
+            ):
+                linked_back.add(pkg_dir)
+                reached.setdefault(pkg_dir, (pkg, True))
         for pkg_dir, (pkg, by_link) in reached.items():
             tried = None if own is None else frozenset(own)
             tries = (tried, _emitted(config, pkg_dir, options), by_link)

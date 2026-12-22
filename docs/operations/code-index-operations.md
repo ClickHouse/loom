@@ -1098,9 +1098,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   trailing commas, with no link and no alias, under `node16`, `nodenext` and `bundler`
   resolution (which `moduleResolution` names or `module` implies; the config the harness
   generates for a member with none is `nodenext`; one whose `extends` chain cannot be
-  read counts as any), or through a link that leads from a config the package holds back
-  to it, from any of its files, one whose nearest `package.json` is another among them, by
-  every entry where its name does not reach it.
+  read counts as any), or through a link back to it in a `node_modules` in or above the
+  directory of a config the package holds or of a package scope inside it, where pnpm
+  installs a nested workspace package's, from any of its files, one whose nearest
+  `package.json` is another among them, by every entry where its name does not reach it.
   Where one of the package's own sources holds a literal whose value begins with the
   package's name, or with `#`, its escapes read as the compiler reads them
   (`"\u0040x/lib"` is `@x/lib`), each config the package holds innermost, whose
