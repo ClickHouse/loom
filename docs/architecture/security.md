@@ -4441,8 +4441,10 @@ external key manager unwraps from `LOOM_SEALING_KMS_KEY`, and opens under it or 
 root it replaced, `LOOM_SEALING_SECRET_PREVIOUS`, while a reseal moves values off that
 one. The signing root, `LOOM_JWT_SECRET`, opens no stored value, so a leaked signing root
 opens none, and replacing it leaves every stored value opening. With no sealing root
-nothing is stored: a write that would seal a value answers 422 `NO_ROOT_SECRET`, and a
-server with auth on does not start. A handle a caller holds and hands back (a sign-in
+nothing sealed is stored, and a server with auth on does not start. With auth off a write
+that would seal a value answers 422 `NO_ROOT_SECRET`: a credential, the model settings, a
+document whose screening holds a span. The insights analyst's secrets are not drawn, so
+insights queries are unavailable. A handle a caller holds and hands back (a sign-in
 cookie, a page cursor, a signup link) is no stored value: it is sealed under the signing
 root alone (`seal_handle`, `open_sealed`), so it never waits for the key manager and opens
 on every replica while they roll a sealing root, and with no signing root none is sealed or
@@ -4491,15 +4493,18 @@ sealing root when the `.env` predates one.
   registry once. `--check` exits 1 while a value, or a sign-in in flight, opens only under
   the previous root, or a value opens under neither root, which a mistyped previous root
   makes of every value under the replaced one: whether the previous root may be removed.
-  `--check-open` exits 1 while a stored value opens under neither sealing root, writing
-  nothing, and under the Postgres authority while the upgrade's copy of a table it reads
-  there has not passed; an upgrade from the release that still opened values under the
-  signing root runs it first ([upgrades](../operations/upgrades.md)). Under the Postgres
-  authority the sessions' refresh grants are not resealed: a session's next refresh writes
-  its grant under the sealing root, and the others lapse 30 days after their token was
-  issued. `--check` counts those under the previous root, and `--check-open` names those
-  under none. Exit 2 is a refusal to start (a missing root, a sealing configuration
-  readiness refuses, the key manager), also when the saved model configuration the command
+  `--check-open` exits 1 while a stored value opens under neither sealing root and 2
+  whenever it could not run, under the Postgres authority while the upgrade's copy of a
+  table it reads there has not passed among them, writing nothing; an upgrade from the
+  release that still opened values under the signing root runs it first
+  ([upgrades](../operations/upgrades.md)). An upgrade runs it on the stores the previous
+  release left, so it registers no participant and opens no saved model configuration:
+  one that does not open is named with the other values. Under the Postgres authority the
+  sessions' refresh grants are not resealed: a session's next refresh writes its grant
+  under the sealing root, and the others lapse 30 days after their token was issued.
+  `--check` counts those under the previous root, and `--check-open` names those under
+  none. Exit 2 is a refusal to start (a missing root, a sealing configuration readiness
+  refuses, the key manager), also when the saved model configuration a reseal or `--check`
   opens first waits for the key manager, and exit 3 a pending model change; nothing was
   written in either.
   A tracker feed's token is in its team's record database, which neither the reseal nor

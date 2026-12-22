@@ -52,7 +52,9 @@ _WINDOWS = sys.platform == "win32"
 _TERMINATION: tuple[signal.Signals, ...] = (signal.SIGTERM,)
 if sys.platform != "win32":
     _TERMINATION += (signal.SIGHUP,)
-_SECRET_MIN_BYTES = 32  # server.auth.keyring.MIN_HMAC_BYTES
+# server.auth.keyring.MIN_HMAC_BYTES, and server.auth.sealing.MIN_ROOT_BYTES: loom.key
+# seals too with auth off
+_SECRET_MIN_BYTES = 32
 _HEALTH_POLL_S = 0.25  # not a setting: a poll interval of this command
 # not a setting: what `subprocess.run` gives a child to act on the terminal's Ctrl-C
 _DOWNLOAD_EXIT_S = 0.25
@@ -520,9 +522,7 @@ def _server_env(settings: Any, data: Path, *, ephemeral: bool = False) -> dict[s
     signing = secret(data) if settings.jwt_secret_is_dev_default() else str(settings.jwt_secret)
     if settings.jwt_secret_is_dev_default():
         env["LOOM_JWT_SECRET"] = signing
-    if not (
-        settings.auth_actually_required() or settings.sealing_secret or settings.sealing_kms_key
-    ):
+    if not (settings.auth_actually_required() or _sealing_root_set(settings)):
         # With auth off a token grants nothing a tokenless call lacks, so the signing root
         # may seal too: the keys saved in the dashboard keep opening under it. One the
         # server would refuse as a root (a short operator secret) seals nothing.
@@ -533,6 +533,24 @@ def _server_env(settings: Any, data: Path, *, ephemeral: bool = False) -> dict[s
         # test run is none: no report unless the environment or its settings file asks.
         env["LOOM_ADOPTION_TELEMETRY_ENABLED"] = "false"
     return env
+
+
+def _sealing_root_set(settings: Any) -> bool:
+    return bool(settings.sealing_secret or settings.sealing_kms_key)
+
+
+def _no_sealing_root(settings: Any, data: Path) -> str:
+    """Why the server would not start, '' when it may: with auth on, readiness refuses a
+    server with no sealing root. The way on keeps the keys saved in the dashboard with
+    auth off opening, as they are sealed under the signing root."""
+    if not settings.auth_actually_required() or _sealing_root_set(settings):
+        return ""
+    signing = data / SECRET_FILE if settings.jwt_secret_is_dev_default() else "LOOM_JWT_SECRET"
+    return (
+        "✗ auth is on and no sealing root is set, so the server would not start: set "
+        f"LOOM_SEALING_SECRET to the value of {signing} and LOOM_JWT_SECRET to a new secret of "
+        f"at least {_SECRET_MIN_BYTES} bytes, and the keys saved in the dashboard keep opening"
+    )
 
 
 def _labelled(env: dict[str, str], port: int) -> dict[str, str]:
@@ -686,6 +704,9 @@ def _start(args: argparse.Namespace) -> int:
             (data / "lite.stop").unlink(missing_ok=True)
         ready = _ready_file(args)
         env = _server_env(settings, data, ephemeral=getattr(args, "ephemeral", False))
+        if refusal := _no_sealing_root(settings, data):
+            print(refusal, file=sys.stderr)
+            return 2
         _check_stop(data, service_stop, stop_on_stdin_close)
         if not _fetch_model(settings, env, service_stop):
             print(

@@ -794,10 +794,11 @@ async def _to_the_end(run: asyncio.Future[int], *, lost: Callable[[], bool]) -> 
 
 
 def run_control_connected[T](run: Callable[[CHClient], Awaitable[T]], *, org_free: OrgFree) -> T:
-    """Connect an operator-only coordinator without admitting model or org work.
+    """Connect an operator-only command without admitting model or org work.
 
-    Such a coordinator cannot join the participant set whose retirement it waits
-    for. It still verifies paired stores and the explicit org-free write gate.
+    A coordinator cannot join the participant set whose retirement it waits for,
+    and a check an upgrade runs reads the stores the previous release left. It
+    still verifies paired stores and the explicit org-free write gate.
     """
     from server.core.ch import get_client
 

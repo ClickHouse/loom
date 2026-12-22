@@ -502,7 +502,8 @@ class AuthSettings(BaseModel):
     # sealed under it, so a leaked signing root opens nothing stored. At least 32
     # bytes and, with auth on, different from LOOM_JWT_SECRET. Required, or
     # LOOM_SEALING_KMS_KEY, when auth is on: readiness refuses otherwise. "" = none,
-    # and with auth off no credential can be stored.
+    # and with auth off nothing sealed can be stored: credentials, model settings, the
+    # spans a document's screening holds and the insights analyst's secrets.
     sealing_secret: str = ""
     # The sealing root LOOM_SEALING_SECRET replaced, while `loom secrets reseal`
     # moves values off it; then remove it. It opens values and seals none, so the

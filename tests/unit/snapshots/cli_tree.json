@@ -60257,7 +60257,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Write nothing; exit 1 while a stored value opens under neither LOOM_SEALING_SECRET nor LOOM_SEALING_SECRET_PREVIOUS",
+           "help": "Write nothing; exit 1 while a stored value opens under neither LOOM_SEALING_SECRET nor LOOM_SEALING_SECRET_PREVIOUS, 2 when the check cannot run",
            "metavar": null
           }
          ]

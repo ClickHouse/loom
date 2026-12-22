@@ -3841,7 +3841,7 @@
  ],
  "loom secrets reseal": [
   "usage: loom secrets reseal [-h] [--to-sealing-root] [--dry-run | --check | --check-open]",
-  "options: -h, --help show this help message and exit --to-sealing-root Refuse unless the target is the sealing root (exit 2); every reseal's is --dry-run Count, write nothing --check Write nothing; exit 1 while a value, or a sign-in in flight, opens only with LOOM_SEALING_SECRET_PREVIOUS, or a value opens under no root --check-open Write nothing; exit 1 while a stored value opens under neither LOOM_SEALING_SECRET nor LOOM_SEALING_SECRET_PREVIOUS"
+  "options: -h, --help show this help message and exit --to-sealing-root Refuse unless the target is the sealing root (exit 2); every reseal's is --dry-run Count, write nothing --check Write nothing; exit 1 while a value, or a sign-in in flight, opens only with LOOM_SEALING_SECRET_PREVIOUS, or a value opens under no root --check-open Write nothing; exit 1 while a stored value opens under neither LOOM_SEALING_SECRET nor LOOM_SEALING_SECRET_PREVIOUS, 2 when the check cannot run"
  ],
  "loom secrets rotate": [
   "usage: loom secrets rotate [-h] --audit-key",

@@ -21,7 +21,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from server.cli._ch import OrgFree, reads, run_connected, writes
+from server.cli._ch import OrgFree, reads, run_connected, run_control_connected, writes
 from server.cli.signing_keys import publish_later
 from server.core.sealed_columns import FEED_NOT_CHECKED, STORED, STORED_PG, SealedColumn
 
@@ -528,10 +528,10 @@ def _sealed_under_previous(value: str) -> bool:
 
 
 def _root_refusal() -> str:
-    """Why this run cannot seal or open under the sealing root, as the connected command's
-    refresh took it (`model_command`): the configuration readiness refuses, a held root
-    among them (one equal to the signing root with auth on, or too short), or the key
-    manager has not unwrapped it; '' when it can."""
+    """Why this run cannot seal or open under the sealing root, as its refresh took it
+    (`model_command`'s, or `--check-open`'s own): the configuration readiness refuses, a
+    held root among them (one equal to the signing root with auth on, or too short), or the
+    key manager has not unwrapped it; '' when it can."""
     from server.auth import sealing
     from server.core import secrets_at_rest
 
@@ -545,8 +545,8 @@ def _cmd_reseal(args: argparse.Namespace) -> int:
 
     if args.check_open:
         return _cmd_check_open(args)
-    # Every reseal's target is the sealing root, so `--to-sealing-root` refuses where this
-    # does.
+    # `--to-sealing-root` stays for scripts that assert the target: every reseal's is the
+    # sealing root, so it refuses where this does.
     if not secrets_at_rest.configured():
         print(f"✗ {SET_ROOT_FIRST}", file=sys.stderr)
         if args.dry_run or args.check:
@@ -569,7 +569,7 @@ def _run_reseal(go: Callable[[Any], Awaitable[int]], args: argparse.Namespace) -
         print(f"✗ {_root_refusal() or NOT_UNWRAPPED}", file=sys.stderr)
         return 2
     finally:
-        if args.dry_run or args.check or args.check_open:
+        if args.dry_run or args.check:
             print(FEED_NOT_CHECKED)
 
 
@@ -799,9 +799,15 @@ async def stored_roots(ch: Any) -> tuple[Counter[str], bool]:
 
 def _cmd_check_open(args: argparse.Namespace) -> int:
     """`loom secrets reseal --check-open`: exit 1 while a stored value opens under neither
-    sealing root, or while the upgrade has not yet copied a table it reads into Postgres
-    (ClickHouse then holds that table's only values). It writes nothing, takes no lease and
-    reads no model change or sign-in in flight."""
+    sealing root, 2 whenever the check could not run, so an upgrade's hook tells them apart
+    by the exit alone. A table the upgrade has not yet copied into Postgres, whose only
+    values ClickHouse then holds, is not checked: exit 2. It writes nothing, takes no lease
+    and reads no model change or sign-in in flight. An upgrade runs it on the stores
+    the previous release left, before the new build migrates them, so it connects without a
+    connected command's model admission (`run_control_connected`): no participant row, live
+    override or saved model configuration is read or written, and a saved configuration
+    that does not open is named with the other values."""
+    from server.auth import sealing
     from server.core import secrets_at_rest
 
     if not secrets_at_rest.configured():
@@ -810,11 +816,12 @@ def _cmd_check_open(args: argparse.Namespace) -> int:
         return 2
 
     async def _go(ch: Any) -> int:
+        await sealing.refresh()  # a key manager's root, unwrapped before the read
         if refusal := _root_refusal():
             print(f"✗ {refusal}", file=sys.stderr)
             return 2
         if await _copies_pending(_not_checked):
-            return 1
+            return 2
         named = await check_open(ch)
         for where, keys in named.items():
             print(f"! {where}: does not open under the sealing root: {', '.join(keys)}")
@@ -824,7 +831,17 @@ def _cmd_check_open(args: argparse.Namespace) -> int:
         print("✓ every stored value opens under the sealing root")
         return 0
 
-    return _run_reseal(_go, args)
+    try:
+        return run_control_connected(_go, org_free=_reseal_org_free(args))
+    except SystemExit as e:
+        # The connect's own refusal, with its line: no ClickHouse at the configured address.
+        print(e, file=sys.stderr)
+        return 2
+    except Exception as e:  # noqa: BLE001 — exit 1 is kept for a value that does not open
+        print(f"✗ the check could not run: {e}", file=sys.stderr)
+        return 2
+    finally:
+        print(FEED_NOT_CHECKED)
 
 
 def _cmd_rotate(args: argparse.Namespace) -> int:
@@ -880,7 +897,7 @@ def register_secrets_cli(sub: Any) -> None:
         "--check-open",
         action="store_true",
         help="Write nothing; exit 1 while a stored value opens under neither "
-        "LOOM_SEALING_SECRET nor LOOM_SEALING_SECRET_PREVIOUS",
+        "LOOM_SEALING_SECRET nor LOOM_SEALING_SECRET_PREVIOUS, 2 when the check cannot run",
     )
     rs.set_defaults(func=_cmd_reseal)
     rot = ssub.add_parser(

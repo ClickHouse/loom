@@ -62,10 +62,12 @@ class SealingUnavailable(BackendUnavailableError):
         )
 
 
-# Why a value cannot be sealed while no sealing root is configured.
+# Why a value cannot be sealed while no sealing root is configured, naming what is stored
+# sealed.
 NO_ROOT_TEXT: Final = (
-    "no sealing root is set, so no credential can be stored: set LOOM_SEALING_SECRET "
-    "(or LOOM_SEALING_KMS_KEY)"
+    "no sealing root is set, so nothing sealed can be stored (credentials, model settings, "
+    "spans a document's screening holds, the insights analyst's secrets): set "
+    "LOOM_SEALING_SECRET (or LOOM_SEALING_KMS_KEY)"
 )
 
 

@@ -22,6 +22,7 @@ import pytest
 
 from server.auth import sealing
 from server.cli import secrets as cli
+from server.cli._ch import ClickHouseUnreachable
 from server.core import audit_keys, secrets_at_rest
 from server.core.sealed_columns import FEED_NOT_CHECKED, STORED, SealedColumn
 from server.core.secrets_at_rest import _fernet, seal, sealed_at, sealed_root, unseal
@@ -230,6 +231,8 @@ def _run(store: Store, monkeypatch: pytest.MonkeyPatch, **flags: bool) -> int:
         return int(await go(store))
 
     monkeypatch.setattr(cli, "run_connected", lambda go, **_: asyncio.run(connected(go)))
+    # `--check-open` connects with no refresh of its own and no model admission.
+    monkeypatch.setattr(cli, "run_control_connected", lambda go, **_: asyncio.run(go(store)))
     return cli._cmd_reseal(_args(**flags))
 
 
@@ -629,8 +632,8 @@ def test_check_open_fails_while_a_copy_into_postgres_has_not_passed(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Under the Postgres authority a copied table is read in Postgres alone. Until its
-    one-time copy passed, its values sit in ClickHouse under the signing root, unread, so
-    the check cannot say every value opens under the sealing root."""
+    one-time copy passed, its values sit in ClickHouse, unread, so the check could not run:
+    exit 2, which the upgrade's hook reports apart from a value that does not open."""
     from server.auth import keyring
     from server.core import mode_steps, pg, pg_code_repos
 
@@ -646,7 +649,7 @@ def test_check_open_fails_while_a_copy_into_postgres_has_not_passed(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(keyring, "require_copied", copied)
     monkeypatch.setattr(mode_steps, "require_passed", require_passed)
-    assert _run(store, monkeypatch, check_open=True) == 1
+    assert _run(store, monkeypatch, check_open=True) == 2
     captured = capsys.readouterr()
     assert f"✗ {cli._not_checked('the repository fetch tokens')}\n" == captured.err
     assert FEED_NOT_CHECKED in captured.out and "every stored value opens" not in captured.out
@@ -680,8 +683,8 @@ def test_a_check_or_dry_run_refused_before_it_connects_still_says_the_feed_is_no
 def test_a_failing_key_manager_runs_once_per_reseal(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The reseal and `--check-open` read the state the connected command's refresh left,
-    and run the key manager no second time."""
+    """The reseal and `--check-open` read the state their refresh left, and run the key
+    manager no second time."""
     stores = [_seeded(), _seeded()]
     monkeypatch.setattr(settings, "sealing_secret", "")
     monkeypatch.setattr(settings, "sealing_kms_key", "wrapped")
@@ -701,7 +704,7 @@ def test_a_failing_key_manager_runs_once_per_reseal(
     assert cli.NOT_UNWRAPPED in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("mode", [{}, {"check": True}, {"dry_run": True}, {"check_open": True}])
+@pytest.mark.parametrize("mode", [{}, {"check": True}, {"dry_run": True}])
 def test_a_model_configuration_the_key_manager_has_not_unwrapped_refuses_with_2(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -800,6 +803,57 @@ def test_check_counts_the_sessions_under_the_previous_root(
 def test_check_open_is_a_read_for_the_cell() -> None:
     org_free = cli._reseal_org_free(_args(check_open=True))
     assert org_free.kind == "read"
+
+
+def test_check_open_connects_without_the_model_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the check an upgrade runs on the previous release's stores registers a
+    participant, adopts overrides or opens the saved model configuration first: this build's
+    reads of those can need a column the previous schema lacks. A saved configuration that
+    does not open is named with the other values instead."""
+    store = _seeded()
+    entry = next(e for e in SCANNED if e.table == "loom.provider_configuration" and not e.path)
+    row = next(iter(store.rows[entry.table].values()))
+    store.put(entry.table, row | {entry.column: _value(entry, SIGNING), "version": 9})
+
+    def model_command(go: Any, **_: Any) -> int:
+        raise AssertionError("--check-open entered the connected command")
+
+    monkeypatch.setattr(cli, "run_connected", model_command)
+    monkeypatch.setattr(cli, "run_control_connected", lambda go, **_: asyncio.run(go(store)))
+    assert cli._cmd_reseal(_args(check_open=True)) == 1
+    assert f"! {entry.table}.{entry.column}: does not open" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("failure", "line"),
+    [
+        # `connect_verified`'s refusal, a SystemExit whose code alone would be exit 1.
+        (
+            ClickHouseUnreachable("  ✗ could not connect to ClickHouse at ch:8123 (refused)"),
+            "  ✗ could not connect to ClickHouse at ch:8123 (refused)",
+        ),
+        (RuntimeError("Postgres did not answer"), "✗ the check could not run: Postgres did not"),
+    ],
+)
+def test_check_open_that_could_not_run_exits_2_never_1(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: BaseException,
+    line: str,
+) -> None:
+    """Fails when a check that never read a value exits 1, which the chart's hook reports
+    as values that do not open."""
+
+    def unreachable(go: Any, **_: Any) -> int:
+        raise failure
+
+    monkeypatch.setattr(cli, "run_control_connected", unreachable)
+    assert cli._cmd_reseal(_args(check_open=True)) == 2
+    captured = capsys.readouterr()
+    assert line in captured.err and "stored values remain" not in captured.err
+    assert FEED_NOT_CHECKED in captured.out
 
 
 # -- the doctor's count ------------------------------------------------------------------

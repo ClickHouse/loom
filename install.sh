@@ -363,11 +363,16 @@ main() {
   # An upgrade whose stored credentials may still be under LOOM_JWT_SECRET goes through
   # the release that moves them first: refused here, before any file changes, when .env
   # names no sealing root or when the installed release's check finds a value no sealing
-  # root opens. A release without that check exits 2 on its flag and is refused too.
+  # root opens. A release without that check exits 2 on its flag and is refused too. From
+  # that release on, going back to it is a downgrade, so the refusals name another way.
   if [ -f "$INSTALL_DIR/.env" ] && [ -f "$INSTALL_DIR/VERSION" ]; then
     sealing_refusal="Run install.sh for Loom $SEALING_RELEASE first (LOOM_VERSION=$SEALING_RELEASE): it sets LOOM_SEALING_SECRET and reseals stored credentials. This release cannot open values sealed under LOOM_JWT_SECRET. Then run this installer again."
-    [ -n "$(get_env LOOM_SEALING_SECRET)$(get_env LOOM_SEALING_KMS_KEY)" ] || fail "$sealing_refusal"
     installed=$(sed -n '1p' "$INSTALL_DIR/VERSION")
+    older=$(version_below "$installed" "$SEALING_RELEASE") || fail "could not compare the installed Loom $installed with $SEALING_RELEASE"
+    if [ -z "$(get_env LOOM_SEALING_SECRET)$(get_env LOOM_SEALING_KMS_KEY)" ]; then
+      [ "$older" = 0 ] || fail "$sealing_refusal"
+      fail "$INSTALL_DIR/.env names no sealing root, and Loom $installed seals stored credentials under one: put the deployment's LOOM_SEALING_SECRET (or LOOM_SEALING_KMS_KEY) back in .env, then run this installer again. Nothing was changed."
+    fi
     if [ "$SKIP_START" = 1 ]; then
       # The files below replace the installed release's, so the check named is this
       # release's own, which reads the stores as the installed one left them.
@@ -378,7 +383,6 @@ main() {
       compose run --rm loom loom secrets reseal --check-open >"$checked" 2>&1 || check_status=$?
       if [ "$check_status" != 0 ]; then
         cat "$checked" >&2
-        older=$(version_below "$installed" "$SEALING_RELEASE") || fail "could not compare the installed Loom $installed with $SEALING_RELEASE"
         # Below that release the release that moves them comes first. From it on, only the
         # check's own line says a value does not open: any other failure, its refusal to
         # run (exit 2) or Compose's own (exit 1), is the check not having run.

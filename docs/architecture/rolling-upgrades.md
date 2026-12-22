@@ -14740,7 +14740,10 @@ in ClickHouse as before.
      `LOOM_JWT_SECRET` that N does not open, so the upgrade is refused until
      `loom secrets reseal --check-open` exits 0 against N-1's stores: the installer runs
      N-1's before it changes a file, the chart runs N's in a `pre-upgrade` Job ahead of
-     every other hook Job, which Argo CD skips. Under the Postgres authority the check
+     every other hook Job, which Argo CD skips. N's check reads N-1's schema: it skips an
+     entry whose table or column N-1 lacks, registers no participant and opens no saved
+     model configuration, and exits 2, never 1, when it could not run, which the Job
+     reports apart from a value that does not open. Under the Postgres authority the check
      reads the sessions' refresh grants too, so the upgrade waits while one N-1 sealed
      under `LOOM_JWT_SECRET` is live (30 days at most). A rollback to N-1 needs no step.
      `tests/unit/test_secrets_at_rest.py` checks that a

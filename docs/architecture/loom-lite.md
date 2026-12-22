@@ -127,9 +127,10 @@ can stop both when it receives Ctrl-C.
   the dashboard are sealed with it and stay with the data they decrypt. With auth on, the
   sealing root must differ from the signing root: set `LOOM_SEALING_SECRET` to the value
   of `loom.key` and `LOOM_JWT_SECRET` to a new secret of at least 32 bytes, and the saved
-  keys keep opening. The key is written and synced under a temporary name, then linked
-  into place, so it is never seen partial and never replaced; one shorter than 32 bytes
-  stops the start, naming the backup
+  keys keep opening. A start with auth on and no sealing root stops before the server
+  starts (exit 2), with these steps. The key is written and synced under a temporary name,
+  then linked into place, so it is never seen partial and never replaced; one shorter than
+  32 bytes stops the start, naming the backup
   ([backing up Lite](../operations/backup-and-recovery.md#loom-lite)).
 - With a local embedder, it fetches the model before the server starts
   (`python -m server.embedding.local_models fetch`), so the first write does not wait

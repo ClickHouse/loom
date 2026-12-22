@@ -962,16 +962,30 @@ def _installed(target: Path) -> dict[str, bytes]:
     return {name: (target / name).read_bytes() for name in (".env", "compose.yaml", "VERSION")}
 
 
-def test_an_upgrade_without_a_sealing_root_is_refused_before_any_file_changes(install) -> None:
+@pytest.mark.parametrize(("installed", "refusal"), [("1.4.2", "release"), ("9.9.8", "removed")])
+def test_an_upgrade_without_a_sealing_root_is_refused_before_any_file_changes(
+    install, installed: str, refusal: str
+) -> None:
+    """Fails when an install at or past the release that moves values to the sealing root is
+    sent back to it (a downgrade that release's installer refuses) rather than told to put
+    its root back."""
     run, target = install
     assert run().returncode == 0
+    (target / "VERSION").write_text(f"{installed}\n")
     env_path = target / ".env"
     lines = [x for x in env_path.read_text().splitlines() if not x.startswith("LOOM_SEALING_")]
     env_path.write_text("\n".join(lines) + "\n")
     before = _installed(target)
     result = run()
     assert result.returncode == 1
-    assert SEALING_REFUSAL in result.stderr
+    removed = (
+        f"Loom installer: {target}/.env names no sealing root, and Loom {installed} seals "
+        "stored credentials under one: put the deployment's LOOM_SEALING_SECRET (or "
+        "LOOM_SEALING_KMS_KEY) back in .env, then run this installer again. Nothing was "
+        "changed."
+    )
+    refusals = {"release": SEALING_REFUSAL, "removed": removed}
+    assert [name for name, text in refusals.items() if text in result.stderr] == [refusal]
     assert _installed(target) == before
 
 

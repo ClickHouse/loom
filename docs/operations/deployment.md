@@ -331,10 +331,13 @@ back.
   audit key are sealed under it and open under it alone, so a leaked signing root opens
   none of them, and replacing `LOOM_JWT_SECRET` leaves every stored value opening
   ([the sealing root](../architecture/security.md#the-sealing-root)). At least 32 bytes,
-  different from `LOOM_JWT_SECRET`; a server with auth on does not start without one, and
-  with auth off and none set no credential can be stored. The installer draws one into a
-  new `.env`. A root held by an external key manager is `LOOM_SEALING_KMS_KEY`, unwrapped
-  by `LOOM_SEALING_KMS_COMMAND`, in its place. Carry both roots when the deployment moves.
+  different from `LOOM_JWT_SECRET`; a server with auth on does not start without one. With
+  auth off and none set, nothing sealed can be stored, and each write that would store it
+  answers 422 `NO_ROOT_SECRET`: a credential, the model settings, a document whose
+  screening holds a span. The insights analyst's secrets cannot be drawn either, so
+  insights queries are unavailable. The installer draws one into a new `.env`. A root
+  held by an external key manager is `LOOM_SEALING_KMS_KEY`, unwrapped by
+  `LOOM_SEALING_KMS_COMMAND`, in its place. Carry both roots when the deployment moves.
 - **Rotating the signing key.** `loom signing-key rotate [--algorithm HS256|RS256]`
   writes a new key to ClickHouse; it starts signing `--activate-in` seconds (300) later,
   once every process has loaded it. Old tokens verify by

@@ -5928,7 +5928,9 @@ a detector error refuses the write with 503 `OVERLOADED` (`reason: "screen_faile
 retried: a sync tries the item again on its next pass, and the write holds the text once
 every replica can), and a policy change answers 503 `OVERLOADED`
 (`reason: "rollout_incomplete"`). Held values are erased with their
-document, and `loom secrets reseal` reseals them and the hold key.
+document, and `loom secrets reseal` reseals them and the hold key. Both are sealed under
+the sealing root, so with none set a write that would hold a value answers 422
+`NO_ROOT_SECRET`.
 
 #### Held values
 
