@@ -42,7 +42,7 @@ from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
-from server.core import governance_journal, leases, org_registry, pg, pg_registry
+from server.core import leases, org_registry, pg, pg_registry
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -62,7 +62,7 @@ async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
     from server.code.domain.index.repos import derived_once
 
     result = CodeIngestResult()
-    with record_pass("code_ingest") as rec, governance_journal.not_journalled("code.reindex"):
+    with record_pass("code_ingest") as rec:
         with derived_once():  # each entry is asked whether it is restricted
             await _run(result, org, namespace)
         # Only when the pass ran to its end: a cancelled pass may have lost its lease. In

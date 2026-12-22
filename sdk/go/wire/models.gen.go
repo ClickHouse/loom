@@ -7539,12 +7539,16 @@ type DelegationGrantOutput struct {
 
 // DelegationListInput is the request to delegation.list.
 type DelegationListInput struct {
-	Org    string  `json:"org"`
-	Scope  *string `json:"scope,omitempty"`
-	Bot    *string `json:"bot,omitempty"`
-	Person *string `json:"person,omitempty"`
-	Limit  *int64  `json:"limit,omitempty"`
-	Cursor *string `json:"cursor,omitempty"`
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string] `json:"reply_set,omitempty"`
+	Org             string           `json:"org"`
+	Scope           *string          `json:"scope,omitempty"`
+	Bot             *string          `json:"bot,omitempty"`
+	Person          *string          `json:"person,omitempty"`
+	Limit           *int64           `json:"limit,omitempty"`
+	Cursor          *string          `json:"cursor,omitempty"`
 }
 
 // DelegationListOutput is the response from delegation.list.

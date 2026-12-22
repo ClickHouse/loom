@@ -17,10 +17,28 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from server.auth import authz, claims, consent, fail_closed, login, machines, oauth, scim, tenancy
+from server.auth import (
+    authz,
+    claims,
+    consent,
+    fail_closed,
+    login,
+    machines,
+    oauth,
+    oidc,
+    scim,
+    tenancy,
+)
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import token_id
-from server.core.errors import BackendTimeoutError, GrantBusyError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    GrantBusyError,
+    OrgNotFoundError,
+    OrgSuspendedError,
+    WrongCellError,
+)
 from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
@@ -531,6 +549,86 @@ def test_before_every_replica_serves_the_page_it_waits(
 ) -> None:
     monkeypatch.setattr(machines, "fleet_at_cached", AsyncMock(return_value=False))
     assert _client().get(consent.PAGE_PATH, params={"state": _link()}).status_code == 503
+
+
+@pytest.mark.parametrize(
+    ("refusal", "status", "heading"),
+    [
+        (WrongCellError("acme", cell="eu-1"), 409, "This link is not served here"),
+        (OrgSuspendedError("acme", "suspended"), 403, "This organization is suspended"),
+        (OrgNotFoundError("acme"), 404, "This organization is not on this server"),
+        (BackendUnavailableError("unread", operation="tenancy"), 503, "Not available right now"),
+    ],
+)
+async def test_a_link_of_an_org_the_cell_check_refuses_signs_in_and_records_nothing(
+    site: dict[str, Any],
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: Exception,
+    status: int,
+    heading: str,
+) -> None:
+    """Fails when a page, or the identity provider's callback, reads an account or records
+    a consent for a link whose org this cell does not hold active (held elsewhere,
+    suspended, with no registry row, or unread), when its check could place the org (it
+    names no principal), or when the page names the cell that holds the org."""
+    client = _client()
+    state = _link()
+    ticket = _ticket(_sign_in(client, state))  # shown while the org was held
+    asked: list[tuple[str, Any]] = []
+
+    async def refused(org: str, auth: Any) -> None:
+        asked.append((org, auth))
+        raise refusal
+
+    monkeypatch.setattr(tenancy, "ensure_held", refused)
+    monkeypatch.setattr(login, "resolve_user_credentials", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr(oauth, "_account_for", AsyncMock(side_effect=AssertionError))
+    pages = [
+        (page.status_code, page.text)
+        for page in (
+            client.get(consent.PAGE_PATH, params={"state": state}),
+            _sign_in(client, state),
+            _decide(client, ticket, "approve"),
+        )
+    ]
+    # The identity provider's callback, before the account is read, and a sign-in that
+    # resumes after an account link or a first sign-in, once it is. The refused callback
+    # revokes the IdP token it holds: the approval keeps none.
+    revoked = AsyncMock(return_value=True)
+    monkeypatch.setattr(oidc, "revoke", revoked)
+    pending = {"kind": "delegation", "link": state, "org": "acme"}
+    email = "ada@example.com"
+    for page in (
+        await oauth.finish_sign_in(pending, email, {"email": email}, "idp-refresh"),
+        await oauth._signed_in_as(pending, ("ada", "acme", ["ada"], ["writer"]), "", email),
+    ):
+        pages.append((page.status_code, page.body.decode()))
+    for code, text in pages:
+        assert code == status and heading in text and "eu-1" not in text
+        assert 'name="password"' not in text and 'name="ticket"' not in text
+    assert asked == [("acme", None)] * 5
+    assert [c.args for c in revoked.await_args_list] == [("idp-refresh",)]
+    assert store.rows == []
+
+
+async def test_an_identity_provider_sign_in_of_a_link_that_opens_reads_the_account(
+    site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the callback's link check refuses a link that opens in an org this cell
+    holds, or keeps the account from being read: the sign-in reads it and ends on the
+    authorization page."""
+    identity = ("ada", "acme", ["ada"], ["writer"])
+    account_for = AsyncMock(return_value=identity)
+    monkeypatch.setattr(oauth, "_account_for", account_for)
+    monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
+    pending = {"kind": "delegation", "link": _link(), "org": "acme"}
+    email = "ada@example.com"
+    page = await oauth.finish_sign_in(pending, email, {"email": email}, "")
+    body = page.body.decode()
+    assert page.status_code == 200 and f"Signed in as <b>{email}</b>" in body
+    assert 'name="ticket"' in body and "<td>support</td><td>writer</td>" in body
+    assert account_for.await_count == 1 and store.rows == []
 
 
 async def test_a_ticket_of_another_kind_is_refused_and_left_as_it_was(

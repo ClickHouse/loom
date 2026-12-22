@@ -15391,6 +15391,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"cost.budget_status":                     {{"reply_offset", ""}},
 	"decision.pr_block":                      {{"reply_offset", ""}},
 	"decision.review_queue":                  {{"reply_offset", ""}},
+	"delegation.list":                        {{"reply_offset", ""}},
 	"entity.history":                         {{"reply_offset", ""}},
 	"erasure.status":                         {{"reply_offset", ""}},
 	"extraction_policy.get":                  {{"reply_offset", ""}},

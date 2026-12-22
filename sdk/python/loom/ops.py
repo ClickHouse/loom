@@ -8634,6 +8634,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "cost.budget_status": {"reply_offset": ""},
     "decision.pr_block": {"reply_offset": ""},
     "decision.review_queue": {"reply_offset": ""},
+    "delegation.list": {"reply_offset": ""},
     "entity.history": {"reply_offset": ""},
     "erasure.status": {"reply_offset": ""},
     "extraction_policy.get": {"reply_offset": ""},
@@ -17383,6 +17384,10 @@ class DelegationGrantOutput(TypedDict, total=False):
 class DelegationListInput(TypedDict, total=False):
     "List the live consents that let bots read as people, each cut to the caller's view"
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     scope: NotRequired[Literal["own", "org"]]
     bot: NotRequired[str]
@@ -17394,6 +17399,10 @@ class DelegationListInput(TypedDict, total=False):
 class DelegationListBody(TypedDict, total=False):
     "List the live consents that let bots read as people, each cut to the caller's view"
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     scope: NotRequired[Literal["own", "org"]]
     bot: NotRequired[str]

@@ -1091,6 +1091,13 @@ async def finish_sign_in(
     """Sign the verified `email` in to its account, or answer why not."""
     from server.auth import oidc
 
+    if pending["kind"] == "delegation":
+        from server.auth import delegation_page
+
+        # The consent link's checks, its org's cell among them, before any account is read.
+        if (refused := await delegation_page.link_refusal(pending)) is not None:
+            await revoke_at(pending, upstream)  # the approval keeps no IdP token
+            return refused
     resolved = await _account_for(email, pending, upstream, connection) if email else None
     if isinstance(resolved, Response):
         return resolved
