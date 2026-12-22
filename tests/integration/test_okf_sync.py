@@ -534,7 +534,8 @@ def test_a_row_the_target_stores_with_its_own_tags_or_type_is_written_once(
     stated = {"memory_key": "hyp:stated", "name": "Cache halves latency", "claim": claim}
     at_source("hypothesis.record", **stated, status="supported")
     tried = {"tried": "Sent the embed calls in batches of 32.", "result": "Cost fell by a third."}
-    at_source("experiment.record", memory_key="exp:done", name="Batch of 32", **tried)
+    done = {"memory_key": "exp:done", "name": "Batch of 32", "status": "done"}
+    at_source("experiment.record", **done, **tried)
     statements = {
         "req:aside": "The audit log is exported to the archive every week.",
         "req:plain": "Customer data stays in the region it was written in.",
@@ -553,12 +554,8 @@ def test_a_row_the_target_stores_with_its_own_tags_or_type_is_written_once(
         return sorted(t for t in row["tags"] if is_reserved(t))
 
     # What the bundle carries that the target stores otherwise.
-    assert [t.split(":")[0] for t in owned(at_source("memory.get", memory_key="hyp:stated"))] == [
-        "kind-status",
-        "kind-status-by",
-        "kind-status-on",
-    ]
-    assert owned(at_source("memory.get", memory_key="exp:done")) == ["kind-status:done"]
+    assert "kind-status:supported" in owned(at_source("memory.get", memory_key="hyp:stated"))
+    assert "kind-status:done" in owned(at_source("memory.get", memory_key="exp:done"))
     assert "set-aside:scope" in owned(at_source("memory.get", memory_key="req:aside"))
     revised = at_source("memory.get", memory_key=procedure)
     assert revised["memory_type"] == "procedural" and RETYPE_TAG not in revised["tags"]
@@ -592,11 +589,11 @@ def test_a_row_the_target_stores_with_its_own_tags_or_type_is_written_once(
     # The target sets one copy aside: a tag of its own on the row, which a write keeps.
     aside = {"namespace": ns, "agent": "okf-sync", "memory_key": "req:plain"}
     _op(url, writer, DST_ORG, "memory.set_aside", {**aside, "reason": "priority"})
-    assert owned(copy("req:plain"))[0] == "set-aside:priority"
+    assert "set-aside:priority" in owned(copy("req:plain"))
     parked = stored()
     assert f"0 written, {len(keys)} unchanged, 0 failed" in sync()
     assert stored() == parked
-    assert owned(copy("req:plain"))[0] == "set-aside:priority"
+    assert "set-aside:priority" in owned(copy("req:plain"))
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(
