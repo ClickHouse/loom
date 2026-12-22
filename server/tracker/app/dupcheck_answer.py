@@ -343,10 +343,11 @@ def _epistemic(fit: dict[str, Any] | None, status: dict[str, str]) -> str:
     a leg that ran — lexical, frames, mentions, vector, or the fix-in-flight
     leg the caller's `paths` asked for — stayed `tracker_unavailable` (the fit
     scores every one of them as a feature): the verdict was built from
-    fewer legs than the fit was trained on, so a `none` is not clearance and
-    a caller should retry. A vector leg that is `not_computed` (the namespace
-    has no vectors) degrades it too when the fit weighs a vector feature: every
-    candidate's vector features read 0, which can only lower its confidence."""
+    fewer legs than the fit was trained on, so a `none` is not clearance (a retry
+    helps an outage, not a leg held for its model endpoint, which is held again).
+    A vector leg that is `not_computed` (the namespace has no vectors) degrades it
+    too when the fit weighs a vector feature: every candidate's vector features
+    read 0, which can only lower its confidence."""
     if any(status.get(leg) == "tracker_unavailable" for leg in _EPISTEMIC_LEGS):
         return "degraded"
     if not fit:

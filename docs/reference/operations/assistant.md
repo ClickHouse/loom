@@ -21,6 +21,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `question` | `str` | required | The question about this namespace, answered as the caller, at most 20,000 characters. |
 | `history` | `list[AssistantMessage]` | *(computed)* | Earlier turns of the conversation, oldest first, at most 50; empty by default. |
 | `answer_chars` | `int \| None` | `None` | About how many characters (not bytes) the answer should be, a hint the model is told and never a cut; none by default. |
+| `turn_key` | `str \| None` | `None` | A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat while this answer runs, or within the turn-key window after it completes, is refused with its run id; none by default. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

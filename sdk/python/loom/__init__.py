@@ -33,6 +33,7 @@ from loom.datapack import Datapack
 from loom.errors import (
     INVALID_RESPONSE_CODE,
     NETWORK_ERROR_CODE,
+    AnswerAlreadyStarted,
     AuthInsufficient,
     AuthInvalid,
     BackendUnavailable,
@@ -66,6 +67,7 @@ __all__ = [
     "ROLE_RANK",
     "Agent",
     "AgentTools",
+    "AnswerAlreadyStarted",
     "AssistantAnswer",
     "AssistantCitation",
     "AssistantCompletion",

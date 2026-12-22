@@ -2,22 +2,35 @@
 source's last complete listing provided (docs/features/knowledge.md, Card examples and
 field checks).
 
-An example is a question, the facet tags it filters by and the fields it relies on. The
-probe runs the examples the card shows (`catalog_admin.shown_examples`), so each result
-indexes the list a reader sees. It searches the source's own copies for each, within
-PROBE_EXAMPLE_TIMEOUT_S, as PROBE_SUBJECT: a viewer of the namespace alone and of no group,
-so it finds what any reader of the namespace finds and nothing a mirrored source's access
-lists keep to their readers. Called past the transport, it passes the namespace's gate
-itself first: a collection or a restricted namespace admits only through grants, which
-that viewer holds none of, so there every example is `unknown`. A hit answers an example as
-a search judges one (`knowledge_search.answered`). An example that finds nothing flags the
-card. One the probe could not run, or whose search found nothing while it noted a part it
-could not read (`degraded`), is `unknown` and flags nothing, so an outage of the embedder
-or of the mirror's evidence flags no card. A failed check of a mirror's candidates is
-noted nowhere, as for any reader, so that it says nothing of what matched; the example is
-`no_hit`. The probe runs when the examples change (`start`, after the card write) and every
-CARD_PROBE_INTERVAL_S from the catalogue leg's probe lane (`due`), and writes one `probe`
-row in the source's namespace.
+An example is a question, the facet tags it filters by, the fields it relies on, and
+optionally the read that answers it and what that answer must show (docs/features/
+knowledge.md, Example questions). The probe runs the examples the card shows
+(`catalog_admin.shown_examples`), so each result indexes the list a reader sees. Each
+read runs within PROBE_EXAMPLE_TIMEOUT_S as PROBE_SUBJECT: a viewer of the namespace alone
+and of no group, so it finds what any reader of the namespace finds and nothing a mirrored
+source's access lists keep to their readers. Called past the transport, it passes the
+namespace's gate itself first: a collection or a restricted namespace admits only through
+grants, which that viewer holds none of, so there every example is `unknown`. It calls
+each op's handler without the read receipts and served keys a request records: its
+answers reach no one, only their outcomes.
+
+For each example the probe first searches the catalogue for the question (`_route`) and
+records the card's place among the hits, which never flags the card: `hit_at_1` is the
+share of examples whose card ranks first. It then makes the example's read
+(`call_input`): its expected call, else a search of the source's own copies for the
+question. A search hit counts only when it answers the question
+(`knowledge_search.answering`), a `search.query` call's knowledge hits as a
+`knowledge.search`'s. An example whose hits miss its expected property (one hit from the
+source, unless it says otherwise), or whose read is refused for the example's sake (a 4xx
+other than 429), flags the card with the reason. One the probe could not run, whose call
+sets an argument its op does not take, as a later build's op may, or whose read missed
+while it noted a part it could not read (`degraded`), is `unknown` and flags nothing, so
+an outage of the embedder or of the mirror's evidence flags no card. A failed check of a
+mirror's candidates is noted nowhere, as for any reader, so that it says nothing of what
+matched; the example is `no_hit`. The probe runs when the examples change (`start`, after
+the card write) and every CARD_PROBE_INTERVAL_S from the catalogue leg's probe lane
+(`due`), and writes one `probe` row in the source's namespace, which holds outcomes,
+reasons and places, never what a read answered.
 
 When a full listing of a source shown to every reader of its namespace completes,
 `record_fields` reads, beside the caller, the fields its live copies carry, which after
@@ -38,10 +51,13 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from types import MappingProxyType
+from typing import Any, Final, cast
 
+from pydantic import BaseModel
 from pydantic import ValidationError as ModelError
 
 from server.auth.authz import check_authorized
@@ -51,27 +67,48 @@ from server.core import request_work
 from server.core.background import create_deferred_task, detached_task, register_deferred_task
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms
-from server.core.errors import error_kind
+from server.core.errors import AuthInsufficientError, LoomServerError, ValidationError, error_kind
 from server.knowledge.api.models_catalog import ExampleResult
-from server.knowledge.api.models_knowledge import KnowledgeSearchInput
-from server.knowledge.app import catalog_admin, catalog_stats, catalog_tags, knowledge_search
+from server.knowledge.api.models_knowledge import (
+    KnowledgeGetInput,
+    KnowledgeListInput,
+    KnowledgeSearchInput,
+)
+from server.knowledge.app import (
+    catalog_admin,
+    catalog_stats,
+    catalog_tags,
+    document_reads,
+    knowledge_search,
+)
 from server.knowledge.domain.catalog_card import (
     CardExample,
+    ExpectedProperty,
     failing,
     is_field,
     missing,
     named_fields,
     probe_line,
 )
+from server.knowledge.domain.example_questions import (
+    CALL_REFUSED,
+    Hit,
+    card_rank,
+    check_property,
+    hit_at_1,
+    hits_of,
+)
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     KnowledgeSource,
     json_object,
     source_tag,
+    unknown_keys,
 )
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store.catalog import Clocked, stat_row
 from server.llm import customer
+from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.observability import degradations
 from server.operations.base import Role
 
@@ -80,10 +117,34 @@ log = logging.getLogger(__name__)
 ROUTE = "knowledge.catalog.probe"
 FIELDS_ROUTE = "knowledge.catalog.fields"
 CARD_PROBE_INTERVAL_S = 86_400  # not a setting: a card's examples run daily, and on a change
-PROBE_EXAMPLE_TIMEOUT_S = 20  # not a setting: one example's search bound
+PROBE_EXAMPLE_TIMEOUT_S = 20  # not a setting: the bound of each read of one example
+RANK_DEPTH = 10  # not a setting: the catalogue hits a routing read asks for
 PROBE_SUBJECT = "worker:catalog-probe"
-# An example's `reason` when its search found nothing and noted a part it could not read.
+# An example's `reason` when its read missed and noted a part it could not read.
 PARTIAL = "partial"
+# An example's `reason` when its call sets an argument its op does not take. A write
+# refuses one, so it is a key a later build's op takes, which this build cannot judge.
+UNKNOWN_ARGUMENT = "unknown_argument"
+# The read an example with no expected call makes: a search of the source's copies.
+DEFAULT_OP = "knowledge.search"
+# The reads that rank copies for a question, each of which ranks some copy for any.
+_SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
+# The reason of an example whose expected call sets a value its op refuses.
+_UNFIT: Final = CALL_REFUSED + ValidationError.code
+# What a `knowledge.list` row shows that the property reads (`check_property`), which a
+# call's `fields` cannot leave out of the probe's read.
+_LIST_READ: Final = ("tags", "title", "content_preview")
+_SEARCH_TOP_K: Final[int] = KnowledgeSearchInput.model_fields["top_k"].default
+# The input model of each read an example may make, in `catalog_card.EXPECTED_CALL_OPS`'
+# order; `_handler` holds their handlers.
+CALL_INPUTS: Final[Mapping[str, type[BaseModel]]] = MappingProxyType(
+    {
+        "search.query": SearchInput,
+        "knowledge.search": KnowledgeSearchInput,
+        "knowledge.get": KnowledgeGetInput,
+        "knowledge.list": KnowledgeListInput,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +157,10 @@ class Probe:
     missing_fields: tuple[str, ...]
     failing: bool
 
+    @property
+    def hit_at_1(self) -> float | None:
+        return hit_at_1(r.card_rank for r in self.results)
+
     def body(self) -> str:
         return json.dumps(
             {
@@ -103,6 +168,7 @@ class Probe:
                 "examples": [r.model_dump() for r in self.results],
                 "missing_fields": list(self.missing_fields),
                 "failing": self.failing,
+                "hit_at_1": self.hit_at_1,
             },
             separators=(",", ":"),
         )
@@ -204,38 +270,144 @@ async def _seen(src: KnowledgeSource) -> list[str] | None:
     return parse_seen(newest[1]) if newest else None
 
 
-def _unknown(i: int, reason: str) -> ExampleResult:
+def _unknown(i: int, reason: str, rank: int | None = None) -> ExampleResult:
     """Example `i`, which the probe could not judge, noted as such."""
     degradations.partial("catalog_probe", "example_unknown", reason)
-    return ExampleResult(example=i, outcome="unknown", reason=reason)
+    return ExampleResult(example=i, outcome="unknown", reason=reason, card_rank=rank)
 
 
-async def _one(src: KnowledgeSource, i: int, example: CardExample) -> ExampleResult:
-    """One example searched over the source's copies that carry its tags, with no
-    reranker: whether a hit answers it (`knowledge_search.answered`), so a question
-    nothing holds finds nothing however near its nearest copy ranks. A search that found
-    nothing while it noted a part it could not read, such as a mirror's unread evidence,
-    proves nothing: `unknown`."""
+def _handler(op: str) -> Callable[[Any], Awaitable[BaseModel]]:
+    """The handler of `op`, one of CALL_INPUTS, past the read receipts and served keys a
+    request's call records."""
+    if op == "search.query":
+        from server.memory.app.loom_search.handler import handle_search  # it imports this plane
+
+        return handle_search
+    handlers: dict[str, Callable[[Any], Awaitable[BaseModel]]] = {
+        "knowledge.search": knowledge_search.handle_knowledge_search,
+        "knowledge.get": document_reads.handle_knowledge_get,
+        "knowledge.list": document_reads.handle_knowledge_list,
+    }
+    return handlers[op]
+
+
+def call_input(src: KnowledgeSource, example: CardExample) -> tuple[str, BaseModel]:
+    """The read an example makes and its input, in the source's namespace alone: its
+    expected call, with its question as `query` where the op takes one and the arguments
+    set none, and a list's `fields` widened to what the property reads; else a search of
+    the source's copies for the question, kept to every one of its tags, with no
+    reranker, asking for as many hits as its property counts. Raises ValidationError for
+    an argument the op does not take and pydantic's for a value the op refuses."""
+    call = example.expected_call
+    if call is None:
+        op = DEFAULT_OP
+        args: dict[str, Any] = {
+            "query": example.query,
+            "tags": [source_tag(src.name), *example.tags],
+            "tags_every": True,
+            "rerank": "none",
+        }
+        wanted = (example.expected_property or ExpectedProperty()).min_hits
+        if wanted > _SEARCH_TOP_K:
+            args["top_k"] = wanted
+    else:
+        op, args = call.op, dict(call.arguments)
+        fields = CALL_INPUTS[op].model_fields
+        if unknown := sorted(args.keys() - fields.keys()):
+            raise ValidationError(f"the op does not take the {unknown_keys(unknown)}")
+        if "query" in fields:
+            args.setdefault("query", example.query)
+        if op == "knowledge.list" and isinstance(read := args.get("fields"), list):
+            args["fields"] = list(dict.fromkeys([*read, *_LIST_READ]))
+    model = CALL_INPUTS[op]
+    args |= {"org": src.org, "namespace": src.namespace}
+    if "namespace_scope" in model.model_fields:
+        args["namespace_scope"] = "this"
+    return op, model.model_validate(args)
+
+
+def _refusal(e: Exception) -> str | None:
+    """`call_refused:<CODE>` of a read refused for the example's sake: a 4xx other than
+    429, or a plain reader's PermissionError. None for one the service could not serve, a
+    429, a 5xx, an access check that could not run or any other error, such as a model a
+    handler builds from its own data, which proves nothing."""
+    if isinstance(e, LoomServerError):
+        return None if e.status_code == 429 or e.status_code >= 500 else CALL_REFUSED + e.code
+    if isinstance(e, PermissionError) and not getattr(e, "unverified", False):
+        return CALL_REFUSED + AuthInsufficientError.code
+    return None
+
+
+def _counted(op: str, payload: BaseModel, answer: BaseModel) -> list[Hit]:
+    """The hits of an answer (`hits_of`) its example's property counts: a search's narrowed
+    to those that answer its question (`knowledge_search.answering`), since a search ranks
+    some copy for any question, however far; but every hit of a search by words alone
+    (`search_mode: "lexical"`), which holds only copies that share the question's words."""
+    hits = hits_of(op, answer.model_dump(mode="json"))
+    if op not in _SEARCH_OPS or getattr(payload, "search_mode", None) == "lexical":
+        return hits
+    return knowledge_search.answering(hits)
+
+
+async def _route(src: KnowledgeSource, example: CardExample) -> int | None:
+    """The card's place among the catalogue hits of a search for the example's question
+    in the source's namespace (`card_rank`); None when that search did not rank every card:
+    it failed, ran past its time, served only the cards the question names, as when the
+    embedder fails (its catalogue leg not `searched`), or answered no catalogue section, as
+    before every replica runs the catalogue index's release."""
+    query = SearchInput(
+        org=src.org,
+        namespace=src.namespace,
+        query=example.query,
+        sections=["catalog"],
+        top_k=RANK_DEPTH,
+        namespace_scope="this",
+    )
     try:
         with degradations.scoped():
             async with asyncio.timeout(PROBE_EXAMPLE_TIMEOUT_S):
-                out = await knowledge_search.handle_knowledge_search(
-                    KnowledgeSearchInput(
-                        org=src.org,
-                        namespace=src.namespace,
-                        query=example.query,
-                        tags=[source_tag(src.name), *example.tags],
-                        tags_every=True,
-                        namespace_scope="this",
-                        rerank="none",
-                    )
-                )
+                out = cast(SearchOutput, await _handler("search.query")(query))
+    except Exception as e:  # noqa: BLE001 — a place the probe cannot read is none; the example still runs
+        degradations.partial("catalog_probe", "route_unknown", error_kind(e))
+        return None
+    legs = out.coverage.legs if out.coverage is not None else ()
+    if out.catalog is None or not any(
+        leg.leg == "catalog" and leg.state == "searched" for leg in legs
+    ):
+        return None
+    return card_rank(out.catalog.get("results") or (), src.namespace, src.name)
+
+
+async def _one(src: KnowledgeSource, i: int, example: CardExample) -> ExampleResult:
+    """One example: the card's place for its question (`_route`), then its read
+    (`call_input`) and whether the answer shows its expected property. A value its op
+    refuses is the example's fault, as a request's 422 is; an argument its op does not
+    take is a later build's, which a request would leave unread, so the example is
+    `unknown`. A read that missed while it noted a part it could not read, such as a
+    mirror's unread evidence, proves nothing: `unknown`."""
+    rank = await _route(src, example)
+    try:
+        op, payload = call_input(src, example)
+    except ValidationError:
+        return _unknown(i, UNKNOWN_ARGUMENT, rank)
+    except ModelError:
+        return ExampleResult(example=i, outcome="no_hit", reason=_UNFIT, card_rank=rank)
+    try:
+        with degradations.scoped():
+            async with asyncio.timeout(PROBE_EXAMPLE_TIMEOUT_S):
+                answer = await _handler(op)(payload)
             partial = bool(degradations.current())
     except Exception as e:  # noqa: BLE001 — an example that cannot run flags nothing; the next probe runs it
-        return _unknown(i, error_kind(e))
-    if knowledge_search.answered(out.results):
-        return ExampleResult(example=i, outcome="ok")
-    return _unknown(i, PARTIAL) if partial else ExampleResult(example=i, outcome="no_hit")
+        if (refused := _refusal(e)) is None:
+            return _unknown(i, error_kind(e), rank)
+        return ExampleResult(example=i, outcome="no_hit", reason=refused, card_rank=rank)
+    prop = example.expected_property or ExpectedProperty()
+    miss = check_property(_counted(op, payload, answer), prop, source_tag(src.name))
+    if not miss:
+        return ExampleResult(example=i, outcome="ok", card_rank=rank)
+    if partial:
+        return _unknown(i, PARTIAL, rank)
+    return ExampleResult(example=i, outcome="no_hit", reason=miss, card_rank=rank)
 
 
 async def _results(src: KnowledgeSource, examples: Sequence[CardExample]) -> list[ExampleResult]:
@@ -279,7 +451,9 @@ async def run(src: KnowledgeSource) -> Probe | None:
         await _write(src, probe)
     if results:
         no_hit = sum(r.outcome == "no_hit" for r in results)
-        log.info("card probe: %d of %d examples found nothing", no_hit, len(results))
+        log.info(
+            "card probe: %d of %d examples failed, hit@1 %s", no_hit, len(results), probe.hit_at_1
+        )
     return probe
 
 

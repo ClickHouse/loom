@@ -195,7 +195,11 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 
     Every candidate then stays only where the gate lets the token read it
     (`authz.CachedGate`), so the list never names what a read would refuse:
-    a claim capped at a revoked grant (`authz.claim_cap`) drops out there.
+    a claim capped at a revoked grant (`authz.claim_cap`) drops out there. Each
+    repository branch that takes a readable candidate's readers
+    (`directory().inheriting_branches`) joins the list where the gate lets the token
+    read it too: the scoped and delegated lists keep it after its trunk, and the flat
+    list stays sorted.
 
     `subject` lets dev mode pass an explicit identity when no JWT is present.
     """
@@ -219,11 +223,13 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
         # Delegated token: its claim, cut down to the creator's live grants.
         if auth.creator:
             delegated = await _delegated_namespaces(auth, org, gate)
-            return await _gate_readable(auth, org, delegated, gate)
+            readable = await _gate_readable(auth, org, delegated, gate)
+            return await _with_branches(auth, org, readable, gate)
         # Scoped token: the ordered namespace claim is authoritative. Preserve
         # order (= read priority); do not union other grants (= subset restrict).
         if auth.has_ns_roles():
-            return await _gate_readable(auth, org, named_claims(auth, org), gate)
+            named = await _gate_readable(auth, org, named_claims(auth, org), gate)
+            return await _with_branches(auth, org, named, gate)
 
     jwt_namespaces: set[str] = set()
     resolved_subject: str | None = None
@@ -255,7 +261,8 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
         # No gate runs to refuse a mirror or a code store here, so its name is left out by hand.
         return sorted(ns for ns in candidates if not is_reserved_name(ns))
     others = sorted(ns for ns in candidates if not sharing.is_collection(ns))
-    return [*await _gate_readable(auth, org, others, gate), *shared]
+    readable = await _gate_readable(auth, org, others, gate)
+    return [*sorted(await _with_branches(auth, org, readable, gate)), *shared]
 
 
 def named_claims(auth: AuthInfo, org: str) -> list[str]:
@@ -279,6 +286,24 @@ async def _gate_readable(
 
     gate = gate or CachedGate(auth, org)
     return [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
+
+
+async def _with_branches(
+    auth: AuthInfo, org: str, readable: list[str], gate: CachedGate | None
+) -> list[str]:
+    """`readable`, each followed by the branches that take its readers and are not in it
+    already, where the gate lets `auth` read them."""
+    branches = directory().inheriting_branches(org, readable)
+    if not branches:
+        return readable
+    out: list[str] = []
+    seen = set(readable)
+    for ns in readable:
+        out.append(ns)
+        found = [b for b in branches.get(ns, ()) if b not in seen]
+        seen.update(found)
+        out += await _gate_readable(auth, org, found, gate)
+    return out
 
 
 async def _mapped_grants(org: str, subject: str, gate: CachedGate | None) -> set[str]:

@@ -28,6 +28,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from server.code.domain import inheritance
 from server.code.domain.index.remote import parse_remote, repo_key
 from server.code.domain.index.repos import (
     INDEXER_VALUES,
@@ -230,6 +231,10 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         embed_reuse_from=str(r.get("base_namespace") or ""),
         indexer=_indexer_of(r),
         name_stem=str(r.get("name_stem") or ""),
+        inherits_trunk_access=inheritance.field_of(
+            int(r.get("inherits_trunk_access", inheritance.UNDECIDED))
+        ),
+        created_at=r.get("created_at"),
         **_indexing(r),
     )
 
@@ -370,18 +375,35 @@ def readiness_check() -> readiness.CheckResult:
 async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
     """Every process loads the registry before it serves and re-reads it every
     ``code_repos_refresh_seconds``, so an added repository or a new restriction
-    reaches every replica within that time, whichever ops it serves. The same timer
+    reaches every replica within that time, whichever ops it serves. Each read is
+    followed by the fleet check that turns branch inheritance on (`inheritance_state`),
+    and each one after the first by the step that decides undecided branches
+    (`inheritance_decide`), so deciding them never delays the start. The same timer
     re-reads what the health problems report of the entries: the failing code-index
     tiers, how many entries nothing indexes, the repositories whose memory links or
     document anchors trail their index, and why out-of-date checks do not run for some.
     It also probes the sandbox once a repository job can be owed, so a replica that
     started with no repository reports on the sandbox after the first one is added
     through another."""
-    from server.code.app.index import ingest_trigger, sandbox, tier_health
+    from server.code.app.index import (
+        ingest_trigger,
+        inheritance_decide,
+        inheritance_state,
+        sandbox,
+        tier_health,
+    )
     from server.knowledge.app import anchor_lag
     from server.memory.app import code_link_lag, event_coverage_gaps
 
+    async def _decide() -> None:
+        """Whether the fleet applies branch inheritance, then the undecided branches
+        decided, read again when one was. Never raises."""
+        await inheritance_state.refresh_fleet(ch)
+        if await inheritance_decide.run(ch):
+            await refresh_db_repos(force=True, ch=ch)
+
     await refresh_db_repos(force=True, ch=ch)
+    await inheritance_state.refresh_fleet(ch)
     await tier_health.refresh_failing(ch)
     await ingest_trigger.refresh(ch)
     await code_link_lag.refresh(ch)
@@ -396,6 +418,7 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
         while True:
             await asyncio.sleep(max(1.0, float(settings.code_repos_refresh_seconds)))
             await refresh_db_repos(force=True, ch=ch)  # never raises
+            await _decide()  # never raises
             await tier_health.refresh_failing(ch)  # never raises
             await ingest_trigger.refresh(ch)  # never raises
             await code_link_lag.refresh(ch)  # never raises
@@ -451,11 +474,13 @@ async def insert_entry(
     base_namespace: str = "",
     indexer: str = "local",
     name_stem: str = "",
+    inherits_trunk_access: int = inheritance.UNDECIDED,
     columns: Mapping[str, Any] | None = None,
     ch: Any | None = None,
 ) -> None:
     """Write a new version of the entry's row. `columns` are the row's other columns
-    (`indexing_columns`), written over the defaults."""
+    (`indexing_columns`), written over the defaults. `inherits_trunk_access`: whether a
+    branch takes its trunk's readers; undecided leaves it to the refresher's rule."""
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
@@ -481,6 +506,7 @@ async def insert_entry(
             "base_namespace": base_namespace,
             "indexer": indexer,
             "name_stem": name_stem,
+            "inherits_trunk_access": inherits_trunk_access,
             "created_by": created_by,
             "active": True,
             "created_at": now,

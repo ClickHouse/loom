@@ -168,8 +168,9 @@ async def _ratelimit_retry_once(
     bucket, never production's). Returns the second answer, or the first unchanged when the
     hint exceeds `mcp_ratelimit_retry_max_wait_s` (0 never waits) — a long wait is the
     client's call, not a hidden stall inside a tool call. A limiter that fails on the
-    re-check admits the call, as it does on the first. The sleep is a wait the op's budget
-    does not price (`request_work.gate_wait`): an HTTP call gets the same refusal at once."""
+    re-check meets `ratelimit_on_error`, as it does on the first. The sleep is a wait the
+    op's budget does not price (`request_work.gate_wait`): an HTTP call gets the same
+    refusal at once."""
     from server.settings import settings as _settings
 
     wait = float(rl.retry_after_s or 0.0)
@@ -674,6 +675,21 @@ def _handler_starts(op: Operation, input_obj: Any) -> Iterator[None]:
     yield
 
 
+def gate_unavailable(req_id: Any, op_name: str, error: BackendUnavailableError) -> dict[str, Any]:
+    """A gate's 503 before the handler ran (an unread proof, a failed rate limiter, an
+    unread bot spend): the named JSON-RPC error a 5xx gets. No handler ran, so it stays
+    retryable on an op that is not idempotent."""
+    failure = server_failure(error)
+    assert failure is not None  # a 503 that carries its code
+    return _err(
+        req_id,
+        TOOL_EXEC_FAILED,
+        f"{op_name} did not run. {refusal_text(failure)} "
+        f"(retry after {failure['retry_after_s']} s)",
+        data={**failure, "op": op_name},
+    )
+
+
 async def _session_content_refusal(req_id: Any, op: Operation, auth: Any) -> dict[str, Any] | None:
     """Refuse session content before identity, validation, replay or implicit writes."""
     try:
@@ -681,17 +697,7 @@ async def _session_content_refusal(req_id: Any, op: Operation, auth: Any) -> dic
     except SessionProtectionRequiredError as error:
         return _ok(req_id, refusal_result(error))
     except BackendUnavailableError as error:
-        # A proof that was not read is the named error a 5xx gets. No handler ran, so it
-        # stays retryable on an op that is not idempotent.
-        failure = server_failure(error)
-        assert failure is not None  # a 503 that carries its code
-        return _err(
-            req_id,
-            TOOL_EXEC_FAILED,
-            f"{op.name} did not run. {refusal_text(failure)} "
-            f"(retry after {failure['retry_after_s']} s)",
-            data={**failure, "op": op.name},
-        )
+        return gate_unavailable(req_id, op.name, error)
     return None
 
 
@@ -1479,11 +1485,13 @@ class _AdmittedCall:
 
 
 async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
-    """Phase 6 of `_call_tool`: the traffic class, the namespace rate tier, what an
-    admitted call leaves (`gates.admitted`), the read scope (which may rewrite
-    `call.input_obj`) and the per-item scope, then the history policy gate — HTTP's
-    order after authorization. Returns the refusal response, or None to run the
-    handler. The classifier and the limiter FAIL OPEN (gates); the policy gate turns only
+    """Phase 6 of `_call_tool`: the traffic class, the namespace rate tier, the daily
+    cost of the bot behind the call (`gates.bot_cost`), what an admitted call leaves
+    (`gates.admitted`), the read scope (which may rewrite `call.input_obj`) and the
+    per-item scope, then the history policy gate — HTTP's order after authorization.
+    Returns the refusal response, or None to run the handler. The classifier FAILS OPEN;
+    a limiter that raises meets `ratelimit_on_error`, which refuses with a 503 by default
+    (gates); an unread bot spend refuses with a 503. The policy gate turns only
     PolicyForbiddenError, and the read-scope gate only AuthInsufficientError and
     IdentityIncompleteError, into a refusal."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
@@ -1492,6 +1500,8 @@ async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
     # policy and the ledger row; keys the limiter below.
     traffic_class, _source = await gates.traffic_class(op, auth, target, arguments)
     refused = await _namespace_tier_refusal(call, traffic_class)
+    if refused is None:
+        refused = await _bot_cost_refusal(call)
     if refused is not None:
         return refused
     # A call the namespace tier refused leaves no audit row and registers nothing.
@@ -1536,15 +1546,20 @@ async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
 
 async def _namespace_tier_refusal(call: _AdmittedCall, traffic_class: str) -> dict[str, Any] | None:
     """The namespace rate tier (`gates.rate_limit`), with one bounded wait; the refusal
-    response, or None."""
+    response, or None. A limiter that fails and that `ratelimit_on_error` refuses answers
+    the error a gate's 503 gets."""
     req_id, op, arguments = call.req_id, call.op, call.arguments
     auth, request_id, target = call.auth, call.request_id, call.target
-    rl = gates.rate_limit(op, auth, target, traffic_class)
-    if rl is not None and not rl.allowed:
-        # Wait out the hint once and re-check. The SDK honours Retry-After;
-        # an MCP host does not, so without this every refusal would reach the
-        # model as a failed tool call.
-        rl = await _ratelimit_retry_once(rl, op, auth, target, traffic_class=traffic_class)
+    try:
+        rl = gates.rate_limit(op, auth, target, traffic_class)
+        if rl is not None and not rl.allowed:
+            # Wait out the hint once and re-check. The SDK honours Retry-After;
+            # an MCP host does not, so without this every refusal would reach the
+            # model as a failed tool call.
+            rl = await _ratelimit_retry_once(rl, op, auth, target, traffic_class=traffic_class)
+    except BackendUnavailableError as e:
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
+        return gate_unavailable(req_id, op.name, e)
     if rl is not None and not rl.allowed:
         _emit_refused(op.name, arguments, error_code="RATE_LIMITED", request_id=request_id)
         wait = gates.retry_after_s(rl)
@@ -1562,4 +1577,17 @@ async def _namespace_tier_refusal(call: _AdmittedCall, traffic_class: str) -> di
                 },
             },
         )
+    return None
+
+
+async def _bot_cost_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
+    """The daily cost of the bot behind the call (`gates.bot_cost`), after the namespace
+    tier: its 429 as a refusal, its 503 as the error a gate's 503 gets, or None."""
+    try:
+        await gates.bot_cost(call.auth, call.target)
+    except (RateLimitedError, BackendUnavailableError) as e:
+        _emit_refused(call.op.name, call.arguments, error_code=e.code, request_id=call.request_id)
+        if isinstance(e, RateLimitedError):
+            return _ok(call.req_id, refusal_result(e))
+        return gate_unavailable(call.req_id, call.op.name, e)
     return None

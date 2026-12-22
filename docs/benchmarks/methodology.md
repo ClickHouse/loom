@@ -274,10 +274,13 @@ prints by the state:
 | Withheld   | An arm has an unfinished item, a broken share above the limit, or no usable item | The run-health lines and the reason. No accuracy of either arm in the comparison's table or record, and no delta, bound, win/tie/loss count or calibrated headline |
 | Published  | Every item has a result or a failure receipt, and each arm is within the limit   | The harness's report over the items left after exclusion, beside the run-health lines with the excluded count                                                      |
 
-`--gate` adds the statistical verdict block to a published pair. The gate's
-record is part of the report a harness writes, with or without the flag, in
-every harness but the two below. A withheld record holds the health counts and
-reasons and no numeric comparison field.
+`--gate` adds the statistical verdict block to a published pair.
+`vocabulary_delivery --agent` prints its verdict on every run, as the block for
+a published pair and as the reason for a withheld one, and takes no `--gate`,
+because the verdict sets the exit code. The gate's record is part of
+the report a harness writes, with or without the flag, in every harness but the
+two below. A withheld record holds the health counts and reasons and no numeric
+comparison field.
 
 Two harnesses print a report of one run beside the comparison, in every state.
 `pi_llm.py` prints its table per depth, arm and kind as each round of a depth
@@ -341,6 +344,7 @@ that the plan was not recorded.
 | `pi_llm.py --gate`                     | In each arm, each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row: `namespace_not_registered` when the registration of its episode's namespace was not confirmed; else the `code` of the refusal that stopped it (the server's error code, or `NETWORK`); else `request_error`         | None: a write that returns no written row is read as an ordinary answer, and a failed write is a broken run under the receipt of the third column          |
 | `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                                     | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        | None: it ingests nothing                                                                                                                                   |
 | `relied_on_sweep.py`                   | Every question of the dataset                                                                    | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              | None: it ingests nothing                                                                                                                                   |
+| `vocabulary_delivery --agent`          | In `off` and `on`, each question with a term; a governed one once per forced recall outcome      | `error` on the item's event in every repeat of the arm, from a failed free-tier request or session start (`request_error`); a judge reply `normalize_label` reads as neither CORRECT nor WRONG in every answered repeat (`all_repeats_errored`)    | None: the fixture's memories are written with `memory.set` before the first question, and a failed write stops the run                                     |
 
 An item is a broken run with the reason `zero_evidence` when the run built its
 namespace, its history had something to ingest, and the build wrote no memory:

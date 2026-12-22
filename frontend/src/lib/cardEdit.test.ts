@@ -8,7 +8,16 @@ const STORED = storedCard({
   description: "Holds runbooks.",
   tags: ["team:ops"],
   authority: "primary",
-  examples: [{ query: "Who is on call?", tags: [], fields: [] }],
+  examples: [
+    { query: "Who is on call?", tags: [], fields: [], expected_call: null, expected_property: null },
+    {
+      query: "What is the refund window?",
+      tags: [],
+      fields: [],
+      expected_call: { op: "knowledge.search", arguments: { top_k: 3 } },
+      expected_property: null,
+    },
+  ],
   lifecycle: { status: "current", archived_on: "2027-01-31", preferred: ["handbook"] },
   item_descriptions: { "channel:C1": "Escalations." },
   item_tags: { "channel:C1": ["topic:escalation"] },
@@ -36,6 +45,22 @@ describe("parseExamplesText", () => {
       examples: [{ query: "a", fields: ["label"] }],
     });
     expect(parseExamplesText("  ")).toEqual({ examples: [] });
+  });
+});
+
+describe("draftOf", () => {
+  // Fails when the editor shows a read or a property the example leaves to the default, or
+  // drops one it sets.
+  it("shows each example as an admin types it", () => {
+    expect(JSON.parse(draftOf(STORED).examples)).toEqual([
+      { query: "Who is on call?", tags: [], fields: [] },
+      {
+        query: "What is the refund window?",
+        tags: [],
+        fields: [],
+        expected_call: { op: "knowledge.search", arguments: { top_k: 3 } },
+      },
+    ]);
   });
 });
 
