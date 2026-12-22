@@ -216,6 +216,7 @@ _EDITS = [
     # a space inside a string is text, and so is one where it separates a call's
     # arguments or is prose
     ("s.graphql", "use # cents", "use #cents", _OWN),
+    ("db/o.sql", "AND id", "ANDid", _OWN),  # two words: `NOT NULL` is not `NOTNULL`
     ("a.rb", "@closed = true", "@closed=true", _BODY),
     ("a.scala", "x + -tol", "x +- tol", _BODY),  # one operator, not `+` and a negation
     ("a.md", "How we bill.", "How we bill .", _OWN),
@@ -335,13 +336,15 @@ def test_the_layout_pass_prints_what_its_backtracking_form_prints(path: str) -> 
 def test_a_long_whitespace_run_prints_in_linear_time() -> None:
     """A run between two words is matched by no alternative of the layout pass; an
     alternative free to start inside it would read the rest of the run again from each
-    of its characters, quadratic in its length."""
-    src = "CREATE TABLE orders (\n  id" + " " * 200_000 + "INT,\n  total INT\n);\n"
+    of its characters, quadratic in its length. 10,000 spaces print in milliseconds and
+    take seconds through a quadratic pass: long enough to fail the bound, short enough
+    that a failing run does not hold a test worker for minutes."""
+    src = "CREATE TABLE orders (\n  id" + " " * 10_000 + "INT,\n  total INT\n);\n"
     fa = file_at("db/w.sql", src.encode())
     (table,) = [d for d in fa.defs if d.kind == "table"]
     started = time.monotonic()
     symbol_prints(table, fa.defs, fa.lines, "sql")
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < 0.5
 
 
 def test_a_lane_without_a_comment_syntax_moves_its_text_on_a_comment_edit() -> None:
@@ -449,7 +452,7 @@ _PINNED = {
     "a.scala": "cc7f9d1eb1d64b14",
     "l.proto": "bde0ad7af7ec9729",
     "db/ch.sql": "1b285e100c726f7d",
-    "db/o.sql": "4af27b40cc251469",
+    "db/o.sql": "b9f23128525d5ffd",
     "db/schema.sql": "af26d32b4e09f4ea",
     "db/tax.sql": "6d03b8f7bf8c27c2",
     "db/v.sql": "6b03f9b78cc82672",
