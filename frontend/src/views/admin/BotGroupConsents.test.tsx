@@ -138,6 +138,37 @@ describe("BotGroupConsents", () => {
     await userEvent.type(screen.getByLabelText("Expires (UTC)"), inDays(10));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText("No group with members has this id")).toBeInTheDocument();
+    expect(screen.getByLabelText("Group id")).toHaveValue("support-team");
+    expect(screen.getByLabelText("Expires (UTC)")).toHaveValue(inDays(10));
+    expect(toasts.toastError).not.toHaveBeenCalled();
+  });
+
+  it("shows an expiry the server refuses under the day, with the request kept", async () => {
+    api.setGroupConsent.mockRejectedValueOnce(
+      refusal("expires_at", "expires_at must be after now and at most 90 days ahead"),
+    );
+    render(<BotGroupConsents org="acme" bot="desk" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add group consent" }));
+    await userEvent.type(screen.getByLabelText("Group id"), "support-team");
+    await userEvent.type(screen.getByLabelText("Expires (UTC)"), inDays(10));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/at most 90 days ahead/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Group id")).toHaveValue("support-team");
+    expect(screen.getByLabelText("Expires (UTC)")).toHaveValue(inDays(10));
+    expect(toasts.toastError).not.toHaveBeenCalled();
+  });
+
+  it("says in the form why the server refuses the bot itself", async () => {
+    api.setGroupConsent.mockRejectedValueOnce(
+      refusal("not_delegation_bot", "this bot is not registered to read as people"),
+    );
+    render(<BotGroupConsents org="acme" bot="desk" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add group consent" }));
+    await userEvent.type(screen.getByLabelText("Group id"), "support-team");
+    await userEvent.type(screen.getByLabelText("Expires (UTC)"), inDays(10));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const form = screen.getByRole("form", { name: "Add a group consent of desk" });
+    expect(await within(form).findByRole("alert")).toHaveTextContent("not registered to read as people");
     expect(toasts.toastError).not.toHaveBeenCalled();
   });
 
@@ -171,5 +202,21 @@ describe("BotGroupConsents", () => {
         "ok",
       ),
     );
+  });
+
+  it("sends one revoke while the first is in flight", async () => {
+    api.listGroupConsents.mockResolvedValue(page([consent("support-team")]));
+    let answer: (value: unknown) => void = () => {};
+    api.revokeGroupConsent.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    confirmAction.mockResolvedValue(true);
+    render(<BotGroupConsents org="acme" bot="desk" />);
+    const revoke = await screen.findByRole("button", { name: "Revoke the group consent of desk for support-team" });
+    await userEvent.click(revoke);
+    await waitFor(() => expect(revoke).toHaveAttribute("aria-busy", "true"));
+    await userEvent.click(revoke);
+    expect(confirmAction).toHaveBeenCalledTimes(1);
+    expect(api.revokeGroupConsent).toHaveBeenCalledTimes(1);
+    answer({ bot: "desk", group: "support-team", revoked: true, effective_within_s: 30 });
+    await waitFor(() => expect(toasts.toast).toHaveBeenCalledTimes(1));
   });
 });

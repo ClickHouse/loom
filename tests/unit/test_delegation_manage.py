@@ -25,6 +25,7 @@ from server.core.ch_params import FIELD_BYTES
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    CursorInvalidError,
     NotFoundError,
     OverloadedError,
     ValidationError,
@@ -246,10 +247,10 @@ async def test_the_next_page_starts_after_the_last_rows_key(world: World) -> Non
     assert world.listed[0]["limit"] == 1 and out.next_cursor
     await _list(_person(), cursor=out.next_cursor)
     assert world.listed[1]["after"] == ("helpdesk", "ada@example.com", CID)
-    with pytest.raises(ValidationError) as bad:
+    with pytest.raises(CursorInvalidError) as bad:
         await _list(_person(), cursor=base64.urlsafe_b64encode(b'{"a":1}').decode())
     assert bad.value.extra["field"] == "cursor"
-    with pytest.raises(ValidationError):
+    with pytest.raises(CursorInvalidError):
         await _list(_person(), cursor="not base64 at all!")
 
 
@@ -580,18 +581,17 @@ async def test_a_group_consent_that_does_not_hold_the_caller_answers_as_missing(
 
 
 def test_a_cursor_is_the_rows_key_and_nothing_else() -> None:
-    c = replace(_consent(), bot="b", person="p")
-    assert json.loads(base64.urlsafe_b64decode(h._cursor(c))) == ["b", "p", CID]
+    assert json.loads(base64.urlsafe_b64decode(h._cursor("b", "p", CID))) == ["b", "p", CID]
 
 
 def test_the_cursor_of_a_subject_of_any_length_is_taken_back() -> None:
     """Fails when a `next_cursor` the op answers is longer than its own input admits: no
     rule bounds a subject, so the cursor of a consent holds one of any length."""
     c = replace(_consent(), bot="b" * 63, person=LONG_SUBJECT)
-    cursor = h._cursor(c)
+    cursor = h._cursor(c.bot, c.person, c.consent_id)
     assert len(cursor) > 4096
     assert DelegationListInput(org="acme", cursor=cursor).cursor == cursor
-    assert h._after(cursor) == (c.bot, c.person, CID)
+    assert h._after(cursor, 3) == (c.bot, c.person, CID)
 
 
 @pytest.mark.parametrize(
@@ -648,7 +648,7 @@ async def test_a_key_longer_than_a_form_field_bounds_the_next_page_in_parts(
     monkeypatch.setattr(ch, "get_client", lambda: _CH())
     world.org_admin = True
     c = replace(_consent(), person=LONG_SUBJECT)
-    out = await _list(_person(), scope="org", cursor=h._cursor(c))
+    out = await _list(_person(), scope="org", cursor=h._cursor(c.bot, c.person, c.consent_id))
     assert out.delegations == []
     params = seen["params"]
     parts = [name for name in params if name.startswith("c1_")]
@@ -657,3 +657,11 @@ async def test_a_key_longer_than_a_form_field_bounds_the_next_page_in_parts(
     assert (params["c0"], params["c2"]) == (c.bot, CID) and "c1" not in params
     terms = ", ".join(f"{{{name}:String}}" for name in parts)
     assert f"> tuple({{c0:String}}, concat({terms}), {{c2:String}})" in seen["sql"]
+
+
+def test_a_cursor_of_the_other_listing_is_refused_as_both_refuse_one() -> None:
+    """Fails when the two listings of consents answer one malformed cursor with two
+    codes: a person's page and an org admin's page refuse alike."""
+    for cursor, width in ((h._cursor("b", CID), 3), (h._cursor("b", "p", CID), 2)):
+        with pytest.raises(CursorInvalidError):
+            h._after(cursor, width)

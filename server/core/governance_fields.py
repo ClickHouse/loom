@@ -89,10 +89,6 @@ class FieldRule:
     # per_value: the op that makes a committed value again, where `redo` is not it.
     redo_by_value: Mapping[str, str] = field(default_factory=dict)
 
-    def redo_of(self, value: Any) -> str:
-        """The op or route that makes `value` of this field again after a restore drops it."""
-        return self.redo_by_value.get(str(value), self.redo)
-
 
 @dataclass(frozen=True)
 class TableKey:

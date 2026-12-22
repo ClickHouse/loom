@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import binascii
 import json
 import logging
 import math
@@ -283,27 +282,29 @@ def _seen(namespaces: tuple[str, ...], view: org_view.OrgWideView | None) -> lis
     return [ns for ns in namespaces if bot_view.in_view(ns, view)]
 
 
-def _cursor(c: consent.Consent) -> str:
-    # As UTF-8, not escaped: a name out of ASCII takes fewer bytes.
-    raw = json.dumps([c.bot, c.person, c.consent_id], separators=(",", ":"), ensure_ascii=False)
+def _cursor(*key: str) -> str:
+    """The `next_cursor` of a page whose last row has `key`. As UTF-8, not escaped: a name
+    out of ASCII takes fewer bytes."""
+    raw = json.dumps(key, separators=(",", ":"), ensure_ascii=False)
     return base64.urlsafe_b64encode(raw.encode()).decode()
 
 
-def _after(cursor: str) -> tuple[str, str, str]:
-    """The key a page starts after; 422 for a cursor no page answered, JSON nested too
-    deeply to parse included. The body's reservation counted no value inside the cursor's
-    base64, so its JSON's parsed size is reserved on top of it before it is parsed."""
+def _after(cursor: str, width: int) -> tuple[str, ...]:
+    """The key of `width` fields a page starts after; 422 for a cursor no page of the op
+    answered, JSON nested too deeply to parse included. The body's reservation counted no
+    value inside the cursor's base64, so its JSON's parsed size is reserved on top of it
+    before it is parsed."""
     if not cursor:
-        return "", "", ""
+        return ("",) * width
     try:
         body = base64.urlsafe_b64decode(cursor)
         admission.reserve_inner_json(body)
         key = admission.parse_json(body)
     except ValueError:  # not base64, not JSON in UTF-8, or nested too deeply
         key = None
-    if not (isinstance(key, list) and len(key) == 3 and all(isinstance(k, str) for k in key)):
-        raise ValidationError("cursor: not a next_cursor this op answered", field="cursor")
-    return key[0], key[1], key[2]
+    if not (isinstance(key, list) and len(key) == width and all(isinstance(k, str) for k in key)):
+        raise CursorInvalidError("cursor: not a next_cursor this op answered", field="cursor")
+    return tuple(key)
 
 
 async def handle_delegation_list(input: DelegationListInput) -> DelegationListOutput:
@@ -324,9 +325,14 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
         persons = await _spellings(input.org, wanted) if wanted else None
     view = await bot_view.view_for(auth, input.org)
     # Only a caller the checks above let in has its cursor reserved and parsed.
-    after = _after(input.cursor)
+    bot, person, consent_id = _after(input.cursor, 3)
     consents, more = await consent.listing(
-        input.org, persons=persons, bot=input.bot, view=view, after=after, limit=input.limit
+        input.org,
+        persons=persons,
+        bot=input.bot,
+        view=view,
+        after=(bot, person, consent_id),
+        limit=input.limit,
     )
     shown = [(c, _seen(c.namespaces, view)) for c in consents]
     # A consent cut to the view answers no last use: a token issued under it can serve a
@@ -354,7 +360,9 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
         org=input.org,
         scope=input.scope,
         delegations=rows,
-        next_cursor=_cursor(consents[-1]) if more else "",
+        next_cursor=(
+            _cursor(consents[-1].bot, consents[-1].person, consents[-1].consent_id) if more else ""
+        ),
         last_use_unread=used is None,
     )
 
@@ -539,13 +547,8 @@ async def _readable_bot(org: str, bot: str) -> machines.Machine:
     """The active bot `bot` of `org`, registered to read as people with a key of its own;
     404 for a bot that is missing, disabled or of another org, alike; 422 for one that
     does not read as people; 503 when its row cannot be read."""
-    try:
-        m = await machines.get(bot)
-    except LoomServerError:
-        raise
-    except Exception as e:  # any store failure refuses, never a missing bot
-        raise BackendUnavailableError("the bot cannot be read; retry", retryable=True) from e
-    if m is None or m["org"] != org:
+    m = await consent.org_bot(org, bot)
+    if m is None:
         raise NotFoundError(f"no bot {bot} in this org")
     flags = bot_flags.from_row(m)
     if flags.delegation != "consented" or flags.public_client:
@@ -620,35 +623,17 @@ async def handle_admin_consent_revoke(input: AdminConsentRevokeInput) -> AdminCo
     )
 
 
-def _admin_cursor(c: consent.Consent) -> str:
-    raw = json.dumps([c.bot, c.consent_id], separators=(",", ":"))
-    return base64.urlsafe_b64encode(raw.encode()).decode()
-
-
-def _admin_after(cursor: str) -> tuple[str, str]:
-    """The key a page of group consents starts after; 422 for a cursor no page answered."""
-    if not cursor:
-        return "", ""
-    try:
-        key = json.loads(base64.urlsafe_b64decode(cursor.encode()))
-    except (binascii.Error, ValueError, UnicodeDecodeError):
-        key = None
-    if not (isinstance(key, list) and len(key) == 2 and all(isinstance(k, str) for k in key)):
-        raise CursorInvalidError("cursor: not a next_cursor this op answered", field="cursor")
-    return key[0], key[1]
-
-
 async def handle_admin_consent_list(input: AdminConsentListInput) -> AdminConsentListOutput:
     auth = current_auth()
     _org_admin_person(auth, input.org)
-    after = _admin_after(input.cursor)
+    bot, consent_id = _after(input.cursor, 2)
     view = await bot_view.view_for(auth, input.org)
     consents, more = await consent.admin_listing(
-        input.org, bot=input.bot, view=view, after=after, limit=input.limit
+        input.org, bot=input.bot, view=view, after=(bot, consent_id), limit=input.limit
     )
     return AdminConsentListOutput(
         org=input.org,
         consents=[_admin_consent(c, view) for c in consents],
-        next_cursor=_admin_cursor(consents[-1]) if more else "",
+        next_cursor=_cursor(consents[-1].bot, consents[-1].consent_id) if more else "",
         max_days=settings.auth_delegation_max_days,
     )

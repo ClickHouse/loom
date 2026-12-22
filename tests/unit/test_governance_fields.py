@@ -812,8 +812,10 @@ def test_a_group_consent_is_made_again_by_its_own_op() -> None:
     """A restore that drops a group consent names the op an org admin sets it with again,
     and a person's consent the person's approval."""
     rule = gf.GOVERNED_FIELDS[("loom.delegation_consents", "kind")]
-    assert rule.redo_of(consent.ADMIN_GROUP) == "delegation.admin_consent.set"
-    assert rule.redo_of(consent.PERSON) == "delegation.grant"
+    assert rule.redo_by_value == {
+        consent.PERSON: "delegation.grant",
+        consent.ADMIN_GROUP: "delegation.admin_consent.set",
+    }
     assert rule.filed_on == "org"
 
 

@@ -780,11 +780,13 @@ personal orgs and leaves every existing org serving, then list the new orgs with
 
 Delegation refusals were more than a fifth of the delegation tokens issued plus those
 refusals for 15 minutes, at more than 3 a minute (`loom.auth.delegation`, outcomes
-`refused`, `inactive`, `unavailable`, `person_unknown`, `not_member` and `opted_out`
-against those and `issued` and `member_issued`). A per-request check
-that passes is not counted, so one bot that keeps calling with a token whose person left
-can fire it while its exchanges succeed. Bots that read as people get no token, or their
-calls answer 401 or 503.
+`refused`, `inactive`, `unavailable` and `opted_out` against those and `issued` and
+`member_issued`). A per-request check that passes is not counted, so one bot that keeps
+calling with a token whose person left can fire it while its exchanges succeed. Bots that
+read as people get no token, or their calls answer 401 or 503. A person assertion for
+someone no group consent covers (`person_unknown`, `not_member`) counts in neither: the
+SDKs send one at a bot's first contact with any person, before that person approves a
+consent link.
 
 First step: the outcome that rose.
 
@@ -806,10 +808,9 @@ First step: the outcome that rose.
   bot's owner which people left.
 - `refused`: consents were revoked or expired, or a bot presents codes or refresh grants
   that do not hold. The people need to approve the bot again through a new consent link.
-- `person_unknown`, `not_member`, `opted_out`: a bot under an org admin's group consent
-  asks for addresses that sign in to no account of the org, for people outside the
-  group, or for members who opted out. Check the group consent's group under Users → Bots
-  → the bot → Group consent, and tell the bot's owner which people it asks for.
+- `opted_out`: a bot under an org admin's group consent keeps asking for members who
+  opted out of it. Each such member must approve the bot themselves through the consent
+  link it shows them; tell the bot's owner to stop asking for the others.
 
 ## LoomRetentionRestampBehind
 

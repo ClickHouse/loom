@@ -57,7 +57,12 @@ export function BotGroupConsents({ org, bot }: { org: string; bot: string }) {
   const [day, setDay] = useState("");
   const [groupError, setGroupError] = useState("");
   const [dayError, setDayError] = useState("");
+  // The server's refusal of the bot itself (one that cannot read as people through a
+  // group, or that reads no namespace), which no field of the form can fix.
+  const [botError, setBotError] = useState("");
   const [saving, setSaving] = useState(false);
+  // The consent whose revoke is in flight: its button ignores a second press.
+  const [revoking, setRevoking] = useState("");
 
   useAbortableEffect(
     (signal, live) => {
@@ -98,6 +103,7 @@ export function BotGroupConsents({ org, bot }: { org: string; bot: string }) {
     const badDay = dayProblem(day.trim(), listing.maxDays);
     setGroupError(badGroup);
     setDayError(badDay);
+    setBotError("");
     if (badGroup || badDay) return;
     setSaving(true);
     try {
@@ -111,6 +117,7 @@ export function BotGroupConsents({ org, bot }: { org: string; bot: string }) {
       const reason = e instanceof ApiError && e.status === 422 ? e.detail.reason : "";
       if (reason === "group_unknown") setGroupError("No group with members has this id");
       else if (reason === "expires_at") setDayError(humanizeError(e));
+      else if (reason === "not_delegation_bot" || reason === "no_ceiling") setBotError(humanizeError(e));
       else toastError(`Couldn't add the group consent of ${bot}`, e);
     } finally {
       setSaving(false);
@@ -125,6 +132,7 @@ export function BotGroupConsents({ org, bot }: { org: string; bot: string }) {
       danger: true,
     });
     if (!confirmed) return;
+    setRevoking(row.consent_id);
     try {
       const out = await revokeGroupConsent({ org, bot, group: row.group });
       toast(
@@ -134,6 +142,8 @@ export function BotGroupConsents({ org, bot }: { org: string; bot: string }) {
       setReads((n) => n + 1);
     } catch (e) {
       toastError(`Couldn't revoke the group consent of ${bot}`, e);
+    } finally {
+      setRevoking("");
     }
   };
 
@@ -181,14 +191,15 @@ export function BotGroupConsents({ org, bot }: { org: string; bot: string }) {
                   <ListTime time={row.expires_at} quiet />
                 </td>
                 <td>
-                  <Button
+                  <BusyButton
                     type="secondary"
                     htmlType="button"
                     aria-label={`Revoke the group consent of ${bot} for ${row.group}`}
+                    busy={revoking === row.consent_id}
                     onClick={() => void revoke(row)}
                   >
                     Revoke
-                  </Button>
+                  </BusyButton>
                 </td>
               </tr>
             ))}
@@ -243,11 +254,23 @@ export function BotGroupConsents({ org, bot }: { org: string; bot: string }) {
               At most {listing.maxDays} days ahead
             </p>
           </div>
+          {!!botError && (
+            <p role="alert" className="m-0 w-full text-sm text-danger">
+              {botError}
+            </p>
+          )}
           <span className="flex gap-2 pt-6">
             <BusyButton type="primary" htmlType="submit" busy={saving}>
               Save
             </BusyButton>
-            <Button type="secondary" htmlType="button" onClick={() => setAdding(false)}>
+            <Button
+              type="secondary"
+              htmlType="button"
+              onClick={() => {
+                setAdding(false);
+                setBotError("");
+              }}
+            >
               Cancel
             </Button>
           </span>

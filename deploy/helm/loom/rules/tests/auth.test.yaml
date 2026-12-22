@@ -115,19 +115,21 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: Delegation refusals are more than a fifth of delegation tokens issued and refused
-              description: "Bots that read as people are refused: consents revoked or expired (refused), people no group consent covers or who opted out (person_unknown, not_member, opted_out), delegation turned off, a bot disabled, a person deactivated or a person who left the group (inactive), or the consent, bot, account or group reads failing (unavailable)."
+              description: "Bots that read as people are refused: consents revoked or expired (refused), members who opted out of a bot's group consents (opted_out), delegation turned off, a bot disabled, a person deactivated or a person who left the group (inactive), or the consent, bot, account or group reads failing (unavailable)."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdelegationrefusals
-  - name: three in ten group-consent exchanges refused for members no consent covers
+  # Fails when person assertions for people no group consent covers count among the
+  # exchanges: three opt-outs are then under a tenth of 40 a minute.
+  - name: three in ten group-consent exchanges refused for members who opted out
     interval: 1m
     input_series:
       - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-1:12",outcome="member_issued"}
         values: 0+7x40
-      - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-1:12",outcome="not_member"}
-        values: 0+1x40
       - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-2:12",outcome="opted_out"}
-        values: 0+1x40
+        values: 0+3x40
+      - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-1:12",outcome="not_member"}
+        values: 0+20x40
       - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-2:12",outcome="person_unknown"}
-        values: 0+1x40
+        values: 0+10x40
     alert_rule_test:
       - eval_time: 10m
         alertname: LoomDelegationRefusals
@@ -140,8 +142,23 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: Delegation refusals are more than a fifth of delegation tokens issued and refused
-              description: "Bots that read as people are refused: consents revoked or expired (refused), people no group consent covers or who opted out (person_unknown, not_member, opted_out), delegation turned off, a bot disabled, a person deactivated or a person who left the group (inactive), or the consent, bot, account or group reads failing (unavailable)."
+              description: "Bots that read as people are refused: consents revoked or expired (refused), members who opted out of a bot's group consents (opted_out), delegation turned off, a bot disabled, a person deactivated or a person who left the group (inactive), or the consent, bot, account or group reads failing (unavailable)."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdelegationrefusals
+  # Fails when a bot's first contact with people no group consent covers counts as a
+  # refusal: every one of them then approves a consent link.
+  - name: first contacts no group consent covers fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-1:12",outcome="issued"}
+        values: 0+7x40
+      - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-1:12",outcome="not_member"}
+        values: 0+5x40
+      - series: loom_auth_delegation_total{job="loom/loom.loom",instance="loom-web-2:12",outcome="person_unknown"}
+        values: 0+5x40
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomDelegationRefusals
+        exp_alerts: []
   - name: one in ten delegation exchanges and checks refused fires nothing
     interval: 1m
     input_series:

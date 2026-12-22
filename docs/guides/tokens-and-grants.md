@@ -1536,8 +1536,9 @@ with no approval page: in the dashboard, **Users → Bots**, the bot's **Details
 **Group consent**, or from the CLI:
 
 ```bash
+# GNU date: 30 days from today, within the range the paragraph below gives.
 loom call delegation.admin_consent.set bot=helpdesk group=support-team \
-  expires_at=2027-03-01T00:00:00Z
+  expires_at="$(date -u -d '+30 days' +%Y-%m-%dT00:00:00Z)"
 loom call delegation.admin_consent.list bot=helpdesk
 loom call delegation.admin_consent.revoke bot=helpdesk group=support-team
 ```

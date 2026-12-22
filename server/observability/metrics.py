@@ -1079,7 +1079,9 @@ def _init_auth_instruments(meter: Any) -> None:
         unit="1",
     )
     # Bots that read as people: a burst of hint_mismatch is a link forwarded to, or opened
-    # by, someone else; the refusals and unavailable feed LoomDelegationRefusals.
+    # by, someone else; refused, opted_out, inactive and unavailable feed
+    # LoomDelegationRefusals, and person_unknown and not_member, a bot's first contact with
+    # a person no group consent covers, feed nothing.
     _delegation = meter.create_counter(
         name="loom.auth.delegation",
         description=(

@@ -714,7 +714,7 @@ HTTP 422, raised as `server.core.errors.CursorFiltersChangedError`. 422 — the 
 
 #### `CURSOR_INVALID`
 
-HTTP 422, raised as `server.core.errors.CursorInvalidError`. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start again… Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.CursorInvalidError`. 422 — the `cursor` of a paged read cannot be read as one this op issued, such as a `next_cursor` of another op: start again without a cursor. Category `input`, retryable: no.
 
 #### `CURSOR_NEEDS_ORDER_RECENT`
 

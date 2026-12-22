@@ -292,6 +292,19 @@ describe("Delegation.tokenFor under an org admin's group consent", () => {
     expect(s.links).toEqual([]);
   });
 
+  it("serves a person whose own grant was dropped through the group consent, with one assertion", async () => {
+    const s = server([requiredAnswer(`${BASE}/oauth/delegate?state=again`), issued("member-1")]);
+    const store = withGrant();
+    const tok = await new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch }).tokenFor({
+      person: PERSON,
+    });
+    expect(tok.accessToken).toBe("member-1");
+    expect(s.forms.map((f) => f.subject_token_type)).toEqual([REFRESH, JWT]);
+    expect(s.forms[1]?.subject_token).toBe(`person-proof:${PERSON}`);
+    expect(store.get(`grant:${PERSON}`)).toBeUndefined();
+    expect(s.links).toEqual([]);
+  });
+
   it("takes the person's own grant first once a redemption stored it", async () => {
     const s = server([issued("at1", { refresh_token: "grant-1", expires_in: 10 }), issued("at2")]);
     const store = new MemoryGrantStore();

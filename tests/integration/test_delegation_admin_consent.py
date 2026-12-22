@@ -2,24 +2,39 @@
 this process: the bot exchanges a person assertion for a member of the group and reads as
 them with no approval page; an unknown address, a person outside the group and a member
 who opted out are refused alike; a member who leaves the group is refused at their next
-request; a member's opt-out and the admin's revoke end the tokens issued; and the admin
-ops answer as for a missing bot or consent to anyone without the reach."""
+request; a member's opt-out and the admin's revoke end the tokens issued, and a personal
+consent still serves a member who opted out; the audit rows hold ids alone; each admin
+answer is cut to the admin's view; erasing the admin who revoked a consent, or the member
+who opted out, deletes their rows; and the admin ops answer as for a missing bot or
+consent to anyone without the reach, and are not served on MCP."""
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import jwt as pyjwt
 import pytest
 
-from tests.integration._delegation import World, key_proof, stored_now
+from server.core.ch import sequential_reads
+from tests.integration._delegation import RETURN, World, key_proof, stored_now
 from tests.integration._delegation import call_op as _op
 from tests.integration._delegation import world as world  # the fixture
 from tests.integration._resources import grant_rows, unique_org
-from tests.integration.test_delegation_tokens import ISSUER, _grant_ada, _keyed_bot, _search
+from tests.integration.test_delegation_consent import _rows
+from tests.integration.test_delegation_tokens import (
+    ISSUER,
+    _exchange,
+    _grant_ada,
+    _keyed_bot,
+    _operator,
+    _search,
+    _tokens,
+)
 from tests.integration.test_delegation_tokens import served as served  # the fixture
 
 pytestmark = pytest.mark.asyncio
@@ -27,17 +42,23 @@ pytestmark = pytest.mark.asyncio
 JWT = "urn:ietf:params:oauth:token-type:jwt"
 
 
-def _admin(w: World, org: str = "") -> str:
-    """An org admin of the world's org (or `org`) on their own sign-in."""
+def _admin(w: World, org: str = "", subject: str = "") -> str:
+    """An org admin of the world's org (or `org`) on their own sign-in, as `subject`."""
     return str(
         w.mint(
             org=org or w.org,
             namespaces=["*"],
             roles=["org_admin"],
-            subject=f"lead-{uuid.uuid4().hex[:6]}@example.com",
+            subject=subject or f"lead-{uuid.uuid4().hex[:6]}@example.com",
             is_service_account=False,
         )
     )
+
+
+def _as_missing(r: httpx.Response, consent_id: str) -> str:
+    """A 404's detail without its request id, the consent id it names read as `<id>`."""
+    detail = {k: v for k, v in r.json()["detail"].items() if k != "request_id"}
+    return json.dumps(detail, sort_keys=True).replace(consent_id, "<id>")
 
 
 async def _group(w: World, members: list[str], group: str = "") -> str:
@@ -98,14 +119,15 @@ async def _member_exchange(w: World, bot: str, key: str, email: str, **extra: st
     return await w.client.post("/oauth/token", data=form)
 
 
-async def _consented(w: World) -> tuple[str, str, str, str]:
-    """A keyed bot, a group holding ada, the admin's group consent for it and ada's grant
-    on the ordinary namespace: (bot, key, group, consent id)."""
+async def _consented(w: World, admin: str = "") -> tuple[str, str, str, str]:
+    """A keyed bot, a group holding ada, the group consent an org admin (`admin`'s token,
+    or a new one) set for it and ada's grant on the ordinary namespace: (bot, key, group,
+    consent id)."""
     bot = f"desk{uuid.uuid4().hex[:6]}x"
     key = await _keyed_bot(w, bot)
     group = await _group(w, [w.ada])
     await _grant_ada(w, w.ordinary)
-    r = await _set(w, _admin(w), bot, group)
+    r = await _set(w, admin or _admin(w), bot, group)
     assert r.status_code == 200, r.text[:400]
     assert r.json()["created"] is True
     return bot, key, group, str(r.json()["consent"]["consent_id"])
@@ -291,12 +313,211 @@ async def test_a_group_consent_that_does_not_hold_the_caller_answers_as_an_unkno
     w = world
     bot, key, group, cid = await _consented(w)
     session = w.session(w.bob)
+    other = uuid.uuid4().hex
     theirs = await _op(w, session, "delegation.revoke", {"org": w.org, "consent_id": cid})
-    unknown = await _op(
-        w, session, "delegation.revoke", {"org": w.org, "consent_id": uuid.uuid4().hex}
+    unknown = await _op(w, session, "delegation.revoke", {"org": w.org, "consent_id": other})
+    # A namespace admin of a namespace the consent names is no person it holds, and no org
+    # admin: the same answer.
+    keeper = w.mint(
+        org=w.org,
+        namespaces=[w.ordinary],
+        roles=["admin"],
+        subject=f"keeper-{uuid.uuid4().hex[:6]}@example.com",
+        is_service_account=False,
+        session_id=f"s-{uuid.uuid4().hex[:8]}",
+        first_party=True,
     )
-    assert theirs.status_code == unknown.status_code == 404, theirs.text[:300]
-    assert theirs.json()["detail"]["code"] == unknown.json()["detail"]["code"]
+    kept = await _op(w, keeper, "delegation.revoke", {"org": w.org, "consent_id": cid})
+    assert theirs.status_code == unknown.status_code == kept.status_code == 404, theirs.text[:300]
+    assert _as_missing(theirs, cid) == _as_missing(unknown, other) == _as_missing(kept, cid)
     own = await _op(w, session, "delegation.list", {"org": w.org, "scope": "own"})
     assert [r for r in own.json()["delegations"] if r["bot"] == bot] == []
     assert (await _member_exchange(w, bot, key, w.ada)).status_code == 200
+
+
+async def test_a_personal_consent_still_serves_a_member_who_opted_out_of_the_group(
+    world: World,
+) -> None:
+    """ada approved the bot herself and is in its group consent's group: her opt-out ends
+    the group's tokens and exchanges, never her own consent's."""
+    from server.auth import revocation
+
+    w = world
+    bot, key, _, cid = await _consented(w)
+    _, grant = await _tokens(w, bot, key)
+    opted = await _op(w, w.session(w.ada), "delegation.revoke", {"org": w.org, "consent_id": cid})
+    assert opted.json()["opted_out"] is True, opted.text[:400]
+    await revocation.refresh()
+
+    own = await _exchange(w, bot, key, grant)
+    assert own.status_code == 200, own.text[:400]
+    token = str(own.json()["access_token"])
+    assert "delegation_group" not in pyjwt.decode(token, options={"verify_signature": False})
+    assert (await _search(w, token, w.ordinary)).status_code == 200
+    member = await _member_exchange(w, bot, key, w.ada)
+    assert (member.status_code, member.json()["reason"]) == (400, "delegation_required")
+
+
+async def test_the_audit_rows_of_a_group_consent_hold_ids_and_no_address(world: World) -> None:
+    """The set, a member's opt-out and the revoke are each audited, naming the bot, the
+    group and the ids, never a person's address."""
+    w = world
+    bot, _, group, cid = await _consented(w)
+    opted = await _op(w, w.session(w.ada), "delegation.revoke", {"org": w.org, "consent_id": cid})
+    assert opted.json()["opted_out"] is True, opted.text[:400]
+    assert (await _revoke_admin(w, _admin(w), bot, group)).json()["revoked"] is True
+    events = (
+        "auth.delegation_admin_consent_set",
+        "auth.delegation_opted_out",
+        "auth.delegation_admin_consent_revoked",
+    )
+    with sequential_reads():
+        rows = await w.ch.query_all(
+            "SELECT event_type, subject FROM loom.audit_log"
+            " WHERE org = {org:String} AND event_type IN {events:Array(String)}",
+            params={"org": w.org, "events": list(events)},
+        )
+    subjects = {str(r["event_type"]): json.loads(r["subject"]) for r in rows}
+    assert set(subjects) == set(events), rows
+    assert all(s["bot"] == bot and s["consent_id"] == cid for s in subjects.values())
+    assert subjects["auth.delegation_admin_consent_set"]["group"] == group
+    assert all("@" not in str(r["subject"]) for r in rows), rows
+
+
+async def test_with_delegation_off_a_group_consent_is_revoked_and_none_is_set(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Turning delegation off stops new group consents and leaves the admin able to end
+    the ones that stand."""
+    from server.settings import settings
+
+    w = world
+    bot, _, group, _ = await _consented(w)
+    monkeypatch.setattr(settings, "auth_delegation_enabled", False)
+    refused = await _set(w, _admin(w), bot, group)
+    assert refused.status_code == 403, refused.text[:300]
+    assert refused.json()["detail"]["reason"] == "delegation_disabled"
+    ended = await _revoke_admin(w, _admin(w), bot, group)
+    assert (ended.status_code, ended.json()["revoked"]) == (200, True), ended.text[:300]
+
+
+async def test_an_admin_answer_names_only_the_namespaces_the_admins_view_reaches(
+    world: World,
+) -> None:
+    """The bot reads the ordinary and the restricted namespace, and the org admin holds no
+    grant on the restricted one: its group consent lists with the ordinary namespace
+    alone, and a consent of a bot that reads the restricted namespace alone is not
+    listed."""
+    w = world
+    bot, _, group, cid = await _consented(w)
+    admin = _admin(w)
+    listed = await _op(w, admin, "delegation.admin_consent.list", {"org": w.org, "bot": bot})
+    assert [(c["consent_id"], c["namespaces"]) for c in listed.json()["consents"]] == [
+        (cid, [w.ordinary])
+    ]
+
+    hidden = f"vault{uuid.uuid4().hex[:6]}x"
+    body = {
+        "name": hidden,
+        "org": w.org,
+        "namespace_roles": [f"{w.restricted}=viewer"],
+        "generate_key": True,
+        "delegation": "consented",
+        "redirect_uris": [RETURN],
+    }
+    made = await w.client.post(
+        "/v1/admin/bots.create", json=body, headers={"Authorization": f"Bearer {_operator(w)}"}
+    )
+    assert made.status_code == 200, made.text[:400]
+    r = await _set(w, admin, hidden, group)
+    assert r.status_code == 200 and r.json()["consent"]["namespaces"] == [], r.text[:400]
+    unseen = await _op(w, admin, "delegation.admin_consent.list", {"org": w.org, "bot": hidden})
+    assert unseen.status_code == 200 and unseen.json()["consents"] == [], unseen.text[:400]
+
+
+async def test_erasing_the_revoking_admin_and_the_opted_out_member_deletes_their_rows(
+    world: World,
+) -> None:
+    """Admin A sets the consent, ada opts out and admin B revokes it. Erasing B deletes
+    every version of the consent, which never comes back, and leaves ada's opt-out;
+    erasing ada deletes the opt-out, and nothing of the bot is left."""
+    from server.auth import consent
+    from server.erasure.app import saga_steps
+
+    w = world
+    revoker = f"lead-{uuid.uuid4().hex[:6]}@example.com"
+    bot, key, group, cid = await _consented(w)
+    opted = await _op(w, w.session(w.ada), "delegation.revoke", {"org": w.org, "consent_id": cid})
+    assert opted.json()["opted_out"] is True, opted.text[:400]
+    ended = await _revoke_admin(w, _admin(w, subject=revoker), bot, group)
+    assert ended.json()["revoked"] is True, ended.text[:400]
+    assert sorted(r["revoked"] for r in await _rows(w, bot)) == [0, 0, 1]
+
+    assert await saga_steps._step_delete_consents_by_user(w.org, revoker) == 2
+    [left] = await _rows(w, bot)
+    assert (left["consent_id"], left["person_id"]) == (consent.opt_out_id(w.org, bot, w.ada), w.ada)
+    listed = await _op(w, _admin(w), "delegation.admin_consent.list", {"org": w.org, "bot": bot})
+    assert listed.json()["consents"] == []
+    assert await saga_steps._step_delete_consents_by_user(w.org, w.ada) == 1
+    assert await _rows(w, bot) == []
+    again = await _member_exchange(w, bot, key, w.ada)
+    assert (again.status_code, again.json()["reason"]) == (400, "delegation_required")
+
+
+@pytest.mark.parametrize(
+    ("op", "arguments"),
+    [
+        (
+            "delegation.admin_consent.set",
+            {"bot": "desk", "group": "support-team", "expires_at": "2030-01-01T00:00:00Z"},
+        ),
+        ("delegation.admin_consent.revoke", {"bot": "desk", "group": "support-team"}),
+    ],
+)
+async def test_on_mcp_a_group_consent_change_is_hidden_and_says_where_an_admin_makes_it(
+    control_plane_url: str, mint_test_token: Any, op: str, arguments: dict[str, Any]
+) -> None:
+    from server.transport.mcp_op import _TELL_THE_USER, PERSON_DECISION, hidden_refusal
+
+    org = unique_org("delegation-mcp")
+    token = mint_test_token(
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin"],
+        subject="lead@example.com",
+        is_service_account=False,
+        session_id="s-1",
+        first_party=True,
+    )
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Mcp-Session-Id": uuid.uuid4().hex,
+        "Accept": "application/json, text/event-stream",
+    }
+
+    async def mcp(client: httpx.AsyncClient, method: str, params: dict[str, Any]) -> Any:
+        r = await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+            headers=headers,
+        )
+        assert r.status_code == 200, r.text[:400]
+        return r.json()["result"]
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as client:
+        listed = await mcp(client, "tools/list", {})
+        assert f"loom_{op.replace('.', '_')}" not in {t["name"] for t in listed["tools"]}
+        refused = await mcp(
+            client,
+            "tools/call",
+            {"name": "loom_op", "arguments": {"op": op, "arguments": {"org": org, **arguments}}},
+        )
+    assert refused.get("isError") is True, refused
+    body = refused["structuredContent"]
+    expected = hidden_refusal(op, None)
+    assert expected is not None and body["code"] == "OP_NOT_ON_MCP", body
+    assert body["instead"] == expected["instead"], body
+    assert body["instead"].startswith(f"{PERSON_DECISION}: "), body
+    assert body["instead"].endswith(f". {_TELL_THE_USER}"), body
+    assert "Users → Bots" in body["instead"] and "loom call" in body["instead"], body
+    assert "delegation." not in body["instead"], body

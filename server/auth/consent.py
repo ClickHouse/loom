@@ -458,6 +458,29 @@ async def by_id(org: str, consent_id: str, *, kinds: Sequence[str] = (PERSON,)) 
     return None if row is None else _consent(org, row)
 
 
+# The cut of an org-wide view (`org_view.admits_org_wide`) over a consent's namespaces,
+# stated in the statement: a consent the view reaches none of is never read.
+_IN_VIEW: Final = (
+    "({v_all:UInt8} = 1 OR arrayExists(ns -> NOT has({v_hidden:Array(String)}, ns)"
+    " AND ({v_all_col:UInt8} = 1 OR NOT startsWith(ns, {v_col_prefix:String})"
+    " OR has({v_col_readable:Array(String)}, ns)), arrayMap(pair -> pair.1, ns_roles)))"
+)
+
+
+def _view_cut(view: org_view.OrgWideView | None) -> tuple[str, dict[str, Any]]:
+    """The condition that keeps a consent `view` reaches a namespace of, and its
+    parameters; `view` None cuts nothing (auth off). Every listing of consents states its
+    cut through this, so a person's and an org admin's answers cut alike."""
+    readable = None if view is None else view.readable
+    return _IN_VIEW, {
+        "v_all": int(view is None),
+        "v_hidden": sorted(view.hidden) if view else [],
+        "v_all_col": int(readable is None),
+        "v_col_prefix": COLLECTION_PREFIX,
+        "v_col_readable": sorted(readable or ()),
+    }
+
+
 async def listing(
     org: str,
     *,
@@ -468,22 +491,17 @@ async def listing(
     limit: int,
 ) -> tuple[list[Consent], bool]:
     """The live person consents of `org` in key order past `after` (bot, person, consent
-    id), at most `limit`, and whether more follow: of one of `persons` when given, of `bot` when
-    given, and with a namespace `view` reaches (`org_view.admits_org_wide`, stated in the
-    statement), so a consent the view reaches none of is never read. `view` None cuts
-    nothing (auth off). ConsentUnavailable when they cannot be read."""
-    hidden = sorted(view.hidden) if view else []
-    readable = None if view is None else view.readable
+    id), at most `limit`, and whether more follow: of one of `persons` when given, of
+    `bot` when given, and with a namespace `view` reaches (`org_view.admits_org_wide`,
+    stated in the statement), so a consent the view reaches none of is never read. `view`
+    None cuts nothing (auth off). ConsentUnavailable when they cannot be read."""
+    in_view, view_params = _view_cut(view)
     params: dict[str, Any] = {
         "org": org,
         "by_person": int(persons is not None),
         "persons": list(persons or ()),
         "bot": bot,
-        "v_all": int(view is None),
-        "v_hidden": hidden,
-        "v_all_col": int(readable is None),
-        "v_col_prefix": COLLECTION_PREFIX,
-        "v_col_readable": sorted(readable or ()),
+        **view_params,
         "limit": limit + 1,
     }
     after_sql, after_params = ch_params.text_tuple(after, "c")
@@ -499,12 +517,7 @@ async def listing(
                 WHERE org = {{org:String}} AND kind = '{PERSON}' AND {_LIVE}
                   AND ({{by_person:UInt8}} = 0 OR person_id IN {{persons:Array(String)}})
                   AND ({{bot:String}} = '' OR bot_id = {{bot:String}})
-                  AND ({{v_all:UInt8}} = 1 OR arrayExists(
-                        ns -> NOT has({{v_hidden:Array(String)}}, ns)
-                          AND ({{v_all_col:UInt8}} = 1
-                               OR NOT startsWith(ns, {{v_col_prefix:String}})
-                               OR has({{v_col_readable:Array(String)}}, ns)),
-                        arrayMap(pair -> pair.1, ns_roles)))
+                  AND {in_view}
                   AND (bot_id, person_id, consent_id) > {after_sql}
                 ORDER BY bot_id, person_id, consent_id
                 LIMIT {{limit:UInt32}}
@@ -930,18 +943,13 @@ async def admin_listing(
 ) -> tuple[list[Consent], bool]:
     """The live group consents of `org` in key order past `after` (bot, consent id), at
     most `limit`, and whether more follow: of `bot` when given, and with a namespace `view`
-    reaches, stated in the statement as `listing` states it. ConsentUnavailable when they
-    cannot be read."""
-    hidden = sorted(view.hidden) if view else []
-    readable = None if view is None else view.readable
+    reaches (`_view_cut`, as `listing` cuts). ConsentUnavailable when they cannot be
+    read."""
+    in_view, view_params = _view_cut(view)
     params: dict[str, Any] = {
         "org": org,
         "bot": bot,
-        "v_all": int(view is None),
-        "v_hidden": hidden,
-        "v_all_col": int(readable is None),
-        "v_col_prefix": COLLECTION_PREFIX,
-        "v_col_readable": sorted(readable or ()),
+        **view_params,
         "limit": limit + 1,
     }
     after_sql, after_params = ch_params.text_tuple(after, "c")
@@ -955,12 +963,7 @@ async def admin_listing(
                 WHERE org = {{org:String}} AND person_id = '' AND kind = '{ADMIN_GROUP}'
                   AND {_LIVE}
                   AND ({{bot:String}} = '' OR bot_id = {{bot:String}})
-                  AND ({{v_all:UInt8}} = 1 OR arrayExists(
-                        ns -> NOT has({{v_hidden:Array(String)}}, ns)
-                          AND ({{v_all_col:UInt8}} = 1
-                               OR NOT startsWith(ns, {{v_col_prefix:String}})
-                               OR has({{v_col_readable:Array(String)}}, ns)),
-                        arrayMap(pair -> pair.1, ns_roles)))
+                  AND {in_view}
                   AND (bot_id, consent_id) > {after_sql}
                 ORDER BY bot_id, consent_id
                 LIMIT {{limit:UInt32}}
@@ -1270,12 +1273,19 @@ async def hint_matches(org: str, person: str, *, hint: str, verified_email: str 
         return named == await aliases.canonical_subject(org, person)
 
 
+async def org_bot(org: str, bot: str) -> machines.Machine | None:
+    """The active bot `bot` of `org`; None for one that is missing, disabled or of another
+    org, alike. ConsentUnavailable when its row cannot be read."""
+    with _unavailable("read the bot"):
+        m = await machines.get(bot)
+    return m if m is not None and m["org"] == org else None
+
+
 async def consented_bot(org: str, bot: str) -> machines.Machine:
     """The active bot of `org` registered with `delegation: consented`. BotNotConsented
     otherwise; ConsentUnavailable when its row cannot be read."""
-    with _unavailable("read the bot"):
-        m = await machines.get(bot)
-    if m is None or m["org"] != org or bot_flags.from_row(m).delegation != "consented":
+    m = await org_bot(org, bot)
+    if m is None or bot_flags.from_row(m).delegation != "consented":
         raise BotNotConsented(f"bot {bot!r} does not read as people")
     return m
 

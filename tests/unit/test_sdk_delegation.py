@@ -370,6 +370,22 @@ def test_no_group_consent_answers_the_exchanges_own_link_and_asks_for_no_other(
     assert e.value.consent_link == link and links == []
 
 
+def test_a_dropped_grant_is_followed_once_by_the_group_consent_that_holds_the_person(
+    agent, endpoint, links
+) -> None:
+    """A personal consent that no longer holds drops its grant; the group consent of the
+    person's group then serves them with one person assertion, and no grant is kept."""
+    store = MemoryGrantStore()
+    store.put(f"grant:{PERSON}", "grant-1")
+    endpoint.answers(400, _required(f"{SERVER}/oauth/delegate?state=again"))
+    endpoint.answers(200, _issued("member-1"))
+    tok = asyncio.run(_client(agent, store).token_for(PERSON))
+    assert tok.access_token == "member-1"
+    assert [f["subject_token_type"] for f in endpoint.sent] == [REFRESH, JWT]
+    assert endpoint.sent[1]["subject_token"] == f"person-proof:{PERSON}"
+    assert store.get(f"grant:{PERSON}") is None and links == []
+
+
 def test_after_a_redemption_the_persons_own_grant_comes_first(agent, endpoint) -> None:
     store = MemoryGrantStore()
     store.put(f"verifier:{PERSON}", "v" * 64)
