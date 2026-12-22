@@ -107,15 +107,15 @@ VALUE_SCAN_ROWS: Final = 100_000
 # not a setting: tries to take the live.cards claim after a change; a change missed by
 # the run that holds it waits for the next change
 CARDS_LEASE_TRIES: Final = 3
-# not a setting: the wait between those tries; a remove refused while a cards step holds
-# the claim retries after it
+# not a setting: the wait between those tries, and the `retry_after_s` of a remove refused
+# while a cards step holds the claim
 CARDS_LEASE_WAIT_S: Final = 10.0
 # not a setting: a run's waits in a row for a card owed to ClickHouse; how long a card
 # takes to publish follows the delivery worker's settings, not a second knob here
 OWED_WAITS: Final = 3
-# not a setting: each wait is for the knowledge delivery worker to publish the card, and
-# matches that worker's default idle interval (`pg_delivery_idle_interval_seconds`)
-# without reading it; a remove refused while a card waits to be published retries after it
+# not a setting: the knowledge delivery worker's default idle interval
+# (`pg_delivery_idle_interval_seconds`), not read from it, and the `retry_after_s` of a
+# remove refused while a card waits to be published
 OWED_WAIT_S: Final = 10.0
 # not a setting: cards steps, a run's value reads among them, one process makes at once; a
 # burst of schema changes queues
