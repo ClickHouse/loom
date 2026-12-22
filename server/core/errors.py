@@ -1845,6 +1845,13 @@ class BackendUnavailableError(LoomServerError):
     bound cut a Postgres commit's wait: the change may be in force, and is read before it
     is sent again.
 
+    A block that holds a claim of `server.core.leases` (`holding`, `holding_all`) answers
+    it when it outruns the claim's bound (`ClaimExpired`), with `outcome_unknown: true`
+    when the bound cut a write whose answer was not heard: a Postgres commit's wait, or a
+    document's row sent to ClickHouse. The write may be in force, and is read before it is
+    sent again. An op that answers a claim's expiry with an error of its own carries that
+    error's fields instead.
+
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the

@@ -1574,9 +1574,10 @@ async def _claim_block(
     `_WORK_SHARE` of the TTL after the earliest winning attempt was sent (with
     `settle_writes`, early enough that every insert ends before the TTL), each statement
     within `_STATEMENT_SHARE`; ClaimExpired past that, `outcome_unknown` when the cut
-    came from a Postgres COMMIT on, which stays on the primary with its answer unheard;
-    LeaseUnavailable when a send is unanswered at the end, whose keys are then left to
-    expire. Releases every lease, to its end even when cancelled."""
+    came from a write whose answer was not heard (`pg.mark_commit_in_flight`): a Postgres
+    COMMIT, which stays on the primary, or a document's row sent to ClickHouse, which may
+    land; LeaseUnavailable when a send is unanswered at the end, whose keys are then left
+    to expire. Releases every lease, to its end even when cancelled."""
     from server.core import rmt_carry
     from server.core.ch import statement_timeout
 
@@ -1602,12 +1603,15 @@ async def _claim_block(
                 else:
                     yield
     except TimeoutError as e:
-        # The timeout's cause is the cancel that cut the block, which `pg.transaction`
-        # marks from its COMMIT on.
+        if pg.cut_a_write_that_may_land(e):
+            raise ClaimExpired(
+                f"the work under claim {name} was cut off at a write that may be in "
+                "force; read it before sending it again",
+                operation=name,
+                outcome_unknown=True,
+            ) from e
         raise ClaimExpired(
-            f"the work under claim {name} did not finish in time",
-            operation=name,
-            outcome_unknown=e.__cause__ is not None and pg.may_have_committed(e.__cause__),
+            f"the work under claim {name} did not finish in time", operation=name
         ) from e
     finally:
         if pending:
