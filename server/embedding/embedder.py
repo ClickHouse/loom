@@ -101,7 +101,10 @@ class EmbedderKeyMissing(ProviderRefusedError):
     nothing is sent and nothing embeds until the key is set. Answered as PROVIDER_REFUSED:
     only an operator's fix ends it. `message` is `embedder_refused`'s, which names the
     configuration saved in Settings → Models & keys that serves, where one does. The boot
-    refuses with it too (`boot.embedder_refusal`)."""
+    refuses with it too (`boot.embedder_refusal`). A knowledge pass holds its items on it
+    as on an embedder that does not answer, so the key's fix embeds them."""
+
+    failure_dependency = "embedder"  # a background pass holds on it, charging no item
 
     def __init__(self, model: str, provider: str, message: str) -> None:
         super().__init__(message, provider=provider, model=model)
@@ -111,7 +114,10 @@ class EmbedderExtraMissing(ProviderRefusedError):
     """The served embedding model is the local embedder, and this environment lacks the
     `fastembed` package of the local-embedder extra it runs on, so nothing embeds until it
     is installed. Answered as PROVIDER_REFUSED, as `EmbedderKeyMissing`, with
-    `embedder_refused`'s message; the boot refuses with it too."""
+    `embedder_refused`'s message; the boot refuses with it too, and a knowledge pass holds
+    on it as on `EmbedderKeyMissing`."""
+
+    failure_dependency = "embedder"  # a background pass holds on it, charging no item
 
     def __init__(self, model: str, message: str) -> None:
         super().__init__(message, provider="local", model=model)

@@ -12,11 +12,12 @@ import pytest
 
 from server.clients import _vendor, linear
 from server.core import errors, pg
+from server.embedding import embedder
 from server.knowledge.app import extractors
 from server.knowledge.domain import failures
 
 # Every module that declares a `failure_dependency`.
-_DECLARING: tuple[ModuleType, ...] = (errors, pg, extractors, _vendor, linear)
+_DECLARING: tuple[ModuleType, ...] = (errors, pg, embedder, extractors, _vendor, linear)
 
 
 def _classes() -> dict[str, type[BaseException]]:

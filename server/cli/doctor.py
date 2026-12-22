@@ -979,9 +979,9 @@ def _doctor_overrides_read[T](
     purpose: str, timeout_s: float, read: Callable[[Any, Any], Awaitable[T]]
 ) -> T:
     """`read(client, snapshot)` on a client of the deployment the doctor checks
-    (`check_authority`), `snapshot` being its stored overrides (`runtime_overrides.load()`)
-    for `_in_force`, all within `timeout_s`. Raises what the read raises, kept when the
-    close raises too."""
+    (`check_authority`), `snapshot` being its stored overrides (`runtime_overrides.load()`),
+    which `read` takes in (`_in_force`, `_doctor_overrides`' adopt), all within `timeout_s`.
+    Raises what the read raises, kept when the close raises too."""
     import asyncio
 
     from server.core import runtime_overrides

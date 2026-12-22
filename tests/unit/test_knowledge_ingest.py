@@ -2710,6 +2710,7 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
 
     from server.core.errors import EmbedTimeoutError, ProviderUnavailableError
     from server.core.object_store import ObjectStoreError
+    from server.embedding.embedder import EmbedderExtraMissing, EmbedderKeyMissing
     from server.knowledge.app import extractors
     from server.knowledge.store import blobs
 
@@ -2760,6 +2761,20 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         w.fail_embed = EmbedTimeoutError("embedding took past its deadline")
     elif name == "embedder down after its client's retries":
         w.fail_embed = ProviderUnavailableError("no answer", provider="openai", model="m")
+    elif name in ("embedder without its key", "local embedder without its package"):
+        refusal = (
+            EmbedderKeyMissing("m", "openai", "OPENAI_API_KEY is not set")
+            if name == "embedder without its key"
+            else EmbedderExtraMissing("local:bge-small", "fastembed is not installed")
+        )
+
+        def builds_none() -> Any:
+            raise refusal
+
+        # This process builds no embedder: the job's embed and the dependency check's
+        # probe both meet the refusal.
+        monkeypatch.setattr("server.embedding.get_embedder", builds_none)
+        w.fail_embed = refusal
     elif name == "embedder defect":
         w.fail_embed = ValueError("the provider answered 3 vectors for 4 inputs")
     else:
@@ -2786,6 +2801,8 @@ FAULTS = [
     ("embedder down", "dependency_hold"),
     ("embedder past its deadline", "retries_exhausted"),
     ("embedder down after its client's retries", "dependency_hold"),
+    ("embedder without its key", "dependency_hold"),
+    ("local embedder without its package", "dependency_hold"),
     ("embedder defect", "internal"),
     ("document row refused after the chunks", "internal"),
 ]
