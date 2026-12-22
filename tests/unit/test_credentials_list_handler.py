@@ -578,9 +578,9 @@ async def test_a_holder_postgres_cannot_hold_is_refused_by_its_field(
 async def test_an_org_postgres_cannot_hold_is_refused_by_its_field(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, scope: str
 ) -> None:
-    """Fails when an org holding a NUL reaches a Postgres statement, which refuses it with a
-    500: under the Postgres authority a platform admin's call naming one is refused with
-    422 by its field, before any statement, in either scope."""
+    """Under the Postgres authority a platform admin's call naming an org that holds a NUL,
+    which no Postgres row can hold, is refused with 422 by its field before any statement,
+    in either scope."""
     _as(world, "platform")
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(handler.store, "sources", SOURCES)
@@ -602,8 +602,8 @@ def test_a_holder_utf8_cannot_encode_is_refused_by_the_model(field: str) -> None
 async def test_a_name_read_on_clickhouse_reaches_its_statement(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A NUL is a string ClickHouse compares: an org or a holder read there is not
-    refused, under either store authority."""
+    """A NUL is a string ClickHouse compares: an org, under the ClickHouse authority, and a
+    holder read there, under either, are not refused."""
     _as(world, "platform")
     monkeypatch.setattr(handler.store, "sources", SOURCES)
     monkeypatch.setattr(pg, "enabled", lambda: False)

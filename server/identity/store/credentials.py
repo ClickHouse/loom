@@ -162,10 +162,9 @@ async def entry_page(
         args = [*([org] if by_org else []), *held, *(after or ()), limit]
         rows = [dict(r) for r in await pg.fetch(sql, *args)]
     else:
-        # A key element of any length bounds the page, split over parameters that fit.
-        bound, past = ("", {}) if after is None else ch_params.text_tuple(after, "a")
-        sql = _ch_statement(entry, org=by_org, after=bound, values=values, named=bool(pairs))
-        params: dict[str, Any] = {"n": limit, **past}
+        after_sql, after_params = ("", {}) if after is None else ch_params.text_tuple(after, "a")
+        sql = _ch_statement(entry, org=by_org, after=after_sql, values=values, named=bool(pairs))
+        params: dict[str, Any] = {"n": limit, **after_params}
         if by_org:
             params["org"] = org
         if pairs:
