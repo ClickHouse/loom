@@ -32,6 +32,7 @@ SITES = {
     "server/cli/cell_writers.py::_view_reads_outside": "a message",
     "server/cli/deployment_move.py::check_direction": "a message",
     "server/cli/doctor.py::_doctor_llm_provider_check": "a message",
+    "server/cli/instance_absorb.py::_plan": "a message",
     "server/cli/move_ch.py::_copy_keys": "a deployment move's own clients",
     "server/cli/move_ch.py::_copy_partition": "a deployment move's own clients",
     "server/cli/move_ch.py::_copy_relaid": "a deployment move's own clients",
