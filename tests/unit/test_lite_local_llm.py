@@ -1137,6 +1137,21 @@ def test_a_key_in_loom_env_under_a_lower_case_name_chooses_its_provider_on_windo
     )
 
 
+@pytest.mark.parametrize("windows", [True, False], ids=["windows", "elsewhere"])
+def test_a_key_under_a_lower_case_name_counts_on_windows_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, windows: bool
+) -> None:
+    """`_key_copied` matches a key's name in any letter case only where the environment
+    reads it so; the test above reaches one side, on the host it runs on. Fails when
+    Windows matches the name in one case, or another system in any case."""
+    for name in ("OPENAI_API_KEY", "openai_api_key"):
+        monkeypatch.delenv(name, raising=False)
+    env_file = tmp_path / lite.SETTINGS_FILE
+    env_file.write_text("openai_api_key=sk-file\n")
+    monkeypatch.setattr(lite, "_WINDOWS", windows)
+    assert lite._key_copied(str(env_file)) is windows
+
+
 @pytest.mark.parametrize(
     ("answer", "takes"),
     [("", True), ("y", True), ("Yes", True), (" y", True), ("n", False), (" n ", False)],
