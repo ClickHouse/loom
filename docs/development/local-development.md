@@ -78,7 +78,7 @@ Both listen on `localhost:8123` with user `loom`, password `loomdev` and databas
 Then apply the schema:
 
 ```bash
-make migrate          # apply pending migrations
+make migrate          # apply pending migrations; before a schema dump, LOOM_EMBEDDING_DIM=3072 make migrate
 make migrate-status   # applied and pending
 make migrate-dry      # what would apply
 ```
