@@ -690,8 +690,8 @@ async def test_a_replacer_withheld_since_the_legs_ranked_replaces_nothing(
         return {("team", "docs/old.md"): ("team", "docs/new.md")}
 
     class _ReplacerHeld(copy_freshness.Withheld):
-        """Withheld now: the replacer alone. Its other fields are empty, so `kept` reads
-        it as any request's."""
+        """Hides the replacer alone; with every field empty, `kept` reads no tags and asks
+        only `hides_address`."""
 
         def hides_address(self, namespace: str, source_uri: str, *, tags: Collection[str]) -> bool:
             return source_uri == "docs/new.md"

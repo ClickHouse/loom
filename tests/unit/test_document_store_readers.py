@@ -418,7 +418,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "inner",
         "knowledge.app.inspect._Inspect.document_living",
     ),
-    # a leak probe reads back its own canary write in the source's mirror
+    # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
     # the heads a write or the links leg observes a page's sources against, and the live
     # documents an erasure's focus names

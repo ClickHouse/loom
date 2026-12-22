@@ -123,13 +123,13 @@ def test_the_default_is_on_for_the_four_kinds(kind: str, monkeypatch: pytest.Mon
     """A source added without the field, and a row written before the key existed, mine:
     a default of off, or a read that takes a missing key for off, fails here. A plain
     Drive source is the exception: it is rolling, and a decision would outlive its
-    copies, so its add stores mining off and its row is not mined; one holding a terms
-    attestation is not rolling, so the default mines it."""
+    copies, so its row is not mined (an add storing it off:
+    `test_knowledge_sources.test_a_rolling_drive_source_is_never_mined`); one holding a
+    terms attestation is not rolling, so the default mines it."""
     body = {"org": ORG, "namespace": NS, "name": "d", "kind": kind, "credential": "c"}
     added = KnowledgeSourceAddInput(**body)
     assert added.mine_decisions is True
     drive = kind == "gdrive"
-    assert app._mined_on_add(added, kind, {}) is not drive
     config = {"folder_ids": [FOLDER]} if drive else {}
     src = KnowledgeSource(
         org=ORG, namespace=NS, name="d", kind=kind, source_id="id-d", config=config
@@ -144,7 +144,10 @@ def test_the_default_is_on_for_the_four_kinds(kind: str, monkeypatch: pytest.Mon
     [row] = ch.inserted("knowledge_sources")
     # The bytes a build without the key writes, which it reads back as on.
     kept = {"kind_options": ATTESTED} if drive else {}
-    assert json.loads(row["options_json"]) == kept
+    if drive:
+        assert json.loads(row["options_json"]) == kept
+    else:
+        assert row["options_json"] == "{}"
     assert domain.mines(store._source(row))
     # An empty column reads as on; a Drive row with it holds no attestation, so it rolls.
     blank = store._source({**row, "options_json": ""})
