@@ -329,7 +329,8 @@ org's deletion keeps them, so an erased person's ids stay in the outbox with no 
 Once rows are journalled, a row stays for at most the keep period (the longest backup
 interval plus 7 days) after it, when its day leaves the outbox. The erasure saga's own
 record goes to the outbox before the saga's first write.
-`loom reconcile` writes an erasure's record before its first write of that erasure, and a
+`loom reconcile` writes an erasure's record before it runs the erasure again or requeues
+it (after a Postgres restore, once the erasure's refusal rows are copied back), and a
 redaction it runs again writes a `memory.redact` record before it scrubs a version,
 whether the version is below the head or is the restored copy's head.
 

@@ -115,9 +115,10 @@ the document vector index are Postgres rows: the reconcile's reset of every inde
 written over the pending one the restore may bring back.
 
 The record of each erasure the reconcile runs again or requeues is written to the
-governance outbox before any other write of that erasure (`saga.record_erasure_again`),
-and the steps a replay runs are inside the removal path `erasure.request`, as quorum
-writes, as the saga's own are (`_run_steps`).
+governance outbox as the first write of `replay` and of `requeue`
+(`saga.record_erasure_again`), after `copy_refusals` where that ran, and the steps a
+replay runs are inside the removal path `erasure.request`, as quorum writes, as the
+saga's own are (`_run_steps`).
 """
 
 from __future__ import annotations
