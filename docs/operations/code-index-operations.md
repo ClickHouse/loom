@@ -1017,13 +1017,14 @@ memory the workers process has. The full index of such a tree takes about an hou
   that project's config too, while the indexer builds such a project under its own
   options, so a package such a config or project reaches through a link from its own
   directory counts as it does without the rewrite. So does a package a config the rewrite
-  patches reaches through a link, for an entry whose alias in effect can find no file at
-  an end of the window: one with no source, or a subpath below an entry of a pattern
-  export, which it never aliases; one an alias the config sets takes, which the rewrite
-  leaves as it is, whatever it names; or one whose alias names a file no `moduleSuffixes`
-  entry of the config finds, as where they hold no empty entry. Each counts by its
-  target as written, `dist/` for `./dist/*.js`; the alias of any other entry resolves
-  before the link. With the
+  patches reaches through a link, for an entry the compiler can resolve through that link:
+  one with no source at an end of the window, or a subpath below an entry of a pattern
+  export, which the rewrite never aliases; one an alias the config sets takes, which the
+  rewrite leaves as it is and the check does not resolve, so it counts whether that alias
+  finds a file or not; or one whose alias names a file no `moduleSuffixes` entry of the
+  config finds, as where they hold no empty entry. Each counts by its target as written,
+  `dist/` for `./dist/*.js`; the alias of any other entry resolves before the link. With
+  the
   rewrite or without it, the compiler tries each `moduleSuffixes` entry of the config
   that takes the package on each of those names and on the file an alias names, as text
   joined before the extension: `src/index.native.ts` under `.native`, or

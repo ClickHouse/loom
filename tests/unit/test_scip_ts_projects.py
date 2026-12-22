@@ -3991,27 +3991,46 @@ def test_sources_moved_under_the_rewrite_reads_through_a_link_only_the_entries_i
     assert _MOD.sources_moved(tmp_path, base, changed, [], [], paths=True) is moved
 
 
+_GENERATED = {"paths": {"@x/*": ["./generated/*"]}}
+
+
 @pytest.mark.parametrize(
-    ("options", "held", "moved"),
+    ("configs", "held", "moved"),
     [
-        ({**_NATIVE, "paths": {"@x/*": ["./generated/*"]}}, False, True),
-        ({**_NATIVE, "moduleSuffixes": [".native"]}, False, True),
-        ({**_NATIVE, "moduleSuffixes": [".native"]}, True, False),
+        ({"tsconfig.json": {"compilerOptions": {**_NATIVE, **_GENERATED}}}, False, True),
+        (
+            {
+                "base.json": {"compilerOptions": _GENERATED},
+                "tsconfig.json": {"extends": "./base.json", "compilerOptions": _NATIVE},
+            },
+            False,
+            True,
+        ),
+        (
+            {"tsconfig.json": {"compilerOptions": {**_NATIVE, "moduleSuffixes": [".native"]}}},
+            False,
+            True,
+        ),
+        (
+            {"tsconfig.json": {"compilerOptions": {**_NATIVE, "moduleSuffixes": [".native"]}}},
+            True,
+            False,
+        ),
     ],
-    ids=["project-alias", "no-empty-suffix", "suffixed-alias"],
+    ids=["project-alias", "inherited-alias", "no-empty-suffix", "suffixed-alias"],
 )
 def test_sources_moved_under_the_rewrite_reads_through_a_link_an_alias_that_finds_no_file(
-    tmp_path: Path, options: dict[str, Any], held: bool, moved: bool
+    tmp_path: Path, configs: dict[str, dict[str, Any]], held: bool, moved: bool
 ) -> None:
     """`app`, patched by the rewrite, reaches `@x/lib` through the workspace's link too,
     and the compiler goes on to that link where the alias in effect finds no file. The
-    rewrite writes no alias where one `app` sets matches the specifier, such as `@x/*`,
-    whatever it resolves to; and the alias `src/import.ts` it writes, after the `import`
-    export, is tried only as `src/import.native.ts` where `app`'s suffixes hold no empty
-    entry. Either way adding `src/index.native.ts`, which the `require` export
-    `./src/index.js` takes through the link, moves the import; not where
-    `src/import.native.ts` is there at both ends, which the alias takes."""
-    app = {"tsconfig.json": {"compilerOptions": options, "include": ["src"]}}
+    rewrite writes no alias where one `app` sets, or its `extends` chain gives it, matches
+    the specifier, such as `@x/*`, whatever it resolves to; and the alias `src/import.ts`
+    it writes, after the `import` export, is tried only as `src/import.native.ts` where
+    `app`'s suffixes hold no empty entry. Either way adding `src/index.native.ts`, which
+    the `require` export `./src/index.js` takes through the link, moves the import; not
+    where `src/import.native.ts` is there at both ends, which the alias takes."""
+    app = {**configs, "tsconfig.json": {**configs["tsconfig.json"], "include": ["src"]}}
     _suffixed_workspace(tmp_path, {"exports": _CONDITIONS}, app)
     if held:
         _write(tmp_path, "packages/lib/src/import.native.ts", "export const b = 1;\n")
@@ -4020,6 +4039,28 @@ def test_sources_moved_under_the_rewrite_reads_through_a_link_an_alias_that_find
     _commit(tmp_path, "head")
     added = ["packages/lib/src/index.native.ts"]
     assert _MOD.sources_moved(tmp_path, base, added, [], [], paths=True) is moved
+
+
+@pytest.mark.parametrize("aliased", [False, True], ids=["unlinked-alias", "linked-alias"])
+def test_sources_moved_under_the_rewrite_reads_a_link_only_for_a_config_it_leads_from(
+    tmp_path: Path, aliased: bool
+) -> None:
+    """`app` sets `@x/*` to `./generated/*`, which finds no file, but no link leads it to
+    `@x/lib`; `web` is linked to the package from its own `node_modules` and takes the
+    alias `src/import.ts` the rewrite writes, which resolves. Adding `src/index.native.ts`
+    moves neither import; it moves `web`'s where `web` sets that alias too."""
+    native = {"compilerOptions": {**_NATIVE, **_GENERATED}, "include": ["src"]}
+    _suffixed_workspace(
+        tmp_path, {"exports": _CONDITIONS}, {"tsconfig.json": native}, "packages/web"
+    )
+    web = native if aliased else {"compilerOptions": _NATIVE, "include": ["src"]}
+    _write(tmp_path, "packages/web/package.json", json.dumps({"name": "@x/web"}))
+    _write(tmp_path, "packages/web/tsconfig.json", json.dumps(web))
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const b = 2;\n")
+    _commit(tmp_path, "head")
+    added = ["packages/lib/src/index.native.ts"]
+    assert _MOD.sources_moved(tmp_path, base, added, [], [], paths=True) is aliased
 
 
 def _config_package(root: Path) -> None:

@@ -385,8 +385,7 @@ def test_module_suffixes_are_those_of_the_last_config_in_the_chain_that_sets_the
     """The compiler takes `moduleSuffixes` whole from the last config in the `extends`
     chain that sets them, the last entry of an array `extends` first. Empty ones, or none
     set, try each name as it is; a config that does not exist sets none. A chain the walk
-    cannot follow or a config it cannot parse leaves them unknown, and its aliases too.
-    An alias the config sets takes each specifier its key matches."""
+    cannot follow or a config it cannot parse leaves them unknown, and its aliases too."""
     rewrite = _load("scip_ts_paths")
 
     def config(name: str, **fields: object) -> Path:
@@ -414,7 +413,16 @@ def test_module_suffixes_are_those_of_the_last_config_in_the_chain_that_sets_the
     assert suffixes(config("f.json", extends="./missing.json")) is None
     (tmp_path / "broken.json").write_text("{")
     assert suffixes(tmp_path / "broken.json") is None
-    aliased = config("g.json", compilerOptions={"paths": {"@x/*": ["./generated/*"]}})
-    assert rewrite.in_effect(aliased).takes("@x/lib")
-    assert not rewrite.in_effect(aliased).takes("@y/lib")
+
+
+def test_an_alias_in_effect_takes_each_specifier_its_key_matches(tmp_path: Path) -> None:
+    """An alias a config sets, or one its `extends` chain gives it, takes each specifier
+    its key matches, as `_patch` reads it; a config that does not exist sets none."""
+    rewrite = _load("scip_ts_paths")
+    aliased = {"compilerOptions": {"paths": {"@x/*": ["./generated/*"]}}}
+    (tmp_path / "base.json").write_text(json.dumps(aliased))
+    (tmp_path / "app.json").write_text(json.dumps({"extends": "./base.json"}))
+    for config in ("base.json", "app.json"):
+        options = rewrite.in_effect(tmp_path / config)
+        assert options.takes("@x/lib") and not options.takes("@y/lib")
     assert not rewrite.in_effect(tmp_path / "absent.json").takes("@x/lib")
