@@ -550,8 +550,10 @@ you name, search it once per arm and pass, and compare the reports:
 ```
 
 An arm on `knowledge.search` that leaves `rerank` out sends `rerank: "none"`, whatever the
-deployment default, and an arm whose answers contradict what it sent fails. A reranked
-search calls the server's `llm_model` once. The named namespace is kept: the ingest prints
+deployment default, and an arm whose answers contradict what it sent fails: an answer that
+names a field the arm sent in `ignored_args`, or in `applied` as served otherwise (such as
+`rewrite` on a deployment that turned the leg off), ends the run. A reranked search calls
+the server's `llm_model` once. The named namespace is kept: the ingest prints
 the `loom namespaces-gc` command that erases it.
 
 `--compare` reads reports and asks no server. The first report is the baseline and each
@@ -570,7 +572,10 @@ knob both carry in `params` (`--arm-field rerank`), or a runtime setting changed
 the two runs under equal `params` (`--arm-setting search_fusion_weights`). A setting arm
 needs each run to record the setting's value in force (`--setting`, with an admin token),
 and the gate refuses two runs that record one value or none, so a change that never
-reached the server cannot pass. A field arm needs both reports to carry the knob's value
+reached the server cannot pass. Nor can a setting a request field overrides: a
+`knowledge_search_rerank_default` arm whose reports send `rerank`, as every
+`knowledge.search` report does, read the setting in no request, so that arm runs on
+`--op search.query` without `--param rerank`. A field arm needs both reports to carry the knob's value
 in `params` (`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without
 one, `none` when the arm leaves it out): a run that left the knob out, or sent it blank
 or null, ran at the op's default, which may be the other arm's value, and its report is
@@ -602,9 +607,11 @@ at its default on `search.query`.
 An arm that leaves `rerank` out reranks the section as the deployment does by default: the
 report counts the reranked answers in `reranked` and records the reranker in force
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
-the gate refuses a pair whose reranker changed between the arms. An arm that names a
-reranker, or `none`, fails the run when the answers say otherwise, as on
-`knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
+the gate refuses a pair whose reranker changed between the arms. The run fails when the
+answers disagree with that record: a reranker set that no answer names, because the server
+refused the name or a read that may call no model skipped it, or none set though an answer
+names one. An arm that names a reranker, or `none`, fails the run when the answers say
+otherwise, as on `knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
 (`--param rerank=none` on the baseline, or the reranker in force): a baseline that leaves
 `rerank` out runs at the deployment default, which may be the treatment's reranker.
 

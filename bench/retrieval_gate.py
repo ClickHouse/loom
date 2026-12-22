@@ -11,7 +11,8 @@ two runs (`--arm-setting`), whose value in force each run recorded in `settings`
 harness's `--setting NAME`). Two runs of one arm are refused, so a setting that was not
 changed, or had not reached the server, never passes as a treatment. A field arm that a
 report left out, or sent blank or null, is refused too: that knob ran at the op's
-default.
+default. So is a setting arm whose reports send the request field that overrides the
+setting (`OVERRIDDEN_BY`): no request read it.
 
 Per class the treatment is judged non-inferior by the paired bootstrap of each query's
 nDCG@10 over the report's clusters (`bench._gate.paired_score_gate`): `pass` when the
@@ -43,6 +44,9 @@ MARGIN_PP: Final = -3.0
 # The queries per class the margin needs: their interval's half-width is about 2.3 points.
 MIN_QUERIES: Final = 300
 METRIC: Final = "ndcg@10"
+# A runtime setting a request field overrides: a setting arm whose reports send that
+# field never read the setting. A `knowledge.search` report always sends `rerank`.
+OVERRIDDEN_BY: Final = {"knowledge_search_rerank_default": "rerank"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +155,12 @@ def check_pair(
         why = f"no recorded {arm_setting}; run again with --setting {arm_setting}"
     if missing:
         raise SystemExit(f"{missing}: {why}")
+    # The params are equal outside a field arm, so the baseline's speak for both.
+    if (field := OVERRIDDEN_BY.get(arm_setting or "")) and field in baseline.get("params", {}):
+        raise SystemExit(
+            f"both reports send {field}, which overrides {arm_setting}, so no request read"
+            f" it: run each arm on --op search.query without --param {field}"
+        )
     if _as_served(one) == _as_served(other):
         raise SystemExit(f"the arms do not differ in {arm_field or arm_setting}")
 

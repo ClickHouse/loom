@@ -220,10 +220,24 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
     named, padded = ({setting: "builtin:openai"}, {setting: "builtin:openai "})
     with pytest.raises(SystemExit, match=f"do not differ in {setting}"):
         gate(
-            _report(_scores(300, 0.5), settings=named),
-            _report(_scores(300, 0.5), settings=padded),
+            _report(_scores(300, 0.5), params={}, settings=named),
+            _report(_scores(300, 0.5), params={}, settings=padded),
             arm_setting=setting,
         )
+
+
+def test_a_default_reranker_arm_whose_reports_send_rerank_is_refused() -> None:
+    """Fails when two runs that each send `rerank` pass as an arm of the default reranker:
+    no request read the setting, so a treatment that changed nothing could pass. A
+    `search.query` pair that leaves `rerank` out reads it, and is judged."""
+    setting = "knowledge_search_rerank_default"
+    values = ("", "builtin:openai")
+    sent = [_report(_scores(300, 0.5), settings={setting: v}) for v in values]
+    with pytest.raises(SystemExit, match=f"^both reports send rerank, which overrides {setting}"):
+        gate(*sent, arm_setting=setting)
+    left_out = [_report(_scores(300, 0.5), params={}, settings={setting: v}) for v in values]
+    (verdict,) = gate(*left_out, arm_setting=setting)
+    assert verdict.verdict == "pass"
 
 
 def test_a_setting_arm_prints_the_value_each_run_recorded(

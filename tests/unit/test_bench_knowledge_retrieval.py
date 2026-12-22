@@ -504,6 +504,61 @@ def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
     assert report["reranked"] == int(bool(reranked_by))
 
 
+@pytest.mark.parametrize(
+    ("default", "reranked_by", "why"),
+    [
+        ("builtin:openai", "builtin:openai", None),
+        ("", "", None),
+        ("none", "", None),
+        ("builtin:openai", "", "the default did not run"),
+        ("", "builtin:openai", "sets none"),
+    ],
+    ids=["default-ran", "unset", "set-none", "default-skipped", "unset-reranked"],
+)
+def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_default(
+    default: str, reranked_by: str, why: str | None
+) -> None:
+    """Fails when a `search.query` arm that leaves `rerank` out writes a report though its
+    answers disagree with the default reranker the run recorded: a default the server
+    refused, or skipped on a read that may call no model, ran as no reranker, so an arm
+    of `knowledge_search_rerank_default` would compare two runs of none."""
+    queries = [
+        {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
+    ]
+    hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
+    answer = {"knowledge": {"results": [hit], "reranked_by": reranked_by}, "memory": {}}
+
+    def run() -> dict:
+        return search(
+            lambda path, body: answer, "o", "n", queries, {}, "search.query", rerank_default=default
+        )
+
+    if why:
+        with pytest.raises(SystemExit, match=why):
+            run()
+        return
+    assert run()["reranked"] == int(bool(reranked_by))
+
+
+def test_an_answer_that_served_a_sent_field_otherwise_fails_the_run() -> None:
+    """Fails when an arm writes a report though the answer's `applied` says the server
+    served a field the arm sent otherwise: `rewrite: "on"` on a deployment that turned the
+    leg off ran as the baseline. An entry for a field the arm did not send, such as
+    `literal` served off under one search mode, is the op's own and passes."""
+    queries = [
+        {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
+    ]
+    hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
+    off = {"field": "rewrite", "requested": "on", "served": "off"}
+    answer = {"results": [hit], "applied": [off]}
+    with pytest.raises(SystemExit, match="served .*rewrite.* otherwise than sent"):
+        search(lambda path, body: answer, "o", "n", queries, {"rewrite": "on"})
+    own = {"field": "literal", "requested": "auto", "served": "off"}
+    answer = {"results": [hit], "applied": [own]}
+    report = search(lambda path, body: answer, "o", "n", queries, {"search_mode": "semantic"})
+    assert report["params"] == {"search_mode": "semantic", "rerank": "none"}
+
+
 @pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
 def test_an_arm_may_not_send_an_empty_reranker(op: str) -> None:
     """Fails when an arm may send a `rerank` that names nothing: the server reads it as
