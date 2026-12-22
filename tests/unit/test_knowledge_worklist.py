@@ -321,7 +321,7 @@ class _Marks:
     async def _kept(self, org: str, namespace: str, exclude: Term) -> list[dict[str, Any]]:
         """The rows a statement keeps."""
         held = await _withheld_by(org, namespace, exclude)
-        return [r for r in self.rows if not held.hides(namespace, r["source_uri"])]
+        return [r for r in self.rows if not held.hides_address(namespace, r["source_uri"], tags=())]
 
     async def index(self, org: str, keys: list[tuple[str, str]]) -> dict[Any, Any]:
         self.indexed.append(keys)
@@ -464,7 +464,7 @@ class _Drafts:
     async def _kept(self, org: str, namespaces: list[str], exclude: Term) -> list[OpenRow]:
         assert namespaces == ["n"]
         held = await _withheld_by(org, "n", exclude)
-        return [r for r in self.rows if not held.hides(r.namespace, r.source_uri)]
+        return [r for r in self.rows if not held.hides_address(r.namespace, r.source_uri, tags=())]
 
 
 def _draft(uri: str, n: int) -> OpenRow:

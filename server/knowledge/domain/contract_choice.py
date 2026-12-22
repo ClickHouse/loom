@@ -12,6 +12,11 @@ reserved rung, is not built. A choice for a data set the source no longer declar
 read and can always be removed. The choice is stored on the source's card as canonical
 JSON. A stored choice or terms this build cannot read never raises a rung: an unreadable
 choice reads as `none` for every data set, and unreadable terms as `forbidden`.
+
+The deletion action says what a native source's reads do once its deletion clock is past
+its bound: `flag` shows the clock behind, `withhold` leaves the source's documents out of
+every read. A mirrored source or a worker copy always withholds, so `flag` is refused for
+it, and a stored value this build cannot read reads as `withhold`.
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ from typing import Any, Final, get_args
 
 from server.knowledge.domain import modes
 from server.knowledge.domain.catalog_card import rung_text
-from server.knowledge.domain.modes import Rung, RungName
+from server.knowledge.domain.modes import DeletionAction, Rung, RungName
 from server.knowledge.domain.source_contract import (
     WORDS,
     ClockName,
@@ -42,6 +47,7 @@ DEFAULT_DATA_SET: Final = "documents"  # the one data set of a source whose spec
 CLOCKS: Final[tuple[ClockName, ...]] = get_args(ClockName)
 _RUNGS: Final[tuple[RungName, ...]] = get_args(RungName)
 _STORAGES: Final[tuple[Storage, ...]] = get_args(Storage)
+_ACTIONS: Final[tuple[DeletionAction, ...]] = get_args(DeletionAction)
 _NONE: Final = Rung("none")
 _FORBIDDEN: Final = Terms("forbidden")
 
@@ -57,6 +63,7 @@ class CardContract:
     lag_bounds: Mapping[ClockName, int] = field(default_factory=dict)  # clock -> seconds
     terms: Terms | None = None  # None: the spec's
     terms_unread: bool = False
+    deletion_lag_action: DeletionAction = "flag"
 
     def choice(self, data_set: str) -> Rung | None:
         """The rung the admin chose for `data_set`; None for no choice."""
@@ -77,6 +84,7 @@ class ContractChange:
     modes: Mapping[str, Rung | None] | None = None
     lag_bounds: Mapping[ClockName, int] | None = None
     terms: Terms | None = None
+    deletion_lag_action: DeletionAction | None = None
 
 
 class ChoiceRefused(ValueError):
@@ -140,6 +148,13 @@ def parse_terms(raw: str) -> Terms | None:
     return Terms(storage, bounded_days=(days or 0) if storage == "bounded" else 0, note=note)
 
 
+def parse_action(raw: str) -> DeletionAction:
+    """The stored deletion action; `withhold` for a value this build cannot read, '' as
+    well, as the card read that withholds documents (`store.catalog.withholding_cards`)
+    takes every value but `flag`."""
+    return next((a for a in _ACTIONS if a == raw), "withhold")
+
+
 def card_contract(columns: Mapping[str, Any] | None) -> CardContract:
     """The contract a card row's columns hold; none for no row."""
     if columns is None:
@@ -152,6 +167,7 @@ def card_contract(columns: Mapping[str, Any] | None) -> CardContract:
         lag_bounds=parse_bounds(str(columns.get("lag_bounds") or "{}")),
         terms=_FORBIDDEN if unread else terms,
         terms_unread=unread,
+        deletion_lag_action=parse_action(str(columns.get("deletion_lag_action", "flag"))),
     )
 
 
@@ -179,6 +195,8 @@ def columns_of(new: CardContract, stored: CardContract) -> dict[str, str]:
         out["lag_bounds"] = _canonical(dict(new.lag_bounds))
     if (new.terms, new.terms_unread) != (stored.terms, stored.terms_unread):
         out["terms_override"] = "" if new.terms is None else _canonical(terms_json(new.terms))
+    if new.deletion_lag_action != stored.deletion_lag_action:
+        out["deletion_lag_action"] = new.deletion_lag_action
     return out
 
 
@@ -302,6 +320,7 @@ def validate_change(
     permissioned: bool,
     assigned: bool,
     kind: str,
+    always_withhold: bool,
 ) -> CardContract:
     """The card's contract after `change`, or ChoiceRefused for the first check it fails,
     in this order: each data set given a rung is one the source declares; no rung is
@@ -309,11 +328,13 @@ def validate_change(
     `deletion_max_s`); the terms keep no more than the spec's; then per declared data set,
     in name order, a rung sent has its words proven under `contract.capabilities` and is
     at most what the terms allow, and a cache sent, or a stored one when the call moves
-    the permission bound, keeps a result no longer than that bound. A data set given
-    None, declared or not, loses its choice; the choice of one the source no longer
-    declares binds no check, since no view reads it. `assigned` says the source can be
-    qualified, which a refusal of unproven words tells the admin to do; otherwise it names
-    `kind`'s release."""
+    the permission bound, keeps a result no longer than that bound; last, `flag` is no
+    deletion action of a source whose copies always withhold past the deletion bound
+    (`always_withhold`: a mirrored source or a worker copy). A data set given None,
+    declared or not, loses its choice; the choice of one the source no longer declares
+    binds no check, since no view reads it. `assigned` says the source can be qualified,
+    which a refusal of unproven words tells the admin to do; otherwise it names `kind`'s
+    release."""
     sent = change.modes or {}
     names = [ds.name for ds in contract.data_sets]  # in declared order, as refusals list them
     _check_names(sent, names)
@@ -377,6 +398,14 @@ def validate_change(
             )
         if chosen or bound_moved:
             _check_ttl(name, choice, permissions_s)
+    if change.deletion_lag_action is not None:
+        if change.deletion_lag_action == "flag" and always_withhold:
+            raise ChoiceRefused(
+                "deletion_always_withheld",
+                "a mirrored source or a worker copy always withholds past its deletion "
+                "bound; flag does not apply",
+            )
+        new = replace(new, deletion_lag_action=change.deletion_lag_action)
     return new
 
 

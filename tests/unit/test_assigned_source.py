@@ -375,10 +375,14 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "preview_sha256",
     # The contract an admin sets on the source's card, never in its config: a rung name and
     # whole numbers by data set name, whole seconds by clock, and terms of a closed storage
-    # word, whole days and a note a reader is shown as the card's description is.
+    # word, whole days and a note a reader is shown as the card's description is; and the
+    # deletion action, one of two words.
     "modes",
     "lag_bounds",
     "terms",
+    "deletion_lag_action",
+    # Which per-item content the answer serves: a bool or the word "own", never stored.
+    "include_per_item",
 }
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]

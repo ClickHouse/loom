@@ -14,10 +14,12 @@ from server.settings import settings
 SEARCH_TOP_K_WIRE_MAX = 500  # not a setting: the wire bound of the search ops' top_k
 
 
-def check_search_limits(*, top_k: int, sources: Sequence[str], kinds: Sequence[str]) -> None:
+def check_search_limits(
+    *, top_k: int, sources: Sequence[str], kinds: Sequence[str], exclude: Sequence[str] = ()
+) -> None:
     """Refuse a search request past the live settings that bound it: a `top_k` past
-    `search_top_k_max`, or more `sources` or `kinds` than `search_sources_max`, each
-    refusal naming its setting."""
+    `search_top_k_max`, more `sources` or `kinds` than `search_sources_max`, or more
+    `exclude` refs than `search_exclude_max`, each refusal naming its setting."""
     if top_k > (cap := settings.search_top_k_max):
         raise LimitExceededError(field="top_k", setting="search_top_k_max", limit=cap, sent=top_k)
     cap = settings.search_sources_max
@@ -26,6 +28,10 @@ def check_search_limits(*, top_k: int, sources: Sequence[str], kinds: Sequence[s
             raise LimitExceededError(
                 field=field, setting="search_sources_max", limit=cap, sent=len(sent)
             )
+    if len(exclude) > (cap := settings.search_exclude_max):
+        raise LimitExceededError(
+            field="exclude", setting="search_exclude_max", limit=cap, sent=len(exclude)
+        )
 
 
 def text_download_filename(title: str, source_uri: str) -> str:

@@ -48,7 +48,7 @@ from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms, ut
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import catalog_tags, conformance, slack_sources
 from server.knowledge.app.catalog_tags import Owner
-from server.knowledge.domain import catalog_card, modes, slack, slack_follow
+from server.knowledge.domain import catalog_card, contract_choice, modes, slack, slack_follow
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.source_contract import (
     ClockName,
@@ -59,6 +59,7 @@ from server.knowledge.domain.source_contract import (
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     KnowledgeSource,
+    always_withholds,
     follow_item,
     is_assigned,
     is_worker_source,
@@ -226,12 +227,14 @@ def clocks_of(
     *,
     listed_at: datetime | None,
     now: datetime,
+    deletion_action: modes.DeletionAction,
 ) -> modes.Clocks:
     """The four clocks: content from the last complete turn (else the last sync, a
     worker's last verified turn); permissions, for a mirrored source, from its mirror's
     listing start (`listed_at`); discoverability, which no source has yet; deletion from
     the last complete listing (a worker's last verified turn), which always withholds for
-    mirrored and worker copies."""
+    mirrored and worker copies, and for a native source under its card's
+    `deletion_action`."""
     worker = is_worker_source(src)
     mirrored = src.access != NAMESPACE_ACCESS
     bounds = bounds_for(src)
@@ -244,9 +247,12 @@ def clocks_of(
         "discoverability": (None, bounds.discoverability_s, False),
         "deletion": (deletion_at, bounds.deletion_s, True),
     }
+    withhold = always_withholds(src)
     return modes.Clocks(
         **{
-            name: _clock(name, at, bound, now, applies=applies, withhold=mirrored or worker)
+            name: _clock(
+                name, at, bound, now, applies=applies, withhold=withhold, action=deletion_action
+            )
             for name, (at, bound, applies) in evidence.items()
         }
     )
@@ -260,9 +266,11 @@ def _clock(
     *,
     applies: bool,
     withhold: bool,
+    action: modes.DeletionAction,
 ) -> modes.Clock:
     """One clock judged at `now`: its time when it applies, its bound and its state, the
-    deletion clock withheld past its bound when the copies always withhold (`withhold`)."""
+    deletion clock withheld past its bound when the copies always withhold (`withhold`) or
+    the admin chose `withhold` as its `action`."""
     return modes.Clock(
         at if applies else None,
         bound_s,
@@ -272,22 +280,34 @@ def _clock(
             bound_s,
             now,
             applies=applies,
-            deletion_action="flag",
+            deletion_action=action,
             always_withhold=withhold,
         ),
     )
 
 
-def judged(src: KnowledgeSource, clocks: modes.Clocks, now: datetime) -> modes.Clocks:
+def judged(
+    src: KnowledgeSource,
+    clocks: modes.Clocks,
+    now: datetime,
+    *,
+    deletion_action: modes.DeletionAction,
+) -> modes.Clocks:
     """The clocks a clocks row holds, each state judged again at `now` from its time and
-    bound, so a state never outlives the refresh that wrote it; one that did not apply
-    still does not."""
-    withhold = src.access != NAMESPACE_ACCESS or is_worker_source(src)
+    bound and the card's `deletion_action`, so a state never outlives the refresh that
+    wrote it; one that did not apply still does not."""
+    withhold = always_withholds(src)
     stored = {name: getattr(clocks, name) for name in CLOCKS}
     return modes.Clocks(
         **{
             name: _clock(
-                name, c.at, c.bound_s, now, applies=c.state != "not_applicable", withhold=withhold
+                name,
+                c.at,
+                c.bound_s,
+                now,
+                applies=c.state != "not_applicable",
+                withhold=withhold,
+                action=deletion_action,
             )
             for name, c in stored.items()
         }
@@ -297,7 +317,8 @@ def judged(src: KnowledgeSource, clocks: modes.Clocks, now: datetime) -> modes.C
 def content_clock(at: datetime | None, bound_s: int, now: datetime) -> modes.Clock:
     """A content clock judged at `now`: it applies to every source, and past its bound it
     reads behind, whoever holds the copies."""
-    return _clock("content", at, bound_s, now, applies=True, withhold=False)
+    # The action judges the deletion clock alone.
+    return _clock("content", at, bound_s, now, applies=True, withhold=False, action="flag")
 
 
 def content_state(at: datetime | None, content: modes.Clock, now: datetime) -> modes.ClockState:
@@ -499,24 +520,6 @@ def clocks_body(
             else None
         ),
     }
-
-
-def clocks_from_body(body: str) -> modes.Clocks | None:
-    """The clocks a clocks row's body holds; None for a body this build cannot read."""
-    raw = json_object(body).get("clocks")
-    if not isinstance(raw, Mapping):
-        return None
-    try:
-        return modes.Clocks(
-            **{
-                name: modes.Clock(
-                    parse_iso_aware(raw[name]["at"]), int(raw[name]["bound_s"]), raw[name]["state"]
-                )
-                for name in CLOCKS
-            }
-        )
-    except (KeyError, TypeError, ValueError):
-        return None
 
 
 def digest(rows: Sequence[Mapping[str, Any]]) -> str:
@@ -734,6 +737,16 @@ async def write_contracts(srcs: Sequence[KnowledgeSource], *, budget: PassBudget
     return left is None
 
 
+async def _deletion_action(src: KnowledgeSource) -> modes.DeletionAction:
+    """The deletion action the source's card holds, under which its deletion clock is
+    judged; `flag`, with no read, for copies that always withhold past the bound."""
+    if always_withholds(src):
+        return "flag"
+    key = (src.name, src.source_id)
+    cards = await catalog_store.read_shown_cards(src.org, src.namespace, [key])
+    return contract_choice.card_contract(cards.get(key)).deletion_lag_action
+
+
 async def refresh(
     src: KnowledgeSource, *, counted: Counted | None = None, read_counts: bool = True
 ) -> int:
@@ -763,8 +776,9 @@ async def refresh(
     if counted is None and read_counts:
         found = await count_owners(src.org, at, [(owner, before.counts)], judged)
         counted = found.get(src.source_id)
+    action = await _deletion_action(src)
     now = to_whole_ms(utc_now())
-    clocks = clocks_of(src, detail, listed_at=listed_at, now=now)
+    clocks = clocks_of(src, detail, listed_at=listed_at, now=now, deletion_action=action)
 
     def row(kind: catalog_store.StatKind, **columns: Any) -> StatRow:
         return stat_row(

@@ -445,7 +445,8 @@ async def _where(
     q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
 ) -> tuple[list[str], dict[str, Any]]:
     """The scope and filters of a statement that reads the request's namespaces'
-    chunks, without the copies of an assigned source nobody verified within the bound
+    chunks, without the copies of an assigned source nobody verified within the bound or
+    the documents of a native source withheld past its deletion bound
     (`copy_freshness`). Every such statement takes its WHERE from here or from
     `_held_where` and `_leaving_out`, so none can read without the check. `other_models`
     turns the scope to the chunks no leg reads: those stored under any embedding model
@@ -457,9 +458,9 @@ async def _where(
 async def _held_where(
     q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
 ) -> tuple[list[str], dict[str, Any], copy_freshness.Withheld]:
-    """`_where` before the term that leaves the withheld copies out, and what that term
-    leaves out: a ranked statement that counts them (`copy_freshness.counted_rows`)
-    selects the term's positive form instead."""
+    """`_where` before the term that leaves the withheld documents out, and what that
+    term leaves out: a ranked statement that counts the withheld copies
+    (`copy_freshness.counted_rows`) selects the term's positive form instead."""
     where, params = _common_where(q, other_models=other_models)
     return where, params, await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
 
@@ -467,7 +468,8 @@ async def _held_where(
 def _leaving_out(
     where: list[str], params: dict[str, Any], held: copy_freshness.Withheld
 ) -> list[str]:
-    """`where` with the term that leaves out the copies `held` names, bound in `params`."""
+    """`where` with the term that leaves out the documents `held` withholds, bound in
+    `params`."""
     term = held.sql(params)
     return [*where, term] if term else where
 

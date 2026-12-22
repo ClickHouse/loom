@@ -8,6 +8,7 @@ tagged `Annotated[..., CONTENT]` in its model instead.
 """
 
 NOT_CONTENT: dict[str, str] = {
+    "server.assistant.api.models:AssistantAskOutput.searched": "server_text",
     "server.assistant.api.models:AssistantAskOutput.support": "enum",
     "server.assistant.api.models:AssistantCitation.anchor": "address",
     "server.assistant.api.models:AssistantCitation.authority": "enum",
@@ -351,6 +352,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.erasure.api.erasure:ErasureStatusOutput.unattributed": "server_text",
     "server.erasure.api.erasure:ErasureStatusOutput.upstream_holders": "enum",
     "server.erasure.api.erasure:SpeakerReceiptId.step": "enum",
+    "server.erasure.api.erasure:SpeakerReceiptMirror.code": "id",
     "server.erasure.api.erasure:_ErasureStepResult.notes": "server_text",
     "server.erasure.api.erasure:_ErasureStepResult.step": "enum",
     "server.erasure.api.models_speaker:ErasureSpeakerPreviewOutput.search_forms": "id",
@@ -1004,6 +1006,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceSync.paused_until": "time",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.reader_stats": "count",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.revoked_since": "time",
+    "server.knowledge.api.models_sources:KnowledgeSourceSync.rolling_since": "time",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.unconverted_reasons": "error",
     "server.knowledge.api.models_sources:KnowledgeSourceSyncFields.redactions": "count",
     "server.knowledge.api.models_sources:KnowledgeSourceSyncNowOutput.copies": "enum",

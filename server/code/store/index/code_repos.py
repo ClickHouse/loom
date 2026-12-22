@@ -14,6 +14,7 @@ from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
 from server.core import governance_journal, pg, pg_code_repos
+from server.core.ch import decision_reads
 
 
 class CodeReposMixin(CodeRepoBase):
@@ -23,36 +24,40 @@ class CodeReposMixin(CodeRepoBase):
         """The rows the registry snapshot is read from, in one statement: every active
         row, the columns a `RepoConfig` is built from, and the removed page rows (a branch
         a member added, or an operator entry a maintainer retired), which an operator
-        entry is never listed for (`repos._with_registry`)."""
+        entry is never listed for (`repos._with_registry`). A decision statement for every
+        caller: the snapshot answers the authorization gate and lists the retired
+        repositories, and a host's sweeps remove what the listing leaves out."""
         if pg.enabled():
             return await pg_code_repos.registry_rows()
-        rows: list[dict[str, Any]] = await self._ch.query_all(
-            """
-            -- A removed row's repository, remote, branch, paths, token, git proxy
-            -- identity and base namespace read empty.
-            SELECT org, namespace, if(active, repo, '') AS repo,
-                   if(active, git_remote, '') AS git_remote,
-                   if(active, git_branch, '') AS git_branch,
-                   if(active, path_prefixes, []) AS path_prefixes,
-                   if(active, exclude, []) AS exclude,
-                   if(active, embed_exclude, []) AS embed_exclude,
-                   toString(classification) AS classification,
-                   toString(join_policy) AS join_policy,
-                   if(active, github_token_enc, '') AS github_token_enc,
-                   if(active, git_proxy_identity, '') AS git_proxy_identity,
-                   if(active, base_namespace, '') AS base_namespace,
-                   exclude_generated, toString(scip_producer) AS scip_producer,
-                   if(active, toString(forge), '') AS forge,
-                   if(active, depends_on, []) AS depends_on,
-                   if(active, scip_extra_producers, []) AS scip_extra_producers,
-                   if(active, scip_ts_projects, []) AS scip_ts_projects,
-                   include_contrib, if(active, include_contrib_paths, []) AS include_contrib_paths,
-                   ignore_file, row_kind, active
-            FROM loom.code_repos FINAL
-            WHERE active OR row_kind = 'page'
-            ORDER BY org, namespace
-            """
-        )
+        with decision_reads():
+            rows: list[dict[str, Any]] = await self._ch.query_all(
+                """
+                -- A removed row's repository, remote, branch, paths, token, git proxy
+                -- identity and base namespace read empty.
+                SELECT org, namespace, if(active, repo, '') AS repo,
+                       if(active, git_remote, '') AS git_remote,
+                       if(active, git_branch, '') AS git_branch,
+                       if(active, path_prefixes, []) AS path_prefixes,
+                       if(active, exclude, []) AS exclude,
+                       if(active, embed_exclude, []) AS embed_exclude,
+                       toString(classification) AS classification,
+                       toString(join_policy) AS join_policy,
+                       if(active, github_token_enc, '') AS github_token_enc,
+                       if(active, git_proxy_identity, '') AS git_proxy_identity,
+                       if(active, base_namespace, '') AS base_namespace,
+                       exclude_generated, toString(scip_producer) AS scip_producer,
+                       if(active, toString(forge), '') AS forge,
+                       if(active, depends_on, []) AS depends_on,
+                       if(active, scip_extra_producers, []) AS scip_extra_producers,
+                       if(active, scip_ts_projects, []) AS scip_ts_projects,
+                       include_contrib,
+                       if(active, include_contrib_paths, []) AS include_contrib_paths,
+                       ignore_file, row_kind, active
+                FROM loom.code_repos FINAL
+                WHERE active OR row_kind = 'page'
+                ORDER BY org, namespace
+                """
+            )
         return rows
 
     async def active_code_repo_count(self, org: str) -> int:
@@ -147,27 +152,30 @@ class CodeReposMixin(CodeRepoBase):
     async def _deactivate(self, org: str, ns: str) -> bool:
         if pg.enabled():
             return await pg_code_repos.deactivate(org, ns)
-        row = await self._ch.query_one(
-            """
-            SELECT count() AS n FROM loom.code_repos FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND active
-            """,
-            {"org": org, "ns": ns},
-        )
-        if not row or not int(row.get("n") or 0):
-            return False
-        # No read returns a removed row's fetch token, so the row keeps none: a sealed copy
-        # would outlive the repository.
-        await self._ch.execute(
-            """
-            INSERT INTO loom.code_repos
-            SELECT * REPLACE (false AS active, '' AS github_token_enc, now() AS updated_at,
-                              toUInt64({v:UInt64}) AS version)
-            FROM (
-                SELECT * FROM loom.code_repos FINAL
+        # Decision statements: a live row either one misses stays listed, while the
+        # removal goes on to erase its namespace.
+        with decision_reads():
+            row = await self._ch.query_one(
+                """
+                SELECT count() AS n FROM loom.code_repos FINAL
                 WHERE org = {org:String} AND namespace = {ns:String} AND active
+                """,
+                {"org": org, "ns": ns},
             )
-            """,
-            {"org": org, "ns": ns, "v": time.time_ns()},
-        )
+            if not row or not int(row.get("n") or 0):
+                return False
+            # No read returns a removed row's fetch token, so the row keeps none: a sealed
+            # copy would outlive the repository.
+            await self._ch.execute(
+                """
+                INSERT INTO loom.code_repos
+                SELECT * REPLACE (false AS active, '' AS github_token_enc, now() AS updated_at,
+                                  toUInt64({v:UInt64}) AS version)
+                FROM (
+                    SELECT * FROM loom.code_repos FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String} AND active
+                )
+                """,
+                {"org": org, "ns": ns, "v": time.time_ns()},
+            )
         return True

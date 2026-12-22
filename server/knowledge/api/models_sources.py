@@ -33,7 +33,12 @@ from server.knowledge.api.models_catalog import (
     PreferredSourcesField,
     SourceCardSummary,
 )
-from server.knowledge.api.models_contract import LagBoundsField, ModesField, TermsField
+from server.knowledge.api.models_contract import (
+    DeletionLagActionField,
+    LagBoundsField,
+    ModesField,
+    TermsField,
+)
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
@@ -920,6 +925,19 @@ class KnowledgeSourceSync(BaseModel):
         "unless the token is rotated first, `revoked_since` plus "
         "LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS, ISO UTC. Empty otherwise.",
     )
+    rolling_since: str = Field(
+        default="",
+        description="Drive only: when the source began rolling, ISO UTC, kept whatever its "
+        "window becomes; a copy derived before it is derived again within the window's "
+        "first days. Empty for a source that is not rolling, and before every replica runs "
+        "a build that keeps the window.",
+    )
+    rederived_total: int = Field(
+        default=0,
+        description="Drive only: the copies fetched and derived again before their rolling "
+        "window ended, since the source began rolling; each is embedded again and "
+        "charged as any sync write.",
+    )
     # Files the sync pass's listing returned (every file on a full listing, else those
     # changed since the last complete one).
     documents_seen: int = 0
@@ -1281,6 +1299,21 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "a file takes a change at its next write. Default false; null keeps the stored "
         "value on update.",
     )
+    rolling_days: int | None = Field(
+        default=None,
+        ge=2,
+        le=365,
+        description="gdrive only: the rolling window in days, 2 to 30: each copy derived from "
+        "a file is fetched and derived again before it is this old. The maximum of 365 applies "
+        "only to a source holding a terms attestation; without one, a window past 30 is refused "
+        "(BAD_CONFIG). Default 28; null keeps the stored value on update.",
+    )
+    rolling_rederive: bool | None = Field(
+        default=None,
+        description="gdrive only: whether a copy is fetched and derived again before its "
+        "rolling_days window ends; false (strict) derives none again, so a copy changes "
+        "only when its file does. Default true; null keeps the stored value on update.",
+    )
     private_channels: KnowledgeSourcePrivateAccess | None = Field(
         default=None,
         description="slack, add only, restricted namespace, deployment switch on: read the "
@@ -1377,8 +1410,8 @@ class KnowledgeSourceEntry(BaseModel):
     # the SHA-256 hex of a document id a copy's address; '' for every other source.
     uri_prefix: str = ""
     # Whether the sync worker mines the source's documents for decisions; false for a
-    # shared source with mining turned off, and for a mirrored source and one assigned
-    # to a worker subject, which are never mined.
+    # shared source with mining turned off, and for a mirrored source, a rolling Drive
+    # source and one assigned to a worker subject, which are never mined.
     mine_decisions: bool = False
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
@@ -1689,8 +1722,10 @@ class KnowledgeSourceAddInput(PerItemInput):
     mine_decisions: bool = Field(
         True,
         description="Shared credential only: whether the sync worker mines the source's "
-        "documents for decisions; false writes the documents and mines none. Default true. "
-        "A connected or crawl source is mirrored and never mined.",
+        "documents for decisions; false writes the documents and mines none. Default true, "
+        "and false for a gdrive source, whose copies are derived again within its "
+        "rolling_days window: true is refused (BAD_CONFIG) for one. A connected or crawl source is "
+        "mirrored and never mined.",
     )
     repo: RepoReference = Field(
         "",
@@ -1887,7 +1922,8 @@ class KnowledgeSourceUpdateInput(PerItemInput):
         description="Shared source only: whether the sync worker mines the source's "
         "documents for decisions; default unchanged. false stops mining from the next "
         "document and leaves the decisions already mined; true is refused (BAD_CONFIG) for "
-        "a mirrored source and for one assigned to a worker subject, which are never mined.",
+        "a mirrored source, a rolling gdrive source and one assigned to a worker subject, "
+        "which are never mined.",
     )
     paused: bool | None = Field(
         None,
@@ -1979,6 +2015,7 @@ class KnowledgeSourceUpdateInput(PerItemInput):
     modes: ModesField = None
     lag_bounds: LagBoundsField = None
     terms: TermsField = None
+    deletion_lag_action: DeletionLagActionField = None
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         None,
         description="Namespace admins only, and for a connected source its owner, sent with "
@@ -2280,8 +2317,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # the SHA-256 hex of a document id a copy's address; '' for every other source.
     uri_prefix: str = ""
     # Whether the sync worker mines the source's documents for decisions; false for a
-    # shared source with mining turned off, and for a mirrored source and one assigned
-    # to a worker subject, which are never mined.
+    # shared source with mining turned off, and for a mirrored source, a rolling Drive
+    # source and one assigned to a worker subject, which are never mined.
     mine_decisions: bool = False
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
@@ -2682,38 +2719,8 @@ class KnowledgeSourceAssignedItem(BaseModel):
     id: str = Field(..., max_length=MAX_ITEM_ID_BYTES)
 
 
-class KnowledgeSourceWorkerAssignInput(BaseModel):
-    """Assign a document source to a worker subject, or change that assignment: the
-    subject's own token then syncs the source into this namespace, where every reader of
-    the namespace reads its copies, or with `access: mirrored` into the namespace's
-    mirror, where each copy is read by the readers its upload's access list admits; a
-    mirrored assignment answers 503 OVERLOADED `rollout_incomplete` until every live
-    process stores access lists. Another `access` switches a held source: its copies at
-    the previous home are retired and its next turn, once they are gone, sends every
-    document again to the new one. A switch to `mirrored` applies at once; a switch to
-    `namespace` widens who reads the copies, so it needs the `preview_sha256` of
-    knowledge.source.worker_assign_preview for the switch (409 PRECONDITION_FAILED,
-    `reason` `preview_required` without it, `preview_changed` when the preview no longer
-    holds); a switch while the previous one's copies are being retired answers
-    SOURCE_RETIRING, and one that waits for every live process to read a switch answers
-    503 OVERLOADED `rollout_incomplete`. A namespace administrator other than the worker
-    subject assigns, and the subject's kind decides the namespace
-    (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
-    any other subject, a service account that runs a worker for a team, syncs only a
-    shared namespace, one that is no agent's own and takes a shared source. Only a
-    service account calling as itself is ever given a sync pass, so a source that names
-    a person is accepted and never synced. The assignment names a reader, the host's id
-    of a connection and the documents; its own fields hold no address, tool name or
-    credential, which the host's tool channel adds, and an item id is the host's opaque
-    id, shown to every reader of the namespace. A call that changes nothing writes
-    nothing. Only the subject that assigned the source changes it
-    (SOURCE_MANAGED_BY_REGISTRANT); another worker subject, reader or connection is a
-    remove and a new assignment (SOURCE_REPLACED), under another name or, once the
-    removed source's copies are retired, the same one: until then the name answers
-    SOURCE_RETIRING. Refused while the agent has lent its namespace to another agent
-    (SOURCE_WORKER_NAMESPACE_SHARED). `modes`, `lag_bounds` and `terms` set the source's
-    contract as knowledge.source.update does; a new profile digest has no qualification
-    report yet, so any rung but `none` waits for one (BAD_CONFIG `rung_unproven`)."""
+class WorkerAssignFields(BaseModel):
+    """What knowledge.source.worker_assign and its preview send."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(
@@ -2796,11 +2803,46 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     modes: ModesField = None
     lag_bounds: LagBoundsField = None
     terms: TermsField = None
+    deletion_lag_action: DeletionLagActionField = None
 
 
 # How an assignment switches a held source's access: `narrow`, namespace to mirrored;
 # `widen`, mirrored to namespace; '' for none.
 AccessSwitch = Literal["", "narrow", "widen"]
+
+
+class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields):
+    """Assign a document source to a worker subject, or change that assignment: the
+    subject's own token then syncs the source into this namespace, where every reader of
+    the namespace reads its copies, or with `access: mirrored` into the namespace's
+    mirror, where each copy is read by the readers its upload's access list admits; a
+    mirrored assignment answers 503 OVERLOADED `rollout_incomplete` until every live
+    process stores access lists. Another `access` switches a held source: its copies at
+    the previous home are retired and its next turn, once they are gone, sends every
+    document again to the new one. A switch to `mirrored` applies at once; a switch to
+    `namespace` widens who reads the copies, so it needs the `preview_sha256` of
+    knowledge.source.worker_assign_preview for the switch (409 PRECONDITION_FAILED,
+    `reason` `preview_required` without it, `preview_changed` when the preview no longer
+    holds); a switch while the previous one's copies are being retired answers
+    SOURCE_RETIRING, and one that waits for every live process to read a switch answers
+    503 OVERLOADED `rollout_incomplete`. A namespace administrator other than the worker
+    subject assigns, and the subject's kind decides the namespace
+    (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
+    any other subject, a service account that runs a worker for a team, syncs only a
+    shared namespace, one that is no agent's own and takes a shared source. Only a
+    service account calling as itself is ever given a sync pass, so a source that names
+    a person is accepted and never synced. The assignment names a reader, the host's id
+    of a connection and the documents; its own fields hold no address, tool name or
+    credential, which the host's tool channel adds, and an item id is the host's opaque
+    id, shown to every reader of the namespace. A call that changes nothing writes
+    nothing. Only the subject that assigned the source changes it
+    (SOURCE_MANAGED_BY_REGISTRANT); another worker subject, reader or connection is a
+    remove and a new assignment (SOURCE_REPLACED), under another name or, once the
+    removed source's copies are retired, the same one: until then the name answers
+    SOURCE_RETIRING. Refused while the agent has lent its namespace to another agent
+    (SOURCE_WORKER_NAMESPACE_SHARED). `modes`, `lag_bounds` and `terms` set the source's
+    contract as knowledge.source.update does; a new profile digest has no qualification
+    report yet, so any rung but `none` waits for one (BAD_CONFIG `rung_unproven`)."""
 
 
 class KnowledgeSourceWorkerAssignOutput(BaseModel):
@@ -2827,7 +2869,7 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     )
 
 
-class KnowledgeSourceWorkerAssignPreviewInput(KnowledgeSourceWorkerAssignInput):
+class KnowledgeSourceWorkerAssignPreviewInput(WorkerAssignFields):
     """Preview an assignment of a document source to a worker subject and write nothing.
     Send the exact input of knowledge.source.worker_assign: the call makes every check
     the assignment makes, answers the refusal the assignment would, and otherwise says

@@ -472,18 +472,14 @@ def test_a_cut_set_reports_why() -> None:
 # --- resolution: caps, bytes, the deadline --------------------------------------------
 
 
-class _Held:
-    def __init__(self, hidden: Sequence[str] = ()) -> None:
-        self.hidden = set(hidden)
+def _kept(hidden: Sequence[str] = ()) -> Callable[..., Any]:
+    async def kept_at(org: str, pairs: Any) -> list[tuple[str, str]]:
+        return [(namespace, uri) for namespace, uri in pairs if uri not in hidden]
 
-    def hides(self, namespace: str, source_uri: str) -> bool:
-        return source_uri in self.hidden
+    return kept_at
 
 
 def _metadata(monkeypatch: pytest.MonkeyPatch, hidden: Sequence[str] = (), **rows: Any) -> None:
-    async def withheld_at(org: str, pairs: Any) -> _Held:
-        return _Held(hidden)
-
     async def set_members(org: str, addresses: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
         found = []
         for namespace, uri in addresses:
@@ -503,7 +499,7 @@ def _metadata(monkeypatch: pytest.MonkeyPatch, hidden: Sequence[str] = (), **row
             )
         return found
 
-    monkeypatch.setattr(resolver.copy_freshness, "withheld_at", withheld_at)
+    monkeypatch.setattr(resolver.copy_freshness, "kept_at", _kept(hidden))
     monkeypatch.setattr(resolver.documents, "set_members", set_members)
 
 
@@ -860,7 +856,7 @@ def _long_resolution(monkeypatch: pytest.MonkeyPatch, sets: int, cap: int) -> tu
     monkeypatch.setattr(resolver.coverage_sources, "beside", beside)
     monkeypatch.setattr(resolver.search, "recent_order", order.recent_order)
     monkeypatch.setattr(resolver.documents, "set_members", order.set_members)
-    monkeypatch.setattr(resolver.copy_freshness, "withheld_at", _returns(_Held()))
+    monkeypatch.setattr(resolver.copy_freshness, "kept_at", _kept())
     monkeypatch.setattr(resolver.pg, "enabled", lambda: False)
     monkeypatch.setattr(settings, "insights_doc_set_max_documents", cap)
     specs = {f"s{i}": DocSetSpec(uri_prefix=[f"{_LongPages.PREFIX}{i}/"]) for i in range(sets)}

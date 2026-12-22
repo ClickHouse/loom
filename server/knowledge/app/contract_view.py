@@ -1,8 +1,9 @@
 """A source's contract as every answer shows it
 (docs/architecture/source-contract.md#the-contract-view): how each data set is read and
-why, the words the source is proven to keep, its lag bounds, its terms and its credential
-mode. `knowledge.source.list`, `.inspect`, a contract change and the catalogue's card all
-answer it from this module, so none can disagree with another.
+why, the words the source is proven to keep, its lag bounds, its terms, its credential
+mode and what reads do past its deletion bound. `knowledge.source.list`, `.inspect`, a
+contract change and the catalogue's card all answer it from this module, so none can
+disagree with another.
 
 Built from what each caller has already read: the source, its sync state and the contract
 columns of its card. Only a namespace admin is shown the qualification report, the spec
@@ -28,10 +29,10 @@ from server.knowledge.api.models_catalog import (
     WordView,
 )
 from server.knowledge.app import conformance
-from server.knowledge.domain import contract_choice, modes
+from server.knowledge.domain import contract_choice, modes, rolling
 from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.source_contract import Capabilities, Contract, QualificationReport
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, always_withholds
 from server.observability import degradations
 from server.settings import settings
 
@@ -115,15 +116,17 @@ def view(
 ) -> ContractView:
     """The contract view of `src`, its sync state `detail` and its card's contract
     columns `stored`, for an admin of its namespace or, without `admin`, any reader. A
-    cache's time to live is read cut to the permission bound in force."""
+    cache's time to live is read cut to the permission bound in force. A rolling Drive
+    source's choice is its window (`rolling.rung_of`), not the card's."""
     contract, report = _read(src, detail)
     terms = contract_choice.effective_terms(contract.terms, stored)
+    window = rolling.rung_of(src)
     deletion_max = int(settings.knowledge_source_deletion_lag_max_seconds)
     bounds = contract_choice.effective_bounds(contract.lag_bounds, stored, deletion_max)
     flags = mode_flags(src)
     data_sets = []
     for ds in contract.data_sets:
-        choice = stored.choice(ds.name)
+        choice = window or stored.choice(ds.name)
         bounded = contract_choice.within_bound(choice, bounds.permissions_s)
         found = modes.mode(contract.capabilities, ds, terms, bounded, **flags)
         mode = mode_view(dataclasses.replace(found, admin_choice=choice))
@@ -143,6 +146,7 @@ def view(
         terms=TermsView(**contract_choice.terms_json(terms) | {"note": _note(terms.note)}),
         credential_mode=contract.credential_mode,
         data_sets=data_sets,
+        deletion_lag_action="withhold" if always_withholds(src) else stored.deletion_lag_action,
         qualification=(
             QualificationView(
                 stage=report.stage,

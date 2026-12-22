@@ -420,12 +420,13 @@ def _clock(clock: modes.Clock) -> ClockView:
 
 
 def _judged_clocks(
-    src: KnowledgeSource, stats: _Stats | None, now: datetime
+    src: KnowledgeSource, stats: _Stats | None, now: datetime, action: modes.DeletionAction
 ) -> modes.Clocks | None:
-    """The clocks of the source's newest clocks row, each state judged at `now`
-    (`catalog_stats.judged`); None without a row this build reads."""
-    found = catalog_stats.clocks_from_body(stats.body) if stats else None
-    return catalog_stats.judged(src, found, now) if found else None
+    """The clocks of the source's newest clocks row, each state judged at `now` under the
+    card's deletion `action` (`catalog_stats.judged`); None without a row this build
+    reads."""
+    found = modes.clocks_from_body(stats.body) if stats else None
+    return catalog_stats.judged(src, found, now, deletion_action=action) if found else None
 
 
 def _clocks(
@@ -706,7 +707,8 @@ def _card(
     follow-mode source's followed channels are counted there too."""
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
-    clocks = _judged_clocks(src, stats, now)
+    read = contract_choice.UNREAD if stored is None else stored
+    clocks = _judged_clocks(src, stats, now, read.deletion_lag_action)
     counted = stats is not None and stats.counted
     visible = [r for r in stats.counts if seen.count(r, mirrored)] if counted and stats else []
     rows = _items(src, summary, seen, visible, clocks, want=want, now=now)
@@ -737,7 +739,6 @@ def _card(
         # The same view list and inspect answer, the admin's choice included. Unread
         # columns read every data set at `none`, never a guess above the choice, and show
         # no contract, whose terms and bounds would leave the admin's out.
-        read = contract_choice.UNREAD if stored is None else stored
         contract = contract_view.view(src, detail or {}, read, admin=seen.admin)
         if want.has("mode"):
             card.mode = contract_view.card_mode(contract)

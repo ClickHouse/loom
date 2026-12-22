@@ -57,6 +57,12 @@ export function shortDay(time: string | null | undefined): string {
   return d ? calendarDay(d) : "";
 }
 
+/** A time's month and year in UTC: "Mar 2026"; "" for no time or one that does not parse. */
+export function monthYear(time: string | null | undefined): string {
+  const d = parseChTime(time);
+  return d ? fmt("utc-month-year", { month: "short", year: "numeric", timeZone: "UTC" }).format(d) : "";
+}
+
 export function dayLabel(time: string): string {
   const d = parseChTime(time);
   if (!d) return "Unknown";

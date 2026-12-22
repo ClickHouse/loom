@@ -135,6 +135,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "contract",
         "lag_bounds": "contract",
         "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
@@ -209,10 +210,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # identifiers answers every chunk that holds the literal anywhere, and one a release
     # behind leaves no tag out. One that predates the reply budget answers past
     # `reply_chars` and runs the search again for a `page`, serving its first hits; one a
-    # release behind answers every `page` with `page_expired`.
+    # release behind answers every `page` with `page_expired`. One that does not fold
+    # serves hits already seen and every passage of a document, and names `exclude` and
+    # `collapse_documents`; `dedupe` is not checked, since serving the copies unfolded is
+    # the answer `dedupe: false` gives.
     "knowledge.search": {
+        "collapse_documents": "",
         "contains_whole": "",
         "date": "",
+        "exclude": "",
         "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
@@ -234,6 +240,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "contract",
         "lag_bounds": "contract",
         "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     "knowledge.source.worker_assign_preview": {
         "access": "",
@@ -242,6 +249,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "",
         "lag_bounds": "",
         "terms": "",
+        "deletion_lag_action": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.
@@ -294,11 +302,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
-    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`.
+    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude` and
+    # `collapse_documents` as for knowledge.search.
     "search.query": {
+        "collapse_documents": "",
         "contains": "",
         "contains_whole": "",
         "date": "",
+        "exclude": "",
         "exclude_tags": "",
         "include_turns": "",
         "kinds": "",

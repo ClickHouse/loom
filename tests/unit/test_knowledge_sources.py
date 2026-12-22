@@ -50,6 +50,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import source_gates, source_probes
 from server.knowledge.app import sources as app
+from server.knowledge.domain import rolling
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_profile import is_profile_kind
 from server.knowledge.domain.sources import KnowledgeSource
@@ -274,6 +275,17 @@ def _add(**kw: Any) -> KnowledgeSourceAddInput:
     return KnowledgeSourceAddInput(**body)
 
 
+# A terms attestation with no `rolling_days`: the Drive source keeps its copies as any
+# source does, so it is not rolling and may be mined.
+ATTESTED = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}}
+
+
+def _mined(fake: _Store, name: str = "design-decks") -> None:
+    """The source as one stored attested, with mining on."""
+    key = (ORG, NS, name)
+    fake.rows[key] = dataclasses.replace(fake.rows[key], kind_options=ATTESTED, mine_decisions=True)
+
+
 def _after_first_read(fake: _Store, change: Any) -> None:
     """Run `change` right after the next read of a source, as a concurrent call would."""
     read = fake.get_source
@@ -401,6 +413,7 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
+    _mined(fake)
     fake.states["design-decks"] = {
         "state_value": "stamp",
         "detail": json.dumps(
@@ -640,6 +653,80 @@ def test_a_mirrored_source_is_refused(fake: _Store, call: Any) -> None:
     key = (ORG, NS, "design-decks")
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
     assert _code(call()) == "SOURCE_NOT_SERVED"
+
+
+def _refused(call: Any) -> tuple[str, str, str]:
+    with pytest.raises(ValidationError) as e:
+        asyncio.run(call)
+    detail = e.value.to_detail()
+    return str(detail["code"]), str(detail.get("reason", "")), str(e.value)
+
+
+def test_a_rolling_drive_source_is_never_mined(fake: _Store, fleet: Any) -> None:
+    """Fails when a decision is mined from a copy derived again within a window: a Drive
+    source stores mining off when the add leaves it out, refuses it sent on at the add
+    and at an update, and a row that still says on lists it off."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    assert fake.rows[key].mine_decisions is False
+    code, reason, text = _refused(
+        app.handle_knowledge_source_add(_add(name="plans", mine_decisions=True))
+    )
+    assert (code, reason) == ("BAD_CONFIG", "mine_decisions") and "rolling_days" in text
+    assert (ORG, NS, "plans") not in fake.rows
+    asyncio.run(app.handle_knowledge_source_add(_add(name="notes", mine_decisions=False)))
+    assert fake.rows[(ORG, NS, "notes")].mine_decisions is False
+    before = dict(fake.rows)
+    code, reason, _ = _refused(app.handle_knowledge_source_update(_update(mine_decisions=True)))
+    assert (code, reason) == ("BAD_CONFIG", "mine_decisions") and fake.rows == before
+    # A row stored before the window applied, with mining on, is not mined.
+    fake.rows[key] = dataclasses.replace(fake.rows[key], mine_decisions=True)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert {s.name: s.mine_decisions for s in listed.sources}["design-decks"] is False
+    # Kept as any source (a terms attestation and no `rolling_days`), it is mined.
+    _mined(fake)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert {s.name: s.mine_decisions for s in listed.sources}["design-decks"] is True
+
+
+@pytest.mark.parametrize("mode", ["connected", "crawl"])
+def test_a_connected_or_crawl_drive_source_is_rolling_with_the_defaults(mode: str) -> None:
+    """Fails when a mirrored Drive source is not rolling with the type's defaults: it
+    takes no `kind_options`, so its window is 28 days with re-derivation on."""
+    src = KnowledgeSource(ORG, NS, "drive", "gdrive", "id-drive", credential_mode=mode)
+    assert rolling.rolling_of(src) == rolling.Rolling(28, True)
+
+
+@pytest.mark.parametrize("mode", ["connected", "crawl"])
+@pytest.mark.parametrize("options", [{"rolling_days": 10}, {"rolling_rederive": False}])
+def test_a_connected_or_crawl_drive_source_takes_no_rolling_option(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, mode: str, options: dict[str, Any]
+) -> None:
+    """Fails when a connected or crawl Drive source takes a window or a strict mode of its
+    own: it keeps the type's defaults, so `rolling_days` and `rolling_rederive` are
+    refused at its add and at its update, before the mode's own handler, and nothing is
+    written."""
+    from server.knowledge.app import connected_sources, crawl_sources
+
+    async def _must_not_run(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the call reached the mode's own handler")
+
+    for handler in ("add", "update"):
+        monkeypatch.setattr(crawl_sources, handler, _must_not_run)
+        monkeypatch.setattr(connected_sources, handler, _must_not_run)
+    body = _add(name="drive", credential_mode=mode, kind_options=options)
+    assert _refused(app.handle_knowledge_source_add(body))[:2] == ("BAD_CONFIG", "kind_options")
+    assert (ORG, NS, "drive") not in fake.rows
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], credential_mode=mode)
+    before = dict(fake.rows)
+    code, reason, _ = _refused(app.handle_knowledge_source_update(_update(kind_options=options)))
+    assert (code, reason) == ("BAD_CONFIG", "kind_options") and fake.rows == before
 
 
 def test_inspect_counts_the_decisions_mined_from_the_source_s_documents(
@@ -1307,11 +1394,12 @@ def test_audit_subjects_carry_no_credential() -> None:
         "items": items,
         "include": ["docs"],
         "config": {"folder_ids": [FOLDER]},
-        "mine_decisions": True,
+        # As stored: a Drive source is rolling, and a rolling source is not mined.
+        "mine_decisions": False,
         "dry_run": False,
     }
     unmined = add.audit_subject(_add(mine_decisions=False), response)  # type: ignore[misc]
-    assert unmined == {**subject, "mine_decisions": False}
+    assert unmined == subject
     rotate = OPERATIONS_BY_NAME["knowledge.source.rotate"]
     body = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="design-decks", credential=SECRET)
     assert SECRET not in json.dumps(rotate.audit_subject(body, {"name": "design-decks"}))  # type: ignore[misc]
