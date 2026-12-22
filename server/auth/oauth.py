@@ -2366,8 +2366,9 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         grant["upstream_refresh"], id_token, access_token = await _ask_identity_provider(
             grant, refresh_token, oidc.env()
         )
-    elif grant["upstream_refresh"]:
-        # Signed in through SSO, now off: nothing vouches for the user any more.
+    elif grant["upstream_refresh"] or grant.get("verified_email"):
+        # Signed in through SSO, which is off: nothing vouches for the user. The verified
+        # email marks such a session where its grant holds no IdP token.
         raise _invalid_grant("single sign-on is off here; sign in again")
     # The grant is a sign-in snapshot; each refresh re-checks the account
     # is still active and re-derives its roles, so neither a released

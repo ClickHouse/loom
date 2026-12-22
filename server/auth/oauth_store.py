@@ -62,6 +62,7 @@ class Grant(TypedDict):
     # Set by the store's readers: an IdP token is stored and does not open (the root
     # secret rotated without the previous one). `upstream_refresh` is '' then, as for none.
     upstream_lost: NotRequired[bool]
+    # The email the IdP verified at a single sign-on sign-in; a password sign-in has none.
     verified_email: NotRequired[str]
     # A refresh token's place in its session's rotations (0 for the first).
     generation: NotRequired[int]

@@ -2841,15 +2841,17 @@ def _idp_asked(monkeypatch) -> list[str]:
     return asked
 
 
-def _refused_and_retired(c: TestClient, store: _RowStore, refresh_token: str) -> None:
-    """The refresh is refused for good: its token is retired, no token replaces it, and
-    its stored row is the one the sign-in wrote."""
+def _refused_and_retired(
+    c: TestClient, store: _RowStore, refresh_token: str, why: str = "sign in again"
+) -> None:
+    """The refresh is refused for good, saying `why`: its token is retired, no token
+    replaces it, and its stored row is as it was."""
     rid = oauth.token_id(refresh_token)
     before = dict(store.rows[rid])
     r = _refresh(c, refresh_token)
     assert store.rows == {rid: before}
     assert r.status_code == 400, r.text
-    assert (_error(r), r.json()["error_description"]) == ("invalid_grant", "sign in again")
+    assert (_error(r), r.json()["error_description"]) == ("invalid_grant", why)
     assert store.keeper[f"family:{before['family']}"] == "1:ended"
     again = _refresh(c, refresh_token)
     assert again.json()["error_description"] == "this session has ended; sign in again"
@@ -2969,6 +2971,34 @@ def test_a_session_that_never_held_an_idp_token_refreshes_under_another_root(
     assert r.status_code == 200, r.text
     assert r.json()["refresh_token"] != tokens["refresh_token"]
     assert [row["upstream_refresh"] for row in rows.rows.values()] == ["", ""]
+
+
+_SSO_IS_OFF = "single sign-on is off here; sign in again"
+
+
+def test_an_sso_session_whose_row_holds_no_idp_token_ends_at_its_refresh_with_sso_off(
+    sso, rows, monkeypatch
+) -> None:
+    c = _client()
+    tokens = _sso_tokens(c)
+    rid = oauth.token_id(tokens["refresh_token"])
+    # The row names the email the IdP verified and holds none of the IdP's tokens.
+    rows.rows[rid]["upstream_refresh"] = ""
+    assert rows.rows[rid]["verified_email"] == "alice@example.com"
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", "password")
+    _refused_and_retired(c, rows, tokens["refresh_token"], _SSO_IS_OFF)
+
+
+def test_an_sso_sign_in_redeemed_with_sso_off_ends_at_its_first_refresh(
+    sso, rows, monkeypatch
+) -> None:
+    sso["refresh"] = ""  # the IdP issues no refresh token
+    c = _client()
+    grant = _start(c)
+    _approve(c, grant["user_code"], _sso_round_trip(c, grant["user_code"]).text)
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", "password")
+    tokens = _poll(c, grant["device_code"]).json()
+    _refused_and_retired(c, rows, tokens["refresh_token"], _SSO_IS_OFF)
 
 
 @pytest.mark.parametrize("provider_now", ["password", "oidc"])
