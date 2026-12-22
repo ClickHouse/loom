@@ -13,6 +13,7 @@ import hashlib
 import json
 import time
 import uuid
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -42,9 +43,13 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestStatusInput,
 )
 from server.knowledge.app import dependency_checks, dependency_holds, extractors, ingest, ingest_run
+from server.knowledge.store import datasets as datasets_store
 from server.knowledge.store import ingestions, pg_jobs, pg_uploads
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.source_claims_fake import heads_from_reads
+
+# The store's own delete of a version's datasets, which `world` replaces.
+_FORGET = datasets_store.forget
 
 SQL = b"-- raw events\nCREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id;\nSELECT 1;\n"
 
@@ -2517,6 +2522,49 @@ def test_forget_takes_one_version_bound() -> None:
     for bounds in ({}, {"before": 2, "only": 1}):
         with pytest.raises(ValueError, match="before or only"):
             asyncio.run(datasets_repo.forget("o", "ns", ["u"], **bounds))
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_publish_forgets_the_earlier_datasets_inside_their_journal_path(
+    world: World,
+    authority: str,
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
+) -> None:
+    """A publish deletes the datasets of the address's earlier versions with the store's
+    own statements, in ClickHouse and under the Postgres authority in its catalog first,
+    while the guard refuses a delete outside a journal path that holds its table: the run
+    ends ready and the guard counted nothing."""
+    from server.core import governance_journal, pg
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH().on("SELECT DISTINCT dataset_id", [{"dataset_id": "ds_x"}])
+    census_guard(ch)
+    in_postgres: list[str] = []
+
+    class Conn:
+        async def fetch(self, sql: str, *_: Any) -> list[dict[str, Any]]:
+            in_postgres.append(sql)
+            return [{"dataset_id": "ds_x"}]
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[Conn]:
+        yield pooled_guard(Conn())
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(datasets_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(datasets_store, "forget", _FORGET)
+
+    job_id = _ingest(world, _upload(world))
+    assert _run(world, job_id) == "ready"
+
+    assert governance_journal.bypasses() == []
+    deleted = [s.sql.split()[2] for s in ch.statements("DELETE FROM", kind="execute")]
+    assert deleted == ["loom.dataset_rows", "loom.datasets"]
+    catalog = ["loom.knowledge_datasets"] if authority == "postgres" else []
+    assert [sql.split()[2] for sql in in_postgres] == catalog
 
 
 def test_a_metadata_edit_keeps_serving_the_datasets_and_their_approval(world: World) -> None:

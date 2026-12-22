@@ -136,6 +136,22 @@ Rules:
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
+- A branch takes what its entry holds when the branch is added, read at that moment: a
+  server whose copy of the registry is older decides none of it. A branch added from a
+  self-service entry takes that entry's registry row: its remote, classification, whether
+  it is open to join, path rules and access token. A branch of an operator-configured
+  entry takes the entry's configuration, token included, under the classification and
+  join rule a maintainer has set for it with `code.repo.set_access`. When neither
+  `LOOM_JWT_SECRET` nor `LOOM_JWT_SECRET_PREVIOUS` opens the stored token,
+  `code.repo.add_branch` answers `CREDENTIAL_REFUSED` before it asks the remote: the
+  branch would be registered without a token. Ask the operator to set
+  `LOOM_JWT_SECRET_PREVIOUS` to the secret that sealed it and run `loom secrets reseal`,
+  or add the branch as an entry of its own with `code.repo.add`, giving the token and the
+  entry's `classification`, `join_policy` and filters: that operation inherits none of
+  them, so without them the branch is a standard, open index of the whole tree, and it
+  embeds its files itself instead of reusing the entry's vectors. `code.repo.add` takes
+  no `closed` policy: for a closed entry add the branch with `approval`, then close it
+  with `code.repo.set_access`.
 - An operator entry's remote can be a path on the server: a mirror or a checkout on its
   disk. `code.repo.add_branch` on such an entry reads the repository at that path and
   registers the branch over the same path, as the entry writes it; a branch of that
@@ -246,8 +262,12 @@ Rules:
   (`code.repo.add` sets `approval`). Widening a restricted index to standard needs
   `confirm` equal to the namespace.
 - A private repository's token is stored encrypted with a key derived from
-  `LOOM_JWT_SECRET` and never returned. Rotating that secret makes stored tokens
-  unusable until a maintainer enters them again.
+  `LOOM_JWT_SECRET` and never returned. A rotation of that secret keeps stored tokens
+  usable when the operator sets `LOOM_JWT_SECRET_PREVIOUS` to the old secret and runs
+  `loom secrets reseal`; a token sealed under a secret the deployment no longer holds is
+  unusable until then. Where that secret is lost, no operation takes a new token for an
+  entry: remove the entry (`code.repo.remove`, which erases its index) and add it again
+  with the token.
 - `code.repo.remove` retires the registry rows, clearing the stored token, deletes the
   namespace and erases what Loom stores in it, the `code_*` rows and any memories and
   documents, through a resumable erasure saga. Copies an external trace backend holds
@@ -1382,7 +1402,7 @@ operation.
 | Adding a repository answers `SANDBOX_UNAVAILABLE`        | this deployment cannot run the sandbox: list the repository in `LOOM_CODE_REPOS_JSON` instead (unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which skips those too), or see the [sandbox requirements](../../operations/code-index-operations.md#repository-job-sandbox)                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Adding a repository answers `AUTH_INSUFFICIENT`          | the message names `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`: only platform admins add repositories and branches on this deployment, with a token of their own that is not scoped to namespaces                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | A self-service card stays at `error`                     | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| A private self-service repository stops fetching         | `LOOM_JWT_SECRET` was rotated; re-enter the token                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| A private self-service repository stops fetching         | `LOOM_JWT_SECRET` was rotated and no longer opens the stored token; the operator sets `LOOM_JWT_SECRET_PREVIOUS` to the old secret and runs `loom secrets reseal`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | An entry is missing from `code.repos`                    | check `loom.code.repos_config_errors`; `code.repos` lists only what the caller may read, plus permitted request-only and adoption rows with `readable: false`. To a caller who may not read it, an entry is listed only once its namespace has an active directory row and, to a caller with no grant or request there, its rule is not `closed` (a flat admin still sees a standard one); a restricted one only as [who can read](#who-can-read) says. A failed read of the directory rows or of the repository's maintainers hides such an entry, and a failed read of the caller's grants hides one listed only for the caller's own grant or request, until a later read succeeds |
 | A deleted repository namespace cannot be found or joined | `namespace.delete` keeps its directory row, inactive, and no ingest pass makes it active again: an admin of the namespace reactivates it with `namespace.register`, or adds the repository again once no entry holds the name ([who can read](#who-can-read))                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Revoking or lowering an admin answers busy               | a revoke on a code namespace first re-reads `loom.code_repos`, so it sees the branches added here from another process, and answers busy while that read fails; retry once the read succeeds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |

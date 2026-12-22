@@ -5,13 +5,11 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import {
   listKnowledgeSources,
-  listLiveSources,
   listOrgSources,
-  LIVE_SOURCES_MAX,
   syncKnowledgeSourceNow,
-  type LiveSourceEntry,
   type OrgSourcePage,
 } from "../../api/knowledgeSources";
+import { listLiveSources, LIVE_SOURCES_MAX, type LiveSourceColumns } from "../../api/live";
 import { ColumnValue } from "../../components/ColumnValue";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
@@ -25,11 +23,16 @@ import { useVisiblePoll } from "../../lib/hooks";
 import {
   kindLabel,
   rateWords,
+  statusBadge,
+  syncBadge,
+  TIP_LINE_STATUSES,
   type FailedCounts,
   type FailureClass,
   type KnowledgeSourceRate,
   type KnowledgeSourceSync,
+  type SyncBadge,
 } from "../../lib/knowledgeSources";
+import { breakerLine } from "../../lib/liveSources";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import {
@@ -37,6 +40,7 @@ import {
   breakerCell,
   DETAIL_CUT,
   LIVE_COLUMNS,
+  orgCapLine,
   outcomeSummary,
   stateWords,
   SYNCED_COLUMNS,
@@ -58,6 +62,9 @@ const LIVE_EMPTY = "No live source ran in the last 24 hours or changed its break
 // A namespace's own list holds every live source registered in it, with no window.
 const NS_LIVE_EMPTY = "No live sources in the namespaces you administer.";
 const LIVE_UNREAD = "Live sources could not be read; this table may be missing rows.";
+// The live columns a namespace admin's table draws: the list reads no operation, budget or
+// pending spec for them.
+const LIVE_FIELDS = ["name", "engine", "breaker", "opened_at", "outcomes_24h"] as const;
 const RATE_UNREAD = "Upstream rates could not be read; the Rate column shows none.";
 const LATER_REFRESH = `Rows after the first ${NS_PAGE} namespaces refresh when you open this tab again.`;
 
@@ -68,6 +75,9 @@ interface SyncedRow {
   kind: string;
   state: string | null;
   detail: string;
+  /** The status badge shown in place of `detail` for a status whose tip names the remedy or
+   *  the next try; null for any other status and for an older server's row. */
+  badge: SyncBadge | null;
   lastSynced: string | null;
   boundS: number | null;
   rate: KnowledgeSourceRate | null | undefined;
@@ -90,7 +100,7 @@ interface LiveRow {
  * Health → Sources: every source's state, last sync, bound and rate, and each live source's
  * breaker and outcomes. An org or platform admin reads the org's pages
  * (`knowledge.source.list_org`); a namespace admin, or an org admin the server refuses, reads
- * each namespace they administer, whose lists carry no state, bound, breaker or outcomes.
+ * each namespace they administer, whose lists carry no state or bound.
  * Both refresh every 30 s while the tab is shown.
  */
 export function HealthSources() {
@@ -214,9 +224,7 @@ function OrgSources({ org, onRefused }: { org: string; onRefused: () => void }) 
         <Pager page={synced} label="synced sources" />
       </TableSection>
       <TableSection title="Live sources" caption={LIVE_WINDOW}>
-        {liveRows.length > 0 && (
-          <p className="m-0 mb-2 text-sm">{`This org may run ${liveRows[0].org_cap} live legs at once across the deployment.`}</p>
-        )}
+        {liveRows.length > 0 && <p className="m-0 mb-2 text-sm">{orgCapLine(liveRows[0].org_cap)}</p>}
         <StaleLine page={live} what="the live sources" />
         <LiveTable
           rows={live.answer ? liveRows.map(fromOrgLive) : null}
@@ -237,6 +245,14 @@ const fromOrgRow = (r: OrgSourcePage["sources"][number]): SyncedRow => ({
   kind: r.kind,
   state: r.state,
   detail: r.detail,
+  badge:
+    r.status !== undefined && badgeShown(r.status)
+      ? statusBadge(r.status, {
+          disabled: r.disabled,
+          dependency_hold: r.dependency_hold,
+          paused_until: r.rate?.paused_until ?? "",
+        })
+      : null,
   lastSynced: r.last_synced_at,
   boundS: r.lag_bound_s,
   rate: r.rate,
@@ -413,7 +429,7 @@ async function readNamespace(
   try {
     const [listed, live] = await Promise.all([
       listKnowledgeSources(id, { signal }),
-      listLiveSources(id, { signal }).catch((e: unknown) => {
+      listLiveSources(id, { signal, fields: LIVE_FIELDS }).catch((e: unknown) => {
         if (isOpAbsent(e)) return null;
         throw e;
       }),
@@ -426,11 +442,12 @@ async function readNamespace(
 }
 
 /** A namespace's lists as the tables draw them. `knowledge.source.list` judges no state and
- *  holds no bound, and `live.source.list` no breaker or outcomes: those cells read a dash. */
+ *  holds no bound, and `live.source.list` answers a breaker and outcomes to a namespace admin
+ *  alone: a cell with none reads a dash. */
 function fromNamespace(
   namespace: string,
   sources: { name: string; kind: string; sync: KnowledgeSourceSync; rate?: KnowledgeSourceRate | null }[],
-  live: LiveSourceEntry[] | null,
+  live: LiveSourceColumns<(typeof LIVE_FIELDS)[number]>[] | null,
 ): Omit<NamespaceRead, "readAt"> {
   return {
     sources: sources.map((s) => ({
@@ -439,6 +456,7 @@ function fromNamespace(
       kind: s.kind,
       state: null,
       detail: s.sync.error,
+      badge: badgeShown(s.sync.status) ? syncBadge(s.sync) : null,
       lastSynced: s.sync.last_synced_at || null,
       boundS: null,
       rate: s.rate,
@@ -446,7 +464,14 @@ function fromNamespace(
       // This path lists only the namespaces the caller administers.
       canRetry: true,
     })),
-    live: live?.map((r) => ({ namespace, name: r.name, engine: r.engine, breaker: null, outcomes: null })) ?? null,
+    live:
+      live?.map((r) => ({
+        namespace,
+        name: r.name,
+        engine: r.engine,
+        breaker: breakerLine(r),
+        outcomes: r.outcomes_24h ? outcomeSummary(r.outcomes_24h) : null,
+      })) ?? null,
     liveCut: (live?.length ?? 0) >= LIVE_SOURCES_MAX,
   };
 }
@@ -502,6 +527,20 @@ function Pager({ page, label }: { page: Pages; label: string }) {
         Next
       </Button>
     </nav>
+  );
+}
+
+/** Whether a row's State cell words its status as a badge and tip in place of the raw
+ *  detail: the remedy statuses, and a rate limit, whose tip says when the next request goes. */
+const badgeShown = (status: string) => TIP_LINE_STATUSES.has(status) || status === "rate_limited";
+
+/** A status badge under a row's state: its words, then its tip. */
+function StatusLine({ badge }: { badge: SyncBadge }) {
+  return (
+    <>
+      <div className="text-xs break-words">{badge.text}</div>
+      {badge.tip && <div className="text-xs text-text-muted break-words">{badge.tip}</div>}
+    </>
   );
 }
 
@@ -618,7 +657,7 @@ function SyncedTable({
             label: (
               <div className="text-xs">
                 {r.state === null ? ABSENT : stateWords(r.state)}
-                <LastError text={r.detail} />
+                {r.badge ? <StatusLine badge={r.badge} /> : <LastError text={r.detail} />}
                 <RetryFailed org={org} row={r} onRequeued={onRequeued} />
               </div>
             ),

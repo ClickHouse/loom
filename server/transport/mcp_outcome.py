@@ -16,6 +16,7 @@ from server.core.invisible_chars import json_literal
 from server.core.naming import present
 from server.core.read_envelope import lists_at, value_at, with_values
 from server.memory.app import read_receipts
+from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.transport import mcp_tools, reply_budget
 from server.transport._common import ledger_identity
@@ -162,12 +163,20 @@ def page_expired_result() -> dict[str, Any]:
 class _SentText:
     """The text block of an MCP reply, rendered once per payload a fit measures: the reply
     sent reuses the text its last measure rendered, which is the fitted payload's. `lead`
-    is the length of the text blocks the reply sends before it."""
+    is the length of the text blocks the reply sends before it, and `fenced` says the
+    structured content is sent fenced (`_AdmittedCall.fenced_structured`)."""
 
     def __init__(
-        self, render: Callable[[Any], str], payload: Any = None, text: str = "", *, lead: int = 0
+        self,
+        render: Callable[[Any], str],
+        payload: Any = None,
+        text: str = "",
+        *,
+        lead: int = 0,
+        fenced: bool = False,
     ) -> None:
         self._render, self._payload, self._text, self._lead = render, payload, text, lead
+        self.fenced = fenced
 
     def text_of(self, payload: Any) -> str:
         if payload is not self._payload:
@@ -176,8 +185,13 @@ class _SentText:
 
     def measure(self, payload: Any) -> int:
         """What the reply of `payload` sends: the longer of its text blocks and its
-        structured content as the client counts it (`reply_chars`)."""
-        return max(self._lead + len(self.text_of(payload)), reply_chars(payload))
+        structured content as the client counts it (`reply_chars`), fenced as
+        `lean_results.fence_structured` sends it when `fenced`: a fence lengthens each
+        string it wraps, by as much under any nonce."""
+        structured = payload
+        if self.fenced:
+            structured, _ = prompt_fence.fence_untrusted(payload, prompt_fence.new_nonce())
+        return max(self._lead + len(self.text_of(payload)), reply_chars(structured))
 
 
 async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
@@ -221,14 +235,20 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
 
     text, structured = rendered(full)
     structured = request_work.flag_response(structured)
-    sent = _SentText(text_of, structured, text, lead=sum(len(block["text"]) for block in flag))
+    sent = _SentText(
+        text_of,
+        structured,
+        text,
+        lead=sum(len(block["text"]) for block in flag),
+        fenced=call.fenced_structured,
+    )
     fitted = await fit_answer(
         call.op,
         result,
         structured,
         input_obj=call.input_obj,
         auth=call.auth,
-        measure=Measure(whole=sent.measure, ascii=True),
+        measure=Measure(whole=sent.measure, ascii=True, fenced=sent.fenced),
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     structured, text = fitted.payload, sent.text_of(fitted.payload)
@@ -408,14 +428,14 @@ async def _success_response(
     if isinstance(lean_dict, dict):  # a non-home default says so
         lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
     lean_dict = fit_for_assistant(op.name, lean_dict)
-    sent = _SentText(lambda p: tool_text(op.output_model, p))
+    sent = _SentText(lambda p: tool_text(op.output_model, p), fenced=call.fenced_structured)
     fitted = await fit_answer(
         op,
         handled,
         lean_dict,
         input_obj=input_obj,
         auth=auth,
-        measure=Measure(whole=sent.measure, ascii=True),
+        measure=Measure(whole=sent.measure, ascii=True, fenced=sent.fenced),
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     lean_dict = fitted.payload

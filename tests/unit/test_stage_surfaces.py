@@ -345,7 +345,7 @@ async def _task_pack(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 async def test_rendered_examples(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.app import for_file
-    from server.memory.app.ask.reader_render import render_reader_block
+    from server.memory.app.ask.reader_render import reader_block
 
     assert served_label.legend([_SAID]) == L
     assert served_label.legend([_SAID], writer_shown=True) == L_WRITER
@@ -393,7 +393,7 @@ async def test_rendered_examples(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
     # 4: the reader block
-    assert render_reader_block([redis]) == (
+    assert reader_block([redis])[0] == (
         f"{L}\n\n[2026-12-09] [{_REDIS}] (decision) {_SAID} {_excerpt(_IDEA, _REDIS)}"
     )
 

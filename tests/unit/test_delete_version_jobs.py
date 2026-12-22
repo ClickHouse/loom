@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -22,7 +22,8 @@ from uuid import uuid4
 import pytest
 
 import server.memory.store as memory_repo
-from server.core import jobs, pg, rmt_carry
+from server.core import ch as ch_core
+from server.core import governance_journal, jobs, pg, rmt_carry
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryDeleteVersionOutput
@@ -588,6 +589,166 @@ async def test_clickhouse_only_runs_each_owed_check_under_the_user_it_names(
         ReadFilters(scope="own_user", user_id="u1", session_id=None),
         ReadFilters(scope="own_user", user_id="u2", session_id=None),
     ]
+
+
+# ------------------------------------------------------ the owed check's journal path
+
+
+@pytest.mark.parametrize("route", ["worker", "worker under Postgres", "retry"])
+async def test_an_owed_check_deletes_a_procedures_runs_inside_its_deletes_journal_path(
+    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], route: str
+) -> None:
+    """The worker and a retry finish a delete whose first call recorded its removal and
+    answered 503: what the removed version derived, a procedure's run ledger among it, is
+    retired on that removal's path, as quorum writes, as the call itself retires it."""
+    store = RecordingCH(strict=False).on("FROM loom.procedure_runs", [{"n": 3}])
+    store.install(monkeypatch, "server.memory.app.handlers")
+    at_delete: list[tuple[frozenset[str], bool]] = []
+    send = store.execute
+
+    async def execute(sql: str, *args: Any, **kw: Any) -> None:
+        if "loom.procedure_runs" in sql:
+            at_delete.append((governance_journal.scope_tables(), ch_core.quorum_writes_var.get()))
+        await send(sql, *args, **kw)
+
+    monkeypatch.setattr(store, "execute", execute)
+    census_guard(store)
+    procedure = _head().model_copy(update={"memory_type": "procedural"})
+    tombstone = procedure.model_copy(
+        update={
+            "version": 20,
+            "tombstoned_at": datetime(2026, 1, 2),
+            "source_trace": handlers.delete_version_trace(10),
+        }
+    )
+
+    async def history(*_: Any, **__: Any) -> list[rows.MemoryRow]:
+        return [procedure, tombstone]
+
+    async def nothing_after(*_: Any, **__: Any) -> tuple[list[int], list[int]]:
+        return [], []
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def no_rows(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def owed(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [_check()]
+
+    async def open_check(*_: Any, **__: Any) -> dict[str, Any]:
+        return {**_check(), "done": 0}
+
+    monkeypatch.setattr(memory_repo, "fetch_version_rows", history)
+    monkeypatch.setattr(handlers, "_after_checked", nothing_after)
+    monkeypatch.setattr(handlers.webhooks, "announce", nothing)
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", lambda *_: contextlib.nullcontext())
+    if route == "worker":
+        monkeypatch.setattr(memory_repo, "pending_delete_checks", owed)
+        assert await delete_version_check.run_pass() == 1
+    elif route == "worker under Postgres":
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(handlers, "_history_in_clickhouse", nothing)
+        # The heads hold no other row of the key and no summary built from it.
+        monkeypatch.setattr(pg, "fetch", no_rows)
+        closed, table = _closed(monkeypatch), _Jobs(monkeypatch, [_job()])
+        assert await delete_version_check.run_pass() == 1
+        assert closed == [{**_check(), "done": 0}]
+        assert [how for how, *_ in table.ended] == ["complete"]
+    else:
+        monkeypatch.setattr(memory_repo, "get_by_key", nothing)
+        monkeypatch.setattr(memory_repo, "find_delete_check", open_check)
+        assert await handlers.handle_memory_delete_version(_delete()) == STANDS
+
+    assert governance_journal.bypasses() == []
+    path = governance_journal.REMOVAL_PATHS["memory.delete_version"]
+    assert at_delete == [(path.tables, True)]
+    (sent,) = store.statements("ALTER TABLE loom.procedure_runs DELETE", kind="execute")
+    assert sent.params == {"org": "org", "ns": "ns", "key": "key"}
+    # Outside the removal's path the guard refuses the same delete.
+    with pytest.raises(governance_journal.GovernanceBypass):
+        await memory_repo.delete_procedure_runs_by_key("org", "ns", "key")
+
+
+@pytest.mark.parametrize(
+    ("route", "left", "writes"),
+    [
+        ("worker", "no tombstone", ["tombstone", "done"]),
+        ("worker", "a write below the tombstone", ["copy-back", "done"]),
+        ("retry", "a write below the tombstone", ["copy-back", "done"]),
+    ],
+)
+async def test_an_owed_check_writes_inside_its_deletes_journal_path(
+    monkeypatch: pytest.MonkeyPatch, route: str, left: str, writes: list[str]
+) -> None:
+    """The worker and a retry run a check whose delete recorded its removal in its first
+    call: the tombstone the check writes again when the delete's own never landed, the
+    copy it writes back above the tombstone for a write that landed below it, and the
+    check's done row go inside that removal's path, as quorum writes, as they do when the
+    first call runs the check."""
+    RecordingCH(strict=False).install(monkeypatch, "server.memory.app.handlers")
+    sent: list[tuple[str, frozenset[str], bool]] = []
+    trace = handlers.delete_version_trace(10)
+    tombstone = _head().model_copy(
+        update={"version": 20, "tombstoned_at": datetime(2026, 1, 2), "source_trace": trace}
+    )
+    history = [_head()] if left == "no tombstone" else [_head(), _head("second", 15), tombstone]
+
+    def seen(what: str) -> None:
+        sent.append((what, governance_journal.scope_tables(), ch_core.quorum_writes_var.get()))
+
+    async def versions(
+        org: str, namespace: str, pairs: list[tuple[str, int]], **_: Any
+    ) -> list[rows.MemoryRow]:
+        return [r for r in history if (r.memory_key, r.version) in pairs]
+
+    async def above(*_: Any, **__: Any) -> tuple[list[int], list[int]]:
+        return [], ([] if left == "no tombstone" else [15])
+
+    async def head(*_: Any, **kw: Any) -> rows.MemoryRow | None:
+        # The retry's own read finds no live head; the recovery's finds the removed row.
+        return _head() if kw.get("include_tombstoned") else None
+
+    async def tombstoned(written: list[dict[str, Any]], *_: Any, **__: Any) -> int:
+        seen("tombstone")
+        history.append(tombstone.model_copy(update={"version": written[0]["version"]}))
+        return 0
+
+    async def copied(*_: Any, **__: Any) -> None:
+        seen("copy-back")
+
+    async def recorded(check: dict[str, Any], *, done: bool, **_: Any) -> None:
+        seen("done" if done else "owed")
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def owed(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [_check()]
+
+    async def open_check(*_: Any, **__: Any) -> dict[str, Any]:
+        return {**_check(), "done": 0}
+
+    monkeypatch.setattr(memory_repo, "fetch_version_rows", versions)
+    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", tombstoned)
+    monkeypatch.setattr(memory_repo, "record_delete_check", recorded)
+    monkeypatch.setattr(handlers, "_after_checked", above)
+    monkeypatch.setattr(handlers, "insert_memory_versions", copied)
+    monkeypatch.setattr(handlers, "hear_new_rows", nothing)
+    monkeypatch.setattr(handlers.webhooks, "announce", nothing)
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", lambda *_: contextlib.nullcontext())
+    if route == "worker":
+        monkeypatch.setattr(memory_repo, "pending_delete_checks", owed)
+        assert await delete_version_check.run_pass() == 1
+    else:
+        monkeypatch.setattr(memory_repo, "find_delete_check", open_check)
+        answer = await handlers.handle_memory_delete_version(_delete())
+        assert answer == MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
+
+    path = governance_journal.REMOVAL_PATHS["memory.delete_version"]
+    assert sent == [(what, path.tables, True) for what in writes]
 
 
 # -------------------------------------------------------------------- the retention
