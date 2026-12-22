@@ -314,11 +314,11 @@ def _decode(
     receipt_id, _, issued = extra.rpartition("/")
     if not receipt_id or not issued.isdigit():
         raise not_issued()
-    ttl = settings.memory_search_page_ttl_s
+    ttl = settings.search_page_ttl_s
     if utc_now().timestamp() - int(issued) > ttl:
         raise ValidationError(
             f"This continuation expired {ttl} seconds after its page was served"
-            " (memory_search_page_ttl_s); start again from the first page.",
+            " (search_page_ttl_s); start again from the first page.",
             reason="page_expired",
         )
     return as_aware_utc(ts), receipt_id

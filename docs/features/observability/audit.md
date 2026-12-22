@@ -420,7 +420,7 @@ Who reads which receipts:
 | `namespace`  | one namespace the caller administers; omit for every one                                                                                               |
 | `actor`      | 1 to 20 exact readers; a receipt of any of them matches                                                                                                |
 | `person`     | a subject or an email address: the reader, the person read for or a member of the audience, under every spelling the directory ties to it, in any case |
-| `bot`        | the reads of this bot principal                                                                                                                        |
+| `bot`        | the reads behind this bot, by its name                                                                                                                 |
 | `source_id`  | the items of this source                                                                                                                               |
 | `item`       | `{"kind": ..., "key": ...}`: the receipts of one item                                                                                                  |
 | `request_id` | the receipts of one request                                                                                                                            |
@@ -438,7 +438,7 @@ says where the read started. A window that ends at or before its start, or a bou
 The answer's `next` is the call that reads the next, older page,
 `{"op": "audit.reads", "arguments": {...}}`; send its arguments as they are, until a page
 answers no `next`. A continuation holds its window and filters and is bound to the caller who
-was served the page. It lasts `memory_search_page_ttl_s` seconds (1800 by default) after its
+was served the page. It lasts `search_page_ttl_s` seconds (1800 by default) after its
 page was served; a later one is refused with 422 and reason `page_expired`, and the walk
 starts again from the first page. A walk of a whole window follows the pages to the end.
 

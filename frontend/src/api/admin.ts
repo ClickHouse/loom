@@ -1739,7 +1739,7 @@ export interface ReceiptRow {
   actor?: string;
   /** The person the read was made for. */
   person?: string;
-  /** The principals the answer reached. */
+  /** The one principal the answer was addressed to; empty when the caller read for itself. */
   audience?: string[];
 }
 

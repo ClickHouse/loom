@@ -929,7 +929,7 @@ continuation reads below its position: `ts` before the position's second, or at 
 `toString(receipt_id)` below the position's id.
 
 Every filter value is bound. `person` is matched lower-cased against `person`, `actor`,
-`user_id` and the audience's `user:` members, under each spelling the directory ties to it;
+`user_id` and the `user:` entry in `audience`, under each spelling the directory ties to it;
 `actor` both lower-cased and exactly; `bot`, `source_id` and `request_id` exactly. Each is
 served by its bloom index (`person_lc_bloom_idx`, `actor_lc_bloom_idx`,
 `user_id_lc_bloom_idx`, `audience_lc_bloom_idx`, `bot_bloom_idx`, `source_id_bloom_idx`,

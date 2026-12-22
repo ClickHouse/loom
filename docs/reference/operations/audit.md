@@ -50,7 +50,7 @@ List the read receipts of the namespaces the caller administers, a page at a tim
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | The one namespace to read; unset, every namespace the caller administers in the org. |
 | `actor` | `list[str] \| None` | `None` | Only receipts whose reader is exactly one of these principals, at most 20; unset: every reader. |
-| `bot` | `str \| None` | `None` | Only the reads of this bot principal. |
+| `bot` | `str \| None` | `None` | Only the reads behind this bot, by its name. |
 | `person` | `str \| None` | `None` | Only receipts naming this person as the reader, the person read for or a member of the audience: a subject or an email address, matched under every spelling the directory ties to it. |
 | `source_id` | `str \| None` | `None` | Only the items of this source. |
 | `item` | `ItemFilter \| None` | `None` | Only the receipts of one item. |

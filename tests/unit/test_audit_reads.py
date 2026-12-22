@@ -704,7 +704,7 @@ async def test_a_continuation_past_its_lifetime_is_refused_as_expired(world: Wor
     world.rows = [_row(i) for i in range(3)]
     out = await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace="n1", limit=2))
     assert out.next is not None
-    ttl = settings.memory_search_page_ttl_s
+    ttl = settings.search_page_ttl_s
     world.now = NOW + timedelta(seconds=ttl)
     await reads.handle_audit_reads(AuditReadsInput(**out.next.arguments))
     world.now = NOW + timedelta(seconds=ttl + 1)
@@ -780,7 +780,7 @@ def test_the_ledger_row_holds_no_filtered_person() -> None:
     body = AuditReadsInput(
         org=ORG, person="ben@example.com", actor=["ben@example.com"], bot="desk"
     ).model_dump(mode="json", exclude_none=True)
-    args = project_args(body)
+    args = project_args(body, AuditReadsInput)
     assert not any("ben@example.com" in v or v == "desk" for v in args.values()), args
 
 

@@ -43,7 +43,7 @@ class AuditReadsInput(ReplyChars):
         description="Only receipts whose reader is exactly one of these principals, at most"
         " 20; unset: every reader.",
     )
-    # Only the reads of this bot principal.
+    # Only the reads behind this bot, by its name.
     bot: str | None = Field(default=None, min_length=1, max_length=128)
     person: str | None = Field(
         default=None,
@@ -97,10 +97,12 @@ class ReceiptRow(BaseModel):
     bytes: int = 0
     # The reader.
     actor: str = ""
+    # The bot behind the read, by its name.
     bot: str = ""
     # The person the read was made for.
     person: str = ""
-    # The principals the answer reached.
+    # The one principal the answer was addressed to (`user:<handle>`, `group:<id>`,
+    # `everyone` or `public`); empty when the caller read for itself.
     audience: list[str] = Field(default_factory=list)
     agent: str = "-"
     user_id: str = "-"
