@@ -596,12 +596,14 @@ def coverage_notes(cov: Coverage, notes: CoverageNotes) -> None:
     cov.recheck_unavailable = _merged(cov.recheck_unavailable, notes.recheck_unavailable)
 
 
-def audience_marked(leg: LegCoverage, cut: bool) -> LegCoverage:
-    """`leg`, partly searched for the audience when `cut` (the read lost a namespace to its
-    audience) and it was searched whole, so the answer is not complete. The marker holds
-    no count and no namespace: legs that run at once share the request's cut, so it may
-    fall on a leg that lost nothing, which only understates completeness."""
-    if cut and leg.state == "searched":
+def audience_marked(leg: LegCoverage, lost: bool) -> LegCoverage:
+    """`leg`, partly searched for the audience when `lost` (the audience cost the read rows
+    no count covers: a namespace it lost, for a leg that counts none, or part of what a
+    leg that counts left uncounted) and it was searched whole, so the answer is not
+    complete. The marker holds no count and no namespace: legs that run at once share the
+    request's cut, so it may fall on a leg that lost nothing, which only understates
+    completeness."""
+    if lost and leg.state == "searched":
         return leg.model_copy(update={"state": "partial", "reason": "audience"})
     return leg
 
@@ -640,7 +642,8 @@ def finish_coverage(
     and sources and legs to their codes until the block fits (`_FITTING`). No cut drops
     a leg, a ref of a failed recheck or the summary, so more legs, legs not searched or
     long source names can keep a block above the bound. `narrowed`: the read was cut to
-    an audience, and the summary names no leg read partly or skipped for it."""
+    an audience, and the summary names no leg read partly or skipped for it and gives no
+    count of what it withheld for it (`withheld["audience"]` keeps the count)."""
     out = cov.model_copy(deep=True)
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
@@ -920,9 +923,14 @@ def summary_sentence(cov: Coverage, *, empty: bool, narrowed: bool = False) -> s
     empty or not complete. It names legs and reasons in words, never as codes, and
     names only readable things; a live source searched is named only through the
     `live` leg (`_folded_live_sources`). `empty` says the answer holds no item.
-    `narrowed`: the read was cut to an audience, and no leg read partly or skipped for it
-    is named, so the sentence says nothing of what the audience may not read."""
-    withheld = {r: cov.withheld.get(r, 0) for r in get_args(WithheldReason)}
+    `narrowed`: the read was cut to an audience, and neither a leg read partly or skipped
+    for it nor the count it withheld for it is named, so the sentence says nothing of
+    what the audience may not read."""
+    withheld = {
+        r: cov.withheld.get(r, 0)
+        for r in get_args(WithheldReason)
+        if not (narrowed and r == "audience")
+    }
     trimmed = {r: cov.trimmed.get(r, 0) for r in get_args(TrimmedReason)}
     legs = [leg for leg in cov.legs if not (narrowed and leg.reason == "audience")]
     clauses = [

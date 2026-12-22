@@ -69,7 +69,13 @@ a connected account. A collection the person reads and the audience does not is 
 as one that does not exist, and dropped from a read over many, such as the search above
 (`namespace_scope` defaults to `all_mine`). Once the audience costs a read a namespace,
 each leg it searched answers `partial` with reason `audience`, so the answer does not
-read as complete, and its summary names nothing the audience may not read.
+read as complete, and its summary names nothing the audience may not read. The documents
+leg, and the memory leg of an `all_mine` search, count instead, in
+`coverage.withheld.audience`, the candidates of the namespaces the audience cut that their
+rankings held ahead of the last result served, and stay `searched` unless the audience
+also cost them what no count covers: mirrored documents, or memories of one user. An
+answer that lost nothing is complete for the audience. The count is for the host; the
+summary never states it ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)).
 
 The answer echoes the audience it was served for (`audience`): the spelling sent,
 lower-cased and stripped, so `group:Support` answers `group:support`. Compare it with

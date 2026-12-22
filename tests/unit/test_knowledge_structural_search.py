@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.fanout import Fanout
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery, keys_search
 from server.knowledge.domain.exact_keys import MAX_QUERY_KEYS, query_keys
 from tests.unit.fusion_fake import fuse
@@ -361,8 +362,8 @@ def test_a_private_passs_exact_key_hit_scores_on_the_public_passs_scale(
         hit = dataclasses.replace(_hit("repo://schema.sql", distance=0.75), namespace="priv")
         return [hit] if "priv" in q.namespaces else []
 
-    async def _fanout(*a: Any, **kw: Any) -> tuple[list[str], list[str]]:
-        return ["priv", "pub"], []
+    async def _fanout(org: str, *a: Any, **kw: Any) -> Fanout:
+        return Fanout(org=org, namespaces=("priv", "pub"), cap=8)
 
     async def _visibility(org: str, namespaces: list[str]) -> dict[str, str]:
         return {"priv": "private", "pub": "public"}
@@ -370,7 +371,7 @@ def test_a_private_passs_exact_key_hit_scores_on_the_public_passs_scale(
     monkeypatch.setattr("server.knowledge.app.search.hybrid_search", _sem)
     monkeypatch.setattr("server.knowledge.app.search.keys_search", _keyed)
     monkeypatch.setattr("server.knowledge.app.search.lexical_search", _lex)
-    monkeypatch.setattr(h, "namespaces_to_search", _fanout)
+    monkeypatch.setattr(h.fanout, "resolve_fanout", _fanout)
     monkeypatch.setattr(h.namespace_visibility, "visibility_map", _visibility)
     out = asyncio.run(
         h.handle_knowledge_search(
