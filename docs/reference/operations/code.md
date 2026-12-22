@@ -1835,6 +1835,13 @@ Add a repository's branch as a new read-only index.
 | `include_contrib` | `bool` | `False` | Index `contrib/` paths, which the built-in rules leave out. |
 | `include_contrib_paths` | `list[str]` | *(computed)* | `contrib/` prefixes indexed while `include_contrib` is off (`contrib/weave`). |
 | `ignore_file` | `str \| None` | `None` | The repository's own ignore file, whose patterns are never indexed; '' honours none. |
+| `forge` | `Literal['', 'forgejo', 'git']` | `''` | Where the repository's merged pull requests are read from ('' = the host says). |
+| `depends_on` | `list[str]` | *(computed)* | Namespaces this repository's code calls into (a vendored submodule indexed as its own entry): a definition missing here is looked for there, under the caller's own authorization. |
+| `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']]` | *(computed)* | Further compiler tiers over the same tree, beside `scip_producer`. |
+| `scip_ts_projects` | `list[str]` | *(computed)* | The TypeScript projects (directories) when the tree's root is not one. |
+| `org_readable` | `bool` | `False` | Every member of the org reads the index, as `org_readable` does for an operator's entry; never a restricted one's. |
+| `git_dir` | `str` | `''` | The directory of the entry's bare mirror and of its compiler-tier checkout, absolute, in place of the ones derived from the org, repository and namespace; a branch registered beside it names its own. |
+| `scip_checkout_dir` | `str` | `''` |  |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity, paths and indexing fields; per-branch refusals come back in `skipped`, never undoing the ones registered. |
 | `indexer` | `Literal['local', 'external']` | `'local'` | Who builds the index: `local` (this deployment clones and indexes the repository) or `external` (another Loom instance indexes it and ships the index here with code.paths_ingest). |
 | `index_namespace` | `str` | `''` | With `indexer: external`, the namespace of the indexer's own entry, which a shipment must match; blank gives the namespace a local add would get. |
@@ -1867,6 +1874,13 @@ Index another branch of a repository the caller maintains.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `branch` | `str` | required | The branch to index as a new namespace; it must exist on the remote. |
 | `inherits_trunk_access` | `bool` | `True` | Whether the new branch takes its trunk's readers (it must also be classified as the trunk is, with a join rule no stricter); false closes the new branch to the trunk's readers from creation. |
+| `forge` | `Literal['', 'forgejo', 'git'] \| None` | `None` | What the branch takes in place of the index's own; None keeps the index's. |
+| `depends_on` | `list[str] \| None` | `None` |  |
+| `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |
+| `scip_ts_projects` | `list[str] \| None` | `None` |  |
+| `org_readable` | `bool` | `False` | A branch is org-readable only when told so here, never one of a restricted index; the two directories are the branch's own. |
+| `git_dir` | `str` | `''` |  |
+| `scip_checkout_dir` | `str` | `''` |  |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2099,6 +2113,45 @@ A maintainer sets the trackers this repository reads (the registered records of 
 | `effective_within_s` | `int` | Seconds within which every process re-reads the links. |
 | `not_covering` | `list[str]` | Linked trackers that do not list this repository (they read only the repositories they name, so they answer nothing here), and the sentence that says so |
 | `warning` | `str` | One clause per `not_covering` tracker naming the repositories it reads, and one naming the registered branches that read these links too; '' when neither. |
+
+## `code.repo.update`
+
+Change what a repository added from the page (a registry entry) says about itself without changing what is indexed: where its pull requests are read from, the namespaces it depends on, whether the…
+
+`POST /v1/code.repo.update` · MCP `loom_code_repo_update` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `forge` | `Literal['', 'forgejo', 'git'] \| None` | `None` | Applies at the next pass: the history of merged pull requests reads it then. |
+| `depends_on` | `list[str] \| None` | `None` | Applies at once (the entry is read per request); `[]` clears. |
+| `org_readable` | `bool \| None` | `None` | Applies at once; only a platform admin may set it, and a restricted index is never org-readable. |
+| `access_token` | `str \| None` | `None` | A rotation of the stored token for the entry's remote. |
+| `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python', 'jvm'] \| None` | `None` | The compiler tier's producer, '' inferred; applies at the next pass, which runs the new producer. |
+| `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |
+| `scip_ts_projects` | `list[str] \| None` | `None` |  |
+| `repo` | `str \| None` | `None` | Refused with REMOVE_AND_ADD when named: each decides what is indexed. |
+| `branch` | `str \| None` | `None` |  |
+| `git_dir` | `str \| None` | `None` |  |
+| `scip_checkout_dir` | `str \| None` | `None` |  |
+| `path_prefixes` | `list[str] \| None` | `None` |  |
+| `exclude` | `list[str] \| None` | `None` |  |
+| `exclude_generated` | `bool \| None` | `None` |  |
+| `embed_exclude` | `list[str] \| None` | `None` |  |
+| `include_contrib` | `bool \| None` | `None` |  |
+| `include_contrib_paths` | `list[str] \| None` | `None` |  |
+| `ignore_file` | `str \| None` | `None` |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `repo` | `str` |  |
+| `changed` | `list[str]` | The fields written. |
+| `applies_at_once` | `list[str]` | Of `changed`: those every process applies within `effective_within_s`, and those the next ingest pass or fetch applies. |
+| `applies_next_pass` | `list[str]` |  |
+| `effective_within_s` | `int` | Seconds within which every process re-reads the entry. |
 
 ## `code.repo_group.delete`
 

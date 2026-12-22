@@ -130,6 +130,11 @@ module ClickHouse
       CODE = "BAD_CURSOR"
     end
 
+    # `BAD_DIRECTORY`: Server code
+    class BadDirectory < Error
+      CODE = "BAD_DIRECTORY"
+    end
+
     # `BAD_ENUM_FIELD`: Server code
     class BadEnumField < Error
       CODE = "BAD_ENUM_FIELD"
@@ -1100,6 +1105,11 @@ module ClickHouse
       CODE = "REMOTE_REFUSED"
     end
 
+    # `REMOVE_AND_ADD`: Server code
+    class RemoveAndAdd < Error
+      CODE = "REMOVE_AND_ADD"
+    end
+
     # `REPO_EXISTS`: Server code
     class RepoExists < Error
       CODE = "REPO_EXISTS"
@@ -1148,6 +1158,11 @@ module ClickHouse
     # `RESTRICTED_NOT_OPEN`: Server code
     class RestrictedNotOpen < Error
       CODE = "RESTRICTED_NOT_OPEN"
+    end
+
+    # `RESTRICTED_NOT_ORG_READABLE`: Server code
+    class RestrictedNotOrgReadable < Error
+      CODE = "RESTRICTED_NOT_ORG_READABLE"
     end
 
     # `RETRY_BUDGET_EXHAUSTED`: HTTP 503. 503 — this server's retries to a model or embedding provider are past their share of its first attempts, so no retry was sent.
@@ -1597,6 +1612,7 @@ module ClickHouse
       "BAD_CONFIG" => BadConfig,
       "BAD_CONSTRAINT" => BadConstraint,
       "BAD_CURSOR" => BadCursor,
+      "BAD_DIRECTORY" => BadDirectory,
       "BAD_ENUM_FIELD" => BadEnumField,
       "BAD_FIELD_NAME" => BadFieldName,
       "BAD_FIELD_VALUE" => BadFieldValue,
@@ -1791,6 +1807,7 @@ module ClickHouse
       "READS_LLM_FREE" => ReadsLlmFree,
       "RECALL_REQUIRES_FILTER" => RecallRequiresFilter,
       "REMOTE_REFUSED" => RemoteRefused,
+      "REMOVE_AND_ADD" => RemoveAndAdd,
       "REPO_EXISTS" => RepoExists,
       "REPO_FROM_CONFIG" => RepoFromConfig,
       "REPO_NAMESPACE_SHARED" => RepoNamespaceShared,
@@ -1801,6 +1818,7 @@ module ClickHouse
       "RESERVED_BLOB_KEY" => ReservedBlobKey,
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
+      "RESTRICTED_NOT_ORG_READABLE" => RestrictedNotOrgReadable,
       "RETRY_BUDGET_EXHAUSTED" => RetryBudgetExhausted,
       "ROLE_CEILING" => RoleCeiling,
       "RULE_UNCHECKABLE" => RuleUncheckable,

@@ -507,6 +507,10 @@ Raised in `server/memory/app/records.py`.
 
 Raised in `server/memory/app/recall.py`.
 
+#### `BAD_DIRECTORY`
+
+Raised in `server/code/app/repo_admin.py`.
+
 #### `BAD_ENUM_FIELD`
 
 Raised in `server/memory/app/records.py`.
@@ -1283,6 +1287,10 @@ Raised in `server/memory/app/recall.py`.
 
 Raised in `server/code/app/repo_admin.py`.
 
+#### `REMOVE_AND_ADD`
+
+Raised in `server/code/app/repo_admin.py`.
+
 #### `REPO_EXISTS`
 
 Raised in `server/code/app/repo_admin.py`.
@@ -1320,6 +1328,10 @@ Raised in `server/memory/app/context_offload.py`.
 HTTP 404, raised as `server.core.errors.NotFoundError`. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `RESTRICTED_NOT_OPEN`
+
+Raised in `server/code/app/repo_admin.py`.
+
+#### `RESTRICTED_NOT_ORG_READABLE`
 
 Raised in `server/code/app/repo_admin.py`.
 

@@ -69,8 +69,8 @@ module ClickHouse
         "code.refresh" => OpSpec.new("code.refresh", "code", "refresh", false, false, "writer", "stable", %w[org namespace agent user_id consumer expected_head wait wait_timeout_seconds].freeze, [].freeze),
         "code.reindex" => OpSpec.new("code.reindex", "code", "reindex", false, false, "admin", "experimental", %w[org namespace agent user_id consumer git_head].freeze, %w[git_head].freeze),
         "code.rename_plan" => OpSpec.new("code.rename_plan", "code", "rename_plan", true, true, "viewer", "experimental", %w[reply_chars org namespace agent user_id consumer name symbol_id new_name changed_paths include_mentions offset format include_per_item].freeze, %w[new_name].freeze),
-        "code.repo.add" => OpSpec.new("code.repo.add", "code", "repo_add", false, false, "writer", "stable", %w[org repo branch name join_policy classification access_token git_proxy_identity path_prefixes exclude exclude_generated scip_producer embed_exclude include_contrib include_contrib_paths ignore_file branches indexer index_namespace].freeze, %w[org repo].freeze),
-        "code.repo.add_branch" => OpSpec.new("code.repo.add_branch", "code", "repo_add_branch", false, false, "admin", "stable", %w[org namespace branch inherits_trunk_access].freeze, %w[org namespace branch].freeze),
+        "code.repo.add" => OpSpec.new("code.repo.add", "code", "repo_add", false, false, "writer", "stable", %w[org repo branch name join_policy classification access_token git_proxy_identity path_prefixes exclude exclude_generated scip_producer embed_exclude include_contrib include_contrib_paths ignore_file forge depends_on scip_extra_producers scip_ts_projects org_readable git_dir scip_checkout_dir branches indexer index_namespace].freeze, %w[org repo].freeze),
+        "code.repo.add_branch" => OpSpec.new("code.repo.add_branch", "code", "repo_add_branch", false, false, "admin", "stable", %w[org namespace branch inherits_trunk_access forge depends_on scip_extra_producers scip_ts_projects org_readable git_dir scip_checkout_dir].freeze, %w[org namespace branch].freeze),
         "code.repo.remote_branches" => OpSpec.new("code.repo.remote_branches", "code", "repo_remote_branches", true, true, "viewer", "stable", %w[reply_chars org repo access_token git_proxy_identity query limit].freeze, %w[org repo].freeze),
         "code.repo.remove" => OpSpec.new("code.repo.remove", "code", "repo_remove", true, false, "admin", "stable", %w[org namespace confirm].freeze, %w[org namespace].freeze),
         "code.repo.remove_all" => OpSpec.new("code.repo.remove_all", "code", "repo_remove_all", true, false, "admin", "experimental", %w[org namespace confirm namespaces].freeze, %w[org namespace namespaces].freeze),
@@ -78,6 +78,7 @@ module ClickHouse
         "code.repo.set_documents" => OpSpec.new("code.repo.set_documents", "code", "repo_set_documents", true, false, "admin", "experimental", %w[org namespace enabled paths link_template collection link_strip_prefix link_extension link_index_names path_tag_segments auto_anchors auto_anchor_exclude body_marks description tags item_descriptions include_per_item].freeze, %w[org namespace enabled].freeze),
         "code.repo.set_pr_decisions" => OpSpec.new("code.repo.set_pr_decisions", "code", "repo_set_pr_decisions", true, false, "admin", "experimental", %w[org namespace offers read_back].freeze, %w[org namespace].freeze),
         "code.repo.set_source" => OpSpec.new("code.repo.set_source", "code", "repo_set_source", true, false, "admin", "experimental", %w[org namespace tracker_namespaces].freeze, %w[org namespace tracker_namespaces].freeze),
+        "code.repo.update" => OpSpec.new("code.repo.update", "code", "repo_update", true, false, "admin", "experimental", %w[org namespace forge depends_on org_readable access_token scip_producer scip_extra_producers scip_ts_projects repo branch git_dir scip_checkout_dir path_prefixes exclude exclude_generated embed_exclude include_contrib include_contrib_paths ignore_file].freeze, %w[org namespace].freeze),
         "code.repo_group.delete" => OpSpec.new("code.repo_group.delete", "code", "repo_group_delete", true, false, "viewer", "experimental", %w[org repo_group].freeze, %w[repo_group].freeze),
         "code.repo_group.list" => OpSpec.new("code.repo_group.list", "code", "repo_group_list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org member include_per_item].freeze, [].freeze),
         "code.repo_group.set" => OpSpec.new("code.repo_group.set", "code", "repo_group_set", true, false, "viewer", "experimental", %w[org repo_group members description if_version include_per_item].freeze, %w[repo_group members].freeze),
@@ -1335,6 +1336,13 @@ module ClickHouse
         # Required: org, namespace, tracker_namespaces.
         def repo_set_source(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_source", body, fields, request_options)
+        end
+
+        # `code.repo.update` (admin, Idempotency-Key, experimental).
+        # Change what a repository added from the page (a registry entry) says about itself
+        # Required: org, namespace.
+        def repo_update(body = nil, request_options: nil, **fields)
+          call_op("code.repo.update", body, fields, request_options)
         end
 
         # `code.repo_group.delete` (viewer, Idempotency-Key, experimental).

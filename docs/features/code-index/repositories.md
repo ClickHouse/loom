@@ -265,9 +265,8 @@ Rules:
   `LOOM_JWT_SECRET` and never returned. A rotation of that secret keeps stored tokens
   usable when the operator sets `LOOM_JWT_SECRET_PREVIOUS` to the old secret and runs
   `loom secrets reseal`; a token sealed under a secret the deployment no longer holds is
-  unusable until then. Where that secret is lost, no operation takes a new token for an
-  entry: remove the entry (`code.repo.remove`, which erases its index) and add it again
-  with the token.
+  unusable until then. Where that secret is lost, `code.repo.update` takes a new token for
+  the entry ([changing a repository's settings](#changing-a-repositorys-settings)).
 - `code.repo.remove` retires the registry rows, clearing the stored token, deletes the
   namespace and erases what Loom stores in it, the `code_*` rows and any memories and
   documents, through a resumable erasure saga. Copies an external trace backend holds
@@ -341,6 +340,47 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
 
 The answer names each branch's namespace. Branches it could not add come back in
 `skipped` with the reason.
+
+### Settings an add takes
+
+`code.repo.add` and `code.repo.add_branch` take the fields an operator's entry sets in
+`LOOM_CODE_REPOS_JSON`, each stored on the entry's registry row:
+
+- `forge` (`forgejo` or `git`; blank lets the host say) decides where the entry's merged
+  pull requests are read from.
+- `depends_on` names the namespaces the entry's code calls into.
+- `scip_extra_producers` and `scip_ts_projects` name further compiler tiers and the
+  TypeScript projects of a tree whose root is not one.
+- `org_readable` lets every member of the org read the index; a restricted index is
+  never org-readable. `git_dir` and `scip_checkout_dir` name the mirror and the
+  compiler-tier checkout, absolute and inside the repositories root, in place of the
+  derived ones. A platform admin alone may name any of the three, whatever
+  `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` says.
+
+`embed_exclude` is a field of the add as well. A branch added with `code.repo.add_branch`
+takes the index's `forge`, `depends_on` and tier fields unless the call names them; it
+takes no `org_readable`, `git_dir` or `scip_checkout_dir` from the index. The other
+branches chosen in one `code.repo.add` share its `git_dir` and name no checkout.
+
+### Changing a repository's settings
+
+`code.repo.update` changes what a repository added here says about itself without
+changing what is indexed. A maintainer (role `admin` on the namespace) names the fields:
+
+| Field                                                                | Applies                                                                                                                       |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `depends_on`, `org_readable` (a platform admin's)                    | at once: every process reads the entry within `LOOM_CODE_REPOS_REFRESH_SECONDS`, this one immediately                         |
+| `forge`, `scip_producer`, `scip_extra_producers`, `scip_ts_projects` | at the next ingest pass                                                                                                       |
+| `access_token` (a rotation)                                          | at the next fetch; the new token is checked with `git ls-remote` of the entry's branch, then stored sealed and never returned |
+
+The call takes the entry's account claim without waiting, reads the row under it and
+writes only that row: another change to the entry in progress answers busy and nothing
+changes. The answer lists the fields written and when each applies.
+
+An update does not change the remote, the branch, `git_dir`, `scip_checkout_dir`, the
+paths and excludes, `embed_exclude`, the contrib and ignore-file rules or the embedding
+model: naming one is refused (`REMOVE_AND_ADD`); remove the repository and add it again.
+An operator's entry is refused (`REPO_FROM_CONFIG`): it changes in the configuration.
 
 ### An index another Loom instance builds
 
