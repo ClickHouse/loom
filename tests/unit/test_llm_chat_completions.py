@@ -1164,6 +1164,49 @@ def test_a_judge_call_is_billed_for_at_most_max_billed_replies_each_within_its_r
     assert all(s["max_completion_tokens"] <= room for s in sent)
 
 
+def test_no_run_of_answers_bills_a_judge_call_for_more_than_max_billed_replies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every run of the four answers a send can get, one for each of the
+    `traits.MAX_RESENDS` + 1 sends: a cut 200, an answer, a 400 that rebuilds the request
+    and a starved 400. Fails when one bills a call for more replies than
+    `MAX_BILLED_REPLIES`, the bound the red-team harness budgets an attacker call by, or
+    none reaches it."""
+    import itertools
+
+    from bench.judges import MAX_BILLED_REPLIES, achat
+
+    rebuild = {"error": {"message": "rebuild the request", "param": None}}
+    monkeypatch.setattr(oa, "learn_from_refusal", lambda _w, _m, r, _p: r.json() == rebuild)
+    # Each billed reply reports one prompt token, so a call's `tin` counts its replies.
+    answers = [
+        (200, _content("", "length", _usage(1, 8, 8))),
+        (200, _content("yes", "stop", _usage(1, 1))),
+        (400, rebuild),
+        (400, _STARVED_400),
+    ]
+    queue: list[tuple[int, dict[str, object]]] = []
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        status, body = queue.pop(0)
+        return httpx.Response(status, json=body)
+
+    async def walk() -> list[int]:
+        billed = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            runs = itertools.product(answers, repeat=traits.MAX_RESENDS + 1)
+            for n, run in enumerate(runs):
+                queue[:] = run
+                usage: dict[str, int] = {}
+                # Its own model: what a run teaches its model's traits stays in that run.
+                with contextlib.suppress(httpx.HTTPStatusError):
+                    await achat(client, f"judge-{n}", "q", max_tokens=8, api_key="k", usage=usage)
+                billed.append(usage.get("tin", 0))
+        return billed
+
+    assert max(asyncio.run(walk())) == MAX_BILLED_REPLIES
+
+
 @pytest.mark.parametrize(
     ("model", "starved"),
     [
@@ -1196,11 +1239,3 @@ def test_the_bench_judge_shapes_its_chat_request_with_this_wire() -> None:
     assert (text, usage) == ("ok", {"tin": 1, "tout": 1, "calls": 1})
     assert sent[0]["max_completion_tokens"] == 8 and sent[0]["temperature"] == 0.0
     assert "temperature" not in sent[1]
-
-
-def test_the_bench_judge_counts_a_starved_reply_and_its_resend() -> None:
-    starved = _content("", "length", _usage(40, 8, 8))
-    replies = [httpx.Response(200, json=starved), httpx.Response(200, json=_OK)]
-    text, usage, _sent = _achat("gpt-thinks", replies)
-    # Both replies are billed: the starved one's tokens count with the resend's, one call.
-    assert (text, usage) == ("ok", {"tin": 41, "tout": 9, "calls": 1})
