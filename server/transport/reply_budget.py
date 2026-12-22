@@ -43,14 +43,14 @@ counts the same positions; a replay whose answer digests otherwise is still serv
 its position, with `set_changed`. The digest leaves out the item fields each call counts
 anew (`ReplyShape.per_call`). The `next` repeats the call's arguments, so a large call
 spends their length on every page, and one whose arguments take more than half its page,
-with no room left beside them for an item or its text's first non-blank character, is cut
-with no `next` rather than refused. A cut an answer already carries (`cut`) is merged with
-the fit's, never replaced. Its continuation is kept only while the fit leaves whole the text
-the answer's op paged; a cut of that text also leaves out the count still to read, and the
-page then says it no longer covers the whole text (`evidence.as_partial`). A reply within
-its budget is sent as it is, unless its parker names a rest the answer does not hold (a
-parked page that read part of its list): it is cut then, as one over its budget would be,
-keeping what fits beside the continuation.
+with no room left beside them for an item or the least page of its text, is cut with no
+`next` rather than refused. A cut an answer already carries (`cut`) is merged with the
+fit's, never replaced. Its continuation is kept only while the fit leaves whole the text the
+answer's op paged; a cut of that text also leaves out the count still to read, and the page
+then says it no longer covers the whole text (`evidence.as_partial`). A reply within its
+budget is sent as it is, unless its parker names a rest the answer does not hold (a parked
+page that read part of its list): it is cut then, as one over its budget would be, keeping
+what fits beside the continuation.
 
 A cut keeps at least one item, clipped or whole, or a range's text through its first
 non-blank character (one character of a text of whitespace alone), or a page of the
@@ -571,9 +571,9 @@ async def fit_reply(
         if fit.offset is None or fit.park is not None or not fit.large_call:
             raise
         # A replay's `next` repeats the call's arguments: a large call whose page has no room
-        # for them beside an item, or its text's first non-blank character, is cut with no
-        # `next`, and is refused, for the least budget that holds the `next`, only when it
-        # holds nothing even so.
+        # for them beside an item, or the least page of its text, is cut with no `next`, and
+        # is refused, for the least budget that holds the `next`, only when it holds nothing
+        # even so.
         try:
             return await _cut(dataclasses.replace(fit, plain=True))
         except ReplyBudgetTooSmallError:
@@ -981,17 +981,23 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
     # whitespace alone, never fenced): that reply, measured whole with its continuation, is
     # the least a refusal names and the retries' floor.
     one = len(text) - len(text.lstrip()) + 1 if text.strip() else 1
+    continues = fit.text_next(1) is not None
+    if not continues and one == 1 and not text.strip():
+        # A page of whitespace alone with no continuation (`plain`, the fallback of a large
+        # replayed call) is no answer: refused, so the cut with its `next` is refused instead.
+        raise fit.refuse(fit.measure.whole(fit.payload))
     least, end = least_at(one), len(text)
-    if least > fit.chars and one > 1 and not fit.plain:
+    if least > fit.chars and one > 1 and continues:
         # Leading whitespace the page cannot hold with the character after it is paged by
-        # characters, up to that character: a blank page is never fenced, so it is measured
-        # as sent. A page too small for one blank character is refused for that floor only
-        # when a retry at it, with its margin, still cannot hold the run. A cut with no
-        # continuation (`plain`) serves no page of it, which no call could read on from.
+        # characters, up to that character, when the page after it, which holds that
+        # character alone with what it brings (its fence and the line on the markers), fits
+        # too: a blank page is never fenced, so it is measured as sent. Otherwise the cut is
+        # refused for the larger of the two pages, so a walk at that budget reads on past
+        # the whitespace. A cut with no continuation serves no page of it.
         blank = least_at(1)
-        run_reply = blank + fit.measure.text(text[1 : one - 1])
-        if blank > fit.chars:
-            raise fit.refuse(blank if run_reply > blank + MIN_MARGIN_CHARS else least)
+        after = least - fit.measure.text(text[: one - 1])
+        if max(blank, after) > fit.chars:
+            raise fit.refuse(max(blank, after))
         end = one - 1
         one, least = 1, blank
     base = least - fit.measure.text(text[:one])

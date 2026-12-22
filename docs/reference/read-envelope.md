@@ -488,9 +488,11 @@ reply budget's.
 A reply that does not fit with one item kept, whole or clipped, or its text through its
 first non-blank character, and a `whole` reply over its budget, is refused
 `422 VALIDATION_FAILED` with `detail.reason` `reply_budget_too_small`. Whitespace is never
-fenced, so a text of whitespace alone, and the whitespace that leads a text when the page
-cannot hold the first character after it, are paged by characters instead, a page of the
-leading whitespace ending where it does. The refusal carries:
+fenced, so a reply that names its continuation pages a text of whitespace alone by
+characters, and the whitespace that leads a text when the page cannot hold the first
+character after it, a page of it ending where it does; a budget too small for the page
+after that whitespace, which holds the character with what it brings (its fence and the
+line on the markers), is refused for that page. The refusal carries:
 
 | Field             | Meaning                                                                                                                                                                                                               |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -625,14 +627,15 @@ digest of the uncut answer. The handler answers as before, and the reply is serv
 that position, under a budget or with none. These fields are not for a caller to set: MCP
 listings leave them out, and only a `next` sends them. Since a `next` repeats the call, a
 large call spends its length on every page, and a call whose arguments take more than half
-its page, with no room left beside them for one item or the text's first non-blank
-character, is cut with no `next` rather than refused. A replay whose answer digests
-otherwise than the first page's is still served from its position, with `set_changed: true`:
-the answer changed between pages, so an item may be repeated or missed. The digest leaves
-out an item's age, which each call counts anew (`age_s` of `ops.incidents`, `age_seconds` of
-`session.brief_list`), so a page of an unchanged answer serves the age as of its own call
-with no `set_changed`. A replay is answered under the caller's own token, so a `next`
-another caller sends answers that caller's result, with `set_changed` when it differs.
+its page, with no room left beside them for one item or the least page of its text (through
+its first non-blank character, or a page of the whitespace before it), is cut with no `next`
+rather than refused. A replay whose answer digests otherwise than the first page's is still
+served from its position, with `set_changed: true`: the answer changed between pages, so an
+item may be repeated or missed. The digest leaves out an item's age, which each call counts
+anew (`age_s` of `ops.incidents`, `age_seconds` of `session.brief_list`), so a page of an
+unchanged answer serves the age as of its own call with no `set_changed`. A replay is
+answered under the caller's own token, so a `next` another caller sends answers that
+caller's result, with `set_changed` when it differs.
 
 An op's own cursor (`memory.search`'s `next_page`, another op's `next_cursor`) stays on a
 cut page and reads the page after the uncut answer: follow `cut.next` first, then the

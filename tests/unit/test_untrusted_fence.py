@@ -1468,18 +1468,21 @@ def test_a_copied_text_led_by_whitespace_the_page_holds_alone_serves_the_whitesp
     """A copied text led by a run of whitespace the page holds, but not with its first
     character past the run fenced and the line on the markers, is served the run, whoever
     set the budget: a blank page is never fenced, and the page ends where the run does. A
-    budget too small for one blank character is refused for that floor, and a retry at it
-    is served a page of the run."""
+    budget too small for the page after the run, which holds that character alone fenced,
+    is refused for it, and a retry at it is served a page of the run."""
     import asyncio
 
     from server.core.errors import ReplyBudgetTooSmallError
-    from server.core.read_envelope import ReplyBudget
+    from server.core.read_envelope import NextCall, ReplyBudget
     from server.operations.reply_shape import ReplyShape
     from server.transport.reply_budget import MIN_MARGIN_CHARS, Measure, fit_reply
 
     sent = Measure(whole=lambda p: len(lean_results.tool_text(None, p)), ascii=True, fenced=True)
     content = " " * 400 + "c" * 9_000
     answer = {"source_uri": "doc/harbor", "content": content, "source_class": "imported"}
+
+    def resume(_args: Any, _result: Any, kept: int) -> NextCall:
+        return NextCall(op="knowledge.get", arguments={"offset": kept})
 
     def fit(chars: int) -> Any:
         return asyncio.run(
@@ -1488,7 +1491,7 @@ def test_a_copied_text_led_by_whitespace_the_page_holds_alone_serves_the_whitesp
                 ReplyBudget(chars, bound_by),
                 op="knowledge.get",
                 args={},
-                shape=ReplyShape(kind="ranges", paths=("content",)),
+                shape=ReplyShape(kind="ranges", paths=("content",), resume=resume),
                 measure=sent,
             )
         )
@@ -1498,12 +1501,61 @@ def test_a_copied_text_led_by_whitespace_the_page_holds_alone_serves_the_whitesp
     least = refused.value.extra["min_reply_chars"]
     floor = fit(least).payload
     assert floor["content"] and not floor["content"].strip() and sent.whole(floor) <= least
-    # The reply that holds one blank character, then room for the run and a little more.
-    chars = least - MIN_MARGIN_CHARS + 399 + 10
+    # Room for the run beside what the page after it takes, not for the run with the
+    # character after it fenced.
+    chars = least - MIN_MARGIN_CHARS + 200
     served = fit(chars).payload
-    print(f"served {len(floor['content'])} at {least}, {len(served['content'])} at {chars}")
     assert served["content"] == " " * 400
     assert sent.whole(served) <= chars
+
+
+def test_a_copied_text_led_by_whitespace_is_walked_at_the_budget_a_refusal_names() -> None:
+    """Followed by `next` at the budget a refusal names, a copied text led by whitespace is
+    read to its end with no refusal: the pages of the whitespace, never fenced, and the
+    page that reaches its first character past it, fenced with the line on the markers,
+    each fit."""
+    import asyncio
+
+    from server.core.errors import ReplyBudgetTooSmallError
+    from server.core.read_envelope import ReplyBudget
+    from server.operations.reply_shape import OFFSET, ReplyShape
+    from server.transport.reply_budget import Measure, ResumeAt, fit_reply
+
+    sent = Measure(whole=lambda p: len(lean_results.tool_text(None, p)), ascii=True, fenced=True)
+    content = " " * 400 + "c" * 2_000
+    answer = {"source_uri": "doc/harbor", "content": content, "source_class": "imported"}
+    shape = ReplyShape(kind="ranges", paths=("content",), resume=OFFSET)
+
+    def fit(chars: int, args: dict[str, Any], at: ResumeAt | None) -> dict[str, Any]:
+        fitted = asyncio.run(
+            fit_reply(
+                dict(answer),
+                ReplyBudget(chars, "call"),
+                op="knowledge.get",
+                args=args,
+                shape=shape,
+                measure=sent,
+                resume_at=at,
+            )
+        )
+        return fitted.payload
+
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        fit(50, {}, None)
+    least = refused.value.extra["min_reply_chars"]
+    pages: list[dict[str, Any]] = []
+    args: dict[str, Any] = {}
+    at: ResumeAt | None = None
+    while len(pages) < 100:
+        pages.append(fit(least, args, at))
+        next_call = (pages[-1].get("cut") or {}).get("next")
+        if next_call is None:
+            break
+        args = next_call["arguments"]
+        at = ResumeAt(args["reply_offset"], args.get("reply_item_offset", 0), args.get("reply_set"))
+    assert "".join(page["content"] for page in pages) == content
+    assert all(sent.whole(page) <= least for page in pages)
+    assert any(page["content"].strip() for page in pages[:-1])
 
 
 def _named_types(annotation: object) -> Iterator[object]:
