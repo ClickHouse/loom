@@ -1380,9 +1380,14 @@ const INDEX_NAME_RULE = `Lowercase letters, digits and single hyphens between th
  *  who may READ the index in Loom (open / restricted). The token is asked for only after
  *  the remote refuses — the server probes it before writing anything
  *  (`REMOTE_REFUSED`) — or when the person says up front that the repository is private.
- *  An answer belongs to the value it was asked for: one that arrives after the Repository
- *  field changed is dropped, and a refusal's words show only while the field holds the
- *  value that was refused. A typed token stays through every edit of that field.
+ *  An answer belongs to the value it was asked for. A branch lookup's list or refusal that
+ *  arrives while the Repository field holds another value is dropped; one for a value typed
+ *  away and back is kept. An add's refusal for another value is said in a toast that names
+ *  the value, and an add that went through is applied whatever the field holds. The token
+ *  step is on screen only while the field holds the value that was refused.
+ *  A typed token is kept through every edit of the Repository field, off screen while the
+ *  value is a path. One that went to a remote goes to another only at a press: the lookup
+ *  the field starts as it loses the focus leaves it out for any remote but that one.
  *  The one user of a single-user server may name a checkout on the server's disk
  *  instead (`isPath`): it takes no token, and a refusal is shown in the server's words.
  *  Under Advanced, a name stands in each index's namespace in place of the repository's
@@ -1405,16 +1410,22 @@ export function AddRepositoryDialog({
   const [repo, setRepo] = useState("");
   const [branch, setBranch] = useState("");
   const [rule, setRule] = useState<"open" | "restricted">("open");
-  // The token field is on screen for two reasons, and no edit of the Repository field ends
-  // either. The person wants it: they pressed the offer, or typed in the field. Or a remote
-  // would not show a value without a token: kept as that value, which the step goes with.
+  // Two things put the token field on screen for a remote, and an edit of the Repository
+  // field changes neither: a path, or another remote for the second, has the field off
+  // screen, and it is back when the value is. The person wants it: they pressed the offer,
+  // or typed in the field. Or a remote would not show a value without a token: kept as that
+  // value, which the step goes with.
   const [tokenWanted, setTokenWanted] = useState(false);
   const [refusedRepo, setRefusedRepo] = useState<string | null>(null);
   const [token, setToken] = useState("");
-  // The token field takes the focus after two events, counted here: the press of the offer,
-  // which removes the offer that was pressed, and an add refused for a token, which holds
-  // the Add button that was pressed. It takes none from its mount, so a field that returns
-  // when a path becomes a remote leaves the focus in the Repository field.
+  // The remote the token last went to; none once its text changes.
+  const tokenRemote = useRef<string | null>(null);
+  // The token field takes the focus from the events that take it from where it was, counted
+  // here: the press of the offer and a lookup's refusal while the offer holds the focus,
+  // which both remove the offer, and an add refused for a token, which holds the Add button
+  // that was pressed. It takes none from its mount, so a field that returns when a path
+  // becomes a remote leaves the focus in the Repository field.
+  const offer = useRef<HTMLButtonElement>(null);
   const tokenField = useRef<HTMLInputElement>(null);
   const [tokenFocus, setTokenFocus] = useState(0);
   useEffect(() => {
@@ -1479,10 +1490,11 @@ export function AddRepositoryDialog({
   // its field is on screen.
   const showToken = !isPath && (tokenWanted || refused);
   const sentToken = showToken ? token.trim() : "";
-  /** Whether a refusal is the remote asking for a token, which opens the token step. A
-   *  path has no remote that could ask: its refusal is shown in the server's words. */
-  const wantsToken = (err: unknown) =>
-    !isPath && err instanceof ApiError && err.code === "REMOTE_REFUSED" && !token.trim();
+  /** Whether a refusal is the remote asking for a token, which opens the token step: the
+   *  call sent none (`sent`). A path has no remote that could ask: its refusal is shown in
+   *  the server's words. */
+  const wantsToken = (err: unknown, sent: string) =>
+    !isPath && err instanceof ApiError && err.code === "REMOTE_REFUSED" && !sent;
   const indexedSet = new Set((remote?.indexed ?? []).map((x) => x.branch));
   const chosen = remote ? [...picked].filter((b) => !indexedSet.has(b)) : [];
   const primary = remote
@@ -1507,14 +1519,18 @@ export function AddRepositoryDialog({
   /** Ask the remote which branches exist (the first 60 matching `q`; default and
    *  indexed always ride); a refusal becomes the token step. A search the shown page
    *  cannot answer asks the server again with the query. The answer is of the value the
-   *  call was made with: the list and the refusal are dropped once the field holds another. */
-  const lookup = async (q = "") => {
+   *  call was made with: the list and the refusal are dropped once the field holds another.
+   *  `pressed` is false for the lookup the Repository field starts as it loses the focus:
+   *  nobody pressed for it, so a token that last went to another remote stays out of it. */
+  const lookup = async (q = "", pressed = true) => {
     if (!repoValid || looking) return;
     const asked = cleanRepo;
+    const sent = pressed || tokenRemote.current === null || tokenRemote.current === asked ? sentToken : "";
+    if (sent) tokenRemote.current = asked;
     setLooking(true);
     setError(null);
     try {
-      const r = await remoteBranches(org, asked, sentToken, q);
+      const r = await remoteBranches(org, asked, sent, q);
       if (held.current !== asked) return;
       setRemote(r);
       if (!q) {
@@ -1522,10 +1538,14 @@ export function AddRepositoryDialog({
         setPicked(new Set(r.default_branch && !taken.has(r.default_branch) ? [r.default_branch] : []));
       }
     } catch (err) {
-      if (held.current !== asked) return;
-      if (wantsToken(err)) setRefusedRepo(asked);
-      else setError(humanizeError(err));
+      // What a refusal says of the server holds whatever the field holds by then.
       if (sandboxRefused(err)) onSandboxRefused?.();
+      if (held.current !== asked) return;
+      if (wantsToken(err, sent)) {
+        // The step replaces the offer: where the offer holds the focus, the field takes it.
+        if (offer.current && offer.current === document.activeElement) setTokenFocus((n) => n + 1);
+        setRefusedRepo(asked);
+      } else setError(humanizeError(err, { read: true }));
     } finally {
       setLooking(false);
     }
@@ -1564,6 +1584,7 @@ export function AddRepositoryDialog({
     e.preventDefault();
     if (!valid) return;
     const asked = cleanRepo;
+    if (sentToken) tokenRemote.current = asked;
     setBusy(true);
     setError(null);
     try {
@@ -1610,17 +1631,21 @@ export function AddRepositoryDialog({
       reset();
       onAdded();
     } catch (err) {
-      // A refusal of a value the field holds no more is dropped, as a lookup's is.
-      if (held.current !== asked) return;
+      if (sandboxRefused(err)) onSandboxRefused?.();
+      // The error line names no value. Once the field holds another, or none after Cancel,
+      // a toast that names the value says what the pressed Add came to.
+      if (held.current !== asked) {
+        toastError(`Couldn't add ${asked}`, err);
+        return;
+      }
       // The remote would not show the repository to an anonymous fetch: ask for
       // the token now, in place, instead of an error a person must decode.
-      if (wantsToken(err)) {
+      if (wantsToken(err, sentToken)) {
         setRefusedRepo(asked);
         setTokenFocus((n) => n + 1);
       } else {
         setError(humanizeError(err));
       }
-      if (sandboxRefused(err)) onSandboxRefused?.();
     } finally {
       setBusy(false);
     }
@@ -1657,11 +1682,13 @@ export function AddRepositoryDialog({
                   value={repo}
                   onChange={(v) => {
                     setRepo(v);
+                    // The list, the picks and the error are of the value that was asked.
                     setRemote(null);
                     setPicked(new Set());
+                    setError(null);
                   }}
                   onBlur={() => {
-                    if (repoValid && !remote) void lookup();
+                    if (repoValid && !remote) void lookup("", false);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
@@ -1674,16 +1701,16 @@ export function AddRepositoryDialog({
                   autoFocus
                 />
               </div>
-              <Button
+              <BusyButton
                 type="secondary"
                 htmlType="button"
                 iconLeft="git-merge"
-                loading={looking}
+                busy={looking}
                 disabled={!repoValid}
                 onClick={() => void lookup()}
               >
                 {remote ? "Refresh branches" : "Find branches"}
-              </Button>
+              </BusyButton>
               <div id="add-repo-hint" className="col-span-2 text-xs text-text-muted mt-1">
                 {isSingleUser() ? (
                   <>
@@ -1738,14 +1765,14 @@ export function AddRepositoryDialog({
                       showing {shownBranches.length} of {fmtInt(remote.total)}
                     </span>
                     {askRemote && (
-                      <Button
+                      <BusyButton
                         type="secondary"
                         htmlType="button"
-                        loading={looking}
+                        busy={looking}
                         onClick={() => void lookup(search.trim())}
                       >
                         {isPath ? "Search all branches" : "Search the remote"}
-                      </Button>
+                      </BusyButton>
                     )}
                   </div>
                 )}
@@ -1836,13 +1863,15 @@ export function AddRepositoryDialog({
                   value={token}
                   onChange={(v) => {
                     setToken(v);
+                    tokenRemote.current = null;
                     // Typed in, the field is the person's: it stays for every remote.
                     setTokenWanted(true);
                   }}
                   placeholder="host access token"
                   autoComplete="off"
+                  aria-describedby="add-token-hint"
                 />
-                <div className="text-xs text-text-muted mt-1">
+                <div id="add-token-hint" className="text-xs text-text-muted mt-1">
                   A fine-grained token with read access to Contents on this repository is enough. Stored encrypted, used
                   only to fetch, never shown again.
                 </div>
@@ -1856,6 +1885,7 @@ export function AddRepositoryDialog({
               <div className="text-xs text-text-muted">
                 A public repository needs no token; Loom asks the remote first and only asks you for one if it refuses.{" "}
                 <Button
+                  ref={offer}
                   type="empty"
                   htmlType="button"
                   onClick={() => {

@@ -692,3 +692,65 @@ for (const width of [375, 1440]) {
     });
   });
 }
+
+// Add repository by keyboard. The Repository field asks for the branches as the focus
+// leaves it, and a remote that shows nothing without a token turns the offer of a token
+// into the token step. Through the lookup and its refusal the focus stays on a control.
+const TOKEN_OFFER = "It is private — add a token now";
+
+async function openAddDialog(page: Page): Promise<{ dialog: Locator; refuse: () => void }> {
+  await installApi(page, { codeRepos: codeReposFixture() });
+  let refuse: () => void = () => {};
+  const refusal = new Promise<void>((resolve) => {
+    refuse = resolve;
+  });
+  await page.route("**/v1/code.repo.remote_branches", async (r) => {
+    await refusal;
+    await r.fulfill({
+      status: 422,
+      json: { detail: { code: "REMOTE_REFUSED", message: "the remote did not show acme/private with no token" } },
+    });
+  });
+  await page.goto("/repositories");
+  await page.getByRole("button", { name: "Add repository" }).first().click();
+  return { dialog: page.getByRole("dialog"), refuse };
+}
+
+test.describe("Add repository by keyboard, a remote that asks for a token", () => {
+  test("Find branches keeps the focus through the lookup the Repository field starts and its refusal", async ({
+    page,
+  }) => {
+    const errors = collectErrors(page);
+    const { dialog, refuse } = await openAddDialog(page);
+    const find = dialog.getByRole("button", { name: "Find branches" });
+    await dialog.getByLabel("Repository").fill("acme/private");
+    await page.keyboard.press("Tab");
+    await expect(find).toBeFocused();
+    await expect(find).toHaveAttribute("aria-busy", "true");
+    refuse();
+    await expect(dialog.getByRole("alert")).toContainText("will not show acme/private without a token");
+    await expect(find).toBeFocused();
+    expect(errors).toEqual([]);
+  });
+
+  test("the token field takes the focus from the offer that a refusal replaces", async ({ page }) => {
+    const errors = collectErrors(page);
+    const { dialog, refuse } = await openAddDialog(page);
+    await dialog.getByLabel("Repository").fill("acme/private");
+    // Find branches, the Branch field, the offer.
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("button", { name: TOKEN_OFFER })).toBeFocused();
+    refuse();
+    await expect(dialog.getByRole("alert")).toContainText("will not show acme/private without a token");
+    await expect(dialog.getByLabel("Access token")).toBeFocused();
+    expect(errors).toEqual([]);
+  });
+
+  test("the token field takes the focus at the press of the offer", async ({ page }) => {
+    const errors = collectErrors(page);
+    const { dialog } = await openAddDialog(page);
+    await dialog.getByRole("button", { name: TOKEN_OFFER }).press("Enter");
+    await expect(dialog.getByLabel("Access token")).toBeFocused();
+    expect(errors).toEqual([]);
+  });
+});
