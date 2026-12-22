@@ -13841,11 +13841,12 @@ in ClickHouse as before.
      the text before its host names no repository in the coding-agent plugins and in
      the `loom` commands that read a checkout, each from the version that carries the
      rule: its captures carry no `repo:<id>` and the lookup takes it as no candidate.
-     From that plugin version the lookup also takes no candidate from a remote that
-     holds a character that renders as nothing or white space at an end, from one
-     that starts with no scheme and holds a `://`, and from one with no scheme and no
-     brackets where a `:` stands before the last `@` of the text before its first
-     `/`. The reading and the reduction of a reference an op takes are unchanged. No
+     From that plugin version the lookup also takes no candidate from a remote whose
+     URL, as it reads it from the line `git remote -v` prints, holds a character that
+     renders as nothing or white space at an end, from one that starts with no scheme
+     and holds a `://`, and from one with no scheme and no brackets where a `:` stands
+     before the last `@` of the text before its first `/`. The reading and the
+     reduction of a reference an op takes are unchanged. No
      fleet gate. After a rollback N-1 reads
      the rows N stored as above, registers no further repository it clones on such a
      host, and stores a further entry another Loom instance indexes without the

@@ -719,10 +719,12 @@ by key, sends no prompt text and needs no code index: `prompt_pack` off and
   in a remote with no scheme, the text up to the last `@` before its first
   `/`), so a host with a login inside its
   brackets (`[git@git.example]:acme/api.git`) is not read. git reads a remote
-  as written, so a remote is no candidate either when it holds a character
-  that renders as nothing or white space at an end, when it starts with no
-  scheme and holds a `://`, or when it has no scheme and no brackets and a
-  `:` stands before the last `@` of the text before its first `/`. An index Loom matches to the checkout any other way is
+  as written, so a remote is no candidate either when its URL, as the lookup
+  reads it from the line `git remote -v` prints, holds a character that
+  renders as nothing or white space at an end (a URL stored with U+FEFF or a
+  space at an end is read without it and stays a candidate), when it starts
+  with no scheme and holds a `://`, or when it has no scheme and no brackets
+  and a `:` stands before the last `@` of the text before its first `/`. An index Loom matches to the checkout any other way is
   another repository's, and under `auto` the prompt is not sent to it: the
   `upstream` remote's or another remote's, a fork's parent's, the one
   `code_repo` names, and one whose owner and name match on another host. So a

@@ -2021,10 +2021,12 @@ index, so the switches act as follows:
     remote with no scheme, the text up to the last `@` before its first `/`), so a host
     with a login inside its brackets
     (`[git@git.example]:acme/api.git`) is not read. git reads a remote as written, so a
-    remote is no candidate either when it holds a character that renders as nothing or
-    white space at an end, when it starts with no scheme and holds a `://`, or when it
-    has no scheme and no brackets and a `:` stands before the last `@` of the text
-    before its first `/`. `/clickhouse-loom:loom-status` shows the host it
+    remote is no candidate either when its URL, as the lookup reads it from the line
+    `git remote -v` prints, holds a character that renders as nothing or white space at
+    an end (a URL stored with U+FEFF or a space at an end is read without it and stays a
+    candidate), when it starts with no scheme and holds a `://`, or when it has no
+    scheme and no brackets and a `:` stands before the last `@` of the text before its
+    first `/`. `/clickhouse-loom:loom-status` shows the host it
     read.
   - **Loom matched another repository's index to the checkout:** the prompt is not sent
     to it. That covers the `upstream` remote's index or another remote's, the index of
