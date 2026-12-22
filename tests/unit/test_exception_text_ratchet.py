@@ -50,7 +50,7 @@ BASELINE = {
     "server/auth/oidc.py": 1,
     "server/auth/routes.py": 2,
     "server/auth/scim_routes.py": 1,
-    # PyJWT's text of the event token its transmitter sent, as jwt.py's.
+    # PyJWT's text of the event token the caller posted, as jwt.py's.
     "server/auth/security_events.py": 1,
     "server/auth/self_signup.py": 1,
     "server/boot.py": 1,
