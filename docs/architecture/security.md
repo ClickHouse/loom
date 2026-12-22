@@ -1002,11 +1002,19 @@ op's role or a lower one. A repeat of the key is served the answer only once
 admitted in (`gates.idempotency_check`); a check that cannot be verified and a role name
 the build does not know do not serve it. A call that would record more than 32 checks,
 or a check of another org, stores no answer. The restricted-namespace predicates, the
-org-wide and platform roles a handler reads from the token, and a collection a handler
-reads through the sharing reads (`sharing.readable`, `sharing.roles`) record nothing. A
-stored answer whose handler admitted the caller by an org-wide or platform role is
-served to any token of the same org, subject and pinned end user that passes the role
-gate and the checks the answer records.
+org-wide and platform roles a handler reads from the token, the role map and the write
+claim a handler reads from the token itself (the membership ops, the new name of
+`collection.create`, and a new name of `namespace.register` or `namespace.restore` under
+a token with no role map), the join rule of `namespace.join`, the right of the owner a
+first write named to complete a registration, a collection a handler reads through the
+sharing reads (`sharing.readable`, `sharing.roles`) and a collection's `owner` record
+nothing. A stored answer whose handler admitted the caller by one of
+these is served to any token of the same org, subject and pinned end user that passes
+the role gate and the checks the answer records: a token whose role map does not reach
+the namespace reads the answer the first call was given, and so does a repeat of a join
+once its grant is revoked or the namespace closed; nothing is written for either.
+`grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
+stored answer (`replays=False`): its handler answers every repeat.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
 by their own rule and record it at admin; the repeat's check also asks that the token
 names the namespace, so a caller whose token does not name it has the call run. A keyed
@@ -2216,6 +2224,9 @@ device approval and refresh grants. `verified_email` is optional session metadat
 Keeper record and `loom.oauth_state` (`String DEFAULT ''`). A build without the field can
 read the record and drop it on rewrite; the receiving build treats omission as empty and
 checks the actual subject and accounts, never a guessed email or a verification exemption.
+With single sign-on off, a refresh of a grant that came through no org connection and
+carries a verified email is refused, as one that holds an identity provider token is: the
+session signed in through single sign-on, and nothing vouches for it.
 The held compare-and-set value remains the exact raw value read. A local provisioning
 outage uses the existing refresh put-back path, preserving the same token, family and
 current sealed upstream credential. Account activity and roles are still rechecked, so
@@ -4227,10 +4238,17 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
   tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
   writes it empty. A mapping or an audience change (`tracker.source.set_mapping`,
-  `tracker.source.set_audience`) writes the sealed password its row held: sealed again
-  under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it, and as it is
-  otherwise. One that neither secret opens stays in the row, and opens again under the
-  secret that sealed it.
+  `tracker.source.set_audience`) writes the sealed password its row held, sealed again
+  under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it. One that neither
+  secret opens stays in the row as it is, through an audience change too, and opens again
+  under the secret that sealed it. While it does not open, Loom builds no client for the
+  source: a process that holds none answers its namespaces as unavailable, and
+  `tracker.source.inspect` by name, `tracker.source.check` and
+  `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
+  `tracker.source.rotate` enters the credential again. A sign-in session's refresh
+  token from the identity provider is sealed the same way. When it does not open, the
+  session is refused at its next refresh and its owner signs in again, whether single
+  sign-on is on or off, and a sign-in in flight starts again.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
