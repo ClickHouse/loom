@@ -85,8 +85,17 @@ REAPPROVE_LINE: Final = (
 )
 # The fields a change prints first, the statement as its own lines; a value printed as
 # compact JSON is cut at `_VALUE_CHARS`, as the tab cuts it.
-_FIRST_FIELDS: Final = ("audience", "sql", "view", "endpoint", "params", "columns")
-_STATEMENTS: Final = frozenset({"sql", "view"})
+_FIRST_FIELDS: Final = (
+    "audience",
+    "sql",
+    "view",
+    "promql",
+    "query",
+    "endpoint",
+    "params",
+    "columns",
+)
+_STATEMENTS: Final = frozenset({"sql", "view", "promql"})
 _VALUE_CHARS: Final = 200
 # An operation's address, as a catalogue hit shows it.
 ADDRESS: Final = re.compile(r"[^/\s]+/(?:composite/[^/\s]+|[^/\s]+/[^/\s]+)")
@@ -636,8 +645,13 @@ def remove_lines(
 
 def estimate_line(call: Mapping[str, Any]) -> str:
     """What the call would read, as the source estimated it, and the estimate above which
-    the call is refused; `-` for a figure the answer does not give."""
+    the call is refused; `-` for a figure the answer does not give. A PromQL call's
+    estimate is its points per series, which the ceiling then bounds."""
     est = call.get("estimate") or {}
+    if est.get("points") is not None:
+        ceiling = est.get("ceiling", "-")
+        points = est["points"]
+        return f"estimate: {points} points per series; refused above {ceiling} points per series"
     if est.get("counts_withheld"):
         read = "counts withheld (table not attested)"
     elif not est.get("estimable"):

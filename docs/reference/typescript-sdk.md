@@ -497,6 +497,17 @@ const recentAudit = await collect(
 );
 ```
 
+`auditReads(client, input)` walks `audit.reads` the same way, following each page's
+`next.arguments` until a page answers no `next`; `auditReadsPage` reads one page. It sends no
+namespace unless the input names one, so it reads every namespace the caller administers
+([read receipts](../features/observability/audit.md#read-receipts)):
+
+```ts
+import { auditReads, collect } from "@clickhouse/loom";
+
+const receipts = await collect(auditReads(loom, { org, person: "ana@example.com" }), 200);
+```
+
 ## AI SDK adapter
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/ai-sdk` returns `AgentTools`

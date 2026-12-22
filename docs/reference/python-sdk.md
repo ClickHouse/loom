@@ -364,6 +364,12 @@ process.
   `source_link=`, `source_modified_at=` and `source_class=`; `knowledge.list` takes
   `tags_none=`; `audit.list` takes `fields=`; `deployment.health(include=[...])` adds the
   blocks named.
+- **Read receipts.** `audit.reads(...)` is an async iterator over `audit.reads`: it yields
+  each receipt and follows each page's `next.arguments` until a page answers no `next`;
+  `audit.reads_page(..., cursor=None)` returns one page. Unlike `audit.list`, it sends no
+  namespace unless one is given, so it reads every namespace the caller administers, and with
+  no `since` the server reads the last 24 hours
+  ([read receipts](../features/observability/audit.md#read-receipts)).
 - **Pages built from other documents.** `knowledge.add` and `knowledge.upsert` take
   `derived_from=`, sent only when given (`[]` ends every link); a `knowledge.bulk_add`
   entry carries it as a key, and an answer without `sources_linked` raises

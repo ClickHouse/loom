@@ -213,6 +213,31 @@
           "document",
           "document_source",
           "document_day"
+        ],
+        "reads": [
+          "since",
+          "until",
+          "namespace",
+          "actor",
+          "bot",
+          "person",
+          "source_id",
+          "item",
+          "request_id",
+          "limit"
+        ],
+        "reads_page": [
+          "since",
+          "until",
+          "namespace",
+          "actor",
+          "bot",
+          "person",
+          "source_id",
+          "item",
+          "request_id",
+          "limit",
+          "cursor"
         ]
       }
     },
@@ -319,6 +344,10 @@
           "class": "AuditOps",
           "methods": {
             "list": [
+              "body",
+              "options"
+            ],
+            "reads": [
               "body",
               "options"
             ]
