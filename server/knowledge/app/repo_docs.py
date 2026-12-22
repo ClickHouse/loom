@@ -259,7 +259,18 @@ def repo_input(input: KnowledgeSearchInput, repo_namespace: str) -> KnowledgeSea
         match=input.match,
         uri_prefix=list(input.uri_prefix),
         literal=input.literal,
-        # A model reranker would outlast this additive leg's deadline.
+        # Nor one outside its document filters; its hits are ranked, narrowed and folded
+        # as the search's are.
+        session_ids=list(input.session_ids),
+        source_classes=list(input.source_classes),
+        formats=list(input.formats),
+        block_types=list(input.block_types),
+        search_mode=input.search_mode,
+        lexical_weight=input.lexical_weight,
+        narrow_spans=input.narrow_spans,
+        collapse_sections=input.collapse_sections,
+        # A model reranker or a brute-force scan (`brute_force`) would outlast this
+        # additive leg's deadline.
         rerank="none",
         lifecycle=input.lifecycle,
         exclude=list(input.exclude),

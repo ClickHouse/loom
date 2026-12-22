@@ -1337,13 +1337,11 @@ _COUNTED = (
 
 def _counted(payload: dict[str, Any], counts: tuple[int, ...]) -> list[tuple[str, str, int]]:
     """The section, word and hits (`counts`, in `_COUNTED`'s order) of each section the
-    count line counts: those whose coverage leg served a search, and at another time the
-    memory section alone. A section the request left out, or one skipped, cut off or
-    failed, gets no count, since a zero would read as "searched, nothing found": the
-    coverage summary the text starts with names it."""
+    count line counts: those whose coverage leg served a search, at another time as
+    now. A section the request left out, or one skipped, cut off or failed, gets no
+    count, since a zero would read as "searched, nothing found": the coverage summary
+    the text starts with names it."""
     cov = payload.get("coverage") or {}
-    if cov.get("clock") is not None:
-        return [("memory", "memory", counts[0])]
     served = {leg.get("leg") for leg in cov.get("legs") or () if leg.get("state") in SERVED_STATES}
     return [
         (name, word, n) for (name, word), n in zip(_COUNTED, counts, strict=True) if name in served

@@ -1167,34 +1167,65 @@ async def test_the_answer_carries_coverage_and_no_top_level_lists(
     assert dumped["coverage"]["summary"].startswith("Searched")
 
 
-async def test_a_past_time_search_that_leaves_memory_out_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a search at another time, which reads memory alone, serves memory to a
-    request whose `sections` leave it out instead of refusing it, or refuses one whose
-    `sections` select memory."""
+def test_a_past_time_search_whose_sections_answer_none_then_is_refused() -> None:
+    """Fails when a search at another time serves a request whose `sections` hold none
+    that answers then instead of refusing it: memory at either time, documents at a
+    record time only, since they hold no validity time."""
     from datetime import UTC, datetime
 
     from server.core.errors import PastTimeUnsupportedError
-    from server.memory.app.loom_search import handler
+    from server.memory.app.loom_search.plan import instants_asked
 
-    asked: list[SearchInput] = []
-
-    async def search_at(input: SearchInput, _instants: Any) -> None:
-        asked.append(input)
-
-    monkeypatch.setattr(handler, "_search_at", search_at)
     at = datetime(2026, 1, 5, tzinfo=UTC)
     with pytest.raises(PastTimeUnsupportedError, match="sections"):
-        await handler.handle_search(
-            SearchInput(org=ORG, namespace=HOME, query="q", known_as_of=at, sections=["knowledge"])
+        instants_asked(
+            SearchInput(org=ORG, namespace=HOME, query="q", as_of=at, sections=["knowledge"]),
+            "relevance",
         )
-    assert asked == []
-    with_memory = SearchInput(
-        org=ORG, namespace=HOME, query="q", known_as_of=at, sections=["memory", "knowledge"]
-    )
-    await handler.handle_search(with_memory)
-    assert asked == [with_memory]
+    with pytest.raises(PastTimeUnsupportedError, match="sections"):
+        instants_asked(
+            SearchInput(org=ORG, namespace=HOME, query="q", known_as_of=at, sections=["profile"]),
+            "relevance",
+        )
+    for when, selected in (
+        ({"known_as_of": at}, ["knowledge"]),
+        ({"as_of": at}, ["memory", "knowledge"]),
+    ):
+        asked = SearchInput(org=ORG, namespace=HOME, query="q", sections=selected, **when)
+        assert instants_asked(asked, "relevance") is not None
+
+
+@pytest.mark.parametrize(
+    "document_filter",
+    [
+        {"session_ids": ["s1"]},
+        {"source_classes": ["asserted"]},
+        {"formats": ["sql"]},
+        {"block_types": ["paragraph"]},
+    ],
+    ids=["session_ids", "source_classes", "formats", "block_types"],
+)
+def test_a_document_filter_is_refused_at_a_validity_time_alone(
+    document_filter: dict[str, list[str]],
+) -> None:
+    """Fails when a document filter is served beside `as_of`, where memory is skipped for
+    it and documents, which hold no validity time, are not read: the answer would read
+    nothing and say it was complete. At a record time the knowledge section reads
+    documents and applies it."""
+    from datetime import UTC, datetime
+
+    from server.core.errors import PastTimeUnsupportedError
+    from server.memory.app.loom_search.plan import instants_asked
+
+    at = datetime(2026, 1, 5, tzinfo=UTC)
+    [name] = document_filter
+    with pytest.raises(PastTimeUnsupportedError, match=name):
+        instants_asked(
+            SearchInput(org=ORG, namespace=HOME, query="q", as_of=at, **document_filter),
+            "relevance",
+        )
+    asked = SearchInput(org=ORG, namespace=HOME, query="q", known_as_of=at, **document_filter)
+    assert instants_asked(asked, "relevance") is not None
 
 
 async def test_conversation_search_and_skill_list_name_unread_namespaces_in_coverage(
