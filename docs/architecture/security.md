@@ -3764,11 +3764,11 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   `dupcheck_judge_skipped` in `degraded`); a knowledge search serves its hits
   unnarrowed, naming `spans_unnarrowed` in `degraded`. `code.ask` answers from lexical
   evidence without its question's vector, naming `question_vector_dropped` in
-  `degraded`, and without its synthesis serves the cited evidence as an abstain with
-  reason `synthesis_unavailable`, naming `synthesis_skipped`. Optional legs are left out
-  as for any failure of their call, named in `degraded` too: a profile section's vector,
-  the vector leg of a code search, which then answers from its lexical leg
-  (`vector_leg_dropped`), the vector leg of `tracker.similar` and
+  `degraded`, and without its synthesis names `synthesis_skipped` in `degraded` and
+  serves the cited evidence as an abstain with reason `synthesis_unavailable`. Optional
+  legs are left out as for any failure of their call, named in `degraded` too: a profile
+  section's vector, the vector leg of a code search, which then answers from its lexical
+  leg (`vector_leg_dropped`), the vector leg of `tracker.similar` and
   `tracker.duplicate_check` and its catch-up, and the report's vector rank in
   `code.bisect_candidates`. The other legs answer. A `memory.search` or
   `knowledge.search` whose query embedding is held answers the 503, as it answers a
