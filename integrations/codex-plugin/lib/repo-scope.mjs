@@ -76,22 +76,30 @@ const HOST_ALIASES = {
 
 // A square bracket, written or percent-encoded.
 const BRACKET = /[[\]]|%5[bd]/i;
+// A character `readReference` removes from a value.
+const REMOVED = new RegExp(`[${INVISIBLE_CLASS}]`, "u");
+// A URL git hands to its HTTP transport, which takes the host after the user
+// info, whatever the user info holds.
+const HTTP = /^https?:\/\//i;
 // The brackets of the host in a value `readReference` read: after the scheme
 // of a URL, whose user info the reader has cut, and any remote-helper prefixes
 // (`<helper>::`) before it, or after the logins of `login@host:path`, and
 // before a port, a path or the end of the value. They hold what `remoteAt`
 // reads as a host in brackets: no `/`, `?`, `#`, `@` or white space.
-// A character `readReference` removes from a value.
-const REMOVED = new RegExp(`[${INVISIBLE_CLASS}]`, "u");
 const HOST_IN_BRACKETS =
   /^(?:(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*:\/\/|(?:[^@/\s[\]]+@)*)(\[[^[\]/?#@\s]*\])(?=[:/]|$)/i;
 
 /** Whether a git remote holds a square bracket anywhere but around its host,
  *  written or percent-encoded: in the user info of a URL, which
  *  `readReference` cuts, in its path, or beside the host. git reads the host
- *  of a remote by its brackets wherever they stand, and the server adds no
- *  such remote (`parse_remote` in server/code/domain/index/remote.py), so the
- *  lookup reads no host from one. git reads a remote as written, and which
+ *  of a remote it reaches over SSH by its brackets wherever they stand, and
+ *  the server adds no remote with a bracket in its path
+ *  (`parse_remote` in server/code/domain/index/remote.py), so the lookup
+ *  reads no host from one. An `http` or `https` URL is the exception for its
+ *  user info alone: git's HTTP transport takes the host after the user info,
+ *  so such a URL is tested as `readReference` read it, without its user
+ *  info, and one whose only brackets stand there keeps its host. git reads a
+ *  remote as written, and which
  *  brackets it takes as the host turns on the characters before them, so a
  *  remote with a bracket and a character `readReference` removes names no
  *  host here. In a value with no `://`, and no `/` before its first `:`, git
@@ -106,17 +114,20 @@ const HOST_IN_BRACKETS =
  *  matched before the brackets, and not from a `://` later in the value.
  *  Each pattern is anchored at the start of the value or reads it once, and
  *  each repeated run ends at a character it cannot hold (`::` or `@`). */
-export function bracketOutsideHost(remoteUrl) {
+function bracketOutsideHost(remoteUrl) {
   const remote = String(remoteUrl || "");
   if (!BRACKET.test(remote)) return false;
   if (REMOVED.test(remote)) return true;
   const read = readReference(remote);
+  const written = read && HTTP.test(remote) ? read : remote;
   const host = read.match(HOST_IN_BRACKETS);
-  if (!host) return true;
+  if (!host) return BRACKET.test(written);
   const scheme = host[0].slice(0, -host[1].length).endsWith("://");
   const after = read.slice(host[0].length);
   if (!scheme && (read !== remote || !after.startsWith(":") || /@|:\/\//.test(after))) return true;
-  return BRACKET.test(remote.replace(host[1], ""));
+  // git decodes an SSH URL before it reads the host, so an escaped bracket
+  // inside the brackets ends the host there.
+  return BRACKET.test(host[1].slice(1, -1)) || BRACKET.test(written.replace(host[1], ""));
 }
 
 /** `host/path` of a git remote's URL, lower-cased, without scheme, user, port

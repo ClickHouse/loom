@@ -815,9 +815,16 @@ test("a remote with a square bracket outside the brackets of its host names no h
     "ssh://git.example/acme%40%5Bv1.made-up%5D/api.git",
     "git@git.example:acme@[v1.made-up]:api.git",
     "https://git.example/acme/api%5D.git",
+    // In the path of an `https` URL whose user info holds one too, and in its
+    // user info behind a remote-helper prefix, which names another transport.
+    "https://ci[bot]:made-up@git.example/acme/[api].git",
+    "x-proto::https://ci[bot]@git.example/acme/api.git",
     // Beside the host.
     "https://git.example[2001:db8::1]/acme/api.git",
-    // Brackets that hold a `/`: no reader of a host takes them as one.
+    // Escaped inside the brackets of the host: git decodes the URL and ends
+    // the host at the bracket.
+    "ssh://git@[2001%5D:db8::1]/acme/api.git",
+    // Brackets that hold a `/`: `remoteAt` and the server read no host from them.
     "ssh://[v1.made-up/x]/acme/api.git",
     "git@[v1.made-up/x]:acme/api.git",
     // With no scheme, brackets that a login follows or that hold one: git
@@ -842,6 +849,8 @@ test("a remote with a square bracket outside the brackets of its host names no h
     "git.example:acme@\u200b[2001:db8::1]:acme/api.git",
     "ssh://git@\u200b[2001:db8::1]/acme/api.git",
     "ssh://git.example:+2222/acme@\u200b[2001:db8::1]/acme/api.git",
+    // With no scheme, brackets in a value whose end the reader strips.
+    "git@[2001:db8::1]:acme/api.git\u001f",
   ]) {
     assert.equal(remoteAt(url), "", url);
     assert.deepEqual(await lookup(url), [[], 0, false, false], url);
@@ -857,6 +866,12 @@ test("a remote with a square bracket outside the brackets of its host names no h
     // A remote-helper prefix stands before the scheme, and the brackets after it
     // are the host's.
     ["x-proto::https://[2001:db8::1]:8443/acme/api.git", "[2001:db8::1]/acme/api"],
+    // git's HTTP transport takes the host after the user info: a bracket there,
+    // written or percent-encoded, changes no host, named or in brackets.
+    ["https://ci[bot]:made-up@git.example/acme/api.git", "git.example/acme/api"],
+    ["https://ci%5Bbot%5D:made-up@git.example/acme/api.git", "git.example/acme/api"],
+    ["http://ci[bot]@git.example/acme/api.git", "git.example/acme/api"],
+    ["https://ci[bot]:made-up@[2001:db8::1]/acme/api.git", "[2001:db8::1]/acme/api"],
   ]) {
     assert.deepEqual(await lookup(url), [[at], 1, true, true], url);
   }

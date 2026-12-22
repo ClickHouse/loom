@@ -13493,22 +13493,20 @@ in ClickHouse as before.
      holds a percent-encoded `/` or `:`. N-1 takes such a remote where its host is a
      name. N reads a row N-1 stored with such a remote by the same key and id, adds
      no branch from it (`REMOTE_REFUSED`), and builds no URL of the Forgejo API and
-     no pull request or issue link for it; both builds hand git the remote as stored.
-     On N the provider of an entry is the one of the host its remote names, whether
-     the parser takes the remote or not, and the entry's name says it only where the
-     remote names no host (a path on the machine). N-1 reads the name wherever its
-     parser refuses the remote. So the two builds answer the same provider for a row
-     N-1 stored with such a remote, and another one for an operator's entry named
-     `owner/name` whose remote is on a host other than GitHub's and is one both
-     parsers refuse, such as a URL with a query: `github` on N-1, which reads the
-     entry's pull request history from that provider, and the host's on N (`git`
-     for a host that is none of the three public ones), which reads it as the
-     entry's `forge` says. The answer follows the build that serves the call until
-     every replica runs N. The
+     no pull request or issue link of a Forgejo entry for it; both builds hand git
+     the remote as stored.
+     On both builds the provider of an entry is the one its remote says where the
+     parser takes the remote, and the one its name says beside a remote the parser
+     refuses. One refusal differs: where N refuses a remote N-1 takes, the refusal
+     carries the provider of the host the parser read, which is the one N-1 answers,
+     so such an entry is not read by its name and the two builds answer the same
+     provider for every entry. The
      lookup of the coding-agent plugins
      reads no host from a remote with a square bracket outside the brackets of its
      host, and takes it as no candidate, from the plugin version that carries the
-     rule; the reduction that gives a capture its `repo:<id>` is unchanged, and reads
+     rule. The user info of an `http` or `https` URL is cut before that test, so a
+     bracket there changes no host. The reduction that gives a capture its
+     `repo:<id>` is unchanged, and reads
      such a remote by the text after its last `@`. No fleet gate. After a rollback N-1
      reads the rows N stored as above and registers no further repository on such a
      host.
