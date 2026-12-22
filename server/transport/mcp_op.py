@@ -354,6 +354,25 @@ _TRACKER_CREDENTIAL = _credential_instead(
     "the user enters it under Trackers on the dashboard's Repositories page"
 )
 
+
+def _org_admin_change(what: str) -> str:
+    """The refusal of a change to an org's administration that no dashboard page makes:
+    the org admin who does `what` makes it over HTTP, an SDK or the CLI."""
+    return person_decision(
+        f"over HTTP or an SDK, where an org admin {what}",
+        "the CLI's `loom call` with this operation",
+    )
+
+
+# One text for the reads of what an org trusts: its sign-in connections, token issuers
+# and mail domains.
+_ORG_TRUST_READ = operator_read("over HTTP or an SDK", "the CLI's `loom call` with this operation")
+# One text for both alias changes: the Users page makes them.
+_ALIAS_CHANGE = person_decision(
+    "in the dashboard, where an org admin opens Users → a person → Aliases",
+    "the CLI's `loom call` with this operation",
+)
+
 # What an agent does instead of an op hidden from MCP. A model that reaches
 # for one ("write two facts in one call", a locked key) would otherwise read
 # "no op reachable" plus look-alikes and guess: a help call, a grep of the
@@ -488,6 +507,18 @@ _INSTEAD: dict[str, str] = {
     "org.sso.set": _credential_instead(
         "an org admin sets the org's sign-in secret through the API or an SDK"
     ),
+    "org.sso.get": _ORG_TRUST_READ,
+    "org.sso.delete": _org_admin_change("removes the org's sign-in connection"),
+    "org.issuers.get": _ORG_TRUST_READ,
+    "org.issuers.set": _org_admin_change("registers the org's token issuers"),
+    "org.issuers.delete": _org_admin_change("removes the org's token issuers"),
+    "org.domain.add": _org_admin_change("verifies the org's mail domain"),
+    "org.domain.verify": _org_admin_change("verifies the org's mail domain"),
+    "org.domain.list": _ORG_TRUST_READ,
+    "org.domain.remove": _org_admin_change("releases the org's mail domain"),
+    "org.set_retention": _org_admin_change("sets the org's default retention"),
+    "person.alias_add": _ALIAS_CHANGE,
+    "person.alias_remove": _ALIAS_CHANGE,
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",

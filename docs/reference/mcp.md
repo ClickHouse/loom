@@ -597,9 +597,9 @@ listed nor callable over MCP: `memory.search`, which `loom_search`
 replaces, the learnings review
 queue, the conflict queue's suggestions and allowlist, snapshot and restore, policy
 administration, audit and cost dashboards, code-index ingest, adding a repository to the
-code index and setting who reads it, and the ops whose input can carry an upstream
-credential (`CREDENTIAL_INPUT_OPS`): adding a document source, whatever its credential
-mode, adding a tracker source, rotating a document or tracker source's credential,
+code index and setting who reads it, an org's administration, and the ops whose input can
+carry an upstream credential (`CREDENTIAL_INPUT_OPS`): adding a document source, whatever
+its credential mode, adding a tracker source, rotating a document or tracker source's credential,
 inspecting a tracker database, registering a query-history connection, confirming a push
 source's setup and setting an org's sign-in connection. A call to one answers `isError`
 with code `OP_NOT_ON_MCP` and what to use instead; for a credential op, where the user
@@ -608,7 +608,16 @@ toolset `memory.search` is listed and callable, and a call to any other hidden o
 `UNKNOWN_OP`. The rule for hiding an op: would a typical end user, not an operator, reach
 for it in chat? An op whose input can carry a credential is hidden whatever the answer:
 an input field marked `CREDENTIAL` keeps its op off MCP
-(`tests/unit/test_mcp_credential_ops_hidden.py`). A namespace-wide view can be hidden
+(`tests/unit/test_mcp_credential_ops_hidden.py`). An org's administration is hidden too:
+an op that changes how the org's people sign in (`org.admin.*`, `org.sso.*`,
+`org.scim.*`), which token issuers or mail domains it trusts (`org.issuers.*`,
+`org.domain.*`) or who a person is (`person.alias_*`), and an org-wide control that
+removes data (`org.set_retention`), is an administrator's act over HTTP, an SDK, the CLI
+or the dashboard, never an agent's. The reads of what an org trusts (`org.sso.get`,
+`org.issuers.get`, `org.domain.list`) are hidden with their writes; `org.retention`, which
+reads the org's default retention, stays callable. Every other op whose role is
+`org_admin` or `platform_admin` is hidden unless an agent has a use for it
+(`tests/unit/test_mcp_org_admin_ops_hidden.py`). A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
 `namespace.list_mine` callable (listed on `all` and `readonly`, through `loom_op` on
 every other toolset except `assistant`); `memory.extraction_status` (every batch queued

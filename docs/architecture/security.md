@@ -635,6 +635,23 @@ client's session, could repoint the connection and sign in through it again as a
 first-party org admin. Their reads (`org.sso.get`, `org.issuers.get`, `org.domain.list`)
 keep the op's role.
 
+**An org's administration is not served over MCP** (`_MCP_HIDDEN_OPS` in
+`server/operations/toolsets.py`). An agent that holds an org admin's own token passes
+`own_authority`, so the transport decides instead: an op that changes how an org's people
+sign in, which token issuers or mail domains it trusts or who a person is, and an org-wide
+control that removes data, is an administrator's act over HTTP, an SDK, the CLI or the
+dashboard, never an agent's. MCP serves none of the ops above, nor `org.scim.issue` and
+`org.scim.revoke`, nor `person.alias_add`, `person.alias_remove` and `person.alias_confirm`
+(an access list that names a proved alias admits the person), nor `org.set_retention` (a
+lower value deletes the older rows of every namespace that follows the org's default):
+`loom_op` and the tool name answer `OP_NOT_ON_MCP`. The reads of what an org trusts are
+hidden with their writes, since they answer its identity provider, its admin group and the
+claims a token must carry, which no agent's step needs. `org.retention` stays callable: it
+reads one value. The cost is that an org admin's agent neither shows nor changes these
+settings, and the admin runs `loom call` or the SDK. Every op whose role is `org_admin` or
+`platform_admin` is hidden from MCP, or reviewed with why an agent calls it
+(`tests/unit/test_mcp_org_admin_ops_hidden.py`).
+
 **Making and removing org admins** (`server/identity/app/org_admin_changes.py`). A platform
 admin does it in any org with `org.update` (`add_org_admin`, `remove_org_admin`), an org admin
 in its own org with `org.admin.add` and `org.admin.remove`; both run on the org's own cell
