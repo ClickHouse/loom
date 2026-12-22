@@ -216,6 +216,7 @@ def test_a_lost_word_is_owed_until_one_run_proves_every_word_owed() -> None:
     [
         "live:reader:rate_limited",
         "reader:timeout",
+        "live:reader:upstream_unavailable",
         "live:deadline",
         "deadline",
         "live:harness_error",
@@ -245,6 +246,29 @@ def test_a_run_that_could_not_judge_a_word_owes_nothing_and_keeps_its_proof(
         failed, _report(listing=("failed", unjudged), removal_evidence=kept), NOW + 3 * DAY
     )
     assert conformance.requalify_of(still, DIGEST)["words"] == ["listing"]  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        "live:reader:protocol",
+        "live:reader:mapping_changed",
+        "live:reader:denied",
+        "live:reader:tool_not_allowed",
+        "live:reader:server_off",
+        "reader:profile_refused",
+    ],
+)
+def test_a_reader_error_that_is_the_upstreams_answer_owes_a_proven_word(verdict: str) -> None:
+    """Fails when a reader error other than a transient one (a rate limit, a timeout, an
+    outage) is read as a run that could not judge the word: an upstream whose API or
+    access changed after a run proved the word would then owe nothing and raise no
+    requalify incident."""
+    proven = _run({}, _report(**_BOTH), NOW)
+    kept = _BOTH["removal_evidence"]
+    lost = _run(proven, _report(listing=("failed", verdict), removal_evidence=kept), NOW + DAY)
+    assert conformance.requalify_of(lost, DIGEST)["words"] == ["listing"]  # type: ignore[index]
+    assert lost[conformance.PROVEN_KEY]["words"] == ["removal_evidence"]
 
 
 def test_a_lost_word_drops_the_computed_rung_at_once() -> None:

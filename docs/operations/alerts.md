@@ -415,14 +415,15 @@ Causes and remedies:
   put.
 
 A run that could not judge a word stores it unproven and owes nothing, so it raises no
-incident of its own: a reader's error, an upstream rate limit included
-(`reader:<code>`, `live:reader:<code>`), the run's deadline (`deadline`,
-`live:deadline`), a harness or fixtures that could not run (`harness_error`,
-`fixtures_<rule>`), a probe that read nothing (`leak_probe:unread`: its registry, lease
-or copy read failed), and a run with no probe (`leak_probe_pending`: the source reads
-namespace-wide, its worker puts no probe, or a replica of the release before answered
-the claim). A later run whose verdict fails the word where an earlier run proved it
-owes it. A
+incident of its own: the upstream's rate limit, timeout or outage
+(`reader:rate_limited`, `reader:timeout`, `reader:upstream_unavailable`, each also under
+`live:`), the run's deadline (`deadline`, `live:deadline`), a harness or fixtures that
+could not run (`harness_error`, `fixtures_<rule>`), a probe that read nothing
+(`leak_probe:unread`: its registry, lease or copy read failed), and a run with no probe
+(`leak_probe_pending`: the source reads namespace-wide, its worker puts no probe, or a
+replica of the release before answered the claim). Any other reader error, such as
+`live:reader:protocol` or `live:reader:mapping_changed`, is the upstream's answer: like a
+live check's rule, it owes a word an earlier run proved. A
 source whose access is widened to the namespace owes `document_permissions` no longer,
 so the next report it stores clears an incident that word alone held. Each probe
 failure logs `source leak probe failed` with its case.

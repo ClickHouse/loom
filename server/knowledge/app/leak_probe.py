@@ -26,7 +26,7 @@ from server.core.ch import query_tag, sequential_reads
 from server.core.logging_config import log_value
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCanary
 from server.knowledge.app import source_access
-from server.knowledge.app.conformance import PERMISSIONS, PROBE_REASON
+from server.knowledge.app.conformance import PERMISSIONS, PROBE_REASON, PROBE_UNREAD
 from server.knowledge.domain import access_list
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_contract import WordResult
@@ -38,6 +38,9 @@ log = logging.getLogger(__name__)
 ROUTE: Final = "source_leak_probe"
 _PREFIX: Final = "loom-canary-"
 _DOMAIN: Final = "probe.invalid"
+# A probe whose own reads bound no source, held no bound or failed: no verdict, so the
+# word owes nothing (`conformance.PROBE_UNREAD`).
+_UNREAD: Final = WordResult(PERMISSIONS, "failed", PROBE_UNREAD, "")
 
 
 def new_canary() -> KnowledgeSourceWorkerCanary:
@@ -93,7 +96,7 @@ async def probe(src: KnowledgeSource, uri: str, canary: Mapping[str, str]) -> Wo
             result = await _probe(src, uri, canary)
         except Exception as e:  # noqa: BLE001 — an unreadable probe fails the word, never the commit
             log.warning("source leak probe read failed: %s", type(e).__name__)
-            result = failed("unread")
+            result = _UNREAD
     if result.outcome != "proven":
         log.warning(
             "source leak probe failed org=%s namespace=%s source=%s case=%s",
@@ -123,12 +126,12 @@ async def _probe(src: KnowledgeSource, uri: str, canary: Mapping[str, str]) -> W
     for case, reader in refused:
         read = await _read_as(src, reader, rows, candidate)
         if read is None:
-            return failed("unread")
+            return _UNREAD
         if read.admitted:
             return failed(case)
     read = await _read_as(src, member, rows, candidate)
     if read is None:
-        return failed("unread")
+        return _UNREAD
     if not read.admitted:
         return failed("member")
     return _past_bound(read.plan, read.admitted[0])
@@ -166,7 +169,7 @@ def _past_bound(plan: source_access.ReadPlan, admitted: source_access.Admitted) 
     bound = plan.document_bounds.get((evidence.namespace, evidence.source_id))
     checked = access_list.checked_time(evidence.access)
     if bound is None or checked is None:
-        return failed("unread")
+        return _UNREAD
     if plan.current_evidence(evidence, at=checked + timedelta(seconds=bound + 1)):
         return failed("stale_served")
     return WordResult(PERMISSIONS, "proven", "", "")

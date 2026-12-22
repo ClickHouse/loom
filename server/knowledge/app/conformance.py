@@ -13,10 +13,10 @@ digest, and once a day after a live one (`qualify_due`). A `document_permissions
 held until the server's leak probe of the turn's access probe confirms it
 (`leak_probe`). A run that no longer proves a word the last run that read it under the
 same digest proved sets `requalify` until a later run proves it again. A run that could
-not judge a word (a reader's error such as an upstream rate limit, the deadline, a
-harness or fixtures that could not run, a pass no probe judged) says nothing of the
-upstream and owes nothing, and a source read namespace-wide, which no probe judges, owes
-no `document_permissions`.
+not judge a word (a reader's transient error such as an upstream rate limit, the
+deadline, a harness or fixtures that could not run, a pass no probe judged) says nothing
+of the upstream and owes nothing, and a source read namespace-wide, which no probe
+judges, owes no `document_permissions`.
 
 A worker's done commit also carries the contract its spec declares (data sets, lag bounds,
 terms, credential mode), stored for the assigned digest beside the report. A contract of
@@ -86,11 +86,27 @@ MAX_REPORT_BYTES: Final = 8192
 # not a setting: a digest a turn reported on is not asked for again sooner, so a report
 # that was not stored, or failed on what a later run may not meet, costs one run a day.
 RETRY_AFTER_S: Final = 86_400
+# The failures a later run of the same spec may not meet: a live check's, which read the
+# upstream as it was then, a reader's error, fixtures as the worker found them mounted,
+# the run's deadline and a harness that could not run. A criterion's verdict on the
+# recording stands until the spec changes, `live_ops`'s `deadline:<op>` included.
+_RETRIED_PREFIXES: Final = ("live:", "reader:", "fixtures_")
+_RETRIED: Final = frozenset({"deadline", "harness_error"})
 # The failures of a run that could not judge its word, a criterion's or its live check's
-# (`live:<failure>`): a reader's error, fixtures as the worker found them mounted, the
+# (`live:<failure>`): a reader's transient error (the upstream's rate limit, its timeout
+# or its outage), fixtures as the worker found them mounted (`fixtures_<rule>`), the
 # run's deadline and a harness that could not run. None says anything of the upstream.
-_UNJUDGED_PREFIXES: Final = ("reader:", "fixtures_")
-_UNJUDGED_FAILURES: Final = frozenset({"deadline", "harness_error"})
+# Every other reader error, such as `protocol`, `mapping_changed` or `denied`, is the
+# upstream's answer: a verdict.
+_UNJUDGED_FAILURES: Final = frozenset(
+    {
+        "deadline",
+        "harness_error",
+        "reader:rate_limited",
+        "reader:timeout",
+        "reader:upstream_unavailable",
+    }
+)
 # The failures of a run whose time ran out. A reader that waits longer between requests
 # than the run's bound allows meets them on every run.
 _TIMED_OUT: Final = frozenset(
@@ -142,16 +158,13 @@ Reason = Literal["first", "retry", "request", "nightly"]
 def _unjudged_failure(reason: str) -> bool:
     """Whether a failure's `reason` says its run could not judge the word."""
     failure = reason.removeprefix("live:")
-    return failure in _UNJUDGED_FAILURES or failure.startswith(_UNJUDGED_PREFIXES)
+    return failure in _UNJUDGED_FAILURES or failure.startswith("fixtures_")
 
 
 def _retried(report: QualificationReport) -> bool:
-    """Whether the report failed a word on what a later run may not meet: a live check's
-    verdict, which read the upstream as it was then, or a run that could not judge the
-    word. A criterion's verdict on the recording stands until the spec changes,
-    `live_ops`'s `deadline:<op>` included."""
+    """Whether the report failed a word on what a later run may not meet."""
     return any(
-        r.outcome == "failed" and (r.reason.startswith("live:") or _unjudged_failure(r.reason))
+        r.outcome == "failed" and (r.reason in _RETRIED or r.reason.startswith(_RETRIED_PREFIXES))
         for r in report.results
     )
 
@@ -286,8 +299,8 @@ def requalify_of(detail: Mapping[str, Any], profile_digest: str) -> Mapping[str,
 
 def _unjudged(stored: Mapping[str, Any]) -> frozenset[str]:
     """The words the stored report holds failed by a run that could not judge them: a
-    reader's error, an upstream rate limit included, the deadline, a harness that could
-    not run or fixtures it could not read (`_unjudged_failure`), and a
+    reader's transient error, such as an upstream rate limit, the deadline, a harness
+    that could not run or fixtures it could not read (`_unjudged_failure`), and a
     `document_permissions` pass no leak probe judged, none having run, as for a source
     read namespace-wide or a turn whose claim a build without the probe answered, or its
     own reads having failed. None says anything of the upstream, so the word is stored

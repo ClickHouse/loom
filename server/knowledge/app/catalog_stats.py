@@ -692,8 +692,9 @@ async def write_contracts(srcs: Sequence[KnowledgeSource], *, budget: PassBudget
     mirror. Their newest contract rows are read in one statement across orgs, then their
     sync states one namespace at a time, from where the last pass stopped
     (`_contracts_from`), none read once `budget` is spent; then one insert of the rows
-    due. The next pass starts at the first namespace this one did not read. False when
-    one was left. The caller waits for `require_stats_fleet`."""
+    due. The next pass starts at the first namespace this one did not read, or where this
+    one started when its insert failed. False when one was left. The caller waits for
+    `require_stats_fleet`."""
     workers: dict[tuple[str, str], dict[str, KnowledgeSource]] = {}
     for s in srcs:
         if is_assigned(s):
@@ -727,8 +728,9 @@ async def write_contracts(srcs: Sequence[KnowledgeSource], *, budget: PassBudget
                         body=body,
                     )
                 )
-    pass_context.set_cursor_key(CONTRACT_CURSOR, left)
     await catalog_store.write_stats(rows)
+    # Only once the rows landed: a failed insert leaves the cursor where this pass began.
+    pass_context.set_cursor_key(CONTRACT_CURSOR, left)
     return left is None
 
 

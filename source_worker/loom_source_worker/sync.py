@@ -151,6 +151,9 @@ _COUNTS = (
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
 # What a put answers when the source holds the document at its revision afterwards.
 _PUT_HELD = frozenset({"stored", "unchanged"})
+# What a put of the access probe answers when a later turn may store it: the namespace's
+# model budget, or the cap a server of the release before counts the probe toward.
+_PROBE_PUT_AGAIN = frozenset({"over_budget", "over_cap"})
 # A reader's codes that concern one document: it is counted and the turn goes on.
 _ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied", "profile_refused"})
 # The codes a commit's `error` may name.
@@ -683,8 +686,9 @@ class _Turn:
         refusal of this one put is logged and the last commit says it was not stored;
         what ends a turn at any put ends it here, and the last commit then carries no
         report, so the next turn qualifies again rather than fail the word on a put
-        that may pass when asked again. So does `over_cap`, which only a server of the
-        release before answers for the probe, counting it toward the source's room."""
+        that may pass when asked again. So do `over_budget`, the model gateway's refusal
+        to embed it, and `over_cap`, which only a server of the release before answers
+        for the probe, counting it toward the source's room."""
         document = SyncDocument(
             id=canary["document_id"],
             title="Loom access probe",
@@ -711,7 +715,7 @@ class _Turn:
         self._canary_put = status == "stored"
         if not self._canary_put:
             log.warning("source access probe not stored: source=%r status=%s", self.source, status)
-        if status == "over_cap":
+        if status in _PROBE_PUT_AGAIN:
             self._qualification = None
 
     def _scope(self) -> dict[str, Any]:

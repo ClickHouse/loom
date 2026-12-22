@@ -173,15 +173,18 @@ async def test_a_probe_the_server_did_not_store_is_said_so_and_the_turn_goes_on(
         (LoomError("UNAVAILABLE"), "internal"),
         # A server of the release before counts the probe toward the source's room.
         ({"status": "over_cap"}, ""),
+        # The model gateway refused to embed it: the namespace's budget was spent.
+        ({"status": "over_budget"}, ""),
     ],
 )
 async def test_a_probe_put_that_may_pass_when_asked_again_sends_no_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: Any, error: str
 ) -> None:
     """Fails when a put of the probe that a later turn may store, such as one the server
-    paced or did not answer, or one a server of the release before kept out at the
-    source's cap, ends the turn with a report the server would read as a probe the
-    worker did not put, so a word an earlier run proved would be owed."""
+    paced or did not answer, one over the namespace's model budget, or one a server of
+    the release before kept out at the source's cap, ends the turn with a report the
+    server would read as a probe the worker did not put, so a word an earlier run proved
+    would be owed."""
     monkeypatch.setattr(sync.harness, "qualify", _report())
     loom, backend, digest = _server(tmp_path)
     loom.probe_answer = answer
