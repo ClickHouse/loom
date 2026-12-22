@@ -1,8 +1,8 @@
 """The commit a batch's parts name is the one the watermark moves to, so it obeys the
 rule the record's commit_sha does: 7 to 64 hex characters. Parts that name anything
 else, even text that starts with the record's id, fail the batch before any row; parts
-that spell the record's abbreviated id out in full apply and move the watermark to the
-full id."""
+that name the record's id, or spell its abbreviated id out in full, apply and move the
+watermark to the longer spelling."""
 
 from __future__ import annotations
 
@@ -53,13 +53,16 @@ async def test_parts_that_name_no_commit_id_fail_the_batch_before_any_row(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("named", [_FULL, _FULL.upper(), f" {_SHORT} "])
-async def test_parts_that_spell_the_record_s_id_apply_at_the_longer_id(
-    monkeypatch, named: str
+@pytest.mark.parametrize(
+    ("named", "want"), [(_FULL, _FULL), (_FULL.upper(), _FULL), (f" {_SHORT} ", _SHORT)]
+)
+async def test_parts_that_name_the_record_s_id_apply_at_the_longer_spelling(
+    monkeypatch, named: str, want: str
 ) -> None:
+    """The full id in either case moves the watermark to it; the record's own id,
+    padded, moves it to that id."""
     result, repo, applied = _run_one(monkeypatch, named)
     await w._run(result)
-    want = named.strip().lower()
     assert (result.batches_applied, result.errors) == (1, [])
     assert applied == [want]
     assert repo.states == [("code-py", "scip_commit_py", want)]

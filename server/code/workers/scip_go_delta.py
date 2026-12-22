@@ -45,8 +45,8 @@ in full once a window removed a module that leaves it a file that base's run wou
 module from the key: those rows hold that pass's build, so the pass owes it from a full
 run's base in the key before the first apply of its run (`_owe_whole`), and every later
 pass keeps that until a run of it builds the module in full: one that read the key
-before that write, and so ran the module from that base, leaves it owed so past its
-move, its files with rows marked stale (`_absorb`, `_keep_owed_whole`). A module whose
+before that write, and so ran the module from the commit it read there, leaves it owed
+so past its move, its files with rows marked stale (`_absorb`, `_keep_owed_whole`). A module whose
 delta applied is built, whatever line of the output names it failed. A module noted
 `unavailable` runs again when a window changes it, or with a module that failed or was
 held beside it. A module failure that no retry key names clears the watermark, so every
@@ -541,9 +541,10 @@ async def _answered(
     handed on (`_handed_on`); in a full run (`base` ""), each the tier holds a compiler row for, a
     symbol or an edge alone (`live_scip_rowed_paths`), read under the pass's claim on the
     tier's rows (`claim_tier_rows`): a pass that held them before can have written the
-    first rows of a file and stopped before its move, at the watermark's own commit an
-    apply no claim marks. A full run reads them once its harness ran (`_apply_run`,
-    `_build`), so the claim lands a little before its first apply would take it."""
+    first rows of a file and stopped before its move, at the watermark's own commit (an
+    apply no claim marks). A full run reads them once its harness ran (`_apply_run`,
+    `_build`), so the claim lands before its first apply would take it, and a full run
+    that applies nothing holds the rows from this read through its later runs' builds."""
     if not base:
         await claim_tier_rows(repo, cfg.org, cfg.namespace)
         with own_write_reads():
