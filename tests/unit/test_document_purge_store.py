@@ -775,8 +775,9 @@ async def test_the_holds_are_read_for_what_no_document_or_upload_needs(world: _W
 async def test_a_purge_stops_before_any_original_when_its_holds_cannot_be_read(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The hold read's error leaves the purge as it is: no original of the slice is
-    deleted, `loom.documents` is not reached and no address is answered done."""
+    """The hold read's error leaves the purge as it is: no original the read did not
+    answer for is deleted, `loom.documents` is not reached and no address is answered
+    done."""
     unread = RuntimeError("holds unread")
 
     async def unreadable(org: str, ns: str, shas: list[str], *, ch: Any = None) -> set[str]:

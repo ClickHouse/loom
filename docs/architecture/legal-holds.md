@@ -213,7 +213,7 @@ where one is. An original no held document names goes in a held namespace too. A
 original keeps its catalog row, its upload records and its bytes, and nothing is written
 for it.
 
-After the release a kept original goes with the version rows that name it. Where a
+A released hold keeps no original at this step, which reads active holds only. Where a
 person's erasure waits on the held document, its release runner purges the document's
 versions through the same step, which deletes the original unless something still needs
 it or a document under another active hold names it. An original no erasure waits on

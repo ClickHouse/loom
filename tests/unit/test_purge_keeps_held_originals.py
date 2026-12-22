@@ -40,7 +40,7 @@ _TABLES = (
 # Each address's first version is a row of an older month than its second, so both rows
 # are stored. In team, docs://a to docs://a4 are purged below their second version, which
 # names nothing: their first versions name X with the artifact V, then Z, W and U.
-# docs://b (X, then Y) and docs://c (Z, then Z again as a deleted head) are held by
+# docs://b (X, then Y) and docs://c (nothing, then Z as a deleted head) are held by
 # address, docs://e (U, then Y2) through its source `plans`, and docs://d is a live
 # document no hold covers (W). In the mirror, drive://m (M1, then M2) is of the source
 # `plans` and drive://n (M1, then nothing) is purged below its second version.
@@ -59,7 +59,7 @@ SETTINGS optimize_on_insert = 0 VALUES
   ('acme', 'team', 'docs://a4', ['team'], 2, 2, NULL, '2026-12-01 10:00:00', '', ''),
   ('acme', 'team', 'docs://b', ['team'], 1, 1, NULL, '2026-10-01 10:00:00', '{X}', ''),
   ('acme', 'team', 'docs://b', ['team'], 2, 2, NULL, '2026-12-01 10:00:00', '{Y}', ''),
-  ('acme', 'team', 'docs://c', ['team'], 1, 1, NULL, '2026-10-01 10:00:00', '{Z}', ''),
+  ('acme', 'team', 'docs://c', ['team'], 1, 1, NULL, '2026-10-01 10:00:00', '', ''),
   ('acme', 'team', 'docs://c', ['team'], 2, 2, '2026-12-01 10:00:00', '2026-12-01 10:00:00',
    '{Z}', ''),
   ('acme', 'team', 'docs://e', ['source:plans'], 1, 1, NULL, '2026-10-01 10:00:00', '{U}', ''),

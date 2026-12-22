@@ -357,7 +357,7 @@ async def _hold_release_residue(client: _SettingsRecorder) -> None:
 async def _held_originals(client: _SettingsRecorder) -> None:
     """A document purge's hold read: the count of the namespace's active holds, sent and
     then answered as one hold, and the originals the stored versions of its held
-    documents name."""
+    documents name. Both statements read at sequential consistency."""
 
     async def one_hold(org: str, namespace: str, *, ch: Any = None) -> int:
         await _active_count(org, namespace, ch=ch)
@@ -369,6 +369,7 @@ async def _held_originals(client: _SettingsRecorder) -> None:
     count, originals = (sql for sql, _ in client.sent)
     assert "count() AS n FROM loom.legal_holds" in count
     assert "arrayJoin([blob_path, artifact_sha256])" in originals
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
