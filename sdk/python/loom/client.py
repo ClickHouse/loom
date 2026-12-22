@@ -1299,6 +1299,34 @@ class DecisionOps:
         )
 
 
+class DelegationOps:
+    """The `delegation.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def consent_link(
+        self, body: _ops.DelegationConsentLinkBody | None = None, /, **options: Any
+    ) -> _ops.DelegationConsentLinkOutput:
+        """`delegation.consent_link`."""
+        return cast(
+            "_ops.DelegationConsentLinkOutput",
+            await self._agent.call("delegation.consent_link", body, **options),
+        )
+
+    async def grant(
+        self, body: _ops.DelegationGrantBody | None = None, /, **options: Any
+    ) -> _ops.DelegationGrantOutput:
+        """`delegation.grant`."""
+        return cast(
+            "_ops.DelegationGrantOutput",
+            await self._agent.call("delegation.grant", body, **options),
+        )
+
+
 class DeploymentOps:
     """The `deployment.*` operations."""
 
@@ -5484,6 +5512,7 @@ _GROUPS: dict[str, Any] = {
     "credentials": CredentialsOps,
     "curator": CuratorOps,
     "decision": DecisionOps,
+    "delegation": DelegationOps,
     "deployment": DeploymentOps,
     "entity": EntityOps,
     "erasure": ErasureOps,
@@ -5548,6 +5577,7 @@ class OpsClient:
     credentials: CredentialsOps
     curator: CuratorOps
     decision: DecisionOps
+    delegation: DelegationOps
     deployment: DeploymentOps
     entity: EntityOps
     erasure: ErasureOps

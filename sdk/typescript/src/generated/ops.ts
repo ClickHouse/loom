@@ -6053,6 +6053,24 @@ export interface DelegationConsentLinkOutput {
   expires_at: string; // date-time
   /** The audiences the link asks for, as each token will name them. */
   audiences?: string[];
+}
+
+export interface DelegationGrantInput {
+  /** The `state` of the consent link the bot sent. */
+  state: string;
+}
+
+export interface DelegationGrantOutput {
+  /** Where to send the person: the bot's return URL with a code and its state. */
+  redirect_url: string;
+  /** The consent's id. */
+  consent_id: string;
+  /** When the consent ends (UTC). */
+  expires_at: string; // date-time
+  /** What the consent records: each namespace and the role the person approved on it, the bot's role there cut to what the person does there themself. */
+  ns_roles: Array<[string, string]>;
+}
+
 export interface DeploymentStatusInput {
   /** The latest moves listed, at most; 1 to 200. */
   moves_limit?: number;
@@ -19919,6 +19937,12 @@ export interface TryEntry {
   usage_notes?: string | null;
   code_refs?: string[] | null;
   transitive?: boolean | null;
+  inverse?: string | null;
+  direction?: string | null;
+  authority_class?: "" | "strong" | "lead" | null;
+  from_types?: string[] | null;
+  to_types?: string[] | null;
+  attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
 }
 
@@ -22407,6 +22431,7 @@ export interface SearchQueryInput {
   exclude_tags?: string[];
   kinds_first?: string[];
   namespace_scope?: "this" | "all_mine" | null;
+  namespaces?: string[];
   known_as_of?: string | null;
   as_of?: string | null;
   since?: string | null;
@@ -22437,6 +22462,16 @@ export interface SearchQueryInput {
   collapse_documents?: boolean;
   prefer?: Array<"recent" | "current" | "authoritative">;
   rewrite?: "off" | "on";
+  search_mode?: "hybrid" | "semantic" | "lexical";
+  lexical_weight?: number;
+  narrow_spans?: boolean;
+  collapse_sections?: boolean;
+  session_ids?: string[];
+  source_classes?: string[];
+  formats?: string[];
+  block_types?: string[];
+  brute_force?: boolean;
+  rerank?: string;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -22503,6 +22538,7 @@ export interface CatalogSearchHit {
 
 export interface SearchQueryOutput {
   coverage?: Coverage | null;
+  namespaces_unread_count?: number | null;
   tracker?: Record<string, unknown> | null;
   live?: LiveSearchResults | null;
   applied?: Applied[];
@@ -24495,6 +24531,8 @@ export type OpName =
   | "delegation.grant"
   | "delegation.list"
   | "delegation.revoke"
+  | "delegation.consent_link"
+  | "delegation.grant"
   | "deployment.status"
   | "entity.decide"
   | "entity.history"
@@ -25081,6 +25119,8 @@ export interface OpMap {
   "delegation.grant": { input: DelegationGrantInput; output: DelegationGrantOutput };
   "delegation.list": { input: DelegationListInput; output: DelegationListOutput };
   "delegation.revoke": { input: DelegationRevokeInput; output: DelegationRevokeOutput };
+  "delegation.consent_link": { input: DelegationConsentLinkInput; output: DelegationConsentLinkOutput };
+  "delegation.grant": { input: DelegationGrantInput; output: DelegationGrantOutput };
   "deployment.status": { input: DeploymentStatusInput; output: DeploymentStatusOutput };
   "entity.decide": { input: EntityDecideInput; output: EntityDecideOutput };
   "entity.history": { input: EntityHistoryInput; output: EntityHistoryOutput };
@@ -25672,6 +25712,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000, appliedFields: {"audience": "audience"} },
   { name: "erasure.list", group: "erasure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"person_email": "", "reply_offset": ""} },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
+  { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
+  { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "deployment.status", group: "deployment", method: "status", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
@@ -26064,7 +26106,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"block_types": "", "collapse_documents": "", "contains": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "formats": "", "include_turns": "", "kinds": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "namespaces": "", "order": "", "recheck_permissions": "", "reply_chars": "", "session_ids": "", "since": "", "source_classes": "", "sources": "", "tags_every": "", "until": "", "uri_prefix": "", "audience": "audience"} },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"collapse_documents": "", "contains": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "include_turns": "", "kinds": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "order": "", "reply_chars": "", "since": "", "sources": "", "tags_every": "", "until": "", "uri_prefix": ""} },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"block_types": "", "collapse_documents": "", "contains": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "formats": "", "include_turns": "", "kinds": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "namespaces": "", "order": "", "reply_chars": "", "session_ids": "", "since": "", "source_classes": "", "sources": "", "tags_every": "", "until": "", "uri_prefix": ""} },
   { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },

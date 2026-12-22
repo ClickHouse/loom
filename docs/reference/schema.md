@@ -161,6 +161,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 297 tables, 8 views and 29 materialized views in the `loom` and `loom_telemetry` databases; a `loom_telemetry` object keeps its database prefix.
 299 tables, 8 views and 29 materialized views in the `loom` and `loom_telemetry` databases; a `loom_telemetry` object keeps its database prefix.
 300 tables, 8 views and 29 materialized views in the `loom` and `loom_telemetry` databases; a `loom_telemetry` object keeps its database prefix.
+301 tables, 8 views and 29 materialized views in the `loom` and `loom_telemetry` databases; a `loom_telemetry` object keeps its database prefix.
 
 #### Tables
 
@@ -256,6 +257,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `decision_proposals` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, memory_key, proposal_id)` |  |  | 1 skip index (bloom_filter) |
 | `decision_reviews` | `MergeTree` | `(org, namespace, memory_id, at)` |  |  | 1 skip index (minmax) |
 | `decision_sources` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri)` |  |  | 2 skip index (bloom_filter) |
+| `delegation_consents` | `ReplacingMergeTree(version)` | `(org, bot_id, person_id, consent_id)` |  | `toDateTime(expires_at) + toIntervalDay(365)` |  |
 | `delete_version_checks` | `ReplacingMergeTree(updated_at)` | `(org, namespace, agent, user_id, session_id, memory_key, tombstone)` |  | `created_at + toIntervalDay(30)` |  |
 | `deployment_config` | `ReplacingMergeTree(version)` | `name` |  |  |  |
 | `deployment_moves` | `ReplacingMergeTree(updated_at)` | `(move_id, role)` |  |  |  |

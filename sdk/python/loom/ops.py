@@ -197,6 +197,8 @@ OpName = Literal[
     "delegation.grant",
     "delegation.list",
     "delegation.revoke",
+    "delegation.consent_link",
+    "delegation.grant",
     "deployment.status",
     "entity.decide",
     "entity.history",
@@ -784,6 +786,8 @@ OP_NAMES: tuple[str, ...] = (
     "delegation.grant",
     "delegation.list",
     "delegation.revoke",
+    "delegation.consent_link",
+    "delegation.grant",
     "deployment.status",
     "entity.decide",
     "entity.history",
@@ -2853,6 +2857,27 @@ OPS: dict[str, OpSpec] = {
         "DelegationConsentLinkInput",
         "DelegationConsentLinkBody",
         "DelegationConsentLinkOutput",
+        True,
+        "viewer",
+        "experimental",
+        100,
+        True,
+        False,
+        replays=False,
+    ),
+    "delegation.grant": OpSpec(
+        "delegation.grant",
+        "DelegationGrantInput",
+        "DelegationGrantBody",
+        "DelegationGrantOutput",
+        False,
+        "viewer",
+        "experimental",
+        300,
+        True,
+        False,
+        replays=False,
+    ),
     "deployment.status": OpSpec(
         "deployment.status",
         "DeploymentStatusInput",
@@ -17881,6 +17906,50 @@ class DelegationAdminConsentSetOutput(TypedDict, total=False):
 
 class DelegationConsentLinkInput(TypedDict, total=False):
     "Ask for a link a person opens to approve this bot reading as them. Called by the bot"
+class DelegationConsentLinkInput(TypedDict, total=False):
+    "Ask for a link a person opens to approve this bot reading as them. Called by the bot"
+
+    org: NotRequired[Optional[str]]
+    platform_user_hint: Required[str]
+    return_url: Required[str]
+    client_state: NotRequired[str]
+    code_challenge: Required[str]
+
+
+class DelegationConsentLinkBody(TypedDict, total=False):
+    "Ask for a link a person opens to approve this bot reading as them. Called by the bot"
+
+    org: NotRequired[Optional[str]]
+    platform_user_hint: Required[str]
+    return_url: Required[str]
+    client_state: NotRequired[str]
+    code_challenge: Required[str]
+
+
+class DelegationConsentLinkOutput(TypedDict, total=False):
+    url: Required[str]
+    expires_at: Required[str]  # date-time as ISO-8601 text
+
+
+class DelegationGrantInput(TypedDict, total=False):
+    "Approve the consent a bot's link asks for, from the person's own sign-in session."
+
+    state: Required[str]
+
+
+class DelegationGrantBody(TypedDict, total=False):
+    "Approve the consent a bot's link asks for, from the person's own sign-in session."
+
+    state: Required[str]
+
+
+class DelegationGrantOutput(TypedDict, total=False):
+    redirect_url: Required[str]
+    consent_id: Required[str]
+    expires_at: Required[str]  # date-time as ISO-8601 text
+    ns_roles: Required[list[tuple[str, str]]]
+
+
 class DeploymentStatusInput(TypedDict, total=False):
     "This deployment's shape, stores, memory authority and moves (platform admin)."
 

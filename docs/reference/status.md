@@ -34,6 +34,7 @@ serves is in the [MCP reference](./mcp.md#toolsets).
 572 operations, 453 of them experimental.
 573 operations, 454 of them experimental.
 576 operations, 457 of them experimental.
+578 operations, 459 of them experimental.
 
 | Group | Stable | Experimental |
 | --- | --- | --- |
@@ -54,6 +55,7 @@ serves is in the [MCP reference](./mcp.md#toolsets).
 | `curator` | 0 | [`curator.opinions_request`](operations/curator.md#curatoropinions_request), [`curator.status`](operations/curator.md#curatorstatus) |
 | `decision` | 0 | [`decision.outcome`](operations/decision.md#decisionoutcome), [`decision.pr_block`](operations/decision.md#decisionpr_block), [`decision.precedents`](operations/decision.md#decisionprecedents), [`decision.record`](operations/decision.md#decisionrecord), [`decision.review`](operations/decision.md#decisionreview), [`decision.review_queue`](operations/decision.md#decisionreview_queue) |
 | `delegation` | 0 | [`delegation.admin_consent.list`](operations/delegation.md#delegationadmin_consentlist), [`delegation.admin_consent.revoke`](operations/delegation.md#delegationadmin_consentrevoke), [`delegation.admin_consent.set`](operations/delegation.md#delegationadmin_consentset), [`delegation.consent_link`](operations/delegation.md#delegationconsent_link), [`delegation.grant`](operations/delegation.md#delegationgrant), [`delegation.list`](operations/delegation.md#delegationlist), [`delegation.revoke`](operations/delegation.md#delegationrevoke) |
+| `delegation` | 0 | [`delegation.consent_link`](operations/delegation.md#delegationconsent_link), [`delegation.grant`](operations/delegation.md#delegationgrant) |
 | `deployment` | 0 | [`deployment.status`](operations/deployment.md#deploymentstatus) |
 | `entity` | 0 | [`entity.decide`](operations/entity.md#entitydecide), [`entity.history`](operations/entity.md#entityhistory) |
 | `erasure` | 2 | [`erasure.list`](operations/erasure.md#erasurelist), [`erasure.speaker_preview`](operations/erasure.md#erasurespeaker_preview), [`erasure.status`](operations/erasure.md#erasurestatus), [`erasure.suppressions_list`](operations/erasure.md#erasuresuppressions_list), [`erasure.suppressions_remove`](operations/erasure.md#erasuresuppressions_remove) |
@@ -117,6 +119,7 @@ default is `off`) are not listed here.
 70 boolean settings load false.
 71 boolean settings load false.
 72 boolean settings load false.
+73 boolean settings load false.
 
 | Setting | Meaning |
 | --- | --- |
@@ -124,6 +127,7 @@ default is `off`) are not listed here.
 | `LOOM_ASSISTANT_ENABLED` | Serve the assistant with its explicitly configured provider; false refuses chat. |
 | `LOOM_ASSISTANT_PROVIDER_COMPACTION` | Let the anthropic provider clear old tool results once a request's input tokens pass an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts. |
 | `LOOM_AUTH_DELEGATION_ENABLED` | Lets bots registered with delegation consented ask people for consent to read as them, records each approval and issues the tokens it allows. |
+| `LOOM_AUTH_DELEGATION_ENABLED` | Lets bots registered with delegation consented ask people for consent to read as them, and records each approval. |
 | `LOOM_CH_LOG_COMMENT_SEQ_SITE` | Append `seq@<module.function>` to the `log_comment` of a sequentially consistent read: the code that asked for it, which entered its innermost sequential scope or set the setting on the statement. |
 | `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST` | Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment` ("&lt;op> &lt;request_id>"), so query_log rows group by shape. |
 | `LOOM_CODE_CALIBRATION_ENABLED` | Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change), or holds one recorded as taken from the fixed corpus that its… |

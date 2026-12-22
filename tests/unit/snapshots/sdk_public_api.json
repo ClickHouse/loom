@@ -936,6 +936,19 @@
             ]
           }
         },
+        "delegation": {
+          "class": "DelegationOps",
+          "methods": {
+            "consent_link": [
+              "body",
+              "options"
+            ],
+            "grant": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "deployment": {
           "class": "DeploymentOps",
           "methods": {

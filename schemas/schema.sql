@@ -33,6 +33,7 @@
 -- Counts: 297 tables + 8 views + 29 materialized views.
 -- Counts: 299 tables + 8 views + 29 materialized views.
 -- Counts: 300 tables + 8 views + 29 materialized views.
+-- Counts: 301 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
@@ -54,6 +55,7 @@ CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 -- Tables (297)
 -- Tables (299)
 -- Tables (300)
+-- Tables (301)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2317,6 +2319,7 @@ CREATE TABLE IF NOT EXISTS loom.delegation_consents
     `kind` LowCardinality(String) DEFAULT 'person',
     `group_name` String DEFAULT '',
     `granted_by` String DEFAULT ''
+    `version` UInt64
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, bot_id, person_id, consent_id)
