@@ -125,6 +125,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     sync.forget_files(result, [k for k in recorded if _repository_of(k) not in named])
     start = keys.index(detail[NEXT]) if detail.get(NEXT) in keys else 0
     next_key = keys[start] if keys else ""
+    ended = False  # a repository's full listing ended on this turn
     for n, item in enumerate(items[start:] + items[:start]):
         key = str(item["id"])
         repo = _Repository(key, item, dict(kept.get(key) or {}), github.ignore_digest(item))
@@ -134,10 +135,11 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
             break
         _follow_lists(repo)
-        unchanged = result.unchanged
+        unchanged, listed = result.unchanged, repo.state.get("full_listed_at")
         go_on = await _repository(
             src, inst, by_name, repo, stored, run, result, detail=detail, released=key in released
         )
+        ended = ended or repo.state.get("full_listed_at") != listed
         if result.unchanged > unchanged:
             repo.counts["unchanged"] = result.unchanged - unchanged
         _counted(repo, copies, stored)
@@ -149,6 +151,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             break
     result.kind_state[REPOSITORIES] = kept
     result.kind_state[NEXT] = next_key
+    # The copies then hold every repository's issues as a full listing named them.
+    result.listed_whole = ended and all((kept.get(k) or {}).get("full_listed_at") for k in keys)
     return result
 
 

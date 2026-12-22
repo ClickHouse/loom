@@ -645,10 +645,12 @@ the speaker request's emails, chat member ids and names alone.
   (`github:<login>`), and no login holds a `:`, so a login made of digits never matches
   another person's numeric id. The preview does not match these keys yet: its kind is
   `authors_unkeyed`, so a `github` source is answered `no_author_ids`, and the person's
-  login given as a name finds their issues and comments by their turns' labels. Every
-  write of a `github` document goes through `native_write.write_native`, which runs the
-  speaker suppression first, so a commenter an entry matches is left out of every later
-  write and an author it matches leaves no `source_author` or `author:` tag.
+  login given as a name finds their issues and comments by their turns' labels when it
+  holds at least three letters (`person_hash.MIN_NAME_CHARS`, the least a name may hold);
+  a shorter login finds none. Every write of a `github` document goes through
+  `native_write.write_native`, which runs the speaker suppression first, so a commenter
+  an entry matches is left out of every later write and an author it matches leaves no
+  `source_author` or `author:` tag.
 - **The content test** (`server/erasure/domain/keep_out.py`). A form is an email, a login
   and its `@` mention, a chat member id's mention, raw mention and display names, a
   numeric account id's raw mention (an upstream id holding a `:`, as `github:id:<n>`,

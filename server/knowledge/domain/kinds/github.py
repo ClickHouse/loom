@@ -355,7 +355,8 @@ SPEC = KindSpec(
     document_id=document_id,
     synced_at=synced_at,
     # Each turn is keyed `uid:github:id:<n>`, a key the person preview does not match yet:
-    # a person's issues and comments are found by their login given as a name.
+    # a person's issues and comments are found by their login given as a name, which takes
+    # a login of at least `person_hash.MIN_NAME_CHARS` letters.
     authors_unkeyed=True,
 )
 

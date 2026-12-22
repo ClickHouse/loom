@@ -6,6 +6,7 @@ over the in-memory registry of the source ops' tests and the GitHub API of
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from typing import Any
 
@@ -13,6 +14,7 @@ import httpx
 import pydantic
 import pytest
 
+from server.clients import github_issues
 from server.core.errors import BadConfigError, LoomServerError, OverloadedError
 from server.knowledge.api import ops_sources
 from server.knowledge.api.models_sources import (
@@ -22,13 +24,14 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceUpdateInput,
 )
+from server.knowledge.app import source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import github
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import arg_check, mcp_op
-from tests.unit.github_issues_fake import FakeGitHub, credential, pem
+from tests.unit.github_issues_fake import INSTALLATION, FakeGitHub, at, credential, pem
 from tests.unit.test_knowledge_source_slack import _World
 from tests.unit.test_knowledge_source_slack import world as world  # the fixture
 from tests.unit.test_knowledge_sources import NS, ORG
@@ -256,6 +259,34 @@ def test_an_update_of_a_covered_private_repository_needs_no_new_attestation(
     assert (refused["reason"], refused["repositories"]) == ("private_not_attested", [API])
 
 
+def test_an_attestation_retries_when_another_update_adds_a_repository_during_its_probe(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add(key, API, SECRET, kind_options=ATTESTED)))
+    hub.repo("acme/vault", private=True)
+    covered = [(1002, SECRET), (1003, "acme/vault")]
+    added = {"private_repositories_attested": github.attestation({"at": at(0)}, covered)}
+    probe = source_probes.probe
+
+    async def _probe_while_added(*args: Any, **kw: Any) -> source_probes.Probe:
+        found = await probe(*args, **kw)
+        # Another update adds an attested private repository meanwhile.
+        row = _stored(world)
+        vault = {"type": "repository", "id": "acme/vault", "owner": "acme", "name": "vault"}
+        world.store.rows[(ORG, NS, "issues")] = dataclasses.replace(
+            row, items=[*row.items, vault], kind_options=row.kind_options | added
+        )
+        return found
+
+    monkeypatch.setattr(source_probes, "probe", _probe_while_added)
+    # An attestation alone probed the two repositories the source held: stored, it would
+    # leave the added one out.
+    with pytest.raises(OverloadedError):
+        asyncio.run(app.handle_knowledge_source_update(_update(kind_options=ATTESTED)))
+    stored = _stored(world).kind_options["private_repositories_attested"]
+    assert stored["repository_ids"] == [1002, 1003]
+
+
 def test_an_update_that_changes_items_asks_for_a_plain_sync(
     world: _World, hub: FakeGitHub, key: tuple[str, Any]
 ) -> None:
@@ -333,6 +364,15 @@ def test_an_installation_that_could_write_is_refused_naming_each_permission(
     assert world.store.rows == {}
 
 
+def test_an_installation_github_does_not_know_is_a_refused_credential(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    gone = credential(key[0], installation=INSTALLATION + 1)
+    refused = _refusal(app.handle_knowledge_source_add(_add(key, credential=gone)))
+    assert (refused["code"], refused["reason"]) == ("CREDENTIAL_REFUSED", "refused")
+    assert world.store.rows == {}
+
+
 def test_a_credential_that_is_not_an_app_s_is_refused_before_any_request(
     world: _World, hub: FakeGitHub, key: tuple[str, Any]
 ) -> None:
@@ -399,6 +439,20 @@ def test_a_probe_of_a_large_installation_answers_within_its_bound(
     assert hub.paths().count("/installation/repositories") == 3
     assert hub.paths().count("/repos/zeta/svc-00") == 1
     assert sum(budget_waits) < float(settings.knowledge_source_probe_timeout_s)
+
+
+def test_a_probe_asks_only_the_titles_it_shows(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A page of 100 issues this long passes the client's byte bound; the five newest do not.
+    for n in range(2, 31):
+        hub.issue(API, n, updated=10 + n, body="x" * 2048)
+    monkeypatch.setattr(github_issues, "PAGE_MAX_BYTES", 20 * 1024)
+    out = asyncio.run(app.handle_knowledge_source_add(_add(key, dry_run=True)))
+    assert out.probe.sample == [f"#{n} Issue {n}" for n in range(30, 25, -1)]
+    assert (out.probe.documents, out.probe.more) == (5, True)
+    [listing] = [r for r in hub.requests if r.url.path == f"/repos/{API}/issues"]
+    assert listing.url.params["per_page"] == str(source_probes.SAMPLE_TITLES)
 
 
 def test_check_answers_each_repository(

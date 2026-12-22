@@ -116,6 +116,25 @@ async def test_a_key_that_cannot_sign_or_that_github_refuses_is_a_refused_creden
         await github_issues.installation(github_feed.Application(APP_ID, INSTALLATION, other))
 
 
+async def test_an_installation_github_does_not_know_or_suspended_is_a_refused_credential(
+    fake: FakeGitHub, key: tuple[str, Any], app: github_feed.Application
+) -> None:
+    # A wrong installation id, or an App uninstalled since: GitHub answers 404.
+    gone = github_feed.Application(APP_ID, INSTALLATION + 1, key[0])
+    with pytest.raises(github_issues.CredentialRefused) as refused:
+        await github_issues.installation(gone)
+    assert refused.value.status == 404
+    path = f"/app/installations/{INSTALLATION}/access_tokens"
+    fake.queue(path, httpx.Response(403, json={"message": "This installation has been suspended"}))
+    with pytest.raises(github_issues.CredentialRefused) as refused:
+        await github_issues.installation(app)
+    assert refused.value.status == 403
+    # A 403 that is a rate limit stays one.
+    fake.queue(path, httpx.Response(403, headers={"x-ratelimit-remaining": "0"}))
+    with pytest.raises(github_issues.RateLimited):
+        await github_issues.installation(app)
+
+
 async def test_the_installation_s_repositories_are_read_page_by_page(fake: FakeGitHub) -> None:
     fake.repo_page_size = 2
     for n in range(4):

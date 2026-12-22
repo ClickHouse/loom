@@ -472,11 +472,12 @@ async def _probe_github(
     items: list[dict[str, Any]], config: dict[str, Any], credential: Credential
 ) -> Probe:
     """Mint the installation's token, refusing one that holds more than reads of issues and
-    metadata, check each item is one the installation reads, and sample the issues changed
-    last of the first item a turn reads (`GITHUB_ATTESTED`). The installation's list is read
-    as far as it names the items, a few pages at most; each repository it does not name is
-    looked up: one GitHub answers the token is read, and a private one is the
-    installation's, since the token reads no other."""
+    metadata, check each item is one the installation reads, and sample the first item a
+    turn reads (`GITHUB_ATTESTED`): a page of its SAMPLE_TITLES issues and pull requests
+    changed last, the pull requests left out. The installation's list is read as far as it
+    names the items, a few pages at most; each repository it does not name is looked up:
+    one GitHub answers the token is read, and a private one is the installation's, since
+    the token reads no other."""
     from server.clients import github_issues
     from server.knowledge.app import source_sync_github
 
@@ -512,9 +513,11 @@ async def _probe_github(
                     "repositories not readable with this installation: " + ", ".join(unreadable),
                     detail={"reason": "repository_unreadable", "repositories": unreadable},
                 )
-            read = next((k for k, r in repos.items() if _attested(r, attested)), None)
+            read = next((k for k, r in repos.items() if _turn_reads(r, attested)), None)
             page = (
-                await github_issues.issue_page(inst, read, since="", newest_first=True)
+                await github_issues.issue_page(
+                    inst, read, since="", newest_first=True, per_page=SAMPLE_TITLES
+                )
                 if read is not None
                 else None
             )
@@ -539,7 +542,7 @@ async def _probe_github(
     )
 
 
-def _attested(repo: InstalledRepo, attested: bool | Collection[int]) -> bool:
+def _turn_reads(repo: InstalledRepo, attested: bool | Collection[int]) -> bool:
     """Whether a turn reads the repository: a public one, or a private one `attested`
     covers (`GITHUB_ATTESTED`)."""
     if not repo.private:
@@ -707,10 +710,10 @@ async def probe(
     limit_s: float | None = None,
 ) -> Probe:
     """The kind's probe of `items`, with the options `config` holds (`include`, a
-    recording's provider and ids), bounded as a whole, its waits for the upstream budget
-    included, by `limit_s`, else LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S. SourceTimedOut
-    past it. `private`: a slack source of private channels (`_probe_slack`); no other kind
-    takes it."""
+    recording's provider and ids, a github source's `GITHUB_ATTESTED`), bounded as a whole,
+    its waits for the upstream budget included, by `limit_s`, else
+    LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S. SourceTimedOut past it. `private`: a slack source
+    of private channels (`_probe_slack`); no other kind takes it."""
     if private and kind != "slack":
         raise ValueError(f"a {kind} source has no private channels to probe")
     limit = float(settings.knowledge_source_probe_timeout_s if limit_s is None else limit_s)

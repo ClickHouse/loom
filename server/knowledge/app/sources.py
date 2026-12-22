@@ -3377,8 +3377,10 @@ async def _commit_update(
                 "update the current source"
             )
         _require_native(fresh)
-        # The switch alone ran no probe: it is set on the source as it is now.
-        if (plan is not None or config is not None) and _moved(fresh, src):
+        # A switch alone ran no probe: it is set on the source as it is now. An attestation
+        # probed the repositories the source held: one another change added since is not
+        # among those it covers.
+        if (plan is not None or config is not None or completed) and _moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
         if config is not None:
             from server.knowledge.app import source_controls  # it imports this module

@@ -2202,8 +2202,10 @@ When a full listing of a source shown to every reader of its namespace completes
 reads the fields its copies carry, the copies that listing left, without holding up the
 listing. A field an example relies on that none of them carries is missing and flags the
 card. An incremental turn reads only what changed, so it changes no verdict, and a field
-only a few copies carry is not missing. A mirrored source's fields are not read, since
-they would come from its mirror.
+only a few copies carry is not missing. A `github` source lists each repository whole at
+its own times, so its fields are read after a turn that ends one of those listings, once
+every repository has had one. A mirrored source's fields are not read, since they would
+come from its mirror.
 
 `knowledge.catalog` with the `probe` part answers the card's `examples`, the last run in
 `probe` (`ran_at`, `failing`, `hit_at_1`, and each example's `outcome`, `card_rank` and
@@ -3682,9 +3684,9 @@ source's next sync writes it.
 
 ### Creation date and author
 
-A document a source of a native kind (`gdrive`, `linear`, `notion`, `recording`,
-`slack`) writes carries in its `metadata` what the store says of the item itself, each
-key only when the store names it:
+A document a source of a native kind (`gdrive`, `github`, `linear`, `notion`,
+`recording`, `slack`) writes carries in its `metadata` what the store says of the item
+itself, each key only when the store names it:
 
 | Key                 | Value                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

@@ -21,7 +21,7 @@ from server.knowledge.domain import kinds
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.settings import settings
-from tests.unit.github_issues_fake import FakeGitHub, at, credential, pem
+from tests.unit.github_issues_fake import INSTALLATION, FakeGitHub, at, credential, pem
 from tests.unit.test_knowledge_source_sync import _detail, _source, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.upstream_budget_fake import FakeBudgets
@@ -330,6 +330,21 @@ def test_an_installation_that_could_write_fails_the_turn_naming_the_permission(
     detail = _detail(world)
     assert detail["status"] == "credential_invalid"
     assert detail["error"] == "write permission: issues:write"
+    assert world.upserts == []
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_an_installation_github_refuses_fails_the_turn_as_a_credential_to_rotate(
+    world: _World, hub: FakeGitHub, status: int
+) -> None:
+    # 404: no such installation of the App, or it was uninstalled; 403: it is suspended.
+    path = f"/app/installations/{INSTALLATION}/access_tokens"
+    hub.queue(path, httpx.Response(status, json={"message": "refused"}))
+    hub.issue(API, 1, updated=10)
+    _sync()
+    detail = _detail(world)
+    assert detail["status"] == "credential_invalid"
+    assert detail["error"] == f"github installation: http_{status}"
     assert world.upserts == []
 
 
@@ -834,3 +849,26 @@ def test_a_credential_no_root_opens_is_logged_for_the_operator(
         _sync()
     assert _detail(world)["status"] == "credential_invalid" and hub.requests == []
     assert any("opens under no root" in r.getMessage() for r in caplog.records)
+
+
+def test_a_turn_that_leaves_every_repository_listed_whole_reads_the_source_s_fields(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded: list[int] = []
+    monkeypatch.setattr(
+        source_sync.catalog_probe,
+        "record_fields",
+        lambda _src, *, read: recorded.append(read),
+    )
+    hub.issue(API, 1, updated=10)
+    hub.comment(API, 1, body="First.")
+    hub.issue(WEB, 2, updated=10)
+    hub.queue("/graphql", httpx.Response(502))
+    _sync()
+    # The issue of acme/api waits on its comments: that repository is not listed whole.
+    assert "full_listed_at" not in _repositories(world)[API] and recorded == []
+    _sync()
+    assert len(recorded) == 1 and recorded[0] > 0
+    _sync()
+    # No full listing was due, so none ended: the fields stand.
+    assert len(recorded) == 1

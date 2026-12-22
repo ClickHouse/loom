@@ -243,19 +243,27 @@ async def installation(app: github_feed.Application) -> Installation:
     """A token for the whole installation, with the permissions it holds. PermissionRefused
     naming every permission beyond read (UNRECOGNISED_PERMISSION for a name of another
     shape), MissingPermission naming each missing read of issues or metadata (both, when it
-    states none), CredentialRefused when the key cannot sign or GitHub refuses it."""
+    states none), CredentialRefused when the key cannot sign or GitHub refuses it: a 401, a
+    404 (no such installation of the App, or the App was uninstalled) or a 403 that is no
+    rate limit (a suspended installation)."""
     try:
         assertion = github_feed.app_assertion(app)
     except github_values.FeedInputError:
         raise CredentialRefused("github installation: the key cannot sign an assertion") from None
-    data, _ = await _send(
-        "POST",
-        f"{API}/app/installations/{app.installation_id}/access_tokens",
-        assertion,
-        "token",
-        "github installation",
-        ok=201,
-    )
+    try:
+        data, _ = await _send(
+            "POST",
+            f"{API}/app/installations/{app.installation_id}/access_tokens",
+            assertion,
+            "token",
+            "github installation",
+            ok=201,
+        )
+    except VendorError as e:
+        # `_send` tells a rate limit apart first: a 403 or a 404 left is the credential's.
+        if e.status not in (403, 404):
+            raise
+        raise CredentialRefused(str(e), status=e.status) from None
     token = data.get("token") if isinstance(data, dict) else None
     if not isinstance(token, str) or not token:
         raise VendorError("github installation: no token in the answer")

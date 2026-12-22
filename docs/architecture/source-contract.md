@@ -716,16 +716,18 @@ that the answer says nothing of what matched, and the probe reads it as any read
 `no_hit`.
 
 A source's fields come from the server, not from its worker. At the end of a full
-listing that completed (a worker's `done` commit of a whole listing, or a native turn
-that was full, complete and `ok`), `catalog_probe.record_fields` starts a task that reads
-the distinct tag prefixes of the source's live copies and keeps them in its fields row,
-so neither the commit's answer nor the sync turn waits for the read. After such a
-listing those copies are the documents it listed, the unchanged ones a worker did not
-send included, so a field only unchanged documents carry is never flagged as missing.
-An example field outside that set is missing. When it changes the verdict, or the last
-probe flags the card, the examples run again, so a card flagged before its source's
-first listing clears once that listing ends. A mirrored source's fields are not read:
-the governance figures are public and nothing of a mirror leaves it.
+listing that completed (a worker's `done` commit of a whole listing, a native turn that
+was full, complete and `ok`, or a complete and `ok` `github` turn that ended a
+repository's full listing once every repository has had one: `TurnResult.listed_whole`),
+`catalog_probe.record_fields` starts a task that reads the distinct tag prefixes of the
+source's live copies and keeps them in its fields row, so neither the commit's answer
+nor the sync turn waits for the read. After such a listing those copies are the
+documents it listed, the unchanged ones a worker did not send included, so a field only
+unchanged documents carry is never flagged as missing. An example field outside that set
+is missing. When it changes the verdict, or the last probe flags the card, the examples
+run again, so a card flagged before its source's first listing clears once that listing
+ends. A mirrored source's fields are not read: the governance figures are public and
+nothing of a mirror leaves it.
 
 A probe row that flags its card is an `ops.incidents` incident of kind `source_contract`
 with reason `card_probe_failing`, in the same statement as `deletion_lag`

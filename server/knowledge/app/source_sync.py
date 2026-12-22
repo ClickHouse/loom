@@ -555,6 +555,10 @@ class TurnResult:
     # The turn began a walk that lists the source in full over many turns (a Slack
     # channel's): like a full turn, it starts a full listing (`changes_from`).
     walk_began: bool = False
+    # A kind that lists each item whole at its own times (github): this turn ended such a
+    # listing, and every item has had one, so the copies' fields are read as after a full
+    # listing (`catalog_probe.record_fields`).
+    listed_whole: bool = False
     # A kind's own bookkeeping, written into the sync state as it is.
     kind_state: dict[str, Any] = field(default_factory=dict)
     # A mirrored source's mirror, once its turn knows it: the state the turn derived
@@ -1519,7 +1523,7 @@ async def _sync_turn(
         if turn.status != "ok":
             _mirror_failure(src, result)
         return turn
-    if turn.full and turn.complete and turn.status == "ok":
+    if (turn.full or turn.listed_whole) and turn.complete and turn.status == "ok":
         # Past the turn's lease, read beside the pass: the fields of the copies a whole
         # listing left.
         catalog_probe.record_fields(src, read=turn.documents_seen)
@@ -3649,22 +3653,20 @@ async def write_document(
     suppressor: suppression.Suppressor | None = None,
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime`, with an original its
-    `mimeType`, and what the upstream says of it: `createdTime`, `author` and
-    `item_type`, each stamped when known (`source_fields.stamped`); a chat item's
-    `channel_name`) at `uri` in the source's home (`domain.home`) with
-    `knowledge.upsert`, as the sync worker: tagged `source-kind:design_doc`,
-    `source:<name>`, in a mirror `source-id:<id>`, its kind's own tags (`kind_tags`), and
-    the managed tags of its card and
-    facets (`card_tags.stamp`: a served source's `repo:<id>` among them), class
-    `imported`, with the source's kind and name, the item's id and revision and the
-    conversion in its metadata, and the permission list its turn read (`unread` outside a
-    mirror). The item's link at the store
-    (`webViewLink`) and its change time (`modifiedTime`) are the document's source link
-    and source date when a write would store them (`source_fields`); an item whose link
-    or revision is not one is written without. False, writing nothing, when another
-    writer took the address, or the source's exclusion list came to name it, while the
-    item was fetched: the check before the fetch is seconds old by now. `hidden`: the
-    passages an extracted file hid, stored with the text; its description is taken from
+    `mimeType`, and what the upstream says of it: `createdTime`, `author` and `item_type`,
+    each stamped when known (`source_fields.stamped`); a chat item's `channel_name`) at
+    `uri` in the source's home (`domain.home`) with `knowledge.upsert`, as the sync worker:
+    tagged `source-kind:design_doc`, `source:<name>`, in a mirror `source-id:<id>`, its
+    kind's own tags (`kind_tags`), and the managed tags of its card and facets
+    (`card_tags.stamp`: a served source's `repo:<id>` among them), class `imported`, with
+    the source's kind and name, the item's id and revision and the conversion in its
+    metadata, and the permission list its turn read (`unread` outside a mirror). The item's
+    link at the store (`webViewLink`) and its change time (`modifiedTime`) are the
+    document's source link and source date when a write would store them (`source_fields`);
+    an item whose link or revision is not one is written without. False, writing nothing,
+    when another writer took the address, or the source's exclusion list came to name it,
+    while the item was fetched: the check before the fetch is seconds old by now. `hidden`:
+    the passages an extracted file hid, stored with the text; its description is taken from
     the text without them. `turn_map`: a meeting or chat item's, stored after its row
     (`discussion_writes.write_item`). `source_date`: the item's time, stored as the source
     date instead of `modifiedTime`. `description`: stored as given instead of one taken

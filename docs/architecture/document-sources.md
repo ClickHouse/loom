@@ -4019,10 +4019,12 @@ installation of a GitHub App that the deployment's operator creates and installs
   login of digits, which the code plane's change history keys as `github:<login>`. A bot
   or App account is marked non-human. The person preview does not match these keys yet
   (`KindSpec.authors_unkeyed`): it answers a `github` source `no_author_ids`, and a
-  person's login given as a name finds their issues and comments by their turns' labels.
-  Every write goes through `native_write.write_native`, which runs the speaker
-  suppression, so a person erasure's keep-out leaves the turns of a person it names out
-  of every later write ([speaker erasure](speaker-erasure.md)).
+  person's login given as a name finds their issues and comments by their turns' labels
+  when it holds at least three letters, the least a name may hold
+  (`person_hash.MIN_NAME_CHARS`); a shorter login finds none. Every write goes through
+  `native_write.write_native`, which runs the speaker suppression, so a person erasure's
+  keep-out leaves the turns of a person it names out of every later write
+  ([speaker erasure](speaker-erasure.md)).
 - **The listing.** Each repository is listed by `updated_at`, oldest first, from its
   stamp (`since`, which GitHub reads inclusively). Each later page is a new listing from
   one second before the newest `updated_at` the page before reached, the issues it names
@@ -4049,21 +4051,23 @@ installation of a GitHub App that the deployment's operator creates and installs
 - **Full listings.** A listing by `since` names only issues changed after the stamp, so
   an issue that did not change, such as one whose write a required suite held and has
   since passed, or one given up before a full sync request, is reached by a full listing
-  alone. After
-  its listing of changes, a repository is listed whole when its last full listing is
-  older than `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`, a full sync was asked
-  for after it began, its ignore lists changed, or a held issue of it was released. Once
-  due it holds `phase: list` until it reaches its end, so a listing of changes that waits
-  on an issue, or a pass that cuts it, leaves it for a later turn; it keeps its own cursor
-  (`full_since`, moved as the stamp is) and its start (`full_started_at`), which is what
-  it records once it ends, and an unchanged issue still costs no fetch. A full sync asked
-  for after that start lists the repository again from its first issue, since the pages
-  before were read before the request. Each full listing that starts after one completed
-  gives the repository's given-up issues one more try (`retry_granted_for`), so a failure
-  that passed is not left in place until the issue changes. A listing from no stamp, as a
-  repository's first, is a full one once it reaches its end, from its start
-  (`first_listing_at`), however many turns it takes; a full sync asked for after that
-  start lists the repository whole after it.
+  alone. After its listing of changes, a repository is listed whole when its last full
+  listing is older than `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`, a full sync
+  was asked for after it began, its ignore lists changed, or a held issue of it was
+  released. Once due it holds `phase: list` until it reaches its end, so a listing of
+  changes that waits on an issue, or a pass that cuts it, leaves it for a later turn; it
+  keeps its own cursor (`full_since`, moved as the stamp is) and its start
+  (`full_started_at`), which is what it records once it ends, and an unchanged issue
+  still costs no fetch. A full sync asked for after that start lists the repository again
+  from its first issue, since the pages before were read before the request. Each full
+  listing that starts after one completed gives the repository's given-up issues one more
+  try (`retry_granted_for`), so a failure that passed is not left in place until the
+  issue changes. A listing from no stamp, as a repository's first, is a full one once it
+  reaches its end, from its start (`first_listing_at`), however many turns it takes; a
+  full sync asked for after that start lists the repository whole after it. A complete,
+  `ok` turn that ends a repository's full listing, once every repository has had one,
+  reads the copies' fields for the card's examples (`TurnResult.listed_whole`), as a full
+  listing of another kind does.
 - **Per-repository state.** The sync state's `github_repositories` holds, by
   repository, its id, status (`ok`, `no_access` or `rate_limited` here), reason, the
   end of a rate limit's pause, the start of its last listing that reached its end
@@ -4095,20 +4099,22 @@ installation of a GitHub App that the deployment's operator creates and installs
   `github.rate_limit_answer` reads for the code plane's client too), or a GraphQL
   `RATE_LIMITED` error, is observed as a 429 with `retry-after`, so the budget pauses,
   and ends the turn `rate_limited`.
-- **Private repositories.** A private repository's audience is its collaborators, which
-  a namespace's readers are not, so it is read only on a person's statement that they
-  are its intended audience: the person-only kind option
-  `private_repositories_attested`. An add whose probe finds a private repository, or an
-  update that adds or changes one the stored attestation does not cover, without the
-  option sent in that call, is refused `BAD_CONFIG` with reason `private_not_attested`,
-  naming each in `repositories`: an attestation covers the repositories it was given
-  for, never a later one. A dry run answers each repository's `private` instead. A
-  probe's sample is read from the first repository a turn would read, public or covered
-  by the attestation stored or given in the call, so neither a dry run nor a check shows
-  a title of a private repository no attestation covers. One
-  given on update covers every repository the source then holds, all of which are
-  probed for it, and that probe is the answer's. The source stores when it was given,
-  GitHub's ids of the private repositories it covered, and their SHA-256
+- **Private repositories.** A private repository's audience is its collaborators, which a
+  namespace's readers are not, so it is read only on a person's statement that they are
+  its intended audience: the person-only kind option `private_repositories_attested`. An
+  add whose probe finds a private repository, or an update that adds or changes one the
+  stored attestation does not cover, without the option sent in that call, is refused
+  `BAD_CONFIG` with reason `private_not_attested`, naming each in `repositories`: an
+  attestation covers the repositories it was given for, never a later one. A dry run
+  answers each repository's `private` instead. A probe's sample is the issues among the
+  five issues and pull requests changed last of the first repository a turn would read,
+  public or covered by the attestation stored or given in the call, so neither a dry run
+  nor a check shows a title of a private repository no attestation covers. One given on
+  update covers every repository the source then holds, all of which are probed for it,
+  and that probe is the answer's; another change of the source while it runs makes the
+  update answer 503 `OVERLOADED`, to be retried, so a stored attestation never leaves out
+  a private repository the source held when it was stored. The source stores when it was
+  given, GitHub's ids of the private repositories it covered, and their SHA-256
   (`kinds.github.attestation`, over each one's id and name); the add's or update's audit
   row holds the same hash, and an entry answers the option as `true`. MCP refuses the
   option and names the CLI. A turn reads a private repository only while the stored

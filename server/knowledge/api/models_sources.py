@@ -753,8 +753,9 @@ class KnowledgeSourceProbe(BaseModel):
     # (recording; for a recording source read by scope, the meetings of the newest month
     # of the first person it reads, never the whole scope: `users` says how many people it
     # reads); each project's first page (linear); the listed pages and the first 100 pages
-    # of each of up to three databases (notion); the first repository's first page of
-    # issues (github); slack: 0 (a probe reads no message).
+    # of each of up to three databases (notion); the issues among the five issues and pull
+    # requests changed last of the first repository a turn reads (github); slack: 0 (a
+    # probe reads no message).
     documents: int = 0
     # True when more documents match than were listed, so `documents` is a lower bound.
     more: bool = False
@@ -2817,8 +2818,8 @@ class KnowledgeSourceCheckOutput(BaseModel):
     # (recording; for a recording source read by scope, the meetings of the newest month
     # of the first person it reads, never the whole scope: `users` says how many people it
     # reads); each project's first page (linear); the listed pages and the first 100 pages
-    # of each of up to three databases (notion); the first repository's first page of
-    # issues (github).
+    # of each of up to three databases (notion); the issues among the five issues and pull
+    # requests changed last of the first repository a turn reads (github).
     documents: int = 0
     # True when more documents match than were listed, so `documents` is a lower bound.
     more: bool = False
