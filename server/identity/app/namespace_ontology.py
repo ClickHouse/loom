@@ -104,7 +104,9 @@ _TEXT = {
     "alias_taken": "Not registered: alias {alias} is already {held} of {kind_word} {other}.",
     "alias_kept": (
         "Not registered: {name} would serve {source} alias {alias}, which is already {held} "
-        "of {kind_word} {other}; remove the alias from {name}: in Structure, or with `{set}`."
+        "of {kind_word} {other}; remove the alias from {name} in the same write: in "
+        "Structure, by sending `aliases: {rest}`, or by adding `--remove-alias {remove}` to "
+        "`{set}`; or {fix}: in Structure, or with `{command}`."
     ),
     "alias_seed": (
         "Not registered: with no other relation field set, {name} follows the seed "
@@ -440,7 +442,8 @@ def _check_names(
         if alias in (input.aliases or ()):
             text = _TEXT["alias_taken"].format(**words)
         else:
-            template, extra = _unsent_alias(input, stored, alias, other, theirs)
+            rest = [a for a in own if a != alias]
+            template, extra = _unsent_alias(input, stored, alias, rest, other, theirs)
             text = _TEXT[template].format(**words, **extra)
         raise ValidationError(
             text, reason="alias_taken", field=f"aliases[{i}]", alias=alias, **_who(other)
@@ -468,43 +471,48 @@ def _unsent_alias(
     input: NamespaceRegisterOntologyInput,
     stored: Mapping[str, Any] | None,
     alias: str,
+    rest: list[str],
     other: Mapping[str, Any],
     theirs: str | None,
 ) -> tuple[str, dict[str, str]]:
     """The refusal of `alias`, which the write did not send and `other` holds as its name,
     or as its alias `theirs`: the key of its text and the words that text adds to the
-    alias and the term holding it, with a fix that works. Removing the alias from the
-    entry, in Structure or with `--remove-alias`, lets the write register unless the
-    relation verb serves it even so (`_serves_without`): then the entry keeps another
-    relation field set, or `other` gives the alias up."""
-    if input.kind != "relation_verb" or not _serves_without(input, stored, alias):
-        stored_aliases = (stored or {}).get("aliases") or ()
-        source = "its stored" if alias in stored_aliases else "the seed relation's"
-        command = _commands({"kind": input.kind, "name": input.name}, input.namespace)["set"]
-        remove = f"{command} --remove-alias {shlex.quote(alias)}"
-        return "alias_kept", {"name": input.name, "source": source, "set": remove}
+    alias and the term holding it. Its first fix changes no other term: the same write
+    sending `rest`, the aliases the term would serve less `alias`, unless the relation
+    verb serves `alias` even so (`_serves_without`), when the write keeps another relation
+    field or alias set. Its second has `other` give the word up."""
     commands = _commands(other, input.namespace)
     if theirs is None:
         fix, command = f"retire {other['name']}", commands["retire"]
     else:
         fix = f"remove the alias from {other['name']}"
         command = f"{commands['set']} --remove-alias {shlex.quote(theirs)}"
-    return "alias_seed", {"name": input.name, "fix": fix, "command": command}
+    words = {"name": input.name, "fix": fix, "command": command}
+    if input.kind == "relation_verb" and _serves_without(input, stored, alias, rest):
+        return "alias_seed", words
+    # The write keeps the stored aliases only when it sends none.
+    stored_alias = input.aliases is None and alias in ((stored or {}).get("aliases") or ())
+    return "alias_kept", {
+        **words,
+        "source": "its stored" if stored_alias else "the seed relation's",
+        "rest": json.dumps(rest, ensure_ascii=False),
+        "remove": shlex.quote(alias),
+        "set": _commands({"kind": input.kind, "name": input.name}, input.namespace)["set"],
+    }
 
 
 def _serves_without(
-    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None, alias: str
+    input: NamespaceRegisterOntologyInput,
+    stored: Mapping[str, Any] | None,
+    alias: str,
+    rest: list[str],
 ) -> bool:
-    """Whether the relation verb serves `alias` after the alias is removed from the entry
-    and the write is sent again. The removal sends the aliases the entry serves less
-    `alias`, so stores the relation the entry serves without it (`removed`); the write
-    then stores its own relation over `removed` (`_written`). Either one left with no
-    relation field set follows the seed relation and serves the seed's aliases."""
-    parsed = relations.from_row(stored) if stored is not None else None
-    served = relations.inherited(parsed or RelationDef(input.name))
-    removed = replace(served, aliases=tuple(a for a in served.aliases if a != alias))
-    after = _written(input, removed, input.relation_fields())
-    return any(alias in relations.inherited(r).aliases for r in (removed, after))
+    """Whether the relation verb still serves `alias` when the same write sends `rest` as
+    its aliases beside the relation fields it sends: the relation that write stores
+    (`_candidate`), left with no relation field set, follows the seed relation and serves
+    the seed's."""
+    after = _candidate(input, stored, {**input.relation_fields(), "aliases": rest})
+    return alias in relations.inherited(after).aliases
 
 
 def _other(row: Mapping[str, Any]) -> dict[str, str]:
