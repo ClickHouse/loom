@@ -1486,7 +1486,7 @@ _KEEP_OUT_UIDS = "296_keep_out_upstream_ids.sql"
             (_KEEP_OUT_UIDS,), [_PERSON_ROLLOUT, _ACCEPTED], {"rollback": "0"}, 1, id="check-misses"
         ),
         pytest.param((), [_PERSON_ROLLOUT, _ACCEPTED], {}, 0, id="base-before-uid-keep-out"),
-        pytest.param(("325_person_erasure_sources_gate.sql",), [_ACCEPTED], {}, 0, id="base-gated"),
+        pytest.param(("327_person_erasure_sources_gate.sql",), [_ACCEPTED], {}, 0, id="base-gated"),
     ],
 )
 def test_n_accepts_a_person_erasure_by_upstream_id_once_n_1_stops_and_n_1_serves_its_entry(
@@ -1564,7 +1564,7 @@ def test_n_accepts_a_person_erasure_by_upstream_id_once_n_1_stops_and_n_1_serves
     scenario.answer = answer  # type: ignore[method-assign]
     scenario.person_sources_wait_for_the_fleet()
     assert len(scenario.failures) == failures, scenario.failures
-    if "325_person_erasure_sources_gate.sql" in carried:
+    if "327_person_erasure_sources_gate.sql" in carried:
         assert steps == []
         return
     assert steps[:4] == ["preview", "request", "entries", "stop"]

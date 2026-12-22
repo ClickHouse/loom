@@ -2214,7 +2214,7 @@ WHERE state = 'active' AND notEmpty(uid_sha256)
 ```
 
 While the count is above 0, roll back only to a build that runs migration 296 or later. A
-rollback from a build that runs migration 325 to one that runs 296 but not 325 keeps those
+rollback from a build that runs migration 327 to one that runs 296 but not 327 keeps those
 entries applied, and a person erasure that build cannot finish fails closed until the newer
 build's `loom erasure-re-verify --resume` finishes it
 ([rolling upgrades](../architecture/rolling-upgrades.md), the rule for a person erasure by

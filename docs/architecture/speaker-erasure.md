@@ -436,7 +436,7 @@ document is erased as it reads at the confirmation. The ledger stores the scope 
 each identifier as `person_hash`, the narrowed labels as name hashes), and a requester who
 is the person as `person:<hash>`. A request that names an upstream id or a mirror line, or
 that accepts a passage its source removed (`erased` or `already_removed`), then waits
-until every live replica runs migration 325 (`scopes.PERSON_SOURCES_MIGRATION`), and
+until every live replica runs migration 327 (`scopes.PERSON_SOURCES_MIGRATION`), and
 answers 503 `OVERLOADED`, reason `rollout_incomplete`, until then, having written nothing
 ([rolling upgrade](#rolling-upgrade)). The request answers `in_progress` at once: the saga
 runs detached, and `erasure.status` follows it.
@@ -831,7 +831,7 @@ are a closed enum: N's crate fails to parse N-1's `mirrored_source`, and N-1's c
 reasons N added, so Rust clients are upgraded with the server
 ([rolling upgrades](rolling-upgrades.md), rule 581).
 
-Migration 325 (`scopes.PERSON_SOURCES_MIGRATION`, no statement) marks the build whose
+Migration 327 (`scopes.PERSON_SOURCES_MIGRATION`, no statement) marks the build whose
 confirmation takes `identifiers.upstream_ids` and `mirrors` and accepts a passage its
 source removed since the preview, and whose saga writes `uid_sha256`, strips the code rows
 (`speaker.code_rows`), rewrites an included mirror's copies and purges the copies of a
@@ -839,17 +839,17 @@ removed passage. A build N-1 parses no stored scope that holds either key, refus
 removed passage as `preview_stale`, has no `speaker.code_rows` step, and ignores an
 entry's upstream ids and the `erased` and `already_removed` items. So a request that names
 an upstream id or a mirror line, or whose confirmation accepts a removed passage, answers
-503 `OVERLOADED`, reason `rollout_incomplete`, until every live replica runs 325, erasing
+503 `OVERLOADED`, reason `rollout_incomplete`, until every live replica runs 327, erasing
 nothing and writing no hash; a request by emails, chat member ids and names alone, with no
 mirror line and no removed passage, is stored and run as before. A saga N-1 resumes runs
 N-1's own steps, skipping those completed, and never reads a step name it lacks: it fails
 closed on a scope with either key, which N's `loom erasure-re-verify --resume` finishes,
 and finishes any other as its own, where `speaker.code_rows` has no login to strip by. A
-rollback below 325 while a saga whose confirmation accepted a removed passage runs lets
+rollback below 327 while a saga whose confirmation accepted a removed passage runs lets
 N-1 finish it without purging that passage's copies, which N-1's census does not count,
-and after any rollback below 325 N-1's release runner finds no entry for a held copy in
+and after any rollback below 327 N-1's release runner finds no entry for a held copy in
 an included mirror and ends its wait with the copy left: preview and erase the person
-again once every replica runs N. `speaker.suppress` also checks migration 296, which 325
+again once every replica runs N. `speaker.suppress` also checks migration 296, which 327
 implies, before it writes `uid_sha256`. The confirmation's stale check reads each `preview_doc` turn's `id` and the `preview_runs` row's `by_turn`; a
 record an earlier build wrote holds neither, so a passage of it gone from its document
 reads as changed, and the confirmation answers 409 `preview_stale`: preview again. After a

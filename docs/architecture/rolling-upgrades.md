@@ -13329,7 +13329,7 @@ in ClickHouse as before.
      mixed-version gate claims a turn on N, has N-1 answer its done commit `ok` with
      `contract` in `ignored_args`, and checks that N's next done commit stores it.
 
-603. **A person erasure by upstream ids and mirrors** (`325_person_erasure_sources_gate.sql`,
+607. **A person erasure by upstream ids and mirrors** (`327_person_erasure_sources_gate.sql`,
      no statement; `scopes.PERSON_SOURCES_MIGRATION`). N's `erasure.request` with a
      `speaker` scope takes `identifiers.upstream_ids` and `mirrors` and accepts a
      previewed passage its source removed since the preview; its saga writes the upstream
@@ -13341,17 +13341,17 @@ in ClickHouse as before.
      `uid_sha256` and the `erased` and `already_removed` items. So a request that names an
      upstream id or a mirror line, or whose confirmation accepts a removed passage,
      answers 503 `OVERLOADED`, reason `rollout_incomplete`, until `machines.fleet_at` says
-     every live replica runs migration 325, erasing nothing and writing no hash; one by
+     every live replica runs migration 327, erasing nothing and writing no hash; one by
      emails, chat member ids and names alone, with no mirror line and no removed passage,
      is stored with neither key and runs on N-1 as on N. `speaker.suppress` writes
-     `uid_sha256` only once every live replica runs migration 296, which 325 implies, and
+     `uid_sha256` only once every live replica runs migration 296, which 327 implies, and
      fails the step, writing nothing, until then. A saga N-1 resumes runs N-1's own steps
      and skips the completed ones, reading no step name it lacks: it fails closed on a
      scope with either key, and N's `loom erasure-re-verify --resume` finishes it; it
-     finishes any other scope as its own. A rollback below 325 while a saga whose
+     finishes any other scope as its own. A rollback below 327 while a saga whose
      confirmation accepted a removed passage runs lets N-1 finish it without purging that
      passage's copies, and N-1's census counts none of them; after any rollback below
-     325, N-1's release runner looks for a held mirror copy's entry in the mirror, finds
+     327, N-1's release runner looks for a held mirror copy's entry in the mirror, finds
      none and ends its wait with the copy left: preview and erase the person again once
      N serves alone. N's entries name the included mirrors in their decision reach, which
      N-1 reads as namespace names, and N's ledger detail records the requester's kind of
@@ -13469,7 +13469,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `rollout_incomplete` and a 30-second retry, and writes no keep-out entry; once the base
   build stops, this build accepts it and the entry holds the upstream id's hash, which the
   base build, started again, lists and the runbook's rollback check counts
-  (`person_sources_wait_for_the_fleet`, rule 603; skipped where the base build has the
+  (`person_sources_wait_for_the_fleet`, rule 607; skipped where the base build has the
   gate; the listing noted, not judged, where the base build runs no keep-out of upstream
   ids);
 - a report filed through this build that cites a schema check's result is served by

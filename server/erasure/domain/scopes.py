@@ -66,7 +66,7 @@ SPEAKER_ERASURE_MIGRATION = 261
 # waits until every live replica runs it: an older build parses no such scope, refuses such
 # a passage as stale, and has no such step. tests/unit/test_speaker_prepare_refusals.py
 # ties it to the file. Not a setting.
-PERSON_SOURCES_MIGRATION = 325
+PERSON_SOURCES_MIGRATION = 327
 
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
