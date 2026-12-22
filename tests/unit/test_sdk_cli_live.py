@@ -181,7 +181,11 @@ def test_check_prints_each_failed_check_and_exits_1_while_one_fails(
     ]
     assert _source(capsys, "check")[:2] == (0, "events: ready\n")
     assert _source(capsys, "check")[:2] == (0, "events: ready\n")
-    assert _source(capsys, "check")[1] == ("events: stale; check expired at 2026-12-01 10:00 UTC\n")
+    # A stale source whose checks passed reads stale, as the broker treats it, and exits 0.
+    assert _source(capsys, "check")[:2] == (
+        0,
+        "events: stale; check expired at 2026-12-01 10:00 UTC\n",
+    )
 
 
 def test_an_approval_whose_check_failed_prints_the_failed_check_and_exits_1(
@@ -223,10 +227,32 @@ def test_set_spec_prints_the_digest_the_changes_the_hosts_and_the_approve_comman
     spec = tmp_path / "spec.json"
     spec.write_text("{}", encoding="utf-8")
     answered = {"name": "events", "digest": DIGEST, "state": "pending"}
+    latency = {
+        "id": "latency",
+        "change": "changed",
+        "fields": ["sql", "audience"],
+        "before": {"sql": "SELECT 1", "audience": ["role:admin"]},
+        "after": {"sql": "SELECT n\nFROM logs.events", "audience": []},
+        "widens_audience": True,
+    }
+    errors = {
+        "id": "errors",
+        "change": "added",
+        "fields": ["id", "audience"],
+        "after": {"id": "errors", "audience": ["role:writer", "subject:ana"]},
+    }
+    old = {"id": "old", "change": "removed", "fields": [], "before": {"id": "old"}}
+    header = {
+        "fields": ["description"],
+        "before": {"description": "a"},
+        "after": {"description": "b"},
+    }
     changes = {
         "added": ["errors"],
         "changed": ["latency"],
-        "changes": [{"id": "latency", "change": "changed", "widens_audience": True}],
+        "removed": ["old"],
+        "changes": [errors, latency, old],
+        "header": header,
         "hosts_added": ["a.example", "b.example"],
     }
     wired(
@@ -242,13 +268,23 @@ def test_set_spec_prints_the_digest_the_changes_the_hosts_and_the_approve_comman
     code, out, _ = _source(capsys, "set-spec", "--spec-file", str(spec))
     assert code == 0
     lines = out.splitlines()
-    assert lines[:4] == [
+    assert lines[:-1] == [
         f"spec stored for events, waiting for approval; digest {DIGEST}",
-        "  added: errors",
-        "  changed: latency (widens its audience)",
-        "Approving this spec lets the live broker reach: a.example, b.example",
+        "  errors: new operation",
+        "    audience: Writers and admins; Subject ana",
+        "  latency: changed, widens audience",
+        "    audience: Admins -> Every reader of this namespace",
+        "    sql before:",
+        "      SELECT 1",
+        "    sql after:",
+        "      SELECT n",
+        "      FROM logs.events",
+        "  old: removed",
+        "  header: description",
+        "    description: a -> b",
+        "Approving lets this live source reach these hosts: a.example, b.example",
     ]
-    approve = lines[4].removeprefix("approve it with `").removesuffix("`")
+    approve = lines[-1].removeprefix("approve it with `").removesuffix("`")
     args = parsed(approve)
     assert (args.cmd, args.live_cmd, args.source_cmd) == ("live", "source", "approve")
     assert (args.namespace, args.name, args.digest, args.org) == (
@@ -257,15 +293,42 @@ def test_set_spec_prints_the_digest_the_changes_the_hosts_and_the_approve_comman
         DIGEST,
         "acme",
     )
-    assert len(lines) == 5
     code, out, _ = _source(capsys, "set-spec", "--spec-file", str(spec))
     assert out.splitlines() == [
         f"events: this spec is already active; digest {DIGEST}",
-        "Approving this spec lets the live broker reach: a.example",
+        "Approving lets this live source reach these hosts: a.example",
     ]
     for _ in range(2):
         out = _source(capsys, "set-spec", "--spec-file", str(spec))[1]
         assert "reach" not in out and "approve it with" in out
+
+
+def test_cli_audience_words_match_the_tab() -> None:
+    """The CLI names an audience in the Live tab's words, so the two read the same."""
+    tab = (Path(__file__).parents[2] / "frontend/src/lib/liveSources.ts").read_text("utf-8")
+    for words in (cli_live.EVERY_READER, *cli_live.AUDIENCE_LABELS.values()):
+        assert f'"{words}"' in tab, words
+    for entry in cli_live.AUDIENCE_LABELS:
+        assert f'"{entry}"' in tab, entry
+    assert cli_live.HOSTS_LINE.removesuffix(": {hosts}") + "." in tab
+
+
+def test_a_key_on_one_side_of_a_change_prints_a_dash() -> None:
+    """A changed operation's key that one side lacks prints `-`, where the tab shows a
+    dash, never `null`."""
+    change = {
+        "id": "latency",
+        "change": "changed",
+        "fields": ["params", "endpoint"],
+        "before": {"params": [{"name": "service", "type": "string"}]},
+        "after": {"endpoint": "/api/v1/query"},
+        "widens_audience": False,
+    }
+    assert cli_live.diff_lines({"changes": [change]}) == [
+        "  latency: changed",
+        "    endpoint: - -> /api/v1/query",
+        '    params: [{"name":"service","type":"string"}] -> -',
+    ]
 
 
 def test_remove_is_a_dry_run_until_confirmed_by_the_name(
@@ -301,9 +364,10 @@ def test_remove_is_a_dry_run_until_confirmed_by_the_name(
         1,
         "No live source named events in analytics.\n",
     )
+    # The summary is the server's sentence, printed as it is; none prints a dash.
     code, out, _ = _source(capsys, "remove")
     assert code == 0
-    assert out.splitlines()[0] == "events: would be removed, with its stored credential"
+    assert out.splitlines()[0] == "-"
     assert _sent(server, "live.source.remove") == [
         {"name": "events"},
         {"name": "events", "apply": True},
@@ -372,24 +436,61 @@ def test_remove_of_a_name_no_source_holds_retires_the_cards_left_under_it(
     assert code == 1 and out.endswith("could not be read.\n")
 
 
-def test_list_prints_each_source_its_connection_and_its_operations(
+def test_list_prints_each_source_its_connection_its_operations_and_its_pending_spec(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("loom.cli_live._age", lambda at: "3h")
     ops_ = [{"address": ADDRESS, "probe_state": "failing"}]
+    change = {"id": "errors", "change": "added", "fields": ["sql"], "after": {"sql": "SELECT 1"}}
+    pending = {
+        "digest": DIGEST,
+        "diff": {"added": ["errors"], "changes": [change]},
+        "hosts_added": ["a.example"],
+        "set_by": "ana",
+        "set_at": "2026-12-01T10:00:00Z",
+    }
+    moved = {"digest": "e" * 64, "diff": {}, "set_by": "", "set_at": None}
     rows = [
-        _row(checked_at="2026-12-01T10:00:00Z", host="db.example.com", login="r", operations=ops_),
-        _row(name="other", serving="pending"),
+        _row(
+            check_ok_at="2026-12-01T10:00:00Z",
+            host="db.example.com",
+            login="r",
+            operations=ops_,
+            pending=pending,
+        ),
+        _row(name="other", serving="pending", engine=None),
+        _row(name="old", serving="stale", check_expires_at="2026-12-01T10:00:00Z"),
+        _row(name="moved", active_spec="e" * 64, pending=moved),
     ]
     wired(ScriptedServer(live_source_list=[{"sources": rows}, {"sources": []}]))
     code, out, _ = _source(capsys, "list")
     assert code == 0
-    assert out.splitlines() == [
-        "events  clickhouse  ready  checked 3h ago",
+    lines = out.splitlines()
+    approvals = [i for i, line in enumerate(lines) if "approve it with" in line]
+    assert [line for i, line in enumerate(lines) if i not in approvals] == [
+        "events  clickhouse  ready  last passing check 3h ago",
         "  db.example.com  r",
         f"  {ADDRESS}  probe failing",
-        "other  clickhouse  pending  never checked",
+        f"  pending spec {DIGEST[:12]}, set by ana at 2026-12-01 10:00 UTC:",
+        "    errors: new operation",
+        "      sql after:",
+        "        SELECT 1",
+        "    Approving lets this live source reach these hosts: a.example",
+        "other  -  pending  last passing check -",
+        "old  clickhouse  stale  check expired at 2026-12-01 10:00 UTC",
+        "moved  clickhouse  ready  last passing check -",
+        f"  pending spec {'e' * 12}, set by - at -:",
+        f"    {cli_live.REAPPROVE_LINE.format(digest='e' * 12)}",
     ]
+    for at, name, digest in zip(approvals, ("events", "moved"), (DIGEST, "e" * 64), strict=True):
+        command = lines[at].strip().removeprefix("approve it with `").removesuffix("`")
+        args = parsed(command)
+        assert (args.source_cmd, args.namespace, args.name, args.digest) == (
+            "approve",
+            "analytics",
+            name,
+            digest,
+        )
     assert _source(capsys, "list")[1] == "No live sources.\n"
 
 
@@ -664,10 +765,15 @@ def test_field_names_match_the_generated_ops() -> None:
     removed = {live.REMOVED_FIELD, live.DRY_RUN_FIELD, live.SUMMARY_FIELD, live.CARDS_RETIRED_FIELD}
     assert removed <= _output("live.source.remove")
     row = {live.STATE_FIELD, live.SERVING_FIELD, live.CHECKS_FIELD, live.LOGIN_FIELD}
+    row |= {live.HOST_FIELD, live.EXPIRES_FIELD, live.CHECK_OK_FIELD, "checked_at"}
     for op in ("add", "rotate", "check", "approve"):
-        assert row | {live.HOST_FIELD, "checked_at", "check_expires_at"} <= _output(
-            cli_live.OPS[op]
-        )
+        assert row <= _output(cli_live.OPS[op])
+    assert {live.PENDING_FIELD, "active_spec", "operations"} <= _keys("LiveSourceRow")
+    assert {live.DIGEST_FIELD, live.HOSTS_FIELD, "diff", "set_by", "set_at"} <= _keys(
+        "LivePendingSpec"
+    )
+    assert {"changes", "header"} <= _keys("LiveSpecDiff")
+    assert {"id", "change", "fields", "before", "after"} <= _keys("LiveOpChange")
     item = {live.SENTENCE_FIELD, "item", "ok", "subject", "statement"}
     assert item <= _keys("LiveCheckItem")
     assert {"address", "probe_state"} <= _keys("LiveOperationCard")

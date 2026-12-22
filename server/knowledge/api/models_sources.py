@@ -810,6 +810,23 @@ class DependencyHoldOut(BaseModel):
     )
 
 
+class KnowledgeSourceDisabled(BaseModel):
+    """What an upstream answered when its admin turned its API off."""
+
+    reason: str = Field(
+        ...,
+        max_length=64,
+        description="The fixed reason code the upstream answered, for example "
+        "accessnotconfigured; never upstream text.",
+    )
+    action: str = Field(
+        ...,
+        max_length=200,
+        description="What an admin of the upstream account does to turn the API back on.",
+    )
+    at: str = Field(..., description="When Loom recorded the disabled answer, ISO UTC.")
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -825,12 +842,16 @@ class KnowledgeSourceSync(BaseModel):
     # credential_revoked (a Slack token refused as revoked for a day: see
     # `revoked_purge_at`), upstream_budget_unavailable (the budget store did not answer,
     # so nothing was sent; the next pass retries), dependency_hold (a dependency did not
-    # answer, so the pass stopped and charged no item: see `dependency_hold`), or blocked
-    # while Loom cannot read what governs the source's documents (nothing is fetched,
-    # written or deleted until it can); for a source assigned to a worker subject ok,
-    # importing (the listing goes on in the next sync pass), failed (retried by itself),
-    # needs_reconnect or blocked (a person must act, then ask for a sync) or revoked
-    # (access was withdrawn at the provider: assign the source again); '' = never run.
+    # answer, so the pass stopped and charged no item: see `dependency_hold`),
+    # upstream_disabled (the upstream's admin turned its API off: no turn runs until an
+    # admin updates the source, asks for a sync or a check of the upstream API passes;
+    # `disabled` names what to do), or blocked while Loom cannot read what governs the
+    # source's documents (nothing is fetched, written or deleted until it can); for a
+    # source assigned to a worker subject ok, importing (the listing goes on in the next
+    # sync pass), failed (retried by itself), needs_reconnect, blocked or
+    # upstream_disabled (a person must act, then ask for a sync) or revoked (access was
+    # withdrawn at the provider: assign the source again); '' = never run, or released by
+    # a passing check and not synced since.
     status: str = ""
     # Why the source is `blocked`: retention_unreadable, exclusion_rules_unreadable,
     # holds_unreadable or suppression_unreadable for a source whose copies live in the
@@ -1170,6 +1191,11 @@ class KnowledgeSourceSync(BaseModel):
         default=None,
         description="The dependency the source's sync waits for while it does not answer; "
         "null when none is held.",
+    )
+    disabled: KnowledgeSourceDisabled | None = Field(
+        default=None,
+        description="With status upstream_disabled: the reason, what an admin does and when "
+        "it was recorded; null otherwise.",
     )
     failed_counts: FailedCountsOut | None = Field(
         default=None,
@@ -2604,11 +2630,14 @@ class KnowledgeSourceInspectOutput(BaseModel):
 
 class KnowledgeSourceCheckInput(PerItemInput):
     """Probe a registered document source with its stored credential or its owner's
-    connection now (a check of every item, or of the 20 added last, and a listing),
-    nothing written. A namespace admin may; a connected owner may also check their own
-    source. An administrator checking another person's connection receives source-level
-    standing only. A crawl check requires org and namespace administration and proves
-    delegated scope standing without returning item titles or counts."""
+    connection now (a check of every item, or of the 20 added last, and a listing). A
+    namespace admin may; a connected owner may also check their own source. An
+    administrator checking another person's connection receives source-level standing
+    only. A crawl check requires org and namespace administration and proves delegated
+    scope standing without returning item titles or counts. An API the upstream's admin
+    turned off is answered `upstream_disabled`. Nothing is written but the release of a
+    source in that status by a probe of the API its turns call; a check of standing
+    alone says to sync such a source now."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

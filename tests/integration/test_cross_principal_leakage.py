@@ -1829,7 +1829,7 @@ def test_a_document_set_by_the_canary_text_holds_no_document_of_namespace_a(
 
 
 @pytest.mark.lite_differs(_ANALYST_DIFFERS)
-def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
+async def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
     control_plane_url, mint_test_token
 ) -> None:
     """Fails when a document set holds, counts or reports a mirrored copy for a caller
@@ -1839,8 +1839,8 @@ def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
     mirror-only member under the address readers name, on a server that requires auth."""
     org, ns = unique_org("leak-doc-set-mirror"), f"team-{uuid.uuid4().hex[:6]}"
     nonce = _canary()
-    copy = asyncio.run(
-        _two_mirrored_copies(control_plane_url, org, ns, f"{nonce} minutes of the harbour board")
+    copy = await _two_mirrored_copies(
+        control_plane_url, org, ns, f"{nonce} minutes of the harbour board"
     )
     owner = mint_test_token(
         org=org,
@@ -15907,6 +15907,26 @@ async def test_a_live_operation_outside_the_readers_audience_is_no_hit(
     assert await named(viewer) == []
     shown = str((await _get(served, viewer, org, CARD))["content"])
     assert address not in shown and f"`{NS}/{NAME}/errors_by_service`" in shown
+
+
+@pytest.mark.lite_differs(_LIVE_TARGETS_DIFFER)
+async def test_a_live_search_operation_serves_no_row_outside_its_reach(
+    served: Any, live_targets: _live_targets.LiveTargets, mint_test_token: Any
+) -> None:
+    """A search operation only writers may call answers `search.query` with `live: true`
+    for a writer of its namespace (the positive control). A viewer of that namespace and a
+    writer of another get no row and no leg, and nothing of the source."""
+    from tests.integration.test_live_cards import NS, _live_legs, _live_search, _searchable
+
+    org = await _searchable(served, mint_test_token, live_targets, ["role:writer"])
+    writer = _live_targets.token(mint_test_token, org, NS, "writer")
+    rows = (await _live_search(served, writer, org, NS))["live"]["rows"]
+    assert [r["id"] for r in rows] == ["1"], rows
+    for role, ns in (("viewer", NS), ("writer", "other")):
+        bearer = _live_targets.token(mint_test_token, org, ns, role)
+        out = await _live_search(served, bearer, org, ns)
+        assert not (out.get("live") or {}).get("rows") and _live_legs(out) == {}, out
+        assert "errors.example.com" not in json.dumps(out), (role, ns)
 
 
 def test_knowledge_source_import_archive_out_of_reach_answers_as_missing(

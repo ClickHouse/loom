@@ -9,6 +9,12 @@ request that got no answer `Unreachable`, a redirect `Redirected`, and any other
 failure `VendorError`. An answer that is no success is never read as data. Nothing
 here retries: the sync worker's next pass is the retry.
 
+A 403 that says the upstream's admin turned its API off raises `CredentialRefused` as any
+other 403 does, and is also noted for the scope a sync turn or a check opened
+(`watching`): the turn then stops with no retry, and the check names the API, never the
+credential (`disabled`). A request to an API only some items need is sent outside that
+scope (`unwatched`), so its answer refuses that item alone.
+
 Every request but a token exchange draws from the upstream budget of the scope its
 entry point opened before it is sent, and reports its answer's rate-limit headers
 (`server.clients.upstream_draw`); a refused draw is `RateLimited`.
@@ -20,7 +26,10 @@ its own `get_client` name and a test replaces it there.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import httpx
@@ -87,7 +96,7 @@ class Redirected(VendorError):
         self.location = location
 
 
-# The `reason` (or `status`) an error body gives a 403 that is a rate limit, not a
+# The reasons (`error_reasons`) an error body gives a 403 that is a rate limit, not a
 # refusal; compared lower-cased.
 _RATE_LIMIT_REASONS = {
     "ratelimitexceeded",
@@ -103,21 +112,83 @@ _RATE_LIMIT_REASONS = {
 # large, the credential is not refused.
 _TOO_LARGE_REASONS = {"exportsizelimitexceeded"}
 
+# The reasons (lower-cased, `error_reasons`) an upstream answers a 403 with when its admin
+# turned the API off for the project or account: `accessNotConfigured` in `errors[]`,
+# `SERVICE_DISABLED` in an ErrorInfo entry of `details`. No rate-limit reason:
+# `_rate_limited` reads a 403 first.
+_DISABLED_REASONS = frozenset({"accessnotconfigured", "service_disabled"})
+# The `@type` of the `error.details` entry that carries a machine-readable `reason`, where
+# an API that answers in the canonical error model puts it: its `status` is only the
+# canonical code (`PERMISSION_DENIED`).
+_ERROR_INFO = "type.googleapis.com/google.rpc.ErrorInfo"
 
-def _error_reasons(resp: httpx.Response) -> set[str]:
-    """The lower-cased `error.errors[].reason` and `error.status` of an error body, or
-    an OAuth token endpoint's `error` string."""
+
+# The reason of the first disabled answer noted in the scope `watching` opened, one of
+# `_DISABLED_REASONS`; None outside one. A list, so the tasks a turn or a probe starts
+# note into the scope they were started in.
+_SIGNAL: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "loom_upstream_disabled", default=None
+)
+
+
+@contextmanager
+def watching() -> Iterator[None]:
+    """A scope whose upstream answers that an API is turned off are noted (`disabled`):
+    one sync turn, one check or one probe of a request."""
+    token = _SIGNAL.set([])
     try:
-        error = resp.json().get("error")
-    except (ValueError, AttributeError):
-        return set()
+        yield
+    finally:
+        _SIGNAL.reset(token)
+
+
+@contextmanager
+def unwatched() -> Iterator[None]:
+    """A request to an API that only some items need, inside a watched scope: its answer
+    that the API is off refuses that item alone, as any other 403 does, and is not noted."""
+    token = _SIGNAL.set(None)
+    try:
+        yield
+    finally:
+        _SIGNAL.reset(token)
+
+
+def note_disabled(reason: str) -> None:
+    """Note the reason of a disabled answer in the current scope, unless one was;
+    nothing outside `watching`."""
+    if (noted := _SIGNAL.get()) is not None and not noted:
+        noted.append(reason)
+
+
+def disabled() -> str | None:
+    """The reason of the first disabled answer noted in the current scope, lower-cased;
+    None when none was."""
+    noted = _SIGNAL.get()
+    return noted[0] if noted else None
+
+
+def error_reasons(error: Any) -> set[str]:
+    """The lower-cased reasons an error body's `error` gives: each `errors[].reason`, the
+    `reason` of each ErrorInfo entry of `details`, and `status`; or an OAuth token
+    endpoint's `error` string itself."""
     if isinstance(error, str):
         return {error.lower()} if error else set()
     if not isinstance(error, dict):
         return set()
-    reasons = {str(e.get("reason") or "") for e in error.get("errors") or [] if isinstance(e, dict)}
-    reasons.add(str(error.get("status") or ""))
-    return {r.lower() for r in reasons if r}
+    errors, details = error.get("errors"), error.get("details")
+    entries = [e for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
+    if isinstance(details, list):
+        entries += [d for d in details if isinstance(d, dict) and d.get("@type") == _ERROR_INFO]
+    reasons = [e.get("reason") for e in entries] + [error.get("status")]
+    return {r.lower() for r in reasons if isinstance(r, str) and r}
+
+
+def _error_reasons(resp: httpx.Response) -> set[str]:
+    """`error_reasons` of an error body; none when it is no JSON object."""
+    try:
+        return error_reasons(resp.json().get("error"))
+    except (ValueError, AttributeError):
+        return set()
 
 
 def _rate_limited(resp: httpx.Response) -> bool:
@@ -148,8 +219,12 @@ def raise_for_status(resp: httpx.Response, what: str) -> None:
     status = resp.status_code
     if _rate_limited(resp):
         raise RateLimited(f"{what}: rate_limited", status=status)
-    if status == 403 and _error_reasons(resp) & _TOO_LARGE_REASONS:
-        raise TooLarge(f"{what}: export_too_large", status=status)
+    if status == 403:
+        reasons = _error_reasons(resp)
+        if reasons & _TOO_LARGE_REASONS:
+            raise TooLarge(f"{what}: export_too_large", status=status)
+        if hit := reasons & _DISABLED_REASONS:
+            note_disabled(min(hit))
     if status in (401, 403):
         raise CredentialRefused(f"{what}: http_{status}", status=status)
     if status == 404:

@@ -1606,7 +1606,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.code.app.watches.notify_once",
     ),
     "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
-    "live_registration_check": _picks("server.live.workers.checks.run_pass"),
+    "live_registration_check": _picks(
+        ("server.live.workers.checks.run_pass", "server.live.store.specs.probes_due"),
+        ("server.live.workers.checks.run_pass", "server.live.workers.checks._probe_registration"),
+    ),
 }
 
 # The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim

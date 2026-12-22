@@ -141,6 +141,10 @@ SLACK_PRIVATE_MIGRATION = 320
 # purges the versions below them, only once every live process runs it, since an older
 # build reads neither option and cannot answer the removal cause `rolling_expired`.
 GDRIVE_ROLLING_MIGRATION = 328
+# The migration whose build first takes a worker commit's error code `upstream_disabled`:
+# a claim lists the word only once every live process runs it, since an older build
+# refuses the commit, and the turn's ending is lost until its claim lapses.
+UPSTREAM_DISABLED_MIGRATION = 343
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -1243,6 +1247,20 @@ BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
 # answer, which the next pass tries again; `dependency_hold` a turn a dependency outage
 # stopped, which charged no item and tries again once the hold ends.
 PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE, "dependency_hold")
+# A turn's status when the upstream answered that its admin turned the API off: no turn
+# runs until an admin updates the source or asks for a sync, or a check or probe of the
+# API the turns call passes (`clear_disabled`). The state's `disabled` names the reason
+# and what an admin does.
+UPSTREAM_DISABLED = "upstream_disabled"
+# What an admin does about it, when the upstream's mapping names nothing else. A sync
+# request releases a source of every credential mode; a check releases only one whose
+# probe reads the API the turns call.
+DISABLED_ACTION = (
+    "Ask an admin of the upstream account to turn the API back on, then sync the source now."
+)
+# The sync-state key holding when a turn last ended ok, which dates a source's freshness:
+# every turn stamps `last_synced_at`, a failed one too.
+LAST_OK_AT = "last_ok_at"
 
 # The files of one source whose write a required regression suite holds are recorded
 # in its sync state up to this many; past it a held file is counted and not recorded.
@@ -1252,10 +1270,12 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 
 # The parts of a stored sync state a reader sees, with their types. The rest (`full`,
 # `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
-# `retry_classes`, `retry_for`, `request_idle_at`, `push_delivered_at`, `cut_at`, and a
-# page store's `child_pages`) is the worker's own bookkeeping, a removed source's
-# `removal` the governance pass's (`REMOVAL_MARK`), and an assigned source's
-# `rate_budget` its admin's declared rate, which inspect answers to an admin.
+# `retry_classes`, `retry_for`, `request_idle_at`, `push_delivered_at`, `cut_at`,
+# `LAST_OK_AT`, and a page store's `child_pages`) is the worker's own bookkeeping, a
+# removed source's `removal` the governance pass's (`REMOVAL_MARK`), the `probe` record
+# of a passing check that released a source from `UPSTREAM_DISABLED` the check's, and an
+# assigned source's `rate_budget` its admin's declared rate, which inspect answers to an
+# admin.
 # `checks_held` and `checks_held_total` are derived from the stored record of held files
 # (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
@@ -1324,7 +1344,27 @@ SYNC_FIELDS: dict[str, type] = {
     "window_advanced_at": str,
     "page_token_expired": int,
     "users_not_found": int,
+    # With `UPSTREAM_DISABLED`: {reason, action, at}.
+    "disabled": dict,
 }
+
+
+def disabled_error(reason: str) -> str:
+    """The error a sync state records, and every answer repeats, for an upstream that
+    answered with the reason code `reason` that its API is turned off."""
+    return f"the upstream API is turned off ({reason})"
+
+
+def clear_disabled(detail: dict[str, Any]) -> bool:
+    """Leave `UPSTREAM_DISABLED` in the sync state `detail`: `disabled` popped and
+    `status` and `error` set to '', so no surface keeps the disabled words and the next
+    turn writes the real status. True when the status was `UPSTREAM_DISABLED`; False,
+    changing nothing, for any other."""
+    if detail.get("status") != UPSTREAM_DISABLED:
+        return False
+    detail.pop("disabled", None)
+    detail["status"] = detail["error"] = ""
+    return True
 
 
 def meeting_id_of(metadata: Mapping[str, Any], title: str) -> str:
@@ -1369,6 +1409,9 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     blocked = state.get("blocked")
     if isinstance(blocked, list) and (reasons := [r for r in blocked if isinstance(r, str)]):
         shown["status"], shown["reason"] = "blocked", reasons[0]
+    shown.pop("disabled", None)
+    if shown.get("status") == UPSTREAM_DISABLED and (off := disabled_record(state)) is not None:
+        shown["disabled"] = off
     return shown
 
 
@@ -1381,6 +1424,19 @@ def dependency_hold_of(state: Mapping[str, Any]) -> dict[str, Any] | None:
     if not isinstance(held, dict) or state.get("status") != "dependency_hold":
         return None
     return held
+
+
+def disabled_record(state: Mapping[str, Any]) -> dict[str, str] | None:
+    """A sync state's `disabled` record as every surface shows it: its reason, action and
+    time as text within their bounds; None when it holds none."""
+    off = state.get("disabled")
+    if not isinstance(off, dict):
+        return None
+    return {
+        "reason": str(off.get("reason") or "")[:64],
+        "action": str(off.get("action") or "")[:200],
+        "at": str(off.get("at") or ""),
+    }
 
 
 def checks_held_shown(state: dict[str, Any]) -> dict[str, Any]:
@@ -1529,6 +1585,7 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DISABLED_ACTION",
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
@@ -1540,6 +1597,7 @@ __all__ = [
     "ITEM_FIELDS",
     "KINDS",
     "KIND_OPTIONS_MIGRATION",
+    "LAST_OK_AT",
     "LISTING_TITLE_RE",
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",
@@ -1579,6 +1637,8 @@ __all__ = [
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "UPSTREAM_DISABLED",
+    "UPSTREAM_DISABLED_MIGRATION",
     "AccessRefused",
     "AccessRule",
     "KnowledgeSource",
@@ -1587,8 +1647,11 @@ __all__ = [
     "backfill_state_at",
     "channel_ids",
     "check_filters",
+    "clear_disabled",
     "config_from_items",
     "dependency_hold_of",
+    "disabled_error",
+    "disabled_record",
     "discovers_org_wide",
     "fits_id_list",
     "full_request_waits",

@@ -25,7 +25,7 @@ from server.identity.api.models_org_issuers import (
     OrgIssuersOutput,
     OrgIssuersSetInput,
 )
-from server.identity.app.org_admin import one_org, own_authority
+from server.identity.app.org_admin import answer_after_write, one_org, own_authority
 from server.observability.audit import input_subject
 from server.settings import settings
 
@@ -106,7 +106,7 @@ async def handle_set(input: OrgIssuersSetInput) -> OrgIssuersOutput:
         raise NotFoundError(
             f"the org has no issuer {input.issuer!r}; jwks_url is required to create one"
         )
-    return await _output(input.org)
+    return await answer_after_write(_output(input.org))
 
 
 async def handle_get(input: OrgIssuersGetInput) -> OrgIssuersOutput:

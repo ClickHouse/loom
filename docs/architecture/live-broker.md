@@ -43,11 +43,13 @@ monotonic deadline and the caller's reach:
    or raised, for the breaker.
 8. **Record.** The results, in the order of the legs, join the request's record of live
    legs (`broker.request_legs()`), each leaves one audit row, and each counts once in the
-   metrics unless it ran under [private work](#private-work).
+   metrics unless it ran under [private work](#private-work) or is Loom's own.
 
 `broker.run_service_legs(legs, deadline)` runs Loom's own legs, under no caller: every
 namespace is admitted, the context's principal is `service`, the rows are
-`live.service_run`, and the results stay out of the request's record.
+`live.service_run`, and the results stay out of the request's record and out of
+`loom.live.legs` and `loom.live.leg_duration`, so a probe's failure never weighs in the
+callers' shares the leg alerts read.
 `broker.run_service(org, namespace, source, operation, params, deadline)` runs one approved
 operation by name through it, always from the source; parameters its declaration refuses
 read `refused` and send nothing.
@@ -91,8 +93,9 @@ process takes its share, the cap divided by the processes the rate limits count
 (replicas × web workers), never below the lower of the cap and `ORG_FLOOR` (4), so a
 request can still run 4 legs at once when the processes outnumber the cap. A request's legs
 past its process's share wait for its own first ones: at the default cap of 32, a search
-of `knowledge_live_search_max_sources` (16) sources runs at most 32 ÷ processes of them at
-once, and 4 from 8 processes on. The deployment then runs at most the larger of the cap and
+of `knowledge_live_search_max_sources` (16) connected sources and as many live sources'
+search operations, 32 legs, runs at most 32 ÷ processes of them at once, and 4 from 8
+processes on. The deployment then runs at most the larger of the cap and
 `min(cap, 4) × processes` legs of one org at once; raise the cap with the process count for
 a full fan-out on every process.
 
@@ -315,7 +318,10 @@ probe: an error with a code, an end at the target's own time limit, and a run st
 kill at the deadline that the target confirmed. What the target answered for a reader's
 statement thus never opens the breaker that the source's named operations share. A plan or
 estimate statement cut at the deadline, a kill the target did not confirm, a dropped
-connection and a client timeout still count: they are how a hung target answers.
+connection and a client timeout still count: they are how a hung target answers. A
+`search.query` leg of a live source's search operation frees the probe on an error the
+target answered with a code, which the search's words can cause (a needle or a pattern the
+statement refuses); its cut at the deadline still counts.
 
 Outside [private work](#private-work), each transition is written as a `live.breaker`
 audit row with its `from` and `to` states, under the registration's name and namespace as
@@ -367,7 +373,9 @@ caller's log holds none of its names, and `leg_states` leaves the row out.
 deployment from these rows: its outcomes over the last day, and its breaker, open when
 any live process's last transition opened it (a process that stopped beating is left
 out). A private leg's row holds no outcome and is left out. Legs in flight are per process
-and not served.
+and not served. `live.source.list` keeps a namespace's states for 15 seconds in each
+process, half the dashboard's 30-second poll, so tabs open on one namespace share a read; a
+read that fails is not kept and is noted `leg_states_unread`.
 
 ## Reach
 
@@ -772,6 +780,49 @@ pending or refused registration reads its check state; a ready one serves until
 `check_ok_at` plus `live_registration_check_max_age_s`, and reads `stale` past it or with
 no passing check. Native sources have no checklist and are not aged.
 
+### Probes
+
+Each pass of the `live_registration_check` worker probes first, before its re-checks, so
+slow re-checks never keep a pass from its probes (`server/live/workers/checks.py`). It
+reads the approved operations of serving registrations (ready, their last passing check
+within `live_registration_check_max_age_s`) that call with a credential of their own
+(never `connected` or `obo`, which `run_service` would skip) whose `probed_at` is at
+least the spacing old, 0.9 × `source_probe_interval_seconds` rounded up to whole seconds,
+which the write checks too, the oldest first, the setting read on each pass, of
+the orgs the pass may take work of: the read leaves out the refused orgs and each
+registration's probes check `org_registry.takes_work`. A registration the broker would
+refuse is never called, so its operations cannot lead every pass. A pass starts at most
+200, at most four registrations at once through `bounded_gather` and one operation of a
+registration at a time, starts none after 45 s, and bounds each by 60 s or the
+registration's `max_execution_s` when lower; the due operations it did not start, at
+least that many when more than 200 are due, are its outcome's `probes_left`. Each probe is
+`broker.run_service` with the operation's golden parameters: Loom's own call, under no
+caller's reach, audited as `live.service_run`, holding its rows under its own result
+lease, and kept out of `loom.live.legs`. `server/live/domain/probes.py` reads the call's
+outcome: an answer is `ok`; an upstream error, a deadline, an estimate over its ceiling or
+parameters that no longer bind are `failing` with a fixed reason; anything else (a rate
+limit, an open breaker, a registration that does not serve, an operation an approval
+dropped since the read) writes nothing, so the next pass probes again and the failure
+count neither grows nor resets. A failed read of the due operations or of the failing
+count notes a pass failure and leaves the re-checks to run.
+
+`cards.write_probe` stores the outcome through the one write path: under the namespace's
+registration claim, which it waits for up to 5 s since registrations of a namespace share
+it, it reads the head and the operation's row again, and writes nothing when the
+registration was removed, rotated or re-added (another `generation`) or serves another
+spec, the row is no longer active, or another write probed it within the spacing. The row
+is carried forward one version past its own, with `probe_state`, `probed_at`,
+`probe_reason` and `consecutive_failures`, which counts the failing probes in a row up to
+65,535. A change of state or reason writes a `live.probe` audit row. The operations of a
+registration whose probe the pass stored failing are named in one
+`notices.notify_owner(kind="probe_failing")` call: its `live.source.notice` audit row and
+metric count a pass in which one turned failing, and its inbox event, sent on every such
+pass, keeps one a day per registration, so an event a stop or a failed read lost goes out
+with a later pass. The pass ends by counting the failing operations of serving
+registrations into the gauge `loom.live.probe_failing_operations`, reported for ten
+minutes by the workers-lease holder, which `LoomLiveProbeFailing` reads. A stop of the pass
+reaches the supervisor as `PassStopped` itself, never inside an exception group.
+
 ### Cards
 
 `server/live/app/cards.py` builds a registration's
@@ -899,12 +950,16 @@ engine, but a `verify` leg's is its source's kind, in the leg metrics and its br
 transitions alike. `loom.live.verifies` {`kind`, `outcome`} counts
 [fresh reads](#fresh-reads): `outcome` is the item's state or the reason none was read.
 They count only the legs and reads outside [private work](#private-work), so a connected
-source's search is in none of them, and its `live.leg` rows hold no outcome. The check
+source's search is in none of them, and its `live.leg` rows hold no outcome. The leg
+metrics count callers' legs alone: a probe, Loom's own leg, is in neither
+`loom.live.legs` nor `loom.live.leg_duration`. The check
 pass counts `loom.live.check_failures` {`reason`} and `loom.live.owner_notices` {`kind`},
 and sets the gauge `loom.live.registrations_unsafe` on the workers-lease holder, which
 `LoomRemoteRegistrationUnsafe` reads
 ([alerts](../operations/alerts.md#loomremoteregistrationunsafe)); a process that loses the
-lease sets it to 0, since a gauge keeps exporting its last value.
+lease sets it to 0, since a gauge keeps exporting its last value. Its probes set
+`loom.live.probe_failing_operations`, which `LoomLiveProbeFailing` reads
+([alerts](../operations/alerts.md#loomliveprobefailing)).
 `loom.live.handle_refusals` {`reason`: `org_bytes`, `fleet`} counts the results not
 stored as a handle: a cut call's rows, and a reduce call's, which then answer
 `unavailable`.
@@ -941,7 +996,10 @@ range that leaves out its start, and answers a too-wide range's `rewrite` with `
 more audit subject field. Ad hoc SQL adds no column: an earlier build refuses a call with
 `source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
 keeps the stored switch on its re-add, so turn a source's switch on once every replica
-runs this build.
+runs this build. A `live.source.list` whose `fields` names a column an earlier build does
+not serve, such as a namespace admin's `breaker`, `rate` or `pending`, is refused there
+with 422 naming it in `unknown_fields`; the dashboard's Health → Sources then reads the
+list again with every column, which that build answers without the column.
 
 A live source's cards add no table: the schema cards are knowledge documents and the
 catalogue lines are rows of the catalogue index. An earlier build has no live provider,

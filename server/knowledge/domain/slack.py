@@ -177,6 +177,7 @@ SLACKBOT = "USLACKBOT"  # Slackbot's member id: its posts are never written
 ANSWER_APP_EVENT = "loom_answer"
 ANSWER_APP_AUTHOR = "answer_app"
 # At most this many `exclude_authors` entries, each `answer_app` or a member or bot id.
+# not a setting: the wire's bound, and a list one build stored is read by every other
 EXCLUDE_AUTHORS_MAX = 100
 EXCLUDE_AUTHOR_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")

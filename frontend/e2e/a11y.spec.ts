@@ -7,6 +7,7 @@ import {
   HEALTH_WARNING,
   installApi,
   knowledgeSourcesFixture,
+  liveSourceRow,
   MIN_TARGET_PX,
   NAMESPACE,
   queuePage,
@@ -1001,6 +1002,34 @@ for (const width of [1400, 375]) {
         expect(await violations(page)).toEqual([]);
       });
     }
+
+    test("the live sources with a source opened, and each of their dialogs", async ({ page }) => {
+      const pending = liveSourceRow({ name: "orders", source_id: "src-orders" });
+      await installApi(page, { knowledgeRows: 4, liveSources: [liveSourceRow({ serving: "ready" }), pending] });
+      await page.goto("/library?sources=open&sources_tab=live");
+      const table = page.getByRole("table", { name: "Live sources" });
+      // At phone width the list keeps Name and State; the details show the rest.
+      const headers = table.getByRole("columnheader");
+      if (width < 640) {
+        await expect(headers.filter({ visible: true })).toHaveText(["Name", "State"]);
+      }
+      await table.getByRole("button", { name: "orders", exact: true }).click();
+      await expect(page.getByRole("list", { name: "Checklist" })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      for (const [action, title] of [
+        ["Edit", "Edit live source"],
+        ["Set spec", "Set the spec of orders"],
+        ["Remove", "Remove live source"],
+      ]) {
+        await page.getByRole("button", { name: action, exact: true }).click();
+        const dialog = page.getByRole("dialog", { name: title });
+        await expect(dialog).toBeVisible();
+        if (action === "Remove") await expect(dialog.getByLabel("Type orders to confirm")).toBeVisible();
+        expect(await violations(page), title).toEqual([]);
+        await page.keyboard.press("Escape");
+        await expect(dialog).toBeHidden();
+      }
+    });
 
     test("a source's details", async ({ page }) => {
       await installApi(page, { knowledgeRows: 4, knowledgeSources: sources });

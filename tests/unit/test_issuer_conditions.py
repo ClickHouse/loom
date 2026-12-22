@@ -83,10 +83,11 @@ def op_endpoint(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """`POST /v1/org.issuers.set` over a store that fails any statement it is sent."""
     from server.transport import http
 
-    async def no_statement(*_: Any, **__: Any) -> Any:
+    # Raised by the call itself, which `async with pg.transaction()` never awaits.
+    def no_statement(*_: Any, **__: Any) -> Any:
         raise AssertionError("a refused call sends no statement")
 
-    for name in ("fetch", "fetchrow", "execute"):
+    for name in ("fetch", "fetchrow", "execute", "execute_in_transaction", "transaction"):
         monkeypatch.setattr(pg, name, no_statement)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
