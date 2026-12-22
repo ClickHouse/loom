@@ -350,3 +350,29 @@ async def test_a_packed_decision_past_its_recheck_time_says_so(ns: _Ns) -> None:
 
     line = await eventually(packed, description="the decision packed")
     assert "recheck_due=true" in line
+
+
+@pytest.mark.asyncio
+async def test_a_memory_set_passage_reads_the_live_heads_of_its_key(
+    ns: _Ns, control_plane_url: str
+) -> None:
+    """What `memory.ask` marks a passage of a key's memory.set chunks by: the live head of
+    the key under each writer the read may read, bounded to one writer when asked."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.reads import key_recheck_heads
+    from tests.integration._consolidation import process_stores
+
+    key = "incident/race"
+    text = "observed event. " * 110 + "The root cause of bug 109741 was a race."
+    await ns.call("memory.set", memory_key=key, value=text, recheck_at=_at(days=-1))
+    await ns.call("memory.set", memory_key=key, value=text, agent="x")
+    await ns.call("memory.set", memory_key="incident/other", value=text, agent="x")
+
+    async with process_stores(control_plane_url):
+        heads = await key_recheck_heads(ORG, ns.ns, [key], scope=WHOLE_NAMESPACE)
+        assert sorted(h["recheck_at"] is not None for h in heads) == [False, True]
+        assert {h["memory_key"] for h in heads} == {key}
+        (own,) = await key_recheck_heads(ORG, ns.ns, [key], scope=WHOLE_NAMESPACE, agent="w")
+        assert own["recheck_at"] is not None and own["status"] == "active"
+        await ns.call("memory.delete", memory_key=key)
+        assert await key_recheck_heads(ORG, ns.ns, [key], scope=WHOLE_NAMESPACE, agent="w") == []
