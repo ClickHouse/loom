@@ -1098,9 +1098,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   trailing commas, with no link and no alias, under `node16`, `nodenext` and `bundler`
   resolution (which `moduleResolution` names or `module` implies; the config the harness
   generates for a member with none is `nodenext`; one whose `extends` chain cannot be
-  read counts as any), or through a link back to it in a `node_modules` anywhere inside
-  the package, as pnpm installs a nested workspace package's, or in or above its
-  directory or that of a config it holds, from any of its files, one whose nearest
+  read counts as any), or through a link back to it in a `node_modules` inside the
+  package, as pnpm installs a nested workspace package's, outside a dot-directory or in
+  one a config's `include` or `files` names, or in or above its directory or that of a
+  config it holds, from any of its files, one whose nearest
   `package.json` is another, or one the compiler cannot parse and reads as `{}`, among
   them, by every entry where its name does not reach it.
   Where one of the package's own sources holds a literal whose value begins with the
@@ -1119,7 +1120,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   read are the checkout's `tsconfig.json`, with a `package.json` beside it or not, and
   each package's, the whole workspace. Without the rewrite only a package a
   `node_modules/<name>` leads to counts, in or above a member's directory or a directory
-  its `include` or `files` reach outside it, or below one of those, as pnpm links a
+  its `include` or `files` reach outside it or below a dot-directory, or below one of
+  those, as pnpm links a
   package into the `node_modules` of each package that depends on it, since the
   compiler resolves a file's import from the file's own directory up; each
   `node_modules` is read once for every config. The compiler resolves such a package by

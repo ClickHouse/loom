@@ -2755,13 +2755,15 @@ def _included_elsewhere(
 ) -> list[Path]:
     """The directories outside `config`, the directory of the config file `config_file`,
     that the `include` and `files` the compiler reads for the config name
-    (`_file_specs`, `_spec_path`): each `include` entry up to the directory before its
-    first wildcard, the directory of each `files` entry. A file of the project can lie
-    there and import the package that holds it by its own name (`_self_named`). Where those are
-    unknown, as where a config of the `extends` chain cannot be read, or one is no list,
-    the checkout `root`, which holds every package scope. Nothing for a config file that
-    does not exist, such as the one the harness generates, which includes its own
-    directory alone."""
+    (`_file_specs`, `_spec_path`), and those inside it below a dot-directory, which the
+    walk of the package scopes passes over: each `include` entry up to the directory
+    before its first wildcard, the directory of each `files` entry. A file of the project
+    can lie there, import the package that holds it by its own name (`_self_named`), and
+    import a package through a link in or above the directory, or below it
+    (`_Links.reaching`). Where those are unknown, as where a config of the `extends` chain
+    cannot be read, or one is no list, the checkout `root`, which holds every package
+    scope. Nothing for a config file that does not exist, such as the one the harness
+    generates, which includes its own directory alone."""
     if not config_file.is_file():
         return []
     specs = _file_specs(config_file, frozenset({config_file}), memo)
@@ -2777,7 +2779,14 @@ def _included_elsewhere(
                 path = os.path.dirname(head)
             named.add(Path(os.path.normpath(directory / path)))
     top = f"{config}{os.sep}"
-    return sorted(d for d in named if d != config and not str(d).startswith(top))
+    return sorted(
+        d for d in named if d != config and (not str(d).startswith(top) or _hidden(config, d))
+    )
+
+
+def _hidden(top: Path, directory: Path) -> bool:
+    """Whether `directory`, below `top`, lies below a dot-directory under it."""
+    return any(part.startswith(".") for part in directory.relative_to(top).parts)
 
 
 # the characters that begin a wildcard in an `include` entry
@@ -3054,6 +3063,7 @@ class _Links:
         self.held: dict[str, frozenset[str] | None] = {}
         self.read: dict[str, frozenset[Path]] = {}
         self.above: dict[str, frozenset[Path]] = {}
+        self.hidden: dict[str, list[str]] = {}  # what a walk below a dot-directory found
 
     def at(self, directory: str) -> frozenset[Path]:
         """The packages the `node_modules` in `directory` leads to by their names."""
@@ -3089,15 +3099,29 @@ class _Links:
 
     def within(self, directories: Iterable[Path]) -> frozenset[Path]:
         """The packages a `node_modules` in one of `directories`, or below one, leads to
-        by their names (`linking`): those a file below it can resolve through a link."""
+        by their names: those a file below it can resolve through a link. The walk of the
+        package scopes found those of the checkout (`linking`); one below a dot-directory,
+        which it passes over, is walked here, once."""
         out: set[Path] = set()
-        for directory in map(str, directories):
-            low = bisect.bisect_left(self.linking, directory)
-            high = bisect.bisect_left(self.linking, directory + chr(ord(os.sep) + 1))
-            for linking in self.linking[low:high]:
-                if linking == directory or linking.startswith(directory + os.sep):
-                    out |= self.at(linking)
+        for directory in directories:
+            for linking in self._below(directory):
+                out |= self.at(linking)
         return frozenset(out)
+
+    def _below(self, directory: Path) -> list[str]:
+        """The directories in or below `directory` that hold a `node_modules`."""
+        text, root = str(directory), Path(self.root)
+        if text.startswith(self.root + os.sep) and _hidden(root, directory):
+            if text not in self.hidden:
+                self.hidden[text] = []
+                for top, dirs, _files in os.walk(text):
+                    if "node_modules" in dirs:
+                        self.hidden[text].append(top)
+                    dirs[:] = [d for d in dirs if d != "node_modules" and not d.startswith(".")]
+            return self.hidden[text]
+        low = bisect.bisect_left(self.linking, text)
+        high = bisect.bisect_left(self.linking, text + chr(ord(os.sep) + 1))
+        return [d for d in self.linking[low:high] if d == text or d.startswith(text + os.sep)]
 
     def reaching(self, config: Path, elsewhere: Iterable[Path]) -> frozenset[Path]:
         """The packages a file of the config in `config`, whose files can also lie in
