@@ -36,7 +36,9 @@ hit carries its `source_resource_id` and its `verification` state; a
 decision's rendered line carries the source after its value. `printed` names
 the rows `rendered` prints, each with its line there, so a reader that was
 already given a line can leave it out; a team row, a decision and a constraint
-are marked `binding`, to be left in, unless refuted or set aside.
+are marked `binding`, to be left in, unless refuted or set aside. A row copied from
+outside Loom (source class `imported` or `external`) has its text fenced as data on its
+line in `rendered` and `printed`, on every transport: the hook prints `rendered` as served.
 """
 
 from __future__ import annotations
@@ -236,7 +238,9 @@ class MemoryForFileOutput(BaseModel):
     # its link was anchored at and the day it was first written, and one sentence after the
     # header says
     # what was compared: no code for an unlinked row, the repository as indexed for the
-    # others, never the caller's checkout. Empty when total == 0.
+    # others, never the caller's checkout. The text of a row copied from outside Loom
+    # (source class `imported` or `external`) is fenced as data on its line, and the line
+    # that says what the markers mean follows the rows. Empty when total == 0.
     rendered: Annotated[str, CONTENT] = ""
     # Size of `rendered` at 4 chars per token; 0 when it is empty.
     tokens_estimate: int = 0
