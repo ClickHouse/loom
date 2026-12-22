@@ -426,12 +426,10 @@ async def head_labels(
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it, `_HEAD_LABELS` only; a
-    deleted head is left out unless `include_superseded`. Under the Postgres authority the
-    newer of the head and the ClickHouse row (`_newest`)."""
-    newest = await _newest(org, namespace, source_uris, include_superseded, ch, _HEAD_LABELS)
-    if include_superseded:
-        return newest
-    return {u: r for u, r in newest.items() if r.get("superseded_at") is None}
+    deleted head is left out unless `include_superseded` (`head_columns`)."""
+    return await head_columns(
+        org, namespace, source_uris, _HEAD_LABELS, deleted=include_superseded, ch=ch
+    )
 
 
 async def head_columns(
@@ -443,12 +441,10 @@ async def head_columns(
     deleted: bool,
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Each source's newest row as `get_many_by_uris` finds it, `columns` only, with the
-    namespace, the version, `superseded_at` and the label columns `label_scope.admits`
-    reads; a deleted head is left out unless `deleted`. Under the Postgres authority the
-    newer of the head and the ClickHouse row (`_newest`)."""
-    always = ("namespace", "source_uri", "version", "superseded_at")
-    selected = tuple(dict.fromkeys((*always, *columns, "label_set_id", "reach_removed")))
+    """Each source's newest row as `get_many_by_uris` finds it: its address, version and
+    `superseded_at`, then `columns`; a deleted head is left out unless `deleted`. Under the
+    Postgres authority the newer of the head and the ClickHouse row (`_newest`)."""
+    selected = tuple(dict.fromkeys(("source_uri", "version", "superseded_at", *columns)))
     newest = await _newest(org, namespace, source_uris, deleted, ch, selected)
     if deleted:
         return newest

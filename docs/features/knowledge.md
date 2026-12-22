@@ -6094,8 +6094,9 @@ namespace, and reads them there. See [search and ask](./memory/search-and-ask.md
 ### Reading an item's links
 
 `knowledge.get` with `links` also answers the document's links in `graph`: the document
-as its first node (`hop` 0), each item linked to it as a node (`hop` 1), and each link
-once as an edge, however many rows assert it.
+as its first node (`hop` 0), each item linked to it as a node (`hop` 1), once however
+many of its addresses the links name, and each link once as an edge, however many rows
+assert it.
 
 ```bash
 loom call knowledge.get source_uri=<uri> links.relations=fixes links.direction=out
@@ -6131,15 +6132,21 @@ A link is served only when you read the item that asserts it and the item at its
 end. A link you cannot read is left out before anything is counted: the document's
 `degree`, a cut's `remaining` and every cursor count only the links you read. The links
 come strong first, then newest first, over the document's first 20,000 links you read;
-any later ones follow in address order. The links are read in the namespaces a
-[knowledge search](#searching) reads for you; `namespaces_unread_count` counts those
-past its namespace cap, whose links were not read.
+any later ones follow in a fixed key order (relation, direction, then the address key
+of the other end, a hash rather than the address text), and a page past the first
+20,000 names no `degree`, since it counts from where it starts. The links are read in
+the namespaces a [knowledge search](#searching) reads for you;
+`namespaces_unread_count` counts those past its namespace cap, whose links were not
+read.
 
 When `limit` leaves links over, the document's node carries `truncated` and a `cut` with
 reason `limit`, the links not yet served in `remaining` and the `next` call that serves
 the rest. With `limit` unset and more nodes than the cap, the graph carries `cut` with
 reason `nodes` and its `next`. A node marked `degree_bounded` stopped counting before
-its links ended, and its cut has no `remaining`.
+its links ended, and its cut has no `remaining`. A graph past the reply budget is cut at
+the last link that fits, leaving the text at least its smallest page: the graph's `cut`
+names the budget's reason, `reply_budget` or `transport_ceiling` as a cut text does,
+and its `next` serves the links past it.
 
 A read with `known_as_of` or `revision` reads no links and names `links` in
 `ignored_args`; `links.as_of` and `links.derived` are named there too. A server a

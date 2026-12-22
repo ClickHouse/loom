@@ -14,11 +14,7 @@ from loom.cli_fields import FieldError, build_body
 from server.operations.registry import OPERATIONS_BY_NAME
 
 ROOT = Path(__file__).resolve().parents[2]
-PAGES = (
-    "docs/features/knowledge.md",
-    "docs/features/unified-search.md",
-    "docs/guides/source-profiles.md",
-)
+PAGES = ("docs/features/knowledge.md", "docs/features/unified-search.md")
 # The `loom call` options that take a value, and those that take none.
 VALUED = frozenset(
     {"--data", "--org", "--namespace", "--profile", "--server", "--method", "--run-id"}
@@ -27,13 +23,11 @@ SWITCHES = frozenset({"--show-request-id", "--list"})
 
 
 def examples(page: str) -> list[str]:
-    """The `loom call` lines of `page`'s fenced blocks, each continuation joined."""
-    path = ROOT / page
-    if not path.exists():
-        return []
+    """The `loom call` lines of `page`'s fenced blocks, each continuation joined. A page
+    that is missing fails the collection, never passes with no example."""
     found: list[str] = []
     fenced, held = False, ""
-    for line in path.read_text().splitlines():
+    for line in (ROOT / page).read_text().splitlines():
         text = line.strip()
         if text.startswith("```"):
             fenced, held = not fenced, ""

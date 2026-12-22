@@ -23349,7 +23349,7 @@ Validity = TypedDict(
 class GraphCut(TypedDict, total=False):
     "A graph cut short, and the call that serves the rest."
 
-    reason: Required[Literal["nodes"]]
+    reason: Required[Literal["nodes", "reply_budget", "transport_ceiling"]]
     next: Required["NextCall"]
 
 

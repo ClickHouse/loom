@@ -1554,6 +1554,14 @@ def test_a_nested_models_marked_fields_are_unlisted_too():
     assert m.links is not None and m.links.authority == "all" and m.links.derived
 
 
+def test_loom_fetch_lists_its_links_options_within_630_tokens():
+    """`loom_fetch` with `links` on it stays a small listing, with room for an option a
+    later build adds to `links`."""
+    tool = {t["name"]: t for t in _listing("all", True)}["loom_fetch"]
+    assert "links" in tool["inputSchema"]["properties"]
+    assert _tok(tool) <= 630
+
+
 @pytest.mark.parametrize("toolset", ["core", "coding", "atomic"])
 def test_memory_set_explains_repository_tags_without_tagging_unrelated_facts(toolset):
     tools = {t["name"]: t for t in _listing(toolset, False)}

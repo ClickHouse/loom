@@ -63,6 +63,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _OutlineEntry,
 )
+from server.knowledge.api.models_links import Graph
 from server.knowledge.app import (
     anchor_views,
     copy_freshness,
@@ -1193,10 +1194,10 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             await _drafts(input.org, output, row, reads)
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
+        output._projection = keep  # before the graph and the page are measured
         if input.links is not None and row is not None and row.superseded_at is None:
             await _links(input, row, output)
         # Last, so the page is measured with every other field the answer carries.
-        output._projection = keep
         _fit_page(output, input)
         return output
     finally:
@@ -1230,11 +1231,13 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
 
 
 async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGetOutput) -> None:
-    """The served item's links in `output.graph`, as `input.links` asks; the options this
-    build does not serve are named in `ignored_args`."""
+    """The served item's links in `output.graph`, as `input.links` asks, cut to what the
+    reply budget leaves (`_graph_room`); the options this build does not serve are named
+    in `ignored_args`."""
     links = input.links
     assert links is not None
-    output.graph, applied, skipped = await item_links_read.read_links(input, row)
+    room = _graph_room(output, input)
+    output.graph, applied, skipped = await item_links_read.read_links(input, row, room)
     output.applied.extend(applied)
     ignored = [
         name
@@ -1248,6 +1251,31 @@ async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGe
         output.ignored_args = [*(output.ignored_args or []), *ignored]
     if skipped:
         output.namespaces_unread_count = skipped
+
+
+def _graph_room(
+    output: KnowledgeGetOutput, input: KnowledgeGetInput
+) -> item_links_read.Room | None:
+    """What the reply budget leaves `output`'s graph once every other field `fields` keeps
+    is measured, and with text the least page of it (`fetch_page.PAGE_MIN_CHARS`), so the
+    graph never leaves the text no room; None with no budget. A graph's share of the reply
+    is its own measure: it is one value of the measured answer."""
+    budget = current_budget()
+    if budget.chars is None:
+        return None
+    empty = Graph(nodes=[], edges=[])
+    bare = output.model_copy(update={"graph": empty})
+    served, keep = output._served, output._projection
+    if served is None or (keep is not None and "content" not in keep):
+        rest = budget.chars - units.reply_chars(bare.model_dump(mode="json"))
+    else:
+        req = _page_request(input, served.text)
+        text = _without_text(bare, input, req, fenced=budget.fences_copied_text)
+        rest = budget.chars - text - fetch_page.PAGE_MARGIN_CHARS - fetch_page.PAGE_MIN_CHARS
+    room = rest + units.reply_chars(empty.model_dump(mode="json"))
+    return item_links_read.Room(
+        lambda graph: units.reply_chars(graph.model_dump(mode="json")) <= room, budget.cut_reason
+    )
 
 
 async def _fetched(

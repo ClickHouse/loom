@@ -5,7 +5,7 @@
 alone, as FINAL reads), the aliases, the document heads, the reader's reach, the
 mirrored sources it is admitted to and the source kinds. `install` patches them in.
 `end_rows` keeps each key's order and its position as the statement does, and records
-every page it answers.
+every page it answers; `head_columns` records the addresses of each read.
 """
 
 from __future__ import annotations
@@ -90,8 +90,10 @@ class LinkWorld:
     aliases: list[dict[str, Any]] = field(default_factory=list)
     mirror_sources: dict[tuple[str, str], str] = field(default_factory=dict)
     admitted: set[tuple[str, str]] = field(default_factory=set)
+    marked: bool = False
     kinds: list[tuple[str, str, str, str]] = field(default_factory=list)
     pages: list[Page] = field(default_factory=list)
+    head_reads: list[tuple[str, list[str]]] = field(default_factory=list)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -135,15 +137,24 @@ class LinkWorld:
                 self.ends[k] = row
 
     def alias(
-        self, alias_address: str, canonical_address: str, *, ns: str = "pub", reason: str
+        self,
+        alias_address: str,
+        canonical_address: str,
+        *,
+        ns: str = "pub",
+        reason: str,
+        owner: str | None = None,
     ) -> None:
+        """`owner` in `ns` asserts that `alias_address` names `canonical_address`; the
+        item named owns its alias unless `owner` says otherwise ('' for a source's own
+        mapping)."""
         self.aliases.append(
             {
                 "alias_key": key(ORG, alias_address),
                 "namespace": ns,
                 "canonical_address": canonical_address,
                 "alias_address": alias_address,
-                "owner_uri": canonical_address,
+                "owner_uri": canonical_address if owner is None else owner,
                 "reason": reason,
                 "asserted_at": AT,
             }
@@ -219,6 +230,7 @@ class LinkWorld:
     async def head_columns(
         self, org: str, namespace: str, uris: Sequence[str], columns: Any, *, deleted: bool
     ) -> dict[str, dict[str, Any]]:
+        self.head_reads.append((namespace, list(uris)))
         found = {u: self.heads[(namespace, u)] for u in uris if (namespace, u) in self.heads}
         return {u: h.row() for u, h in found.items() if deleted or not h.deleted}
 
@@ -238,7 +250,7 @@ class LinkWorld:
                 if (c["namespace"], c["source_uri"]) in self.admitted
             ]
 
-        return SimpleNamespace(sources=dict(self.mirror_sources), check=check)
+        return SimpleNamespace(sources=dict(self.mirror_sources), check=check, marked=self.marked)
 
     async def namespaces_to_search(self, org: str, namespace: str, scope: str, **_: Any) -> Split:
         return Split(sorted(self.reach), list(self.skipped))
@@ -285,24 +297,33 @@ class LinkWorld:
             version=1,
             ingested_at=AT,
             revision=head.revision,
+            superseded_at=AT if head.deleted else None,
         )
 
-    async def get(self, uri: str, *, ns: str = "pub", **links: Any) -> dict[str, Any]:
-        """The graph `knowledge.get` answers for `uri` with `links`, dumped as on the
-        wire, with `applied` and the unread count beside it."""
+    async def get(
+        self, uri: str, *, ns: str = "pub", room: Any = None, **links: Any
+    ) -> dict[str, Any]:
+        """The graph `knowledge.get` answers for `uri` with `links`, cut to `room`, dumped
+        as on the wire, with `applied` and the unread count beside it."""
         inp = KnowledgeGetInput(org=ORG, namespace=ns, source_uri=uri, links=links)
-        graph, applied, unread = await item_links_read.read_links(inp, self.seed_row(uri, ns=ns))
+        row = self.seed_row(uri, ns=ns)
+        graph, applied, unread = await item_links_read.read_links(inp, row, room)
         dumped = graph.model_dump(mode="json")
         dumped["_applied"] = [a.model_dump(exclude_none=True) for a in applied]
         dumped["_unread"] = unread
         return dumped
 
-    async def follow(self, uri: str, *, ns: str = "pub", **links: Any) -> list[dict[str, Any]]:
+    async def follow(
+        self, uri: str, *, ns: str = "pub", room: Any = None, **links: Any
+    ) -> list[dict[str, Any]]:
         """Every page of a links read: the first, then each `next` until none."""
-        pages = [await self.get(uri, ns=ns, **links)]
+        pages = [await self.get(uri, ns=ns, room=room, **links)]
         while (nxt := next_call(pages[-1])) is not None:
             args = nxt["arguments"]
-            pages.append(await self.get(args["source_uri"], ns=args["namespace"], **args["links"]))
+            more = await self.get(
+                args["source_uri"], ns=args["namespace"], room=room, **args["links"]
+            )
+            pages.append(more)
         return pages
 
 

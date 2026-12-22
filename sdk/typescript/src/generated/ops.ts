@@ -10082,7 +10082,7 @@ export interface Validity {
 }
 
 export interface GraphCut {
-  reason: "nodes";
+  reason: "nodes" | "reply_budget" | "transport_ceiling";
   next: NextCall;
 }
 

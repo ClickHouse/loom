@@ -727,15 +727,15 @@ before the rows are joined, so a strong link read with `strong` lists no lead as
 
 ### The end read
 
-An item is linked by the keys of its address (a mirrored copy's without its suffix),
-of the stored forms of that address (`source_links.document_addresses`) and of the
-addresses its aliases name it by (`address_alias_owners`, 64 at most). `end_rows` reads
-`item_link_ends` with one `UNION ALL` arm per key, 128 arms to a statement and four
-statements at once, each arm in the key's order `(relation, direction, other_key,
-namespace, owner_uri, asserter)` with its own `LIMIT`. A position is spelled out a column
-at a time, which the primary index prunes by, and `direction` is read as the column
-itself, so it compares by its enum value. FINAL keeps the newest version of each
-assertion, and a removed row is left out.
+An item is linked by the keys of its address (a mirrored copy's without its suffix), of
+the stored forms of that address (`source_links.document_addresses`) and of the
+addresses its aliases name it by (`address_alias_owners`, the first 64 in key order, so
+every read takes the same ones). `end_rows` reads `item_link_ends` with one `UNION ALL`
+arm per key, 128 arms to a statement and four statements at once, each arm in the key's
+order `(relation, direction, other_key, namespace, owner_uri, asserter)` with its own
+`LIMIT`. A position is spelled out a column at a time, which the primary index prunes
+by, and `direction` is read as the column itself, so it compares by its enum value.
+FINAL keeps the newest version of each assertion, and a removed row is left out.
 
 A page is `max(want, knowledge_links_hub_degree) + 1` rows per key, `want` being the
 links the caller needs. Inside one read, a key's next page starts past the last row of
@@ -753,13 +753,19 @@ it resolves on the next read, with no job:
 - an entity address is a node of state `unresolved`, with the entity's kind;
 - otherwise one alias read by key over the owner namespaces picks the alias of each key:
   a move before a lookup form before an external key, then the newest, then the first by
-  namespace and address; a move names the end's own address in `moved_from`;
+  namespace and address. An alias counts only when the reader may read the item that
+  asserts it, as a link's owner; in a mirror, whose source mappings name no item whose
+  access list could be checked, only a copy's own alias counts;
 - the candidates are where the alias names the item, then each stored form of the
   address in the asserting row's namespace and in the seed's; in a mirror each form is
   read as the copy of each admitted source;
-- one head read per namespace answers the candidates and the new owners together; the
-  first live head the reader may read wins, else a deleted one (`gone`), else the row
-  is dropped, as one that names nothing.
+- one head read per namespace answers the candidates, the aliases' owners and the new
+  link owners together; the first live head the reader may read wins, else a deleted one
+  (`gone`), else the row is dropped, as one that names nothing. A move names the end's
+  own address in `moved_from` only when the item it names is the one found.
+
+Every list a read binds (the end keys, the alias keys, a namespace's head addresses) is
+cut to what one form field carries (`ch_params.chunks`), and the parts run four at once.
 
 A head is readable when the caller reaches its namespace and the address is not a copy
 withheld from reads (`link_targets.readable`) and its label scope admits the row
@@ -784,14 +790,19 @@ seed's side: its relation's inverse name for a link to the seed (`render`).
 A seed's links are served strong before lead, newest first, then in key order
 (`hub_order`), over the first 20,000 links it holds (`SEED_ORDER_MAX`); a seed with more
 serves the rest past that block in key order, and a page never crosses from the block
-into that tail. A page stops at `limit`, or at the link that would add a node past
-`knowledge_links_traverse_max_nodes`. The cursor of its `next` names the seed's node by
-its address key, the last link served (`LinkPosition`: rank 0 or 1 in the block with
-its recency, rank 2 in the tail), the hop and the first page's time, bound to the caller
-and to a digest of the seed and every field that selects links. A rank 0 or 1 position
-re-reads the block, sorts it and serves what follows; a rank 2 position reads by key
-range past its link. A position always names a whole link, so a page never splits one
-link's asserters.
+into that tail. A tail page names no `degree`: it counts from its position. A node is an
+item, keyed by its resolved address, so two address forms of one item are one node
+however many relations name them. A page stops at `limit`, or at the link that would add
+a node past `knowledge_links_traverse_max_nodes`. Past the reply budget the graph is cut
+at the last link that fits beside the rest of the answer and the text's smallest page
+(`Room`), at least one link so a continuation moves on, with a graph `cut` that names
+the budget's reason and a `reply` cursor, which continues as a `nodes` one. The cursor
+of its `next` names the seed's node by its address key, the last link served
+(`LinkPosition`: rank 0 or 1 in the block with its recency, rank 2 in the tail), the hop
+and the first page's time, bound to the caller and to a digest of the seed and every
+field that selects links. A rank 0 or 1 position re-reads the block, sorts it and serves
+what follows; a rank 2 position reads by key range past its link. A position always
+names a whole link, so a page never splits one link's asserters.
 
 ## Erasure
 

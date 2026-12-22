@@ -1,6 +1,7 @@
 """The links read's statements on clickhouse-local over the production tables: each key's
 rows in key order, a page past the one before, the newest version of each assertion,
-the owner namespaces and the one authority rule."""
+the owner namespaces and the one authority rule; and the index analysis of each read,
+which prunes by its key and starts a later page at its position's granule."""
 
 from __future__ import annotations
 
@@ -22,7 +23,9 @@ from server.knowledge.domain.item_links import (
 from server.knowledge.store import item_links as store
 from server.knowledge.store import sources
 from server.knowledge.store.item_links import link_row
+from tests.fixtures.links.index_analysis import assert_key_read, explain_sql, key_reads
 from tests.unit import clickhouse_local, item_link_rows
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.item_link_rows import AT, ORG, insert, writer
 
 pytestmark = pytest.mark.skipif(
@@ -175,3 +178,71 @@ async def test_source_kinds_reads_by_name_and_by_id(tmp_path: Path) -> None:
 
     assert sorted(got) == [("pub", "drive", drive, "gdrive"), ("pub", "site", crawl, "crawl")]
     assert await sources.source_kinds(ORG, [], [], ch=ch) == []
+
+
+# The granules of the index-analysis test's end table: small, so 400 rows fill many.
+GRANULE = 16
+
+
+async def test_each_read_prunes_by_its_key_and_a_page_starts_at_its_position(
+    tmp_path: Path,
+) -> None:
+    """Fails when a statement stops pruning by its primary key, or a later page reads its
+    key from the start: a hub's every page would read all its rows."""
+    ends = clickhouse_local.ddl("item_link_ends").replace(
+        "index_granularity = 1024", f"index_granularity = {GRANULE}"
+    )
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("item_links"),
+        ends,
+        clickhouse_local.view("item_link_ends_mv"),
+        *(clickhouse_local.ddl(t) for t in ("address_aliases", "address_alias_owners")),
+        clickhouse_local.view("address_alias_owners_mv"),
+    )
+    for start in range(0, 400, 100):  # a statement holds a hundred rows
+        await insert(
+            ch,
+            "loom.item_links",
+            [row(f"kb://docs/t{i:03d}.md") for i in range(start, start + 100)],
+        )
+    await insert(ch, "loom.address_aliases", [item_link_rows.alias(SEED, "kb://old/seed.md", SEED)])
+    await ch.execute("OPTIMIZE TABLE loom.item_link_ends FINAL")
+    rows = await read(ch, per_end=400)
+
+    async def analysed(after: Any) -> list[Any]:
+        rec = RecordingCH(strict=False)
+        await read(rec, after=after, per_end=21)
+        (call,) = rec.calls
+        return key_reads(
+            r["explain"] for r in await ch.query_all(explain_sql(call.sql), call.params)
+        )
+
+    first = await analysed(None)
+    assert_key_read(first, "loom.item_link_ends", ("org", "end_key"))
+    for n in (21, 200, 380):
+        last = rows[n - 1]
+        for after in (
+            RowPosition(*last.link, last.namespace, last.owner_uri, last.asserter),
+            LinkPosition(2, 0, *last.link),
+        ):
+            (page,) = await analysed(after)
+            assert page.keys[:3] == ("org", "end_key", "relation"), page
+            assert page.granules <= -(-(400 - n) // GRANULE) + 1 < first[0].granules, (n, page)
+
+    for statement in (
+        lambda c: store.alias_rows(ORG, [key(ORG, "kb://old/seed.md")], ["pub"], ch=c),
+        lambda c: store.owned_alias_addresses(ORG, "pub", SEED, ch=c),
+    ):
+        rec = RecordingCH(strict=False)
+        await statement(rec)
+        (call,) = rec.calls
+        reads = key_reads(
+            r["explain"] for r in await ch.query_all(explain_sql(call.sql), call.params)
+        )
+        table, prefix = (
+            ("loom.address_aliases", ("org", "alias_key"))
+            if "address_aliases " in call.sql
+            else ("loom.address_alias_owners", ("org", "namespace", "owner_uri"))
+        )
+        assert_key_read(reads, table, prefix)

@@ -8016,6 +8016,10 @@ pub struct GraphEdge {
 pub enum GraphCutReason {
     #[serde(rename = "nodes")]
     Nodes,
+    #[serde(rename = "reply_budget")]
+    ReplyBudget,
+    #[serde(rename = "transport_ceiling")]
+    TransportCeiling,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -800,28 +800,37 @@ async def end_rows(
 async def alias_rows(
     org: str, keys: Sequence[int], owners: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The live aliases at each of `keys` that owner namespaces in `owners` assert: one
-    keyed read."""
+    """The live aliases at each of `keys` that owner namespaces in `owners` assert, each
+    with the item that asserts it (`owner_uri`, '' for a source's own mapping): a keyed
+    read per form field's worth of keys, END_STATEMENTS_AT_ONCE at once."""
     if not keys or not owners:
         return []
-    return await (ch or _default_client()).query_all(
-        "SELECT alias_key, namespace, canonical_address, alias_address, reason, asserted_at "
-        f"FROM {ALIAS_TABLE} FINAL "
-        "WHERE org = {org:String} AND alias_key IN {keys:Array(UInt64)} "
-        "AND namespace IN {owners:Array(String)} AND removed = 0",
-        params={"org": org, "keys": list(keys), "owners": list(owners)},
+    client = ch or _default_client()
+
+    async def read(part: list[int]) -> list[dict[str, Any]]:
+        return await client.query_all(
+            "SELECT alias_key, namespace, canonical_address, owner_uri, alias_address, reason, "
+            f"asserted_at FROM {ALIAS_TABLE} FINAL "
+            "WHERE org = {org:String} AND alias_key IN {keys:Array(UInt64)} "
+            "AND namespace IN {owners:Array(String)} AND removed = 0",
+            params={"org": org, "keys": part, "owners": list(owners)},
+        )
+
+    pages = await bounded_gather(
+        END_STATEMENTS_AT_ONCE, (read(part) for part in ch_params.chunks(list(keys)))
     )
+    return [r for page in pages for r in page]
 
 
 async def owned_alias_addresses(
     org: str, namespace: str, owner_uri: str, *, ch: _CHClient | None = None
 ) -> list[str]:
-    """The addresses an item's live aliases name it by, ALIASES_READ_MAX at most: a
-    key-prefix read of the owner-keyed copy."""
+    """The addresses an item's live aliases name it by, the first ALIASES_READ_MAX in key
+    order, so every read takes the same ones: a key-prefix read of the owner-keyed copy."""
     rows = await (ch or _default_client()).query_all(
         f"SELECT alias_address FROM {ALIAS_OWNERS_TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND owner_uri = {uri:String} "
-        "AND removed = 0 LIMIT {n:UInt32}",
+        "AND removed = 0 ORDER BY alias_key, canonical_address LIMIT {n:UInt32}",
         params={"org": org, "ns": namespace, "uri": owner_uri, "n": ALIASES_READ_MAX},
     )
     return [str(r["alias_address"]) for r in rows]

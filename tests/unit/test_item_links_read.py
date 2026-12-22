@@ -4,16 +4,24 @@ one authority rule, with per-node cuts and cursors that serve every link once.""
 from __future__ import annotations
 
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.core import cursor_envelope, cursors
+from server.code.domain import units
+from server.core import ch_params, cursor_envelope, cursors
+from server.core.ch import current_query_tag, query_tag
 from server.core.errors import CursorFiltersChangedError, CursorInvalidError, ValidationError
-from server.knowledge.app import document_reads, item_links_read
+from server.core.label_scope import LabelScope
+from server.core.read_envelope import ReplyBudget, bind_budget
+from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
+from server.knowledge.app import document_reads, item_links_read, source_access
 from server.knowledge.app.item_links_read import (
     EVERY_EXTRACTOR,
+    EndRef,
     LinkScope,
+    Room,
     StrongOnly,
     authority_terms,
     node_links,
@@ -40,6 +48,27 @@ def world(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
     w.doc(SEED, title="Seed")
     w.install(monkeypatch)
     return w
+
+
+@pytest.fixture
+def fetched(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
+    """The world, with `knowledge.get` reading its documents."""
+    from server.knowledge.store import documents
+
+    async def get_one(org: str, namespace: str, uri: str, **_: Any) -> Any:
+        return world.seed_row(uri, ns=namespace) if (namespace, uri) in world.heads else None
+
+    monkeypatch.setattr(documents, "get_one", get_one)
+    return world
+
+
+async def handled(budget: int | None = None, **fields: Any) -> KnowledgeGetOutput:
+    """`knowledge.get` of the seed with `fields`, under an MCP connection's `budget`."""
+    asked = KnowledgeGetInput.model_validate(
+        {"org": ORG, "namespace": "pub", "source_uri": SEED, **fields}
+    )
+    with bind_budget(ReplyBudget(budget, "transport_ceiling" if budget else None)):
+        return await document_reads.handle_knowledge_get(asked)
 
 
 def targets(graph: dict[str, Any]) -> list[str]:
@@ -225,6 +254,121 @@ async def test_a_moved_item_resolves_through_its_alias(world: LinkWorld) -> None
     assert (node["address"], node["moved_from"]) == ("docs/now.md", "docs/then.md")
 
 
+async def test_moved_from_names_only_a_move_whose_item_was_found(world: LinkWorld) -> None:
+    """Fails when `moved_from` follows the alias alone: the item a move named is deleted,
+    a new one lives at the old address, and its node would name its own address."""
+    world.doc("docs/o.md")
+    world.doc("docs/y.md", deleted=True)
+    world.doc("docs/x.md")
+    world.alias("docs/x.md", "docs/y.md", reason="moved", owner="docs/o.md")
+    world.link(SEED, SEED, "docs/x.md")
+
+    node = (await world.get(SEED))["nodes"][1]
+
+    assert (node["address"], node["state"]) == ("docs/x.md", "live")
+    assert "moved_from" not in node
+
+
+async def test_an_alias_counts_only_when_its_asserter_is_readable(world: LinkWorld) -> None:
+    world.doc("docs/now.md")
+    world.doc("docs/secret.md")
+    world.withheld.add(("pub", "docs/secret.md"))
+    world.alias("docs/then.md", "docs/now.md", reason="moved", owner="docs/secret.md")
+    world.link(SEED, SEED, "docs/then.md")
+
+    assert (await world.get(SEED))["edges"] == []
+    world.withheld.clear()
+    node = (await world.get(SEED))["nodes"][1]
+    assert (node["address"], node["moved_from"]) == ("docs/now.md", "docs/then.md")
+
+
+async def test_a_mirrors_mapping_of_no_item_is_not_followed(world: LinkWorld) -> None:
+    """A mirror holds no source mapping whose access list could be checked: an alias
+    there counts only as a copy's own."""
+    sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+    copy = f"drive/notes#{sid}"
+    world.mirror_sources[("acl-1", sid)] = "team"
+    world.doc(copy, ns="acl-1", tags=(f"source-id:{sid}",))
+    world.admitted.add(("acl-1", copy))
+    world.alias("drive/old-notes", copy, ns="acl-1", reason="lookup_form", owner="")
+    world.link(SEED, SEED, "drive/old-notes")
+
+    assert (await world.get(SEED))["edges"] == []
+    world.alias("drive/old-notes", copy, ns="acl-1", reason="lookup_form")
+    assert targets(await world.get(SEED)) == ["drive/notes"]
+
+
+async def test_two_forms_of_one_item_are_one_node(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a node is an address key: an item named by its address under one
+    relation and by an alias under another is listed twice and counted twice against the
+    node cap, which would cut this graph of 61 items at 99 links."""
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 100)
+    for i in range(60):
+        target = f"docs/d{i:02d}.md"
+        world.doc(target)
+        world.alias(f"kb/d{i:02d}", target, reason="lookup_form")
+        world.link(SEED, SEED, target, relation="fixes")
+        world.link(SEED, SEED, f"kb/d{i:02d}")
+
+    graph = await world.get(SEED)
+
+    assert len(graph["edges"]) == 120 and "cut" not in graph
+    assert sorted(n["address"] for n in graph["nodes"][1:]) == [
+        f"docs/d{i:02d}.md" for i in range(60)
+    ]
+    assert sorted(e["relation"] for e in graph["edges"] if e["to"] == "docs/d00.md") == [
+        "fixes",
+        "references",
+    ]
+
+
+async def test_resolve_binds_keys_and_addresses_a_form_field_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a list is bound whole: ClickHouse refuses a form field past 128 KiB, so
+    an item linking a few thousand targets would answer 500."""
+    from server.knowledge.store import documents
+
+    ch = RecordingCH(strict=False)
+    monkeypatch.setattr(documents, "_default_client", lambda: ch)
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    plan = SimpleNamespace(sources={})
+    scope = LinkScope(ORG, ("pub",), 0, plan, (), LabelScope(targets=("pub",)))  # type: ignore[arg-type]
+    addresses = [f"https://example.com/{'p' * 60}/{i}" for i in range(6_000)]
+
+    await item_links_read.resolve(scope, {key(ORG, a): EndRef(a, "pub", "pub") for a in addresses})
+
+    aliases = [c for c in ch.calls if "loom.address_aliases" in c.sql]
+    heads = [c for c in ch.calls if "loom.documents" in c.sql]
+    assert len(aliases) > 1 and len(heads) > 1
+    assert sorted(k for c in aliases for k in c.params["keys"]) == sorted(
+        key(ORG, a) for a in addresses
+    )
+    assert all(ch_params.fits(c.params["keys"]) for c in aliases)
+    assert sorted(u for c in heads for u in c.params["uris"]) == sorted(addresses)
+    assert all(ch_params.fits(c.params["uris"]) for c in heads)
+
+
+async def test_an_access_check_keeps_the_callers_query_tag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the check sets its tag for the rest of the caller's statements, which
+    `system.query_log` would then lay at the check's door."""
+    plan = source_access.ReadPlan(org=ORG, sources={("acl-1", "s"): "team"})
+    seen: list[str] = []
+
+    async def check(candidates: Any, *, chunks: bool) -> list[Any]:
+        seen.append(current_query_tag())
+        return []
+
+    monkeypatch.setattr(plan, "_check", check)
+    with query_tag("knowledge.links.read"):
+        await plan.check([{"namespace": "acl-1", "source_uri": "a#s"}])
+        assert (seen, current_query_tag()) == (["knowledge.mirror.check"], "knowledge.links.read")
+
+
 async def test_two_address_forms_of_the_seed_read_as_one_link(world: LinkWorld) -> None:
     world.doc("docs/x.md")
     world.alias("kb/seed", SEED, reason="lookup_form")
@@ -337,6 +481,10 @@ async def test_links_past_the_block_follow_in_key_order(
     tail = served(pages[3:])
     by_key = sorted(tail, key=lambda t: key(ORG, t))
     assert tail == by_key  # the tail in key order
+    # A tail page counts from its position, so it names no degree, the last one included.
+    assert all(not {"degree", "degree_bounded"} & p["nodes"][0].keys() for p in pages[3:]), [
+        p["nodes"][0] for p in pages[3:]
+    ]
     # Each tail page reads by whole-link position, never a row's.
     tail_reads = [
         p for p in world.pages if any(isinstance(a, LinkPosition) for a in p.after.values())
@@ -396,7 +544,7 @@ async def test_node_links_carries_a_link_across_pages(
     scope = await item_links_read.scope_for(ORG, "pub")
     seed = item_links_read.SeedRef("pub", SEED, SEED, "pub", (key(ORG, SEED),))
 
-    got = (await node_links(scope, [seed], [], authority_terms(scope, "strong"), 5))[seed]
+    got = await node_links(scope, seed, [], authority_terms(scope, "strong"), 5)
 
     assert len(got.links) == 7 and not got.degree_bounded
     long = next(link for link in got.links if link.other_address == "docs/long.md")
@@ -463,6 +611,25 @@ async def test_depth_past_one_is_served_as_one_and_named_in_applied(world: LinkW
     assert graph["_applied"] == [{"field": "links.depth", "requested": 3, "served": 1}]
 
 
+async def test_a_request_is_checked_before_the_gate(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the gate answers first: a replica that sees the fleet behind would
+    serve an empty graph where one that sees it ready refuses the same request."""
+
+    async def behind(_migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(item_links_read, "fleet_at_cached", behind)
+
+    with pytest.raises(ValidationError) as refused:
+        await world.get(SEED, relations=["shuts"])
+    assert refused.value.extra["reason"] == "relation_unknown"
+    with pytest.raises(ValidationError, match="cursor is not one this op issued"):
+        await world.get(SEED, cursor="not-a-cursor")
+    assert world.pages == []
+
+
 async def test_before_every_replica_reads_the_tables_nothing_is_read(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -503,6 +670,89 @@ async def test_get_names_the_link_options_it_does_not_serve(
     assert out.ignored_args == ["links.as_of", "links.derived"]
     assert [a.field for a in out.applied] == ["links.depth"]
     assert out.namespaces_unread_count == 1
+
+
+async def test_a_graph_past_its_room_is_cut_at_the_last_link_that_fits(world: LinkWorld) -> None:
+    hub = world.hub(SEED, 40)
+    room = Room(lambda graph: len(graph.edges) <= 15, "reply_budget")
+
+    pages = await world.follow(SEED, room=room, limit=20)
+
+    assert [len(p["edges"]) for p in pages] == [15, 15, 10]
+    assert served(pages) == hub[::-1]
+    first = pages[0]
+    assert first["cut"]["reason"] == "reply_budget" and first["truncated"] is True
+    assert first["nodes"][0]["truncated"] is True and "cut" not in first["nodes"][0]
+    assert first["cut"]["next"]["arguments"]["links"]["limit"] == 20
+
+
+async def test_a_graph_past_the_reply_budget_is_cut_and_continued(fetched: LinkWorld) -> None:
+    """Fails when the graph is not fitted: 300 links on an MCP fetch with `links: {}`
+    leave the text no room, and the fetch is refused for a budget the caller cannot
+    raise."""
+    hub = fetched.hub(SEED, 300)
+    budget = 48_000
+
+    pages = [await handled(budget, links={})]
+    while pages[-1].graph is not None and (cut := pages[-1].graph.cut) is not None:
+        assert len(pages) < 20 and cut.reason == "transport_ceiling"
+        pages.append(await handled(budget, **cut.next.arguments))
+
+    assert len(pages) > 1
+    assert all(units.reply_chars(p.model_dump(mode="json")) <= budget for p in pages)
+    assert [e.to for p in pages if p.graph for e in p.graph.edges] == hub[::-1]
+    assert all(p.content == "text" and p.complete for p in pages)  # the text keeps its page
+
+
+async def test_a_deleted_document_answers_no_graph(
+    fetched: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import links_read
+
+    async def replacers(org: str, keys: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(links_read, "replacers", replacers)
+    fetched.hub(SEED, 3)
+    fetched.heads[("pub", SEED)].deleted = True
+
+    out = await handled(include_superseded=True, links={"depth": 2})
+
+    assert out.graph is None and out.applied == []
+    assert not {"graph", "applied", "ignored_args"} & out.model_dump(mode="json").keys()
+    assert fetched.pages == []
+
+
+async def test_a_mirrored_copy_reads_its_links_by_its_bare_address(
+    fetched: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import source_documents, source_publication
+
+    sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+    copy = f"drive/notes#{sid}"
+    fetched.marked = True
+    fetched.mirror_sources[("acl-1", sid)] = "pub"
+    fetched.doc(copy, ns="acl-1", tags=(f"source-id:{sid}",), title="Notes")
+    fetched.doc("docs/x.md")
+    fetched.link("docs/x.md", "docs/x.md", "drive/notes", relation="mentions")
+
+    async def admitted(plan: Any, namespace: str, uri: str) -> Any:
+        assert (namespace, uri) == ("pub", "drive/notes")
+        row = fetched.seed_row(copy, ns="acl-1")
+        return SimpleNamespace(row=row, admitted=SimpleNamespace(namespace="pub"))
+
+    monkeypatch.setattr(source_documents, "get", admitted)
+    monkeypatch.setattr(source_publication, "retain_document", lambda plan, checked: None)
+
+    out = await handled(source_uri="drive/notes", links={})
+
+    assert out.graph is not None
+    seed = out.graph.nodes[0]
+    assert (seed.address, seed.namespace, seed.degree) == ("drive/notes", "pub", 1)
+    assert [(e.from_, e.to, e.relation) for e in out.graph.edges] == [
+        ("docs/x.md", "drive/notes", "mentioned_by")
+    ]
+    assert "acl-1" not in str(out.graph) and sid not in str(out.graph)
 
 
 async def test_a_read_of_the_past_names_links_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -562,25 +812,23 @@ async def test_end_rows_one_arm_per_key() -> None:
     assert first.params["per_end"] == 11 and first.params["pairs"] == [("fixes", "out")]
 
 
-async def test_head_columns_reads_the_label_columns(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_head_columns_reads_the_columns_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.knowledge.store import documents
 
-    seen: dict[str, Any] = {}
+    seen: list[tuple[bool, Any]] = []
 
     async def newest(
         org: str, ns: str, uris: list[str], superseded: bool, ch: Any, columns: Any
     ) -> Any:
-        seen.update(superseded=superseded, columns=columns)
+        seen.append((superseded, columns))
         return {"a": {"superseded_at": None}, "b": {"superseded_at": AT}}
 
     monkeypatch.setattr(documents, "_newest", newest)
 
-    assert set(await documents.head_columns(ORG, "pub", ["a", "b"], ("title",), deleted=True)) == {
-        "a",
-        "b",
-    }
-    assert seen["superseded"] is True
-    assert {"namespace", "source_uri", "version", "title", "label_set_id", "reach_removed"} <= set(
-        seen["columns"]
-    )
+    both = await documents.head_columns(ORG, "pub", ["a", "b"], ("title", "version"), deleted=True)
+    assert set(both) == {"a", "b"}
+    assert seen[-1] == (True, ("source_uri", "version", "superseded_at", "title"))
     assert set(await documents.head_columns(ORG, "pub", ["a", "b"], (), deleted=False)) == {"a"}
+    # `head_labels` is the same read over its own columns.
+    assert set(await documents.head_labels(ORG, "pub", ["a", "b"])) == {"a"}
+    assert seen[-1] == (False, documents._HEAD_LABELS)

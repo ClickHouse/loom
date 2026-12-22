@@ -125,8 +125,9 @@ class NodeCut(_Sparse):
 class GraphCut(BaseModel):
     """A graph cut short, and the call that serves the rest."""
 
-    # nodes: past the node cap (knowledge_links_traverse_max_nodes).
-    reason: Literal["nodes"]
+    # nodes: past the node cap (knowledge_links_traverse_max_nodes); reply_budget or
+    # transport_ceiling: past the reply budget, as a text cut names it.
+    reason: Literal["nodes", "reply_budget", "transport_ceiling"]
     # The call that serves the rest.
     next: NextCall
 
@@ -152,7 +153,8 @@ class GraphNode(_Sparse):
     moved_from: str | None = None
     # Whether the node has more links than a walk expands.
     hub: bool | None = None
-    # The node's links counted, every one the reader may read.
+    # The node's links counted, every one the reader may read; left out of a page that
+    # continues past the node's first 20,000 links, which counts from its position.
     degree: int | None = Field(default=None, ge=0)
     # True: the count stopped before the node's links ended.
     degree_bounded: bool | None = None
