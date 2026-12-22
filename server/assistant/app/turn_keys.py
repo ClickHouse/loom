@@ -235,12 +235,8 @@ async def _settle(
         try:
             if completed:
                 try:
-                    # Past the request's write deadline too: an answer's own deadline
-                    # counts from its start, so it may complete after the request's, and a
-                    # lost marker lets a repeat run it again. The row holds no content,
-                    # expires with the window, is deleted by the org's and the user's
-                    # erasures, and under Postgres is refused while one holds the org's
-                    # claim lock.
+                    # An answer may complete past the request's write deadline
+                    # (failure-and-recovery.md, "The write deadline").
                     with write_deadline.lifted():
                         await idempotency.record_marker(
                             owner,

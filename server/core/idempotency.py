@@ -678,19 +678,25 @@ async def _pg_renew(org: str, key: str, token: int) -> None:
             return
 
 
-async def _done_hit(conn: Any, owner: Scope, row: Any) -> CacheHit | None:
-    """The stored answer, opened with its claim's answer key, read in a statement of its
-    own: the row lock may have waited on the store that made the key. None for an answer
-    that key does not open, or with no key: an erasure's fence deleted the key it was sealed
+async def _opened(conn: Any, claim: Claim, stored: Any) -> tuple[bool, Any]:
+    """The body `stored` seals, opened with `claim`'s answer key. False for one that key
+    does not open, or with no key: an erasure's fence deleted the key it was sealed
     under."""
-    sealed = ciphertext(row["response_body"])
-    claim = (owner.org, owner.key)
+    sealed = ciphertext(stored)
     key = (await _answer_keys(conn, [claim])).get(claim)
     if key is None:
-        return None
+        return False, None
     try:
-        body = unseal_content(sealed, key)
+        return True, unseal_content(sealed, key)
     except InvalidTag:
+        return False, None
+
+
+async def _done_hit(conn: Any, owner: Scope, row: Any) -> CacheHit | None:
+    """The stored answer (`_opened`), its key read after the row lock, which may have waited
+    on the store that made the key. None for an answer that cannot be opened."""
+    opened, body = await _opened(conn, (owner.org, owner.key), row["response_body"])
+    if not opened:
         return None
     return CacheHit(
         status_code=int(row["status_code"] or 200),
@@ -853,16 +859,8 @@ async def read_marker(owner: Scope) -> dict[str, Any] | None:
             row = await conn.fetchrow(_PG_MARKER_READ, *claim)
             if row is None or row["expired"]:
                 return None
-            body = row["response_body"]
-            if _sealed(body):
-                answer_key = (await _answer_keys(conn, [claim])).get(claim)
-                if answer_key is None:
-                    return None
-                try:
-                    body = unseal_content(body[SEALED], answer_key)
-                except InvalidTag:
-                    return None
-        return body if isinstance(body, dict) else None
+            opened, body = await _opened(conn, claim, row["response_body"])
+        return body if opened and isinstance(body, dict) else None
     # A marker another replica wrote a moment ago; `_stored` is a decision read.
     with own_write_reads():
         row = await _stored(owner.key)
