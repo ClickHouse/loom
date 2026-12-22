@@ -615,7 +615,6 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     for key in keys:
         name, ep = shown[key], by_key.get(key)
         configured = ep is not None and sources.credential_configured(key)
-        read = configured and not sources.credential_unopened(key)
         ns_views = [
             _namespace_view(input.org, e, rows.get(ns), grants.get(ns), creator_grants)
             for ns, e in sorted(entries.items())
@@ -624,7 +623,9 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
         fresh_ns = next((v["namespace"] for v in ns_views if v["classification"] == "standard"), "")
         contract_view, freshness = await asyncio.gather(
             _contract_view(key, name, ep.database if ep else "", configured, org=input.org),
-            _freshness(input.org, fresh_ns) if (read and fresh_ns) else _none(),
+            _freshness(input.org, fresh_ns)
+            if (configured and fresh_ns and not sources.credential_unopened(key))
+            else _none(),
         )
         out.append(
             {
@@ -1501,8 +1502,8 @@ def _unopened_refusal(name: str) -> ValidationError:
     of this process opens it: the call would sign in with none and answer the source's
     own authentication error."""
     return ValidationError(
-        f"the password stored for tracker source {quoted_name(name)} no longer opens with "
-        "this deployment's root secret; enter the credential again with "
+        f"the password stored for tracker source {quoted_name(name)} opens with neither "
+        "this deployment's root secret nor its previous one; enter the credential again with "
         "tracker.source.rotate, or ask the operator to set LOOM_JWT_SECRET_PREVIOUS to the "
         "secret that sealed it and run `loom secrets reseal`",
         code="CREDENTIAL_REFUSED",

@@ -159,8 +159,8 @@ async def _build_client(credential: str) -> Any:
         # No sign-in with an empty password: the source would count each read as a failed
         # one, and its answer would name the wrong cause.
         raise QaIntelUnavailable(
-            f"qa_intel[{credential}] the stored password does not open with this "
-            "deployment's root secret"
+            f"qa_intel[{credential}] the stored password opens with neither this "
+            "deployment's root secret nor its previous one"
         )
     user, password = _user_password(credential)
     ep = _sources.endpoint(credential)

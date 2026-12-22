@@ -827,6 +827,7 @@ async def test_a_stored_password_that_no_longer_opens_is_named_before_the_source
     await handle_tracker_source_add(_add_input())
     stored = ch.inserted["loom.qa_sources"][-1]["password_enc"]
     probed = _root_secret_replaced(monkeypatch)
+    await rs.refresh_db_sources(force=True)
     calls = {
         "set_mapping": lambda: handle_tracker_source_set_mapping(
             TrackerSourceSetMappingInput(org=ORG, name="clickstack", mapping=None)
@@ -895,7 +896,7 @@ async def test_no_client_is_built_for_a_source_whose_stored_password_no_longer_o
     monkeypatch.setattr(qi, "_build_client", REAL_BUILD_CLIENT)
 
     assert qs.credential_unopened(KEY) and qs.credentials_for(KEY) == ("loom_ro", "")
-    with pytest.raises(qi.QaIntelUnavailable, match="stored password does not open"):
+    with pytest.raises(qi.QaIntelUnavailable, match="stored password opens with neither"):
         await qi._get_client(KEY)
     assert connected == []
     # An operator's source has no stored password to open.

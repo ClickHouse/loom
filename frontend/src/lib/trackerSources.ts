@@ -708,10 +708,14 @@ export function trackerStatus(
       detail: `Reads are paused until the views match: ${s.contract.summary || "a table or column is missing"}.`,
     };
   }
-  // No verdict, with the reason the server gives for reading nothing (a stored password
+  // No verdict, with the reason the server gives for making no check (a stored password
   // that no longer opens); `CONTRACT_UNCHECKED` is a check that has not answered yet.
   if (s.contract.ok === null && s.contract.summary && s.contract.summary !== CONTRACT_UNCHECKED) {
-    return { tone: "danger", label: "not read", detail: `Nothing is read from it: ${s.contract.summary}.` };
+    return {
+      tone: "danger",
+      label: "credential refused",
+      detail: `No new sign-in is made to it: ${s.contract.summary}.`,
+    };
   }
   if (s.breaker.state === "OPEN") {
     return {

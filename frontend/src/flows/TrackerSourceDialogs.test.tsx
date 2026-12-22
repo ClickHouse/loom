@@ -245,8 +245,8 @@ describe("the pure part", () => {
       ),
     ).toEqual({
       tone: "danger",
-      label: "not read",
-      detail: "Nothing is read from it: the stored password no longer opens; rotate the credential.",
+      label: "credential refused",
+      detail: "No new sign-in is made to it: the stored password no longer opens; rotate the credential.",
     });
     expect(
       trackerStatus(
