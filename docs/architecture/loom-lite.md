@@ -518,7 +518,8 @@ silicon only. Nor is musl (Alpine), for which `chdb-core` has none, or an older 
 below `pyarrow`'s. The `lite` workflow checks that PyPI has the chdb-core and Pillow
 releases Lite pins (`scripts/gates/lite_engine.py`). If either release is missing, the
 workflow warns and skips the smoke tests. A release publishes no Lite and the
-Python SDK proceeds independently. A manual run fails. If PyPI does not answer,
+Python SDK proceeds independently. Manual integration from source needs only the
+chdb-core release. If PyPI does not answer,
 the release check fails and holds the final Python SDK until the failed jobs run again.
 It builds both wheels, checks what the server wheel carries, scans the pinned set for a
 critical CVE with a fix, installs binaries only on each platform with Python 3.12 and

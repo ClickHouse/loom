@@ -101,6 +101,28 @@ def test_lite_checks_both_pypi_pins_before_publication(
         lite_engine.main([])
 
 
+def test_manual_lite_integration_only_needs_the_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from scripts.gates import lite_engine
+
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(lite_engine, "published", lambda package, version: package == "chdb-core")
+    assert lite_engine.main([""]) == 0
+    assert output.read_text().split() == ["published=false"]
+
+    def offline(package: str, version: str) -> bool:
+        if package == "pillow":
+            raise OSError("offline")
+        return True
+
+    monkeypatch.setattr(lite_engine, "published", offline)
+    assert lite_engine.main([""]) == 0
+    assert lite_engine.main(["--release"]) == 1
+    assert output.read_text().split()[-2:] == ["published=unknown"] * 2
+
+
 def _runs(job: dict[str, Any]) -> list[str]:
     return [str(s.get("run", "")) for s in job["steps"]]
 

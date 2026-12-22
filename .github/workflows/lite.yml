@@ -16,9 +16,8 @@ name: lite
 # The smoke runs the whole server on chDB, so a change anywhere in what the server
 # wheel ships can break it: a pull request that touches Lite's own files runs every
 # cell, one that touches the rest of the wheel or the Python SDK runs one, and main and
-# a nightly run take every cell. While either release is missing, a manual dispatch
-# fails; every other run warns and runs no smoke, and a release publishes no Lite. A
-# release's engine check fails only when PyPI does not answer.
+# a nightly run take every cell. While either release is missing, the smoke tests and
+# Lite publication wait. Manual source integration requires only the engine.
 #
 # Beside them, on a manual dispatch, integration runs tests/integration against a Lite
 # process from source.
@@ -92,9 +91,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
-      # Until both are published no install of Lite resolves. The smoke does not run, a
-      # release publishes no Lite, and this warns. A manual run, for the integration
-      # suite on Lite, fails on it.
+      # The smoke tests need both releases. Source integration only needs chdb-core.
       - name: Check that PyPI has the chdb-core and Pillow releases
         id: engine
         env:
