@@ -13538,9 +13538,10 @@ in ClickHouse as before.
      runs out at the turn's bound, and since no attempt was recorded the next claim N
      answers binds the revision again. One with no `revision_contract` N-1 serves as a
      turn of the assigned spec that listed nothing: the report, of another digest, is not
-     stored, and the access probe is judged and retired as on N-1's own turns, since a
-     claim records the revision in `qualify_revision_turn`, apart from `qualify_turn`,
-     which N-1 reads as naming a probe. N-1 also records that commit as the assigned
+     stored and its access probe is not judged, as N-1 probes only a report of the
+     assigned digest; the probe is retired as on N-1's own turns, since a claim records
+     the revision in `qualify_revision_turn`, apart from `qualify_turn`, which N-1 reads
+     as naming a probe. N-1 also records that commit as the assigned
      digest's last try in `qualify_tried`, with a new `at` and its count of timed-out runs
      reset, so the assigned spec's next `first`, `retry` or `nightly` run waits up to a
      day, and it drops a request for the assigned spec made before the turn's claim. A

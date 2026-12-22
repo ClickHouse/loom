@@ -202,8 +202,9 @@ the cap, and the source's own documents are counted without it. A server of the 
 before counts it, so at the cap it answers the probe's put `over_cap`; the worker reads
 that as a put a later turn may store, as one that was paced or over the namespace's
 model budget (`over_budget`), and its last commit carries no report. When that commit's
-report passes `document_permissions` under the assigned
-digest, the server reads the copy as three readers:
+report passes `document_permissions` under the digest the turn qualifies, the assigned
+one or a revision's ([revisions](#revisions)), the server reads the copy as three
+readers:
 
 | Case         | Reader                                      | Served |
 | ------------ | ------------------------------------------- | ------ |
@@ -231,12 +232,11 @@ namespace's sources lease. A spec that runs no qualification sends no report, so
 the digest has no stored report, two turns in a row that named a canary and ended with
 no report stop the claims naming one (`qualify_unreported`); the second turn retries a
 put that was paced, not answered, over the model budget or kept out at the cap. Once the
-digest has a stored
-report, claims name
-one again, and a namespace admin's request clears the count, so the turns it asks name
-one for up to two more turns. A stored report that claims no word counts as none here
-and for the schedule (`qualify_due`), as the one an approved revision with no
-`conformance` block holds: its turns send no report either.
+digest has a stored report, claims name one again, and a namespace admin's request
+clears the count, so the turns it asks name one for up to two more turns. A stored
+report that claims no word counts as none here and for the schedule (`qualify_due`), as
+the one an approved revision with no `conformance` block holds: its turns send no report
+either.
 
 A claim answered `none` lists, among its attention, each mirrored source whose
 `document_permissions` the probe failed, or that no probe has proven while the worker

@@ -1039,7 +1039,7 @@ async def _commit(
         # Before the checkpoint: a commit never moves the cursor past a removal it did
         # not apply, so a retirement that fails fails the commit.
         answer.retired = await _retire_observed(turn, input, absent_held=absent.held > 0)
-        qualified, probe = await _canary_probed(turn, input)
+        qualified, probe = await _canary_probed(turn, input, turn.config.profile_digest)
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
@@ -1149,7 +1149,7 @@ async def _revision_commit(
     turn starts from under the assigned spec, due at once while the request it was asked
     with waits."""
     assert turn.claimed_at is not None  # a turn already ended answered its retry
-    qualified, probe = await _canary_probed(turn, input)
+    qualified, probe = await _canary_probed(turn, input, digest)
     after: dict[str, Any] = {
         **turn.detail,
         "turn": _turn_id(turn.src.version, turn.holder),
@@ -1170,7 +1170,7 @@ async def _revision_commit(
         )
         after.pop(conformance.REVISION_TURN_KEY, None)
         after.pop(conformance.TURN_KEY, None)
-        if qualified:
+        if _canary_id(qualified):
             after[conformance.TURN_KEY] = {"canary": qualified["canary"]}
         if status:
             answer.qualification = status
@@ -1197,14 +1197,15 @@ async def _revision_commit(
 
 
 async def _canary_probed(
-    turn: Turn, input: KnowledgeSourceWorkerCommitInput
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput, digest: str
 ) -> tuple[Mapping[str, Any], WordResult | None]:
     """The access probe the turn's claim recorded, read on its last commit (`{}` for any
     other commit, and for a turn whose claim recorded none), and the leak probe of it,
-    run when the report that commit carries, of the assigned digest, passes
-    `document_permissions`: failed `not_put` when the worker did not store it. No probe
-    for a report that does not pass the word, nor for another digest's, which is not
-    stored. The copy is retired once the commit's state write lands (`_probe_retired`).
+    run when the report that commit carries, of the `digest` the turn qualifies (the
+    assigned one, or a revision's), passes `document_permissions`: failed `not_put` when
+    the worker did not store it. No probe for a report that does not pass the word, nor
+    for another digest's, which is not stored. The copy is retired once the commit's
+    state write lands (`_probe_retired`).
     It runs under the commit's sources lease, which every source write of the namespace
     waits for: three read plans and their checks, once a day for each mirrored source,
     so the probe's outcome lands in the same state write as the report it judges."""
@@ -1214,7 +1215,7 @@ async def _canary_probed(
     if (
         not document_id
         or report is None
-        or report.spec_digest != turn.config.profile_digest
+        or report.spec_digest != digest
         or not conformance.proves_permissions(report)
     ):
         return qualified, None
