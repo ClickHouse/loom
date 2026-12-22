@@ -128,13 +128,15 @@ What each install starts with:
   ([what works without provider keys](../getting-started/models-and-keys.md#what-works-without-provider-keys)).
   With it, leave `LOOM_EMBEDDING_DIM` unset or set it to 384: a width that is set is
   kept, the `.env` made from `.env.example` sets 3072, and Health lists
-  `embedding_dim_mismatch` for a width that is not the model's.
+  `embedding_dim_mismatch` for a width that is not the model's. The width is fixed when
+  the tables are created, and a namespace with rows needs `loom reembed`
+  ([providers](deployment.md#providers)).
 - The Helm chart sets `LOOM_EMBEDDING_MODEL` and `LOOM_EMBEDDING_DIM` from
   `embedding.model` and `embedding.dim`, by default a hosted model
   (`text-embedding-3-large`, 3072). Under the four lines that embedder's calls are
   refused when its key is set, and without the key it is the fake embedder. To embed
-  locally, set `embedding.model: local` and `embedding.dim: 384`, the width of
-  `bge-small`, with `embedding.provider` empty: the chart always sets the dimension,
+  locally, leave `embedding.provider` empty and set `embedding.model: local` and
+  `embedding.dim: 384`, the width of `bge-small`: the chart always sets the dimension,
   which has to be the model's. The image holds that model's files in `/app/models`, so
   the chart needs no volume for them; [providers](deployment.md#providers) says where
   another alias's files go. On a running release a change of `embedding.*` does not
