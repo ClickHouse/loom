@@ -54,8 +54,11 @@ class _World:
     registered: list[ErasureRequestInput]  # the sagas the handler went on to register
     tokens: dict[str, AuthInfo]
 
-    def mcp(self, scope_type: str, *, loom_op: bool, caller: str = "root") -> dict[str, Any]:
-        """One MCP call of `erasure.request`, by its tool name or through `loom_op`."""
+    def mcp(
+        self, scope_type: str, *, loom_op: bool, caller: str = "root", toolset: str | None = None
+    ) -> dict[str, Any]:
+        """One MCP call of `erasure.request`, by its tool name or through `loom_op`, on a
+        connection of `toolset`."""
         params: dict[str, Any] = {"name": OP.mcp_tool_name, "arguments": _body(scope_type)}
         if loom_op:
             wrapped = {
@@ -63,10 +66,10 @@ class _World:
                 "arguments": {"op": OP.name, "arguments": params["arguments"]},
             }
             req = {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": wrapped}
-            rewritten, early = mcp_op.route(req, toolset=None, auth=self.tokens[caller])
+            rewritten, early = mcp_op.route(req, toolset=toolset, auth=self.tokens[caller])
             assert early is None, early
             params = rewritten["params"]
-        out = asyncio.run(mcp_call._call_tool(1, params, auth=self.tokens[caller]))
+        out = asyncio.run(mcp_call._call_tool(1, params, auth=self.tokens[caller], toolset=toolset))
         result: dict[str, Any] = out["result"]
         return result
 
@@ -125,6 +128,22 @@ def test_an_erasure_wider_than_a_session_is_refused_over_mcp_and_registers_nothi
     shown = refused["structuredContent"]
     assert refused["isError"] is True
     assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["scope_type"])
+    assert [r.scope_type for r in world.reached] == ["session"]
+    assert [r.scope_type for r in world.registered] == ["session"]
+
+
+@pytest.mark.parametrize("toolset", ["core+context", "coding+context"])
+def test_a_toolset_that_joins_context_to_a_roster_that_writes_refuses_the_same_scopes(
+    world: _World, toolset: str
+) -> None:
+    """Fails when `loom_op` on `core+context` or `coding+context`, which route writes by
+    role, runs an erasure wider than a session, or stops serving a session's."""
+    served = world.mcp("session", loom_op=True, toolset=toolset)
+
+    assert served["structuredContent"]["code"] == "RESOURCE_NOT_FOUND"
+    for scope_type in WIDE:
+        shown = world.mcp(scope_type, loom_op=True, toolset=toolset)["structuredContent"]
+        assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["scope_type"]), scope_type
     assert [r.scope_type for r in world.reached] == ["session"]
     assert [r.scope_type for r in world.registered] == ["session"]
 
