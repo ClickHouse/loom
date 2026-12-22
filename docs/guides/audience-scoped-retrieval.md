@@ -166,13 +166,14 @@ answer.
 
 ## Clients that carry the audience
 
-The SDKs and the CLI send the audience as the `X-Loom-Audience` header on every request
-and check the echo for you: a content answer that names `audience` in `ignored_args`, or
-that does not echo it, raises `NotAppliedError` (`loom call` exits 1), so an answer
-served for the person alone never reads as one kept to the audience. A download echoes
-the audience in its `X-Loom-Audience` response header, and the Python SDK and
-`loom call` check that header the same way. An op that answers no content ignores the
-header.
+The Python and TypeScript SDKs and the CLI send the audience as the `X-Loom-Audience`
+header on every request and check the echo for you: a content answer that names
+`audience` in `ignored_args`, or that does not echo it, raises `NotAppliedError`
+(`loom call` exits 1), so an answer served for the person alone never reads as one kept
+to the audience. The Ruby, Rust and Go SDKs take no audience option: they check the echo
+the same way for an `audience` field the call sends. A download echoes the audience in
+its `X-Loom-Audience` response header, and the Python SDK and `loom call` check that
+header the same way. An op that answers no content ignores the header.
 
 | Client         | Names the audience                                                                    |
 | -------------- | ------------------------------------------------------------------------------------- |

@@ -157,6 +157,27 @@ async def test_a_bot_that_requires_an_audience_waits_for_its_own_migration(
     assert bot_flags.from_row(store.saves[0]).require_audience is True
 
 
+async def test_a_bot_that_requires_an_audience_alone_reads_no_cached_fleet_state(
+    monkeypatch: pytest.MonkeyPatch, store: _Store
+) -> None:
+    """Fails when a bot whose one flag is `require_audience` is refused, naming flags it
+    does not carry, by the cached `bot_flags.state` after its own uncached gate passed:
+    every replica past that gate is past the earlier one."""
+
+    async def pending() -> str:
+        return "pending"
+
+    monkeypatch.setattr(machines, "fleet_at", AsyncMock(return_value=True))
+    monkeypatch.setattr(bot_flags, "state", pending)
+    assert (
+        await account_admin.create_bot(_bot(require_audience=True), by="ops", replace=False) is None
+    )
+    with pytest.raises(ValueError, match=f"migration {bot_flags.BOT_FLAGS_MIGRATION} or later"):
+        await account_admin.create_bot(
+            _bot(require_audience=True, read_only=True), by="ops", replace=False
+        )
+
+
 async def test_setting_or_dropping_require_audience_ends_the_earlier_tokens(
     monkeypatch: pytest.MonkeyPatch, store: _Store
 ) -> None:

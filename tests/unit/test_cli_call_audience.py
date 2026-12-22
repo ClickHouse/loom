@@ -1,6 +1,7 @@
-"""`--audience` on `loom call` and the `loom docs` commands, `LOOM_AUDIENCE` without it:
-every request of the run carries `X-Loom-Audience`, a content answer that does not echo
-it exits 1 as a field the server did not apply, and a printed command repeats it."""
+"""`--audience` on `loom call` and the `loom docs` commands, `LOOM_AUDIENCE` without it
+on those and every other command of the docs session: every request of the run carries
+`X-Loom-Audience`, a content answer that does not echo it exits 1 as a field the server
+did not apply, and a printed command repeats it, but for a printed `loom login`."""
 
 from __future__ import annotations
 
@@ -110,6 +111,20 @@ def test_without_an_audience_no_header_is_sent(
     assert server.audiences == [None]
 
 
+def test_loom_audience_reaches_a_command_without_the_flag(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a command that shares the docs session but takes no `--audience` leaves
+    `LOOM_AUDIENCE` off its requests: a bot that must name an audience would meet a
+    refusal that no flag of the command fixes."""
+    monkeypatch.setenv("LOOM_AUDIENCE", "group:g")
+    listed = {"items": [], "next_cursor": "", "audience": "group:g"}
+    server = wired(_Heard(knowledge_source_held=[listed]))
+    code = cli.main(["sources", "held", "--name", "wiki", "--namespace", "eng", "--org", "acme"])
+    assert (code, capsys.readouterr().out) == (0, "No held values.\n")
+    assert server.sent("knowledge.source.held") and set(server.audiences) == {"group:g"}
+
+
 def test_loom_docs_sends_the_audience(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     server = wired(_Heard(knowledge_search=[_answer(_hit(), audience="group:g")]))
     code, out, err = docs(capsys, "search", "token validation", "--audience", "group:g")
@@ -118,7 +133,15 @@ def test_loom_docs_sends_the_audience(wired: Wire, capsys: pytest.CaptureFixture
 
 
 def test_a_printed_command_repeats_the_audience() -> None:
+    """Fails when a printed command drops the run's `--audience`, or a printed
+    `loom login`, which takes none, carries it."""
     given = argparse.Namespace(org="acme", server=None, profile=None, audience="group:g")
     assert cli_output.session_words(given) == ["--org", "acme", "--audience", "group:g"]
     other = argparse.Namespace(org="acme", server=None, profile=None)
     assert cli_output.session_words(other) == ["--org", "acme"]
+    signed = argparse.Namespace(
+        org="acme", server="https://l.example", profile="work", audience="group:g"
+    )
+    server = ["--server", "https://l.example", "--profile", "work"]
+    assert cli_output.server_words(signed) == [*server, "--audience", "group:g"]
+    assert cli_output.login_words(signed) == server

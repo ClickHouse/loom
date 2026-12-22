@@ -390,9 +390,17 @@ async def test_a_download_with_an_audience_requires_its_echo(
 
 
 @pytest.mark.parametrize("audience", ["group:a\nb", "group:\u00e9"])
-def test_an_audience_that_is_no_header_text_is_refused_when_built(audience: str) -> None:
-    with pytest.raises(LoomError, match="audience must be printable ASCII"):
+def test_an_audience_that_is_no_header_text_is_refused_when_built(
+    monkeypatch: pytest.MonkeyPatch, audience: str
+) -> None:
+    """Fails when a value no header can carry is taken, or its refusal leaves out
+    `LOOM_AUDIENCE`, which an Agent given no audience reads."""
+    refused = r"^Transport: audience \(or LOOM_AUDIENCE\) must be printable ASCII"
+    with pytest.raises(LoomError, match=refused):
         Transport("http://loom.test", audience=audience)
+    monkeypatch.setenv("LOOM_AUDIENCE", audience)
+    with pytest.raises(LoomError, match=refused):
+        _agent()
 
 
 def test_not_applied_keeps_sent_order() -> None:

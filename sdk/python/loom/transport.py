@@ -399,12 +399,17 @@ def _is_header_value(value: object) -> bool:
     return isinstance(value, str) and _header_text(value) and value == value.strip()
 
 
-def _not_sent(where: str, fault: str) -> LoomError:
-    """The refusal of a request to `where` before anything is sent: `input`, not
+def _input_error(message: str) -> LoomError:
+    """A refusal of what the caller passed, before anything is sent: `input`, not
     retryable."""
-    err = LoomError(f"{where}: not sent: {fault}")
+    err = LoomError(message)
     _set_sdk_class(err, "input", False)
     return err
+
+
+def _not_sent(where: str, fault: str) -> LoomError:
+    """The refusal of a request to `where` before anything is sent (`_input_error`)."""
+    return _input_error(f"{where}: not sent: {fault}")
 
 
 def check_header_value(where: str, value: object, argument: str) -> None:
@@ -495,9 +500,7 @@ def checked_base_url(base_url: str) -> str:
     `sendable` does not take."""
     address = base_url.rstrip("/")
     if not sendable(address):
-        bad = LoomError(not_sendable("Transport: base_url", address))
-        _set_sdk_class(bad, "input", False)
-        raise bad
+        raise _input_error(not_sendable("Transport: base_url", address))
     return address
 
 
@@ -668,11 +671,9 @@ class Transport:
         self._base_url = checked_base_url(base_url)
         if declare_session_protection and session_protection is None:
             # The declaration promises what only a capsule enforces.
-            bad = LoomError(
+            raise _input_error(
                 "Transport: declare_session_protection needs a session_protection capsule"
             )
-            _set_sdk_class(bad, "input", False)
-            raise bad
         #: The consumer this process speaks for. Stamped into every body that
         #: names none (the ledger's `consumer` column); '' sends nothing and
         #: leaves every payload unchanged.
@@ -685,21 +686,17 @@ class Transport:
         if api_key and not _header_text(api_key):
             # Refused when built, so no request is built on it; the refusal holds no
             # part of the key.
-            bad = LoomError(
+            raise _input_error(
                 f"Transport: {key_source} must be printable ASCII: it holds a line break or "
                 "another character outside printable ASCII"
             )
-            _set_sdk_class(bad, "input", False)
-            raise bad
         #: Who every answer will reach, sent as `X-Loom-Audience`; '' sends none.
         self.audience: str = audience.strip()
         if not _header_text(self.audience):
-            bad = LoomError(
-                "Transport: audience must be printable ASCII: it holds a line break or another "
-                "character outside printable ASCII"
+            raise _input_error(
+                "Transport: audience (or LOOM_AUDIENCE) must be printable ASCII: it holds a "
+                "line break or another character outside printable ASCII"
             )
-            _set_sdk_class(bad, "input", False)
-            raise bad
         # `auth` (a `loom login` profile) sends and refreshes its own token.
         self._auth = auth
         self.session_protection = session_protection

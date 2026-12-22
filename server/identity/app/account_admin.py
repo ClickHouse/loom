@@ -878,7 +878,8 @@ async def create_bot(
 
     name = bot["name"]
     flags = bot_flags.from_row(bot)
-    # Its own, later gate: an earlier replica refuses the bot's tokens 503.
+    # Its own, later gate: an earlier replica refuses the bot's tokens 503. A fleet past
+    # it is past the other flags' gate too, so the flag does not wait on that one.
     if flags.require_audience and not await machines.fleet_at(
         get_client(), bot_flags.REQUIRE_AUDIENCE_MIGRATION
     ):
@@ -886,7 +887,7 @@ async def create_bot(
             "a bot that requires an audience waits until every replica in loom.instances "
             f"runs migration {bot_flags.REQUIRE_AUDIENCE_MIGRATION} or later"
         )
-    if flags.narrowing() and await bot_flags.state() != "enforced":
+    if flags.narrowing() - {"require_audience"} and await bot_flags.state() != "enforced":
         raise ValueError(
             "read-only, grants-only and strict bots wait until every replica in loom.instances "
             f"runs migration {bot_flags.BOT_FLAGS_MIGRATION} or later (ops.capabilities "

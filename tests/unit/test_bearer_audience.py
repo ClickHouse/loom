@@ -5,7 +5,7 @@ that sends the header, and an audience-bound token on its prompts, resources and
 `loom_activate`, before anything is rendered; MCP's startup instructions leave the
 caller's profile out for such a token. A bot that must name an audience is refused the
 same way on the one such route that serves content, and gets every primer surface
-without its profile."""
+without its profile, recording no profile read."""
 
 from __future__ import annotations
 
@@ -219,7 +219,7 @@ async def test_mcp_prompts_and_resources_refuse_the_token_before_rendering(
 @pytest.fixture
 def primer_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """A caller with a default workspace whose profile renders `PROFILE`; yields each
-    profile render and `initialize` profile-read row, in order."""
+    profile render, `initialize` profile-read row and primer event's op, in order."""
     from types import SimpleNamespace
 
     from server.transport import mcp_primer
@@ -245,6 +245,7 @@ def primer_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(mcp_primer, "_mentor_line", nothing)
     monkeypatch.setattr(mcp_primer, "_caller_default_context", nothing)
     monkeypatch.setattr(mcp, "_emit_initialize_event", row)
+    monkeypatch.setattr(mcp_primer, "_emit_mcp_event", lambda **kw: reads.append(kw["op_name"]))
     return reads
 
 
@@ -286,6 +287,31 @@ async def test_mcp_primer_serves_a_bot_that_must_name_an_audience_without_its_pr
     assert primer_reads == [] and refusals == []
     plain = await mcp._dispatch_request(request, principal("viewer"))
     assert plain is not None and "PROFILE" in json.dumps(plain["result"]), "the control"
+
+
+async def test_mcp_loom_activate_records_no_profile_read_for_a_bot_that_must_name_an_audience(
+    primer_reads: list[str],
+) -> None:
+    """Fails when `loom_activate` serves a bot that must name an audience its profile, or
+    records the `loom_activate` row the Profile page counts as a profile read for a
+    primer that inlines none."""
+    from server.auth.bot_flags import BotFlags
+
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_activate"},
+    }
+    flagged = principal("viewer", bot_flags=BotFlags(require_audience=True))
+    answer = await mcp._dispatch_request(request, flagged)
+    assert answer is not None and answer["result"]["isError"] is False, answer
+    primer = answer["result"]["structuredContent"]["primer"]
+    assert "Loom" in primer and "PROFILE" not in primer
+    assert primer_reads == []
+    plain = await mcp._dispatch_request(request, principal("viewer"))
+    assert plain is not None and "PROFILE" in plain["result"]["structuredContent"]["primer"]
+    assert primer_reads == ["render", "loom_activate"], "the control"
 
 
 async def test_mcp_loom_activate_refuses_the_token_before_rendering(
