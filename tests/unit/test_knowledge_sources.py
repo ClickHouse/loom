@@ -315,8 +315,8 @@ def _unmarked(fake: _Store, name: str) -> dict[str, str]:
     out of it: a removal adds the mark and leaves the rest of the state as it was."""
     state = dict(fake.states[name])
     detail = json.loads(state["detail"])
-    assert domain.removal_mark(state["detail"], fake.rows[(ORG, NS, name)].source_id) is not None
-    del detail[domain.REMOVAL_MARK]
+    mark = detail.pop(domain.REMOVAL_MARK)
+    assert domain.removal_mark(mark, fake.rows[(ORG, NS, name)].source_id) is not None
     return {**state, "detail": json.dumps(detail)}
 
 
@@ -470,7 +470,9 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     # Counted by the list from the source's held values, and when read from its waits;
     # never stored.
     counted = {"held_now", "failed_counts"}
-    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted
+    # Judged by the list from the stored state, as the org-wide list judges it.
+    judged = {"health", "last_success_age_s", "lag_bound_s"}
+    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | judged
     assert set(sync) == shown and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only | derived)
     # A source that is not assigned is in none of the list's counts.

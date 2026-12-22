@@ -58,6 +58,7 @@ from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.reply_shape import NARROW_HINTS
 from server.operations.toolsets import (
+    _MCP_CONTEXT_OPS,
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
@@ -78,6 +79,13 @@ from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     _LOOM_SEARCH_TOOL_NAME,
     _READ_SHAPED_VERBS,
+)
+from server.transport.mcp_context import (
+    context_alone,
+    context_input_schema,
+    has_context,
+    in_context_order,
+    union_input_schema,
 )
 from server.transport.mcp_defaults import mcp_argument_defaults
 from server.transport.mcp_descriptions import (
@@ -111,7 +119,6 @@ from server.transport.mcp_runs import CallerSession
 from server.transport.mcp_schemas import (
     _shape_schema,
     _strip_blob_fields_from_knowledge,
-    _strip_org_from_input_schema,
     apply_schema_profile,
     compact_shapes,
     loads_on_demand,
@@ -119,6 +126,7 @@ from server.transport.mcp_schemas import (
     names_plugin_profile,
     plugin_plane,
     resolve_schema_profile,
+    shaped_input_schema,
     strip_model_docstring,
 )
 
@@ -188,6 +196,11 @@ def _synthetic_tool_descriptors(
             d["inputSchema"]["properties"] = {k: v for k, v in props.items() if k not in unlisted}
             if "tags_every" in unlisted:
                 d["description"] = every_tag_to_document_search(d["description"])
+        if d["name"] == _LOOM_SEARCH_TOOL_NAME and has_context(toolset):
+            # `context` lists its fixed set; a union, that set plus the other part's fields.
+            context = context_input_schema(OPERATIONS_BY_NAME["search.query"])
+            alone = context_alone(toolset)
+            d["inputSchema"] = context if alone else union_input_schema(context, d["inputSchema"])
     return out
 
 
@@ -662,7 +675,9 @@ def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation
     tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
     the code tools alone, `memory` every tool but those. ``plugin`` is its
     `plugin_listing`: the `coding` roster without the ops the plugin's hooks run, and
-    no `loom_activate`, whose profile the `initialize` instructions carry."""
+    no `loom_activate`, whose profile the `initialize` instructions carry. `context`
+    alone lists no `loom_activate` either: it has no memory loop to activate, and a
+    union with it keeps its other part's."""
     ops = listed_ops(resolved, hook_ops=PLUGIN_HOOK_OPS if plugin else frozenset())
     if plane == "code":
         ops = [op for op in ops if op.name.startswith("code.")]
@@ -670,7 +685,9 @@ def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation
     if plane == "memory":
         ops = [op for op in ops if not op.name.startswith("code.")]
     names = _tool_names(ops, resolved)
-    return ops, names - {_LOOM_ACTIVATE_TOOL_NAME} if plugin else names
+    if plugin or context_alone(resolved):
+        return ops, names - {_LOOM_ACTIVATE_TOOL_NAME}
+    return ops, names
 
 
 def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -> list[Operation]:
@@ -878,6 +895,24 @@ def _without_dead_pointers(text: str, op_name: str, listed: Set[str], *, writes:
     return text
 
 
+def _base_input_schema(op: Operation, *, context: bool) -> dict[str, Any]:
+    """The input schema of ``op``'s tool before the listing's own cuts: an op of the
+    `context` roster takes its fixed set of options on a connection with a `context`
+    part, alone or in a union; any other op its shaped model schema."""
+    if context and op.name in _MCP_CONTEXT_OPS:
+        return context_input_schema(op)
+    input_schema: dict[str, Any] = _strip_blob_fields_from_knowledge(
+        op.name, shaped_input_schema(op)
+    )
+    if op.name == "code.read":
+        for choice in input_schema["properties"]["ranges"]["anyOf"]:
+            pair = choice["items"]
+            if pair.get("type") == "array" and pair.get("minItems") == pair.get("maxItems") == 2:
+                # Line endpoints fit a JavaScript integer and need numeric bounds.
+                pair["items"]["type"] = "integer"
+    return input_schema
+
+
 async def _tools_descriptor(
     *, schema_profile: str | None = None, toolset: str | None = None
 ) -> list[dict[str, Any]]:
@@ -901,6 +936,7 @@ async def _tools_descriptor(
     code_only = plane == "code"
     ops, listed = _listing(toolset, plane=plane, plugin=plugin_listing(toolset, schema_profile))
     writes = routes_writes(toolset)
+    context = has_context(toolset)
     for op in ops:
         custom = _curated_description(toolset, op.name)
         if custom:
@@ -912,19 +948,7 @@ async def _tools_descriptor(
                 f"{'idempotent' if op.idempotent else 'state-transition'}, "
                 f"min role {op.required_role.name})"
             )
-        input_schema = _strip_blob_fields_from_knowledge(
-            op.name,
-            _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name),
-        )
-        if op.name == "code.read":
-            for choice in input_schema["properties"]["ranges"]["anyOf"]:
-                pair = choice["items"]
-                if (
-                    pair.get("type") == "array"
-                    and pair.get("minItems") == pair.get("maxItems") == 2
-                ):
-                    # Line endpoints fit a JavaScript integer and need numeric bounds.
-                    pair["items"]["type"] = "integer"
+        input_schema = _base_input_schema(op, context=context)
         if custom:
             # The curated text is the guidance; the model docstring beside it
             # is developer prose.
@@ -972,6 +996,8 @@ async def _tools_descriptor(
         descriptors.append(descriptor)
     if not is_assistant(toolset) and not code_only:
         descriptors.extend(_synthetic_tool_descriptors(toolset, listed, writes=writes))
+    if context_alone(toolset):
+        descriptors = in_context_order(descriptors)
     _with_loading_hints(
         descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
     )

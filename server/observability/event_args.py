@@ -45,6 +45,7 @@ from pydantic import BaseModel
 
 from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import without_credentials
+from server.core.fresh import outcome as fresh_outcome
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.audit import marks_credential
 from server.operations.arguments import TRANSPORT_KEYS, known_fields
@@ -134,6 +135,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "collapse_documents",
         "prefer",
         "rewrite",
+        # Whether a knowledge.get read its documents from their sources too.
+        "fresh",
         # A search's hit text window, a bounded number, and any op's `format`: the name
         # of a reply's or a rendering's form (`table`, `csv`, `patch`, `markdown`) or of
         # the format a file was extracted as. Most ops take one of a closed set;
@@ -439,6 +442,7 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "collapse_documents",
         "prefer",
         "rewrite",
+        "fresh",
         "read_scope",
         "namespace_scope",
         "as_of",
@@ -1147,6 +1151,30 @@ def _deferred_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "deferred": str(deferred)}
 
 
+def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
+    """`out_fresh`: how many documents a `knowledge.get` with `fresh` served each outcome
+    of a source's read now counts, as `unchanged=2,changed=1,no_binding=1`: labelled as
+    `loom.fetch.fresh_total` labels them (`server.core.fresh.outcome`), or by why the
+    source was not read. Counts only, never a value the source sent; nothing for a read
+    without `fresh`."""
+    items = result.get("items")
+    answers = items if isinstance(items, list) else [result]
+    counts: dict[str, int] = {}
+    for answer in answers:
+        if not isinstance(answer, dict):
+            continue
+        live, reason = answer.get("fresh"), answer.get("fresh_unavailable")
+        if isinstance(live, dict):
+            outcome = fresh_outcome(str(live.get("state") or ""), bool(live.get("changed")))
+        elif isinstance(reason, str):
+            outcome = reason
+        else:
+            continue
+        counts[outcome] = counts.get(outcome, 0) + 1
+    rendered = _numeric_map(counts)
+    return {RESULT_PREFIX + "fresh": rendered} if rendered else {}
+
+
 def _joined_within(entries: list[str], limit: int) -> str:
     """`entries` joined by `,`, as many as fit in `limit` characters with `,+N` counting
     the rest."""
@@ -1276,6 +1304,7 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
             out.update(_catalog_column(result))
         if op_name == "knowledge.get":
             out.update(_deferred_column(result))
+            out.update(_fresh_column(result))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
         if op_name == "insights.query":
