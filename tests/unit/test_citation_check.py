@@ -1630,6 +1630,7 @@ def test_only_a_found_quote_of_a_meeting_is_placed() -> None:
         source_uri="https://api.zoom.us/v2/meetings/abc/recordings",
         revision=3,
         title="Weekly sync",
+        format="",
         metadata='{"discussion_kind": "meeting", "source_link": "http://insecure", '
         '"source_modified_at": "2026-11-03T14:00:00+00:00"}',
     )
@@ -1644,6 +1645,7 @@ def test_only_a_found_quote_of_a_meeting_is_placed() -> None:
     # whole words of the raw text: the quote's last word ends at its period
     assert _MEETING[cited.doc_start : cited.doc_end] == "ship on Tuesday."
     assert (cited.base, cited.limit, cited.kind) == (0, None, "meeting")
+    assert cited.transcribed_by is None
     # a link that is not https is served as none; the date is the row's
     assert cited.source_link is None and cited.item_time == datetime.fromisoformat(
         "2026-11-03T14:00:00+00:00"
