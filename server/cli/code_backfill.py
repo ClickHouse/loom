@@ -454,16 +454,12 @@ async def _backfill(args: argparse.Namespace) -> int:
         return _refresh_lease_lost(e)
 
 
-async def _serve_worker(args: argparse.Namespace, worker: Any) -> int:
+async def _serve_worker(args: argparse.Namespace, worker: Any, org: str, ns: str) -> int:
     """One `--workers` process of a run. The parent holds the branch's claim for the run; its
     route is this process's."""
     run = await worker_run(args, worker.head, worker.started)
     route = getattr(args, "backfill_route", None)
-    with (
-        content_store.routed(*_identity(args), route)
-        if route is not None
-        else contextlib.nullcontext()
-    ):
+    with content_store.routed(org, ns, route) if route is not None else contextlib.nullcontext():
         return await code_backfill_workers.serve(run, worker)
 
 
@@ -484,7 +480,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         await stack.enter_async_context(branch_claim(*_identity(args)))
         return await _backfill_embed(CodeRepo(), *_identity(args), args)
     if (worker := getattr(args, "backfill_worker", None)) is not None:
-        return await _serve_worker(args, worker)
+        return await _serve_worker(args, worker, *_identity(args))
     # Before declaring the org: an unconfigured entry records nothing.
     cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)

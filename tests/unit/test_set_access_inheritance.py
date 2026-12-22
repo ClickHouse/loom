@@ -45,6 +45,23 @@ TRUNK, B1, B3 = "code-app", "code-app-1-0", "code-app-1-3"
 BRANCH_ACCESS, RESET = nc.branch_access, nc.reset
 
 
+@pytest.fixture(autouse=True)
+def _no_lease_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each write holds the entry's refresh lease, and a restriction frees its copy from the
+    repository's store: these tests have no lease store and no store."""
+    from server.code.app.index import store_sweep
+
+    @asynccontextmanager
+    async def free(org: str, namespace: str) -> Any:
+        yield
+
+    async def nothing_to_free(*_: Any, **__: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(h, "refresh_claim", free)
+    monkeypatch.setattr(store_sweep, "free_store", nothing_to_free)
+
+
 def _cfg(ns: str, branch: str, *, classification: str, inherits: bool | None) -> Any:
     return repos.RepoConfig(
         org=ORG,

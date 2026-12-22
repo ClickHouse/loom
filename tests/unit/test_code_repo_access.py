@@ -1154,7 +1154,7 @@ async def test_set_access_is_refused_while_the_index_is_being_copied_into_its_st
     monkeypatch.setattr(nc, "reset", lambda: None)
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     monkeypatch.setattr(h, "refresh_claim", claimed)
-    inp = SimpleNamespace(
+    inp = CodeRepoSetAccessInput(
         org=ORG,
         namespace="code-weave",
         classification="standard",
@@ -1222,8 +1222,8 @@ async def test_set_access_frees_the_store_only_when_it_restricts(monkeypatch) ->
     monkeypatch.setattr(h, "restrict_entry", lambda c: None)
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
 
-    def inp(cls: str, pol: str) -> SimpleNamespace:
-        return SimpleNamespace(
+    def inp(cls: str, pol: str) -> CodeRepoSetAccessInput:
+        return CodeRepoSetAccessInput(
             org=ORG,
             namespace="code-weave",
             classification=cls,
@@ -1306,7 +1306,7 @@ async def test_whether_a_restriction_needs_a_pin_first_is_read_under_the_claim(
 
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
     monkeypatch.setattr(reg, "upsert_access", upsert)
-    monkeypatch.setattr(h, "_enforce_access", enforced)
+    monkeypatch.setattr(h, "_settle", enforced)
     monkeypatch.setattr(
         "server.code.domain.index.repos.repo_for_namespace",
         lambda org, ns: cfg if ns == "code-weave" else None,
@@ -1314,7 +1314,7 @@ async def test_whether_a_restriction_needs_a_pin_first_is_read_under_the_claim(
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(nc, "reset", lambda: None)
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
-    inp = SimpleNamespace(
+    inp = CodeRepoSetAccessInput(
         org=ORG,
         namespace="code-weave",
         classification="restricted",

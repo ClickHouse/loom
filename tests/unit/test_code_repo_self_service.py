@@ -31,6 +31,7 @@ from server.code.api.models_repos import (
     CodeRepoAddInput,
     CodeRepoRemoteBranchesInput,
 )
+from server.code.domain.index import content_stores
 from server.code.domain.index.remote import entry_tag, reference_tag
 from server.core.errors import (
     AuthInsufficientError,
@@ -3610,6 +3611,9 @@ async def test_the_one_user_adds_a_repository_by_its_path(
         "include_contrib_paths": [],
         "created_by": "you",
         "active": True,
+        # a new repository's first index writes into its store
+        "content_store": content_stores.store_namespace(ORG, name),
+        "pinned": 0,
     }
     assert (ORG, "code-widgets", "bootstrap_stage", "queued") in plane.states
     assert [(g["subject"], g["role"], g["namespace"]) for g in plane.grants] == [
