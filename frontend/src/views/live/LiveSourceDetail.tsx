@@ -9,6 +9,7 @@ import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { checkLiveSource, type LiveSourceRow } from "../../api/live";
 import { ColumnValue } from "../../components/ColumnValue";
+import { CredentialRows } from "../../components/CredentialRows";
 import { Alert } from "../../components/ui/Alert";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ListTime } from "../../components/ui/ListTime";
@@ -250,6 +251,14 @@ export function LiveSourceDetail({
             <MetaRow label="Rate">{row.rate ? <ColumnValue value={rateWords(row.rate)} /> : ABSENT}</MetaRow>
           </MetaList>
         </section>
+      )}
+
+      {admin && (
+        <CredentialRows
+          org={id.org}
+          holders={[{ kind: "registration", namespace: id.namespace, name: row.name }]}
+          label="Stored credential"
+        />
       )}
 
       {admin && (

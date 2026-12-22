@@ -132,6 +132,8 @@ TOKEN_TTL_MAX_S: Final = 900  # not a setting: it bounds every lifetime the sett
 # A consent not yet ended: not revoked, and a token minted under it may still be live. The
 # erasure steps read it too (`steps_principals.matched_consents`), so both count one set.
 UNENDED: Final = f"revoked = 0 AND expires_at + toIntervalSecond({TOKEN_TTL_MAX_S}) > now64(3)"
+# A consent in force: not revoked and not expired.
+_LIVE: Final = "revoked = 0 AND expires_at > now64(3)"
 # not a setting: bounds the revocation list's concurrent writes, not a workload size
 _REVOKE_CONCURRENCY: Final = 8
 # Past the last moment a link or a code still verifies (its expiry plus the largest
@@ -350,7 +352,7 @@ async def live(org: str, bot: str, person: str) -> Consent | None:
         SELECT {_COLUMNS}
         FROM {TABLE} FINAL
         WHERE org = {{org:String}} AND bot_id = {{bot:String}} AND person_id = {{person:String}}
-          AND revoked = 0 AND expires_at > now64(3)
+          AND {_LIVE}
         ORDER BY granted_at DESC
         LIMIT 1
         """,
@@ -431,7 +433,7 @@ async def listing(
                 f"""
                 SELECT {_COLUMNS}
                 FROM {TABLE} FINAL
-                WHERE org = {{org:String}} AND revoked = 0 AND expires_at > now64(3)
+                WHERE org = {{org:String}} AND {_LIVE}
                   AND ({{by_person:UInt8}} = 0 OR person_id IN {{persons:Array(String)}})
                   AND ({{bot:String}} = '' OR bot_id = {{bot:String}})
                   AND ({{v_all:UInt8}} = 1 OR arrayExists(
@@ -450,6 +452,18 @@ async def listing(
             )
     consents = [_consent(org, row) for row in rows]
     return consents[:limit], len(consents) > limit
+
+
+async def live_orgs() -> list[str]:
+    """Every org holding a live consent, in order: the orgs a deployment-wide reader pages
+    through `listing`. ConsentUnavailable when they cannot be read."""
+    with _unavailable("read the consents"), ch.query_tag("delegation.consent_orgs"):
+        with ch.sequential_reads():
+            rows = await ch.get_client().query_all(
+                f"SELECT DISTINCT org FROM {TABLE} FINAL WHERE {_LIVE} ORDER BY org",
+                settings=ch.decision_settings(),
+            )
+    return [str(r["org"]) for r in rows]
 
 
 async def last_used(org: str, consent_ids: Sequence[str]) -> dict[str, datetime] | None:
@@ -1475,9 +1489,10 @@ async def _checked_roles(m: machines.Machine, consent: Consent, since: int) -> d
             raise ConsentUnavailable("Loom could not read the person's account; retry")
         raise _counted_refusal("the person's account is not active", outcome="inactive")
     try:
-        unprovisioned = await scim.refuses_subject(
-            consent.person, org=consent.org, home=consent.org, issued_at=since
-        )
+        # For a delegation code's redemption and token exchange: the person's account is
+        # the consent's org's, so that org is asked, as a sign-in asks the account's own,
+        # with no token's org or issue time, which only `scim.refuses_auth` passes.
+        unprovisioned = await scim.refuses_subject(consent.person, org=consent.org)
     except login.SignInUnavailable as e:
         raise ConsentUnavailable("Loom could not read the person's provisioning; retry") from e
     if unprovisioned:

@@ -652,6 +652,60 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     )
 
 
+@dataclasses.dataclass(frozen=True)
+class CredentialFacts:
+    """A tracker source as the credential inventory lists it, from what the listing
+    reads: its name, where its entry comes from (`config`, `registry`), the tracker
+    namespaces it feeds, how it is read (`mapping`, `views`) and its feed's last run.
+    `feed` is None when no run was reported; `feed_read` is false when the report could
+    not be read, which says nothing of a run."""
+
+    org: str
+    name: str
+    origin: str
+    namespaces: tuple[str, ...]
+    mode: str
+    feed: dict[str, Any] | None
+    feed_read: bool
+
+
+async def credential_facts(
+    org: str | None, names: Collection[str] | None = None
+) -> list[CredentialFacts]:
+    """Each tracker source of `org`, or of every org with None, in (org, name) order; with
+    `names`, only the sources so named, whose feeds alone are read."""
+    from server.tracker.app import registry_sources
+    from server.tracker.domain import sources
+
+    await registry_sources.refresh_db_sources()
+    every = sources.endpoints().values() if org is None else sources.endpoints_for(org).values()
+    by_org: dict[str, list[Any]] = {}
+    for ep in every:
+        if ep.org and (org is None or ep.org == org) and (names is None or ep.name in names):
+            by_org.setdefault(ep.org, []).append(ep)
+    fed: dict[str, list[str]] = {}
+    for (entry_org, ns), entry in sources.namespace_entries().items():
+        if entry_org in by_org:
+            fed.setdefault(entry.source, []).append(ns)
+    out: list[CredentialFacts] = []
+    for one in sorted(by_org):
+        endpoints = sorted(by_org[one], key=lambda ep: ep.name)
+        feeds = await _feed_views(one, sorted({ep.name for ep in endpoints}))
+        out += [
+            CredentialFacts(
+                org=one,
+                name=ep.name,
+                origin=sources.source_origin(ep.key),
+                namespaces=tuple(sorted(fed.get(ep.key, ()))),
+                mode="mapping" if ep.mapping_json else "views",
+                feed=None if feeds is None else feeds.get(ep.name),
+                feed_read=feeds is not None,
+            )
+            for ep in endpoints
+        ]
+    return out
+
+
 def _mapping_view(raw: str) -> dict[str, Any] | None:
     if not raw:
         return None
