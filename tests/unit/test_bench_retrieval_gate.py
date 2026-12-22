@@ -125,15 +125,18 @@ def test_an_arm_field_pair_differs_in_that_field_alone() -> None:
         gate(_report(_scores(3, 0.5)), moved, arm_field="rerank")
 
 
-@pytest.mark.parametrize("left_out", ["baseline", "treatment"])
-def test_a_field_arm_one_report_did_not_send_is_refused(left_out: str) -> None:
-    """Fails when a report that did not send the arm's knob pairs with one that did: the
-    knob ran at the op's default there, which may be the value the other arm sent, so a
-    treatment that changed nothing could pass."""
-    sent = _report(_scores(300, 0.5), params=_arm(literal="auto"))
-    bare = _report(_scores(300, 0.5))
-    pair = (bare, sent) if left_out == "baseline" else (sent, bare)
-    with pytest.raises(SystemExit, match="does not carry literal: run each arm with --param"):
+@pytest.mark.parametrize("unnamed", [{}, {"literal": ""}, {"literal": None}])
+@pytest.mark.parametrize("side", ["baseline", "treatment"])
+def test_a_field_arm_one_report_names_no_value_for_is_refused(
+    side: str, unnamed: dict[str, Any]
+) -> None:
+    """Fails when a report that left the arm's knob out, or sent it empty or null, pairs
+    with one that named a value: the knob ran at the op's default there, which may be the
+    value the other arm named, so a treatment that changed nothing could pass."""
+    named = _report(_scores(300, 0.5), params=_arm(literal="auto"))
+    bare = _report(_scores(300, 0.5), params=_arm(**unnamed))
+    pair = (bare, named) if side == "baseline" else (named, bare)
+    with pytest.raises(SystemExit, match="names no literal value: run each arm with --param"):
         gate(*pair, arm_field="literal")
 
 
