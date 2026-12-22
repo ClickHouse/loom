@@ -14,7 +14,8 @@ from typing import Any
 import pytest
 import yaml
 from conftest import T0, Backend, eventually
-from loom_chat_app import adapters, cli
+from loom_chat_app import cli
+from loom_chat_app.adapters import testing
 from loom_chat_app.adapters.base import PlatformEvent
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.store.base import NewTurn, Store, turn_id
@@ -202,9 +203,7 @@ async def test_serve_refuses_a_bad_config_without_its_value(command: Command) ->
 async def test_serve_refuses_an_adapter_that_names_itself_otherwise(
     command: Command, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(
-        adapters._FACTORIES, "testing", lambda cfg: MemoryPlatform(name="elsewhere")
-    )
+    monkeypatch.setattr(testing, "factory", lambda cfg: MemoryPlatform(name="elsewhere"))
     code, out, err = await command("--json", "serve")
     assert (code, out) == (2, "")
     assert json.loads(err) == {"refused": "unknown_adapter", "key": "platform.adapter"}

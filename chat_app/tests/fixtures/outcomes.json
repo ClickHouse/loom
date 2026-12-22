@@ -110,6 +110,16 @@
     "status": 503
   },
   {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "A search or the model failed; try again in a minute.",
+    "outcome": "error",
+    "reason": "tool_outside_plan",
+    "retry_after_s": null,
+    "row": "failed",
+    "status": 503
+  },
+  {
     "code": "ASSISTANT_SELF_CALL",
     "in_stream": false,
     "next_step": "The assistant is misconfigured; the team has been told.",

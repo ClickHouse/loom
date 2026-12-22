@@ -277,7 +277,7 @@ def ask(
     )
     return PlatformEvent(
         kind,  # type: ignore[arg-type]
-        "testing",
+        platform.name,
         "workspace-1",
         conversation,
         key,

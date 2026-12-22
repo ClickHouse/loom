@@ -852,7 +852,14 @@ def test_ask_forwards_the_request_id_and_the_person() -> None:
     assert request.headers["X-Loom-On-Behalf-Of"] == "person@example.com"
 
 
-_STEP = {"op": "knowledge.search", "text": "Searched documents", "ok": True}
+_STEP = {
+    "op": "knowledge.search",
+    "ok": True,
+    "origin": "host_context",
+    "duration_ms": 12,
+    "phase": "searching",
+    "label": "Searching documents",
+}
 RETRIED = _sse(
     {"object": "loom.step", "id": "chatcmpl-1", "choices": [], "steps": [_STEP]},
     _chunk("Deploys freeze on Mondays [doc:x]."),
@@ -882,7 +889,13 @@ def test_a_text_retry_leaves_the_answer_with_the_corrected_text_only() -> None:
 def test_progress_yields_each_step_event_and_the_retry_in_stream_order() -> None:
     events = _collect(_agent(_retried), progress=True)
     assert events[:4] == [
-        AssistantProgress((AssistantStep("knowledge.search", "Searched documents", True),)),
+        AssistantProgress(
+            (
+                AssistantStep(
+                    "knowledge.search", True, "host_context", 12, "searching", "Searching documents"
+                ),
+            )
+        ),
         AssistantText("Deploys freeze on Mondays [doc:x]."),
         AssistantTextRetry(),
         AssistantText("Deploys freeze on Fridays."),

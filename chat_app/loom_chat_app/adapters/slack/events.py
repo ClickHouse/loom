@@ -30,6 +30,12 @@ _SUBTYPE_KINDS: Final[Mapping[str, Literal["edit", "deleted"]]] = {
     "message_changed": "edit",
     "message_deleted": "deleted",
 }
+# The platform's subtypes of a message that asks, by the neutral names intake keeps
+# (`intake.KEPT_SUBTYPES`); any other subtype keeps its own name, a system message.
+_NEUTRAL_SUBTYPES: Final[Mapping[str, str]] = {
+    "file_share": "file",
+    "thread_broadcast": "broadcast_reply",
+}
 
 
 def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | None:
@@ -63,7 +69,7 @@ def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | No
         str(message.get("user") or bot_id),
         posted_at,
         bool(bot_id) or subtype == "bot_message",
-        subtype,
+        _NEUTRAL_SUBTYPES.get(subtype, subtype),
         envelope_id,
     )
 

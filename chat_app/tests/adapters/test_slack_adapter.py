@@ -10,7 +10,7 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
-from loom_chat_app import inventory
+from loom_chat_app import intake, inventory
 from loom_chat_app.adapters.base import POST_TYPE, MessageRef, Posted, Target
 from loom_chat_app.adapters.slack import SlackAdapter, blocks, calls, events
 from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
@@ -335,6 +335,23 @@ def test_an_edit_maps_as_an_edit_and_other_events_map_to_nothing() -> None:
     channel = {**DM, "event": {**DM["event"], "channel_type": "channel"}}
     assert events.to_event(mention, "env-4") is None
     assert events.to_event(channel, "env-5") is None
+
+
+@pytest.mark.parametrize(
+    ("subtype", "neutral"),
+    [
+        ("", ""),
+        ("file_share", "file"),
+        ("thread_broadcast", "broadcast_reply"),
+        ("channel_join", "channel_join"),
+    ],
+)
+def test_a_message_subtype_maps_to_the_neutral_name_intake_keeps(
+    subtype: str, neutral: str
+) -> None:
+    event = events.to_event({**DM, "event": {**DM["event"], "subtype": subtype}}, "env-6")
+    assert event is not None
+    assert (event.subtype, intake.skipped(event)) == (neutral, subtype == "channel_join")
 
 
 class Socket:
