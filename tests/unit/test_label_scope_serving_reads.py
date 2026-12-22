@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -20,14 +20,22 @@ import pytest
 from server.core import label_scope, pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.skill_state import NEVER_DECIDE, VOIDING
 from server.identity.store import skills
 from server.knowledge.app import report_refs
 from server.knowledge.store import conversations
 from server.knowledge.store import reports as reports_store
 from server.memory.api.models_records import MemoryRecordQueryInput
 from server.memory.app import snapshot_rows
-from server.memory.store import pg_memory, pg_working_memory, record_query, session_briefs
+from server.memory.store import (
+    pg_memory,
+    pg_records,
+    pg_working_memory,
+    record_query,
+    session_briefs,
+)
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.session_reach_fakes import everyone
 
 pytestmark = pytest.mark.asyncio
@@ -76,6 +84,50 @@ async def test_a_record_query_tests_the_removals_on_the_record_it_serves() -> No
     source, served = at.split("HAVING first_version <= {k:UInt64}", 1)
     assert NAMES in source and "hasAny" not in source
     assert TESTS in served.split(")", 1)[1] and at_params["lk_n"] == [NS]
+    world = datetime(2026, 1, 5, tzinfo=UTC)
+    applied, _ = record_query._build_record_query_at(params_input, 1, world, HIDING)
+    chosen, judged = applied.split("LIMIT 1 BY", 1)
+    assert NAMES in chosen and "hasAny" not in chosen and TESTS in judged
+
+
+_R1, _R2 = "00000000-0000-0000-0000-0000000000a1", "00000000-0000-0000-0000-0000000000a2"
+
+
+def _record_version(
+    rid: str, version: int, status: str, created: str, *, ends: str = "NULL", hidden: bool = False
+) -> str:
+    removed = [ENTRY] if hidden else []
+    return (
+        f"('{rid}', '{ORG}', '{NS}', '{rid}', 's', 'plan', '{status}', '{created}', {ends},"
+        f" {version}, {removed})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_record_query_at_a_world_time_judges_the_record_that_applied() -> None:
+    """One writer's record r1, ending in the future, then r2 under its key, which the scope
+    hides. At a world time inside both, r2 applied: it answers a reader who holds the
+    removal, and nothing answers one who does not. Fails when the condition drops r2 before
+    the record that applied is chosen, which serves r1 in its place."""
+    columns = (
+        "record_id, org, namespace, schema_id, schema_name, memory_key, status, created_at,"
+        " valid_to, version, reach_removed"
+    )
+    versions = [
+        _record_version(_R1, 1, "active", "2026-01-01 00:00:00", ends="'2026-01-10 00:00:00'"),
+        _record_version(_R2, 2, "active", "2026-01-01 01:00:00", hidden=True),
+        # The close of r1 keeps the end it stated.
+        _record_version(_R1, 3, "superseded", "2026-01-01 00:00:00", ends="'2026-01-10 00:00:00'"),
+    ]
+    ch = LocalCH(
+        ddl("memory_record_versions"),
+        f"INSERT INTO loom.memory_record_versions ({columns}) VALUES " + ", ".join(versions),
+    )
+    query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="s")
+    world = datetime(2026, 1, 5, tzinfo=UTC)
+    for label, served in ((HIDING, []), (LabelScope(targets=(NS,)), [_R2])):
+        sql, params = record_query._build_record_query_at(query, 3, world, label)
+        assert [r["rid"] for r in await ch.query_all(sql, params)] == served
 
 
 async def test_a_brief_listing_takes_each_briefs_newest_version_then_the_condition(
@@ -145,6 +197,36 @@ async def test_a_skill_an_act_of_which_is_hidden_reads_as_missing(
     assert hiding == [(ORG, (NS,)), (ORG, (NS,))]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_last_acts_leave_out_a_skill_an_older_act_of_which_is_hidden(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the read of each skill's last acts, which the session listing folds,
+    answers a skill whose hidden act is below the acts it answers: the reads that fold
+    every act (`skill.list`, `skill.get`) answer that skill as missing."""
+    acts = [("older", 1, "save", True), ("older", 2, "publish", False)]
+    acts += [("plain", 1, "save", False), ("plain", 2, "publish", False)]
+    values = ", ".join(
+        f"('{ORG}', '{NS}', '{name}', {seq}, '{act}', 1, {[ENTRY] if hidden else []})"
+        for name, seq, act, hidden in acts
+    )
+    ch = LocalCH(
+        ddl("skills"),
+        "INSERT INTO loom.skills (org, namespace, name, seq, act, revision, reach_removed) "
+        f"VALUES {values}",
+    )
+    last = await skills.last_acts_but(ORG, [NS], NEVER_DECIDE, every=VOIDING, ch=ch)
+    assert [(r["name"], r["seq"]) for r in last] == [("plain", 2)]
+    assert {r["name"] for r in await skills.namespace_acts(ORG, [NS], ch=ch)} == {"plain"}
+
+
+async def test_the_last_acts_test_no_label_column_for_a_scope_that_hides_nothing() -> None:
+    ch = RecordingCH(strict=False)
+    await skills.last_acts_but(ORG, [NS], NEVER_DECIDE, every=VOIDING, ch=ch)
+    (statement,) = ch.calls
+    assert "reach_removed" not in statement.sql and NAMES in statement.sql
+
+
 async def test_a_skill_save_reads_every_act(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:
@@ -157,6 +239,37 @@ async def test_a_skill_save_reads_every_act(
         assert "namespace = {ns:String}" in statement.sql
         assert "reach_removed" not in statement.sql
     assert hiding == []
+
+
+async def test_a_postgres_record_head_whose_writer_row_is_hidden_is_left_out(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Postgres record head holds no label column: the reads that serve heads leave out a
+    head whose writer's memory head at its key carries a removal the scope leaves out, as
+    the ClickHouse reads leave out the record. Fails when one of them serves the head
+    untested, or when a scope that hides nothing adds the test."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+
+    async def reads() -> None:
+        await pg_records.kind_heads(ORG, NS, "decision", ["k"], tag="decision:proposed")
+        await pg_records.writer_records(ORG, NS, "requirement", [("k", "a", "-", "-")])
+        await pg_records.heads_of_pairs(ORG, NS, "decision", [("k", _R1)])
+
+    await reads()
+    for sql, args in sent:
+        assert "AND NOT EXISTS (SELECT 1 FROM loom.memory_current m" in sql
+        assert "(m.row->'reach_removed') ?|" in sql and [ENTRY] in args
+    monkeypatch.setattr(label_scope, "_loader", None)
+    sent.clear()
+    await reads()
+    assert len(sent) == 3
+    assert not any("NOT EXISTS" in sql or "reach_removed" in sql for sql, _ in sent)
 
 
 async def test_a_report_get_answers_a_hidden_report_as_missing(

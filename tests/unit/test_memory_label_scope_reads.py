@@ -82,6 +82,16 @@ def test_a_query_with_no_scope_reads_the_plain_filter() -> None:
     assert not any("reach_removed" in term for term in where)
 
 
+def test_a_query_whose_scope_was_never_loaded_is_refused_under_a_loader(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when a search read built without `labelled` takes the plain filter in a
+    process that serves requests, which would serve rows the request's scope hides."""
+    with pytest.raises(RuntimeError, match="never loaded"):
+        _build_where(_q())
+    assert hiding == []
+
+
 async def test_the_list_and_its_count_test_the_removals_after_the_merge(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:

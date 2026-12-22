@@ -92,6 +92,8 @@ class Decision[R: HeldVersion]:
     date_not_stated: bool = False
     # The newest delete at or before K, when there is one.
     last_delete: R | None = None
+    # The version that decided while `row` is None because its start is not stated.
+    withheld: R | None = None
 
 
 def _second_ns(at: datetime) -> int:
@@ -218,6 +220,7 @@ def decide[R: HeldVersion](
                 valid_basis=basis,
                 date_not_stated=True,
                 last_delete=last_delete,
+                withheld=row,
             )
         return answer("value", row, last_delete)
 

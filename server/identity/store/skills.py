@@ -10,11 +10,13 @@ selects `content` or `files`.
 `remove_below` is the one statement that removes rows: its caller names them, and it
 is a mutation nobody waits for.
 
-A read whose answer is folded reads every act of each skill by the namespace names alone
-and answers only the skills whose every act read the request's label scope admits
-(`_readable`): a fold over the acts left after a hidden `publish` or `delete` would serve
-the revision before it. A read of the rows a fold named (`origins`, `contents`, `body`)
-and `first_acts` take the condition on each row. A write's reads (`held_namespace_acts`,
+A read whose answer is folded reads the acts of each skill by the namespace names alone
+and answers only the skills whose every act the request's label scope admits: a fold over
+the acts left after a hidden `publish` or `delete` would serve the revision before it. A
+read of every act tests them after the read (`_readable`); `last_acts_but`, which reads a
+few acts of each skill, leaves out in its statement each skill with an act the condition
+hides. A read of the rows a fold named (`origins`, `contents`, `body`) and `first_acts`
+take the condition on each row. A write's reads (`held_namespace_acts`,
 `held_skill_acts`) read every act, so the act it writes follows the last one stored.
 """
 
@@ -158,21 +160,29 @@ async def last_acts_but(
     touches the rows of `namespaces` alone, and with `names` those of the named skills.
     A row written while the statement runs can leave a skill without the rows of its
     highest `seq` in this one answer, never with an older row in their place. A skill
-    an answered act of which the request's label scope hides is left out."""
+    an act of which the request's label scope hides, answered or not, is left out."""
     if not namespaces:
         return []
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "skipped": list(skipped), "every": list(every)}
-    # Both levels read every act by the namespace names: a skill's highest `seq` is that
-    # of all its acts, and a skill whose answered act the request's label scope hides is
-    # left out whole (`_readable`).
+    # Every level reads the acts by the namespace names: a skill's highest `seq` is that
+    # of all its acts.
     label = await label_scope.scope(org, namespaces)
     scope = "org = {org:String} AND " + label_scope.key_sql(label, params)
     if names is not None:
         scope += " AND name IN {names:Array(String)}"
         params["names"] = list(names)
+    hidden = ""
+    if label.narrows or label.shadows:
+        # The names read an act the condition leaves out: the skills that hold one are
+        # left out whichever act it is, as the reads that fold every act leave them out
+        # (`_readable`).
+        hidden = (
+            " AND (namespace, name) NOT IN (SELECT namespace, name FROM loom.skills "
+            f"WHERE {scope} AND NOT {label_scope.namespaces_sql(label, params)})"
+        )
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT {_LINE_COLUMNS}, reach_removed, label_set_id FROM loom.skills WHERE {scope} "
+        f"SELECT {_LINE_COLUMNS} FROM loom.skills WHERE {scope}{hidden} "
         "AND (act IN {every:Array(String)} OR (act NOT IN {skipped:Array(String)} "
         "AND (namespace, name, seq) IN ("
         f"SELECT namespace, name, max(seq) FROM loom.skills WHERE {scope} "
@@ -180,7 +190,7 @@ async def last_acts_but(
         "ORDER BY namespace, name, seq",
         params=params,
     )
-    return _readable(rows, label)
+    return rows
 
 
 async def first_acts(

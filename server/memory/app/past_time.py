@@ -345,8 +345,9 @@ def judge(
     rule over the versions read. A read by key and a list both ask it, each with the
     `rule` of its own read. `rows` hold the versions the request may not read too, and
     `label`, the request's label scope of the namespace, judges the version that
-    decides: one it leaves out answers as a key that never existed, so a hidden version,
-    a delete among them, never gives its place to the version below it."""
+    decides, one withheld for its unstated start too: one it leaves out answers as a key
+    that never existed. A delete decides as the delete it is, which serves no version,
+    so a hidden version never gives its place to the version below it."""
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
         # As a key that never existed answers: nothing held, or still pending.
@@ -398,7 +399,8 @@ def judge(
     )
     gaps = {"cut"} if decision.cut else set()
     row = decision.row
-    if row is not None and not label_scope.admits(row, label):
+    decider = row if row is not None else decision.withheld
+    if decider is not None and not label_scope.admits(decider, label):
         return absent()
     if row is None:
         return KeyAnswer(decision, high=bounds.high, gaps=frozenset(gaps))

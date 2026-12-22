@@ -95,9 +95,15 @@ def reads_whole_namespace(q: Any) -> bool:
 
 
 def label_of(q: SearchQuery) -> LabelScope:
-    """What `q` may read of its namespace: its request's label scope, or for a query built
-    outside a search, the namespace's plain filter."""
-    return q.label if q.label is not None else label_scope.plain([q.namespace])
+    """What `q` may read of its namespace: the label scope its search loaded
+    (`retrieval.label.labelled`). One never loaded is refused while a loader is installed,
+    so a read cannot take the plain filter by omission; without one (unit tests, the CLI)
+    it is the namespace's plain filter."""
+    if q.label is not None:
+        return q.label
+    if label_scope.installed():
+        raise RuntimeError("a memory search read whose label scope was never loaded")
+    return label_scope.plain([q.namespace])
 
 
 def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
