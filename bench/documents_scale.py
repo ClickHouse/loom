@@ -239,13 +239,13 @@ CHUNK_COLUMNS = {
     "user_id": "'-'",
     "session_id": "'-'",
     "source_class": "{cls:String}",
+    "author_kind": "''",
     "keys": "CAST([] AS Array(String))",
     "embed_input_sha256": f"lower(hex(SHA256(concat({_TITLE_SQL}, '\\n', text))))",
     "hidden_reason": "''",
     "hidden_passage": "''",
     "hidden": "0",
     "embed_last_error": "''",
-    "author_kind": "''",
 }
 
 
