@@ -771,6 +771,26 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _PLAIN,
     ),
+    # The copy fill and the `ivf` build: they copy, move, count and sample a namespace's
+    # rows whatever a reader may see, and the recall check scores the build, serving no
+    # caller.
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.vector_copy:chunk_rows",
+            "server.knowledge.store.vector_copy:cluster_sizes",
+            "server.knowledge.store.vector_copy:delete_rewritten",
+            "server.knowledge.store.vector_copy:exact_copy_neighbours",
+            "server.knowledge.store.vector_copy:fill_copy",
+            "server.knowledge.store.vector_copy:fill_rows",
+            "server.knowledge.store.vector_copy:fill_uris",
+            "server.knowledge.store.vector_copy:missing_copy",
+            "server.knowledge.store.vector_copy:recall_sample",
+            "server.knowledge.store.vector_copy:rewrite_rows",
+            "server.knowledge.store.vector_copy:sample_clusters",
+            "server.knowledge.store.vector_copy:sample_vectors",
+        ),
+        _UPKEEP,
+    ),
 }
 
 

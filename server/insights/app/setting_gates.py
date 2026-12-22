@@ -26,11 +26,13 @@ from server.core import hosts, settings_overrides
 from server.core.ch import get_client
 from server.core.errors import PreconditionFailedError
 from server.core.repo_base import _CHClient
+from server.core.vectors.index.ivf import CENTROIDS_MIGRATION
 from server.erasure.domain.keep_out import KEEP_OUT_BEFORE_GATE, KEEP_OUT_UIDS_MIGRATION
 from server.knowledge.domain.sources import DOCUMENTS_BEFORE_GATE, MAX_DOCUMENTS_MIGRATION
 from server.memory.domain.read_receipts import RECEIPT_COMMIT_MIGRATION
 from server.settings import (
     AUDIT_READS_REQUIRED_SETTING,
+    DOCUMENTS_METHOD_DEFAULT_SETTING,
     KEEP_OUT_MAX_SETTING,
     MAX_DOCUMENTS_SETTING,
     OUTBOUND_HOSTS_ALLOWLIST_SETTING,
@@ -75,6 +77,11 @@ FLEET_GATED: dict[str, Gate] = {
     # covers with their receipts queued after the answer, never committed before it.
     AUDIT_READS_REQUIRED_SETTING: Gate(
         lambda: RECEIPT_COMMIT_MIGRATION, lambda required: required == "off"
+    ),
+    # A process before the centroids' migration reads `ivf` as a method it does not serve
+    # and scans, but neither assigns clusters nor erases centroids.
+    DOCUMENTS_METHOD_DEFAULT_SETTING: Gate(
+        lambda: CENTROIDS_MIGRATION, lambda method: method != "ivf"
     ),
 }
 

@@ -953,6 +953,32 @@ async def delete_chunk_ivf_by_user(
     )
 
 
+async def namespaces_of_chunk_ivf_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespaces of the org that hold a vector copy row of the user's chunks."""
+    with own_write_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT namespace FROM loom.chunk_ivf "
+            "WHERE org = {org:String} AND user_id = {uid:String}",
+            params={"org": org, "uid": user_id},
+        )
+    return sorted(str(r["namespace"]) for r in rows)
+
+
+async def delete_vector_centroids_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Every centroid of the scope's clustered vector copies, of every class, scope and
+    generation."""
+    return await delete_scoped(
+        "loom.vector_centroids", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
 # What is left of the fence since the newest fill start the `terms` rows of an org
 # hold, or of some of its namespaces: the postings worker records the start of each
 # fill statement there before it sends it.

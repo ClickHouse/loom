@@ -236,6 +236,10 @@ class Plane:
     # Every index of the deployment: their graphs share ClickHouse's index cache, so
     # the memory budget counts them all, and their builds share the build slots.
     indexes: tuple[IndexSpec, ...]
+    # The plane's other builds over the same state read, run after the `hnsw` turns in
+    # what is left of the pass's budget: the states, and when the pass began
+    # (`time.monotonic()`). Their outcomes join the pass's.
+    after_pass: Callable[[Sequence[IndexState], float], Awaitable[dict[str, int]]] | None = None
 
 
 @dataclass
@@ -785,9 +789,15 @@ async def _fail(turn: _Turn, reason: str) -> str:
     """Write the build as failed for `reason`, and count it (`failed_builds`)."""
     turn.detail["reason"] = reason
     written = await turn.write(vi.FAILED)
-    with _FAILED_LOCK:
-        _FAILED[(turn.plane.spec.index_name, reason)] += 1
+    record_failed(turn.plane.spec, reason)
     return written
+
+
+def record_failed(spec: IndexSpec, reason: str) -> None:
+    """Count one build of `spec`'s index written as failed for `reason`
+    (`failed_builds`), whichever method's build it was."""
+    with _FAILED_LOCK:
+        _FAILED[(spec.index_name, reason)] += 1
 
 
 async def _sample(turn: _Turn) -> tuple[list[Key], int, int]:
@@ -1030,8 +1040,10 @@ async def run_once(plane: Plane) -> dict[str, int]:
     method is `hnsw`, and none turned off since its last build, it is the state read
     alone, and hourly the read of the index table's partitions. With every index turned
     off for the deployment no index is built or verified, and every namespace whose
-    method is `hnsw` is turned off as one set to `brute_force` is."""
+    method is `hnsw` is turned off as one set to `brute_force` is. The plane's other
+    builds then take their turns over the same read (`Plane.after_pass`)."""
     _seed_reasons(plane.spec)
+    started = time.monotonic()
     with own_write_reads():
         states = await index_state.build_states(plane.spec)
     outcome: Counter[str] = Counter()
@@ -1068,4 +1080,6 @@ async def run_once(plane: Plane) -> dict[str, int]:
         outcome["swept"] += await sweep(plane, states, disabled=disabled)
         plane.hooks.set_cursor(str(int(time.time())))
     _record_levels(plane, env, outcome, disabled)
+    if plane.after_pass is not None:
+        outcome.update(await plane.after_pass(states, started))
     return dict(outcome)

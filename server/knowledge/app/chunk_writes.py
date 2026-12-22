@@ -12,6 +12,10 @@ the failure of either is the write's failure, before `loom.chunks` holds anythin
 chunk statement that fails after them leaves rows with no live chunk, which no read
 returns.
 
+A row of a namespace with a serving centroid generation takes its cluster, assigned by
+the process's cached centroids; any other row the fresh tier (`cid` 0), which every read
+probes, so a row is found by the first read after its write either way.
+
 A write takes copy rows once every live replica runs the copy's migration: an older
 replica's erasure has no step for the table. Until then it takes none, and the copy of
 a namespace written meanwhile is not complete. Once this process has seen every replica
@@ -40,6 +44,7 @@ one more each. Retiring and deleting chunks write nothing to the index table.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
@@ -54,10 +59,11 @@ from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
 from server.core.single_flight import SingleFlight
 from server.core.vectors.index import domain as index_domain
-from server.core.vectors.index import methods
+from server.core.vectors.index import ivf, methods
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
+from server.knowledge.app import ivf_routers
 from server.knowledge.domain import vector_copy, vector_index
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
@@ -191,14 +197,34 @@ async def _index_write(namespace: str) -> AsyncIterator[None]:
         ) from e
 
 
+async def _assigned(rows: list[ChunkInsertRow]) -> dict[tuple[str, str, str], ivf.Assigned]:
+    """The cluster of each row that carries a vector, for each (org, namespace, model)
+    of the batch with a serving centroid generation (`ivf_routers.centroids`). The
+    assignment is matrix products over every centroid, so it runs off the event loop.
+    Any other row goes into the fresh tier, which every read probes."""
+    groups: dict[tuple[str, str, str], list[ChunkInsertRow]] = {}
+    for r in rows:
+        if vector_copy.carries_vector(r):
+            groups.setdefault(vector_copy.cluster_key(r), []).append(r)
+    out: dict[tuple[str, str, str], ivf.Assigned] = {}
+    for (org, namespace, model), group in groups.items():
+        cents = await ivf_routers.centroids(org, namespace, model)
+        if cents is None:
+            continue
+        cids = await asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in group], cents)
+        out[(org, namespace, model)] = ivf.Assigned(cids, cents.band)
+    return out
+
+
 async def insert_chunks(rows: list[ChunkInsertRow]) -> int:
-    """Insert a chunk batch: first its copy rows, then the index rows of its namespaces
+    """Insert a chunk batch: first its copy rows, each with its cluster in a clustered
+    namespace (`_assigned`), then the index rows of its namespaces
     whose method is `hnsw` (the rows of the serving document model, at the width the
     index is declared for), then the chunks."""
     if not rows:
         return 0
     if await _copy_on((r["org"], r["namespace"]) for r in rows):
-        copies = vector_copy.copy_rows(rows)
+        copies = vector_copy.copy_rows(rows, clusters=await _assigned(rows))
         if copies:
             async with _copy_write({c["namespace"] for c in copies}):
                 await vector_copy_repo.insert_copy_rows(copies)

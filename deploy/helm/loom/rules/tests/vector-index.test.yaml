@@ -127,3 +127,31 @@ tests:
       - eval_time: 50m
         alertname: LoomDocumentIndexCacheMisses
         exp_alerts: []
+  - name: a failed recall check fires for an hour, and a restart's fresh count does not
+    interval: 1m
+    input_series:
+      - series: loom_vector_index_failed_builds_total{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_vectors",reason="recall_check_failed"}
+        values: 0x10 1x80
+      - series: loom_vector_index_failed_builds_total{job="loom/loom.loom",instance="loom-workers-1:7",index="chunk_vectors",reason="recall_check_failed"}
+        values: _x100 0x10
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomVectorBuildFailed
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomVectorBuildFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              index: chunk_vectors
+            exp_annotations:
+              summary: "A chunk_vectors build failed its recall check"
+              description: "A vector index or clustered copy build fell below its recall floor against the exact scan on its namespace's own chunks. The namespace's searches use the exact read; its status names the namespace and the recall."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorbuildfailed
+      - eval_time: 80m
+        alertname: LoomVectorBuildFailed
+        exp_alerts: []
+      - eval_time: 105m
+        alertname: LoomVectorBuildFailed
+        exp_alerts: []

@@ -439,6 +439,7 @@ def test_the_journal_files() -> None:
         "360_sql_views_leave_out_shadows.sql",
         "361_chunk_ivf.sql",
         "362_security_canaries.sql",
+        "344_vector_centroids.sql",
     ]
 
 

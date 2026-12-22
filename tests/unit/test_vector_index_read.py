@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from server.core.ch import sequential_reads_var
@@ -76,11 +77,15 @@ class _CH:
         live: list[tuple[str, str, int, int]] | None = None,
         scan: list[dict[str, Any]] | None = None,
         candidate_error: Exception | None = None,
+        clustered: list[dict[str, Any]] | None = None,
+        clustered_error: Exception | None = None,
     ) -> None:
         self.candidates = candidates or []
         self.live = live
         self.scan = scan or []
         self.candidate_error = candidate_error
+        self.clustered = clustered or []
+        self.clustered_error = clustered_error
         self.calls: list[tuple[str, str, dict[str, Any], dict[str, Any] | None]] = []
 
     async def query_all(
@@ -91,6 +96,11 @@ class _CH:
         settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         params = params or {}
+        if "FROM loom.chunk_ivf" in sql:
+            self.calls.append(("clustered", sql, params, settings))
+            if self.clustered_error is not None:
+                raise self.clustered_error
+            return [r for r in self.clustered if r["namespace"] in params["nss"]][: params["c"]]
         if "FROM loom.chunk_vectors" in sql:
             self.calls.append(("candidates", sql, params, settings))
             if self.candidate_error is not None:
@@ -183,6 +193,24 @@ def _hold(*states: vi.IndexState, below_age_ms: int = 10**12, read_ago_s: float 
     index_state._fleet[DOCUMENT_INDEX] = (now, below_age_ms)
     index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
         {s.namespace: s for s in states}, below_age_ms, now - read_ago_s
+    )
+
+
+def _hold_clustered(*namespaces: str, copy: str = vi.READY, generation: str = "") -> None:
+    """Put `ivf` method rows for `namespaces` in the org's cached state, with their copy
+    row and, given one, their serving generation."""
+    rows = []
+    for ns in namespaces:
+        rows += [
+            {"namespace": ns, "slot": "method", "value": vi.IVF},
+            {"namespace": ns, "slot": "build", "value": vi.READY},
+            {"namespace": ns, "slot": "copy/documents", "value": copy},
+            {"namespace": ns, "slot": "generation", "value": generation},
+        ]
+    _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
+    index_state._cache[(DOCUMENT_INDEX, ORG)] = (
+        math.inf,
+        index_state._State([*held.rows, *rows], held.indexed, WIDTH),
     )
 
 
@@ -869,12 +897,123 @@ def test_the_answer_carries_the_methods_and_the_skipped_namespaces(
     assert out.vector_methods == [] and out.vector_index_skipped == []
 
 
+async def test_a_clustered_namespace_is_read_through_its_copy(clock: ManualClock) -> None:
+    """With no serving centroids the copy is read whole, as one cluster, and the keyed
+    read gives the hits; the namespace is ranked `ivf` beside an indexed one."""
+    _hold(_state())
+    _hold_clustered("kb")
+    ch = _CH(
+        candidates=[_candidate("doc://a", 0.2)],
+        clustered=[_candidate("doc://k", 0.1, namespace="kb")],
+    )
+
+    hits, report = await _search(_q(namespaces=("docs", "kb")), ch)
+
+    assert [(h.namespace, h.source_uri, h.distance) for h in hits] == [
+        ("kb", "doc://k", 0.1),
+        ("docs", "doc://a", 0.2),
+    ]
+    assert report.ranked == {"docs": vi.HNSW, "kb": vi.IVF}
+    sql, params, _ = ch.of("clustered")
+    assert "cid IN" not in sql and "cids" not in params
+    assert params["nss"] == ["kb"] and "scan" not in ch.kinds()
+    assert report.applied() == []
+
+
+async def test_a_probe_set_past_the_scan_threshold_is_clamped_and_named(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The probes are the setting's or the build's, the larger; those whose rows would
+    pass the threshold are cut, the fresh tier and the emptied clusters always read, and
+    the answer's `applied` names the clamp."""
+    from server.core.vectors.index import ivf
+    from server.knowledge.app import ivf_routers
+    from server.settings import settings
+
+    cents = ivf.Centroids(
+        generation=3,
+        matrix=ivf.unit_rows(np.eye(4, WIDTH, dtype=np.float32)),
+        ids=np.asarray([11, 12, 13, 14], dtype=np.uint32),
+        sizes={0: 100, 11: 1_000, 12: 1_000, 13: 1_000, 14: 1_000},
+        band=64,
+        empty=(15,),
+        probes=4,
+    )
+
+    async def centroids(*_: Any, **__: Any) -> ivf.Centroids:
+        return cents
+
+    monkeypatch.setattr(ivf_routers, "centroids", centroids)
+    monkeypatch.setattr(settings, "vector_ivf_probes", 2)
+    monkeypatch.setattr(settings, "vector_method_threshold_documents", 2_500)
+    _hold()
+    _hold_clustered("kb", generation="3")
+    ch = _CH(clustered=[_candidate("doc://k", 0.1, namespace="kb")])
+
+    hits, report = await _search(_q(namespaces=("kb",), query_vec=[1.0] + [0.0] * 7), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://k"]
+    _sql, params, _ = ch.of("clustered")
+    assert params["cids"] == [0, 15, 11, 12]
+    assert report.clamped == {"kb": (4, 2)}
+    [applied] = report.applied()
+    assert (applied.field, applied.requested, applied.served, applied.setting) == (
+        "probes",
+        4,
+        2,
+        "vector_method_threshold_documents",
+    )
+
+
+async def test_a_failed_clustered_read_is_scanned_and_skipped_for_a_while(
+    clock: ManualClock,
+) -> None:
+    _hold()
+    _hold_clustered("kb")
+    ch = _CH(clustered_error=RuntimeError("timeout"), scan=[_scanned("doc://k", 0.3, "kb")])
+
+    hits, report = await _search(_q(namespaces=("kb",)), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://k"]
+    assert ch.kinds() == ["clustered", "scan"]
+    assert report.ranked == {"kb": vi.BRUTE_FORCE}
+    assert report.vector_index_skipped() == [("kb", vi.SKIP_FAILED)]
+
+    ch = _CH(
+        clustered=[_candidate("doc://k", 0.1, namespace="kb")],
+        scan=[_scanned("doc://k", 0.3, "kb")],
+    )
+    await _search(_q(namespaces=("kb",)), ch)
+    assert "clustered" not in ch.kinds()
+    clock.advance(vi.INDEX_SKIP_SECONDS + 1)
+    await _search(_q(namespaces=("kb",)), ch)
+    assert "clustered" in ch.kinds()
+
+
+async def test_a_copy_not_yet_complete_or_a_refused_request_is_scanned(
+    clock: ManualClock,
+) -> None:
+    _hold()
+    _hold_clustered("kb", copy=vi.BACKFILLING)
+    ch = _CH(scan=[_scanned("doc://k", 0.3, "kb")])
+    _hits, report = await _search(_q(namespaces=("kb",)), ch)
+    assert ch.kinds() == ["scan"] and report.ranked == {"kb": vi.BRUTE_FORCE}
+    assert report.vector_index_skipped() == []
+
+    _hold()
+    _hold_clustered("kb")
+    ch = _CH(scan=[_scanned("doc://k", 0.3, "kb")])
+    _hits, report = await _search(_q(namespaces=("kb",), brute_force=True), ch)
+    assert ch.kinds() == ["scan"]
+    assert report.vector_index_skipped() == [("kb", vi.SKIP_REQUESTED)]
+
+
 def test_the_reference_names_every_reason_and_method() -> None:
     """The reasons and methods an answer can carry are the ones its fields describe."""
     page = (
         Path(__file__).resolve().parents[2] / "docs/reference/operations/knowledge.md"
     ).read_text()
-    for word in (*vi.SKIP_REASONS, vi.BRUTE_FORCE, vi.HNSW):
+    for word in (*vi.SKIP_REASONS, vi.BRUTE_FORCE, vi.HNSW, vi.IVF):
         assert f"`{word}`" in page, word
     assert vi.NOTED_SKIPS < set(vi.SKIP_REASONS)
 

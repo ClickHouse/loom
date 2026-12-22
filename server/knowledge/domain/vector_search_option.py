@@ -108,6 +108,16 @@ DETAIL: Final[dict[str, str]] = {
 }
 
 
+# Why an `ivf` namespace's copy is read as one cluster; `{rows}` is the class's scan
+# threshold and `{setting}` its setting.
+ONE_CLUSTER_DETAIL: Final = (
+    "Read as one cluster until it holds {rows} rows ({setting}); it clusters then on its own."
+)
+IVF_RECALL_DETAIL: Final = (
+    "The clusters failed the recall check on this namespace's own chunks. Searches read "
+    "its coded copy as one cluster."
+)
+
 # A held build whose row names no setting: one the release before this one wrote as
 # failed for the index cache.
 HELD_UNNAMED: Final = (

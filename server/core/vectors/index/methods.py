@@ -12,25 +12,29 @@ whole and never parsed.
 
 `method_for` reads every value a newer build may store and serves what this build can:
 
-- a method this build does not serve for the class (`SERVED`), `ivf` among them, reads
-  as the class's scan method and names `method_not_served`; any other string reads as
-  the scan and names `unknown_method`;
+- a method this build does not serve for the class (`SERVED`: `ivf` is served for
+  documents alone) reads as the class's scan method and names `method_not_served`; any
+  other string reads as the scan and names `unknown_method`;
 - a stored `brute_force`, the word `knowledge.vector_search_set` writes for a scan,
   reads as the class's scan method;
 - a stored `default` is a cleared override: the class default, with no fallback to the
   namespace-wide row;
 - `codes_first` on a table without a Quantized codec reads as `exact`;
-- `hnsw` serves once its `build` row says `ready`, and the scan serves until then.
+- `hnsw` serves once its `build` row says `ready`, and the scan serves until then;
+- `ivf` always serves: at the generation its `generation` row names, or, with none, as
+  one cluster, a scan of the whole coded copy. Its phase is its `build` row's.
 
 So a replica of this build returns correct results while a newer one moves a scope to a
 method this build does not know. A writer of a slot this module names, or of a method
 other than `hnsw` and `brute_force`, waits for `machines.fleet_at(ch,
 METHOD_SLOTS_MIGRATION)`, so no replica that predates these readers serves beside it.
 
-Memory's write-time conflict check reads `method_for` to pick its candidate read. No
-search reads it: `knowledge.search` takes a namespace whose `method` row says `hnsw` to
-its index (`state.indexed_namespaces`) and scans every other, so a value `method_for`
-serves as the scan is scanned there too.
+Memory's write-time conflict check reads `method_for` to pick its candidate read.
+`knowledge.search` reads it for `ivf` alone: a namespace it serves as `ivf` whose coded
+copy is complete is read through its clusters (`vector_index_read.plan`). Every other
+namespace keeps the read it had: a `method` row that says `hnsw` takes it to its index
+(`state.indexed_namespaces`), and every other is scanned, so a value `method_for` serves
+as the scan is scanned there too.
 """
 
 from __future__ import annotations
@@ -87,7 +91,7 @@ METHOD_SLOTS_MIGRATION: Final = 271
 # What this build serves per class. A configured method outside it reads as the scan.
 SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
     {
-        "documents": frozenset({"exact", "codes_first", "hnsw"}),
+        "documents": frozenset({"exact", "codes_first", "hnsw", "ivf"}),
         **{c: frozenset({"exact", "codes_first"}) for c in VECTOR_CLASSES if c != "documents"},
     }
 )
@@ -114,6 +118,18 @@ _NOT_READY: Final[Mapping[str, tuple[MethodPhase, Reason]]] = MappingProxyType(
     }
 )
 _QUEUED: Final[tuple[MethodPhase, Reason]] = ("queued", "not_built")
+# The phase of an `ivf` scope by its `build` row's value; any other value, or no row,
+# is a build still to begin.
+_IVF_PHASES: Final[Mapping[str, MethodPhase]] = MappingProxyType(
+    {
+        vi.QUEUED: "queued",
+        vi.HELD: "held",
+        vi.CLUSTERING: "clustering",
+        vi.VERIFYING: "verifying",
+        vi.READY: "ready",
+        vi.FAILED: "failed",
+    }
+)
 
 
 def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
@@ -183,9 +199,12 @@ class MethodState:
     reason: Reason | None
     # The graph table a scope serving `hnsw` reads; None otherwise.
     table: str | None = None
-    # The centroid generation an `ivf` scope reads; 0 otherwise.
+    # The centroid generation an `ivf` scope reads; 0 otherwise, and for an `ivf` scope
+    # read as one cluster.
     generation: int = 0
-    # The band base of the scope's coded copy rows; 0 for the shared buckets.
+    # The band base of the scope's coded copy rows; 0 for the shared buckets. The
+    # cached state holds no slot's detail, so a reader takes an `ivf` scope's band with
+    # its centroids (the `generation` row's detail), and this stays 0.
     band: int = 0
     # What serves a graph scope while its graph cannot.
     fallback: Literal["copy", "exact"] = "exact"
@@ -227,6 +246,7 @@ async def method_for(
         method = "exact"
     serving: Method = method
     phase: MethodPhase = "ready"
+    generation = 0
     if method not in SERVED[cls]:
         serving, reason = scan, "method_not_served"
     elif method == "hnsw":
@@ -234,6 +254,9 @@ async def method_for(
         if build != vi.READY:
             serving = scan
             phase, reason = _NOT_READY.get(build, _QUEUED)
+    elif method == "ivf":
+        phase = _IVF_PHASES.get(values.get((ns, slot("build", cls, scope)), ""), "queued")
+        generation = generation_of(values.get((ns, slot("generation", cls, scope)), ""))
     return MethodState(
         cls,
         scope,
@@ -243,4 +266,11 @@ async def method_for(
         source="override" if raw else "default",
         reason=reason,
         table=CLASS_TABLES[cls][0].graph[0] if serving == "hnsw" else None,
+        generation=generation,
     )
+
+
+def generation_of(value: str) -> int:
+    """The centroid generation a `generation` row's value names; 0 (the copy read as one
+    cluster) for none or a value that is not one."""
+    return int(value) if value.isdigit() else 0

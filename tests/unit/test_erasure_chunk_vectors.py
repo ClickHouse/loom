@@ -147,16 +147,15 @@ def test_no_row_of_the_table_is_deleted_one_by_one() -> None:
 def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row() -> None:
     for saga in (saga_steps.USER_STEPS, saga_steps.NAMESPACE_STEPS):
         names = [name for name, _ in saga]
-        at = names.index("chunks.supersede")
-        # The postings and vector copy steps are between the two: neither reads
-        # loom.chunks or the index table, so the drop still follows the chunks its rows
-        # are copies of.
-        assert names[at : at + 4] == [
-            "chunks.supersede",
+        at, drop = names.index("chunks.supersede"), names.index("chunk_vectors.drop")
+        # The postings, copy and centroid steps are between the two: none reads the
+        # index table, so the drop still follows the chunks its rows are copies of.
+        assert at < drop
+        assert set(names[at + 1 : drop]) <= {
             "chunk_terms.erase",
             "chunk_ivf.delete",
-            "chunk_vectors.drop",
-        ]
+            "vector_centroids.delete",
+        }
     assert (
         dict(saga_steps.USER_STEPS)["chunk_vectors.drop"]
         is saga_steps._step_drop_chunk_vectors_by_user
@@ -393,3 +392,82 @@ async def test_the_namespace_scope_deletes_the_state_rows(
     ch, slept, sleep = saga(_SagaCH(state=0))
     await saga_steps._step_drop_chunk_vectors_by_ns("o", "team", sleep=sleep)
     assert deleted == []
+
+
+# ---------------------------------------------------------------------------
+# The copy rows of a clustered namespace: no build writes one back
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Records the copy step's resets, waits and deletes; `kb` is the org's one
+    namespace whose method is `ivf`."""
+    events: list[tuple[Any, ...]] = []
+
+    async def org_build_states(spec: Any, org: str, *, ch: Any = None) -> list[vi.IndexState]:
+        return [
+            vi.index_state({"org": org, "namespace": "kb", "method": vi.IVF}),
+            vi.index_state({"org": org, "namespace": "plain", "method": vi.HNSW}),
+        ]
+
+    async def request_reset(spec: Any, org: str, namespaces: Any, reason: str, **kw: Any) -> None:
+        events.append(("reset", tuple(namespaces), reason, kw["drop"]))
+
+    async def wait_out(spec: Any, org: str, namespaces: Any, sleep: Any) -> None:
+        events.append(("wait", None if namespaces is None else tuple(namespaces)))
+
+    async def user_namespaces(org: str, user_id: str) -> list[str]:
+        return ["kb", "plain"]
+
+    async def pending_drops(spec: Any, org: str, **_: Any) -> list[str]:
+        return []
+
+    async def deleted(*args: Any, **_: Any) -> int:
+        events.append(("delete", *args))
+        return 3
+
+    monkeypatch.setattr(index_state, "org_build_states", org_build_states)
+    monkeypatch.setattr(index_state, "request_reset", request_reset)
+    monkeypatch.setattr(index_state, "pending_drops", pending_drops)
+    monkeypatch.setattr(saga_steps, "_wait_out_fill", wait_out)
+    monkeypatch.setattr(saga_steps.memory_steps, "namespaces_of_chunk_ivf_user", user_namespaces)
+    monkeypatch.setattr(saga_steps.memory_steps, "delete_chunk_ivf_by_user", deleted)
+    monkeypatch.setattr(saga_steps.memory_steps, "delete_chunk_ivf_by_namespace", deleted)
+    return events
+
+
+async def test_a_clustered_namespaces_copy_rows_go_between_two_resets(
+    copy_step: list[tuple[Any, ...]],
+) -> None:
+    """The build of a namespace whose method is `ivf` writes copy rows from the copy
+    itself: a reset with the drop to come stops its batches, every batch begun before
+    it is waited out, the rows are deleted, and a second reset trains it again from
+    the rows left. A namespace of another method gets the delete alone."""
+    assert await saga_steps._step_delete_chunk_ivf_by_ns("o", ["kb", "plain"]) == 3
+    assert copy_step == [
+        ("reset", ("kb",), vi.RESET_ERASURE, vi.DROP_PENDING),
+        ("wait", ("kb",)),
+        ("delete", "o", ["kb", "plain"]),
+        ("reset", ("kb",), vi.RESET_ERASURE, vi.DROP_DONE),
+    ]
+
+    del copy_step[:]
+    assert await saga_steps._step_delete_chunk_ivf_by_ns("o", "plain") == 3
+    assert copy_step == [("delete", "o", "plain")]
+
+
+async def test_the_users_copy_rows_wait_out_every_fill_of_the_org_first(
+    copy_step: list[tuple[Any, ...]],
+) -> None:
+    assert await saga_steps._step_delete_chunk_ivf_by_user("o", "alice") == 3
+    assert copy_step == [
+        ("wait", None),
+        ("reset", ("kb",), vi.RESET_ERASURE, vi.DROP_PENDING),
+        ("wait", ("kb",)),
+        ("delete", "o", "alice"),
+        ("reset", ("kb",), vi.RESET_ERASURE, vi.DROP_DONE),
+    ]
+    assert dict(saga_steps.NAMESPACE_STEPS)["vector_centroids.delete"] is (
+        saga_steps.memory_steps.delete_vector_centroids_by_namespace
+    )

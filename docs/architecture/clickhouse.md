@@ -1871,8 +1871,9 @@ then drops each partition, as for a document namespace set to `brute_force`.
 columns, its label columns, its hidden flag, its retention stamps and its vector, which
 the migrator stores under the `Quantized` codec at the declared width
 ([vector storage](#vector-storage)). It is a second column of the `documents` class,
-rebuildable from `chunks`, and no read takes it. The codec refuses a vector of
-another width (code 190), so a chunk stored without a vector has no copy row.
+rebuildable from `chunks`, and a namespace whose method is `ivf` is read through it
+([clusters of the coded copy](#clusters-of-the-coded-copy)). The codec refuses a vector
+of another width (code 190), so a chunk stored without a vector has no copy row.
 
 The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
 chunk_idx, doc_version)` in granules of 256 rows, and bloom indexes on `user_id`,
@@ -1880,7 +1881,9 @@ chunk_idx, doc_version)` in granules of 256 rows, and bloom indexes on `user_id`
 `part_key`, which no writer sends: its default puts a namespace with no band (`band` 0)
 in one of 64 partitions it shares with other namespaces, and a namespace with a band in
 the 8 partitions from it (`band + cid % 8`), so the number of tenants adds no partition.
-Writes leave `set_id`, `cid` and `band` at 0.
+A row of a clustered namespace carries its cluster id (`cid`, 1 or more) and the
+namespace's band; every other row is in the fresh tier (`cid` 0, `band` 0), which every
+clustered read probes. Every write leaves `set_id` at 0.
 `tests/unit/test_schema_baseline.py` fails on a table whose partition default places
 each tenant in its own partition, unless it is one of a bounded number of buckets.
 
@@ -1922,7 +1925,78 @@ namespace's `retention_days`), with no warm tier. A restamp rewrites the stamp c
 by `ALTER UPDATE` and never writes a patch part, which would turn off a codes-first read
 of the table, and no statement updates the vector.
 At an embedding rebuild's publication the table is published empty at the new width
-(`derive_copy`, [provider reconfiguration](provider-reconfiguration.md#rebuild-staging)).
+(`derive_copy`, [provider reconfiguration](provider-reconfiguration.md#rebuild-staging)),
+`vector_centroids` empty beside it, and the namespaces' `generation` and `copy/documents`
+state rows are cleared, so each clustered namespace fills and trains again.
+
+### Clusters of the coded copy
+
+A namespace whose `method` row says `ivf` is read through its coded copy: one candidate
+statement over the clusters nearest the query, codes first, then the keyed read of the
+hits on `chunks` that an index read makes. Below the class's scan threshold
+(`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`) the copy is read whole, as one cluster.
+
+**Centroids.** `vector_centroids` (migration 344) holds each generation of a scope's
+centroids, sorted by `(org, namespace, vector_class, scope, embedding_model, generation,
+cid)`: a unit `Array(Float32)` stored with no codec, the rows the cluster held at
+training, the sample seed and `trained_at`. A generation is written whole by one insert
+and never changed. The namespace's `generation` state row names the one that serves,
+with its band, probes, codes multiplier and fresh tier rows in its detail. A process
+loads a generation once and keeps it (`knowledge.ivf_routers`: 600 s, at most 1 GiB),
+for its reads' routing and its writes' assignment.
+
+**The build** is a turn of the `knowledge_vector_index` worker's pass for each such
+namespace, after the `hnsw` turns over the same state read and inside the same pass
+budget (`server/knowledge/app/vector_ivf_build.py`). Its `build` row
+(`detail.method = "ivf"`) goes `clustering`, `verifying`, then `ready` or `failed`, or
+waits `queued` for a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`. Its phases:
+
+| Phase     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `train`   | Mini-batch spherical k-means, in a thread and within 60 s, on a hash sample of 76 rows a cluster, for `rows / LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` clusters, at most 32,768 (`router`) and at most what a 1 GiB float16 sample holds (`sample_memory`). A first training numbers its clusters above every id the copy holds; a namespace clustered already keeps its ids and moves each centroid to the mean of the rows left in it. |
+| `fill`    | Completes the copy for chunk rows written before the copy's gate opened, by address along a cursor, each row with its cluster (`vector_copy_fill.walk`).                                                                                                                                                                                                                                                                             |
+| `rewrite` | Moves the rows of no cluster of the generation (the fresh tier, and the ids of a generation that failed) into their cluster: inserts each again, then deletes the former row by its literal key and former `cid`.                                                                                                                                                                                                                    |
+| `verify`  | recall@10 of the clustered read on 30 stored vectors against an exact scan of the copy. Below 0.95 it doubles the codes multiplier up to 100, then the probes while the fresh tier and the largest clusters of twice the probes stay within the threshold; past both it fails.                                                                                                                                                       |
+
+A check that passes names the generation in the `generation` row and writes the build
+`ready`; the generations below are deleted once no search can still route by them
+(`SEARCH_HOLD_SECONDS` after the row). A check that fails clears the `generation` row,
+writes `failed` (`recall_check_failed`, counted in
+`loom_vector_index_failed_builds_total` for `LoomVectorBuildFailed`) and the namespace
+is read as one cluster. A namespace below the threshold is `ready` with
+`reason: one_cluster` once its copy is complete, and an hourly look begins the build
+again once it has grown past it. No build runs while a process below migration 344 is
+live, nor with the memory budget at `0`.
+
+**Partitions.** A namespace asks for a band at its first training: the lowest of 64, 72,
+80, ... that no namespace holds and whose partitions hold no active part, while every
+band and the new one keep their 8 partitions within `LOOM_VECTOR_INDEX_PART_BUDGET`
+(`budget.allocate_band`). With no room it stays in its shared bucket, and its
+`table/documents` row names the setting that held it.
+
+**Writes.** A chunk write assigns each row of a namespace with a serving generation its
+nearest centroid, in a thread: the rows' conversion goes 64 rows a step, so the event
+loop waits a few milliseconds at most. Any other row goes into the fresh tier.
+
+**The read.** The query's `max(LOOM_VECTOR_IVF_PROBES, the build's probes)` nearest
+clusters by cosine, kept nearest first while the fresh tier and their rows stay within
+the threshold (`ivf.clamp`); the fresh tier and every emptied cluster are always read.
+The statement reads codes first, rescoring `max(LOOM_VECTOR_IVF_CODES_MULTIPLIER, the
+build's)` times its candidates, under the request's label scope. A clamp is named in the
+answer's `applied` (`field: "probes"`, `setting: "vector_method_threshold_documents"`).
+A failed statement, or a page short of rows the clusters still held, is answered by the
+scan, and the process skips the namespace's clustered read for 30 s. A filtered request
+or one that sends `brute_force: true` is scanned, as for an index.
+
+**Erasure.** A build batch that writes copy rows first stamps `fill_started_at` on its
+`build` row and reads the state again, and stops at a newer reset. The `chunk_ivf.delete`
+step writes a reset with its drop to come for each clustered namespace, waits out every
+batch begun inside the fill limit, deletes the rows and writes the reset done, so no
+batch writes a deleted row back and the namespace trains again from the rows left. A
+namespace erasure deletes every generation of its centroids (`vector_centroids.delete`).
+A user erasure leaves the centroids, which hold no identity column; the retrain moves
+each to the mean of the rows left, and the generation before is deleted once no search
+routes by it.
 
 ## Text indexes and lexical search
 
@@ -2624,7 +2698,14 @@ windows.
   namespaces. `chunks.delete_versions` and the two purges delete a version's copy rows
   after its chunk rows; the `chunk_ivf.delete` step deletes a namespace's rows, or a
   user's by `user_id`, under the legal-hold filter, and the compaction pass applies the
-  table's deleted mask ([the coded copy](#the-coded-copy-of-document-vectors)).
+  table's deleted mask ([the coded copy](#the-coded-copy-of-document-vectors)). The
+  `ivf` build's rewrite deletes the rows it inserted again under their cluster, by
+  literal key and former `cid`, with `lightweight_deletes_sync = 0`.
+
+- **Centroids** (`vector_centroids`) leave by lightweight deletes: the `ivf` build
+  deletes the generations below the one it serves once no search routes by them, and
+  the `vector_centroids.delete` step deletes every generation of a namespace
+  ([clusters of the coded copy](#clusters-of-the-coded-copy)).
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope and issues one

@@ -39,6 +39,10 @@ from server.observability import degradations
 if TYPE_CHECKING:
     from server.knowledge.app.vector_index_read import Plan
 
+    # What a read through clusters answers: its page, None when the scan answers, and the
+    # probes asked for and read of each namespace whose probes were clamped.
+    ClusteredPage = tuple[list["ChunkHit"] | None, dict[str, tuple[int, int]]]
+
 
 class _CHClient(Protocol):
     async def query_all(
@@ -344,11 +348,12 @@ async def hybrid_search(
 ) -> list[ChunkHit]:
     """The vector leg: the top-K chunks by cosine distance ascending, under the
     request's filters. The namespaces whose vector index the request may read
-    (`vector_index_read.plan`) are ranked through it, and every other namespace by the
-    scan of `loom.chunks`, the two at once; their lists merge by distance, which both
-    compute exactly from the same stored values. An index read that fails or cannot
-    fill its page is answered by the scan of its namespaces. What ranked the leg is
-    recorded for the request (`vector_index_read.record`), unless `record` is False.
+    (`vector_index_read.plan`) are ranked through it, those read through their
+    clusters through those, and every other namespace by the scan of `loom.chunks`,
+    all at once; their lists merge by distance, which each computes exactly from the
+    same stored values. An index or clustered read that fails or cannot fill its page
+    is answered by the scan of its namespaces. What ranked the leg is recorded for the
+    request (`vector_index_read.record`), unless `record` is False.
 
     The namespaces the request's audience cut (`q.audience_withheld`) are ranked beside,
     in a read of their own that serves none of their rows (`_cut_nearest`), and those
@@ -387,13 +392,15 @@ async def _vector_page(q: HybridSearchQuery, ch: _CHClient, record: bool) -> lis
     from server.knowledge.app import vector_index_read
 
     plan = await vector_index_read.plan(q, ch)
-    if not plan.indexed:
+    if not plan.indexed and not plan.ivf:
         if record:
             vector_index_read.record(plan, q.namespaces)
         return await _scan(q, ch)
-    hits, plan = await _merged(q, ch, plan, vector_index_read.page, _scan)
+    hits, plan, clamped = await _merged(
+        q, ch, plan, vector_index_read.page, _scan, vector_index_read.ivf_page
+    )
     if record:
-        vector_index_read.record(plan, q.namespaces)
+        vector_index_read.record(plan, q.namespaces, clamped)
     return hits
 
 
@@ -403,27 +410,41 @@ async def _merged(
     plan: Plan,
     through: Callable[..., Awaitable[list[ChunkHit] | None]],
     scan: Callable[[HybridSearchQuery, _CHClient], Awaitable[list[ChunkHit]]],
-) -> tuple[list[ChunkHit], Plan]:
+    clustered: Callable[..., Awaitable[ClusteredPage]] | None = None,
+) -> tuple[list[ChunkHit], Plan, dict[str, tuple[int, int]]]:
     """The `q.top_k` chunks of `q.namespaces` nearest the query: those of the namespaces
-    `plan` reads through their index ranked by `through` (`vector_index_read.page`), the
-    others by `scan`, the two at once, merged by distance. An index read that fails or
-    cannot fill its page is answered by `scan` of its namespaces, and the plan returned
-    says so (`Plan.failed`)."""
-    rest = tuple(ns for ns in q.namespaces if ns not in plan.indexed)
-    found, scanned = await asyncio.gather(
-        through(q, plan.indexed, ch, rows=plan.rows),
+    `plan` reads through their index ranked by `through` (`vector_index_read.page`),
+    those it reads through their clusters by `clustered` (`vector_index_read.ivf_page`),
+    the others by `scan`, all at once, merged by distance; without `clustered`, `scan`
+    ranks the clustered namespaces too. An index or clustered read that fails or cannot
+    fill its page is answered by `scan` of its namespaces, and the plan returned says so
+    (`Plan.failed`, `Plan.ivf_failed`), beside the probes asked for and read of each
+    namespace whose clustered read was clamped."""
+    if clustered is None:
+        plan = plan._replace(ivf=())
+    rest = tuple(ns for ns in q.namespaces if ns not in plan.indexed and ns not in plan.ivf)
+    found, (read, clamped), scanned = await asyncio.gather(
+        through(q, plan.indexed, ch, rows=plan.rows) if plan.indexed else _no_hits(),
+        clustered(q, plan.ivf, ch) if clustered is not None and plan.ivf else _no_page(),
         scan(dataclasses.replace(q, namespaces=rest), ch) if rest else _no_hits(),
     )
     if found is None:
         found = await scan(dataclasses.replace(q, namespaces=plan.indexed), ch)
         plan = plan.failed()
-    hits = [*found, *scanned]
+    if read is None:
+        read = await scan(dataclasses.replace(q, namespaces=plan.ivf), ch)
+        plan = plan.ivf_failed()
+    hits = [*found, *read, *scanned]
     hits.sort(key=lambda h: (h.distance, h.namespace, h.source_uri, h.chunk_idx, h.doc_version))
-    return hits[: q.top_k], plan
+    return hits[: q.top_k], plan, clamped
 
 
 async def _no_hits() -> list[ChunkHit]:
     return []
+
+
+async def _no_page() -> ClusteredPage:
+    return [], {}
 
 
 def _cut_slots(q: HybridSearchQuery) -> int:
@@ -440,9 +461,10 @@ async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     query, under the request's scope and filters whatever the state of their copies
     (`cut_where`), each its key and distance alone (`cut_hit`). They are ranked as the
     namespaces of the page are: through the vector index of each the request may read
-    (`vector_index_read.plan`), by a scan of `loom.chunks` elsewhere (`_cut_scan`). The
-    read runs under a query tag of its own, is recorded nowhere and keeps its notes: no
-    row of the answer comes from it. Its statements stop when its task is cancelled
+    (`vector_index_read.plan`), by a scan of `loom.chunks` elsewhere (`_cut_scan`), a
+    namespace the page reads through its clusters among them. The read runs under a
+    query tag of its own, is recorded nowhere and keeps its notes: no row of the answer
+    comes from it. Its statements stop when its task is cancelled
     (`stops_when_cut`)."""
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
@@ -454,7 +476,7 @@ async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
         if not plan.indexed:
             return await _cut_scan(cut, ch)
         through = functools.partial(vector_index_read.page, keys_only=True)
-        hits, _plan = await _merged(cut, ch, plan, through, _cut_scan)
+        hits, _plan, _clamped = await _merged(cut, ch, plan, through, _cut_scan)
         return hits
 
 

@@ -33,6 +33,7 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import (
     DROP_DONE,
     DROP_PENDING,
+    IVF,
     RESET_ERASURE,
     SEARCH_HOLD_SECONDS,
     IndexSpec,
@@ -1305,6 +1306,77 @@ async def _drop_index_by_ns(spec: IndexSpec, org: str, namespace: _NS, sleep: _S
     return dropped
 
 
+async def _clustered_of(org: str, namespaces: Sequence[str]) -> list[str]:
+    """Those of `namespaces` whose document method is `ivf`: their builds write copy
+    rows from the copy itself."""
+    with own_write_reads():
+        states = await index_state.org_build_states(DOCUMENT_INDEX, org)
+    keep = set(namespaces)
+    return sorted(s.namespace for s in states if s.method == IVF and s.namespace in keep)
+
+
+async def _delete_copy(
+    org: str,
+    namespaces: Sequence[str],
+    sleep: _Sleep,
+    delete: Callable[[], Awaitable[int]],
+) -> int:
+    """`delete` of copy rows, with no `ivf` build of `namespaces` (those whose method is
+    `ivf`) writing one back: each is asked to build again with the erasure's drop to
+    come, which stops its batches, then every batch begun before that request is
+    waited out, then the rows are deleted, then the build is asked for again from the
+    rows left, so a clustered scope trains again without the erased vectors."""
+    clustered = await _clustered_of(org, namespaces)
+    if clustered:
+        await index_state.request_reset(
+            DOCUMENT_INDEX,
+            org,
+            clustered,
+            RESET_ERASURE,
+            actor=_INDEX_RESET_ACTOR,
+            drop=DROP_PENDING,
+        )
+        await _wait_out_fill(DOCUMENT_INDEX, org, clustered, sleep)
+    deleted = await delete()
+    if clustered:
+        await index_state.request_reset(
+            DOCUMENT_INDEX, org, clustered, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
+        )
+    return deleted
+
+
+async def _step_delete_chunk_ivf_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The vector copy rows of the user's chunks (`_delete_copy`). It first waits out
+    every fill of the org: one that read the user's chunk rows before `chunks.supersede`
+    ended has then committed, so the namespaces read next hold its rows. A saga that
+    stopped inside the step finds its namespaces by their drop still to come."""
+    await _wait_out_fill(DOCUMENT_INDEX, org, None, sleep)
+    namespaces = {
+        *await memory_steps.namespaces_of_chunk_ivf_user(org, user_id),
+        *await index_state.pending_drops(DOCUMENT_INDEX, org),
+    }
+    return await _delete_copy(
+        org,
+        sorted(namespaces),
+        sleep,
+        lambda: memory_steps.delete_chunk_ivf_by_user(org, user_id),
+    )
+
+
+async def _step_delete_chunk_ivf_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's vector copy rows (`_delete_copy`)."""
+    return await _delete_copy(
+        org,
+        namespaces_of(namespace),
+        sleep,
+        lambda: memory_steps.delete_chunk_ivf_by_namespace(org, namespace),
+    )
+
+
 async def _wait_out_terms_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
     """Wait until no fill statement of the postings worker in these namespaces can
     still write a posting, or in any namespace of the org for None: one that read a
@@ -1891,8 +1963,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # loom.chunks, whose rows the step above deleted. The step first waits out a fill
     # statement of the postings worker that began before the step above ended.
     ("chunk_terms.erase", _step_erase_chunk_terms_by_user),
-    # The vector copies of the user's chunks, after the chunks they copy.
-    ("chunk_ivf.delete", memory_steps.delete_chunk_ivf_by_user),
+    # The vector copies of the user's chunks, after the chunks they copy. A clustered
+    # scope it touched trains again from the rows left.
+    ("chunk_ivf.delete", _step_delete_chunk_ivf_by_user),
     # The index table's partitions of every namespace that holds a row of the user,
     # after the chunks they are copies of.
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
@@ -2082,7 +2155,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunks.supersede", memory_steps.delete_chunks_by_namespace),
     # The postings of the namespace's chunks: the words of the text the step above deleted.
     ("chunk_terms.erase", _step_erase_chunk_terms_by_ns),
-    ("chunk_ivf.delete", memory_steps.delete_chunk_ivf_by_namespace),
+    ("chunk_ivf.delete", _step_delete_chunk_ivf_by_ns),
+    # The centroids of the namespace's clustered copies: means of the vectors above.
+    ("vector_centroids.delete", memory_steps.delete_vector_centroids_by_namespace),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),

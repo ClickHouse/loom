@@ -42,13 +42,14 @@ from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError
 from server.core.naming import is_reserved_name
 from server.core.schema import preflight, vector_index_ddl
-from server.core.vectors.index import budget, classes, methods
+from server.core.vectors.index import budget, classes, methods, thresholds
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.identity.app.registration import namespace_retention_days
 from server.knowledge.api.models_vector_search import (
     VectorClassDefault,
+    VectorIvfStatus,
     VectorSearchEstimate,
     VectorSearchReference,
     VectorSearchSetInput,
@@ -56,7 +57,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import vector_index_read
+from server.knowledge.app import ivf_routers, vector_index_read, vector_ivf_build
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -231,7 +232,44 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
                 fleet_ready=facts.fleet_ready,
             )
         )
+    if index.method == vi.IVF:
+        status["ivf"] = await _ivf(org, namespace, index)
     return status
+
+
+async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatus:
+    """The clusters of a namespace whose method is `ivf`: its serving generation, as its
+    `generation` row records it, and its build's phase. A row of another method's build
+    is no phase of it."""
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [ivf_routers.GENERATION_SLOT], org=org, namespace=namespace
+    )
+    generation = methods.generation_of(str(rows[0]["value"])) if rows else 0
+    served = rows[0]["detail"] if generation else {}
+    built = index.detail if index.detail.get("method") == vi.IVF else {}
+    phase = index.build if built and index.build != vi.OFF else ""
+    detail = ""
+    if phase == vi.READY and built.get("reason") == vector_ivf_build.ONE_CLUSTER:
+        detail = rules.ONE_CLUSTER_DETAIL.format(
+            rows=f"{thresholds.scan_rows('documents'):,}", setting=thresholds.setting("documents")
+        )
+    elif phase == vi.FAILED and built.get("reason") == vi.RECALL_CHECK_FAILED:
+        detail = rules.IVF_RECALL_DETAIL
+    checked = served or built
+    return VectorIvfStatus(
+        generation=generation,
+        clusters=int(served["clusters"]) if served.get("clusters") else None,
+        clusters_capped_by=str(served.get("clusters_capped_by") or ""),
+        probes=max(settings.vector_ivf_probes, int(served.get("probes") or 0)),
+        codes_multiplier=max(
+            settings.vector_ivf_codes_multiplier, int(served.get("codes_multiplier") or 0)
+        ),
+        fresh_rows=int(served.get("fresh_rows") or 0),
+        checked_recall=checked.get("recall"),
+        checked_recall_strict=checked.get("recall_strict"),
+        phase=phase,
+        detail=detail,
+    )
 
 
 async def _held(org: str, namespace: str) -> vi.IndexState:

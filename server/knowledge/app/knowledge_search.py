@@ -313,6 +313,7 @@ class _SearchRenderer:
                 *(self.clamp.applied if self.clamp is not None else ()),
                 *applied,
                 *_literal_applied(self.input),
+                *self.vector.applied(),
                 *hit_priors.unapplied(self.input, self.preferred, documents=self.document_fields),
                 *rewrite_leg.applied(self.rewrite, dropped=self.lexical.rewrite_dropped),
             ],

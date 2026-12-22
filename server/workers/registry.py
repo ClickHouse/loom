@@ -1030,7 +1030,8 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="decision_cascade_behind_interval_seconds",
     ),
     # Builds, verifies and drops the document vector index of each namespace whose
-    # method is `hnsw`; one read of the state table when there is none.
+    # method is `hnsw`, then completes, clusters and checks the coded copy of each whose
+    # method is `ivf`; one read of the state table when there is neither.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",
@@ -1666,7 +1667,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.scheduled_probes.run_once",
         "server.knowledge.app.scheduled_probes._candidates",
     ),
-    "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "knowledge_vector_index": _picks(
+        (
+            "server.core.vectors.index.build.run_once",
+            "server.knowledge.app.vector_ivf_build.run_once",
+        )
+    ),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_source_push": _picks("server.knowledge.workers.source_push.run_pass"),

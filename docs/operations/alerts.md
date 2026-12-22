@@ -739,6 +739,20 @@ that stays in one phase, or whose `knowledge_vector_index` or `memory_vector_ind
 worker fails its passes, holds its slot. Raise the bound the queued rows name under
 `limit` once the builds in flight move.
 
+## LoomVectorBuildFailed
+
+In the last hour a vector index build wrote `failed` for its recall check: on 30 of its
+namespace's own chunks the build's read found fewer of the exact neighbours than its
+floor. An `hnsw` index stays unread, and its namespace's searches scan. An `ivf`
+namespace's build raised the codes multiplier and then the probes up to the scan
+threshold first; its searches read the whole coded copy as one cluster.
+
+First step: `loom knowledge vector-search status` for the namespaces of the index the
+alert names: the failed one reports its state and checked recall. Data whose vectors
+crowd together (many near-identical chunks) checks low. Setting an `hnsw` namespace's
+method to `hnsw` again builds it again; an `ivf` namespace is built again at its next
+reset, such as an erasure in it or an embedding model change.
+
 ## LoomDocumentIndexCacheMisses
 
 On one ClickHouse replica, the document searches of the last 10 minutes (the statements

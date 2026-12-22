@@ -1,0 +1,285 @@
+"""The copy fill (`server/knowledge/app/vector_copy_fill.py`): the walk along a cursor, the
+settle, the catch-up and `ready`, over a fake copy store and state row.
+
+A defect these fail on: a walk that skips or repeats an address, one that writes
+`ready` before a write that read the gate shut could have ended, a catch-up that misses
+a row such a write left out, a batch past the address bound, a clustered batch that
+stores its rows in the fresh tier, a batch that copies after its `before` refused it, a
+clustered batch that inserts after its fill limit, and a copy insert that names other
+columns than a chunk write's.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from datetime import datetime
+from typing import Any
+
+import numpy as np
+import pytest
+
+from server.core.retention_stamps import STAMP_COLUMNS
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import ivf
+from server.knowledge.app import vector_copy_fill as fill
+from server.knowledge.domain.vector_copy import COPY_COLUMNS
+from server.knowledge.store import vector_copy as copy_repo
+
+ORG, NS, MODEL = "acme", "docs", "m1"
+SETTLE_MS = 60_000
+
+
+class _World:
+    """The chunk rows of each address, the addresses the copy holds, and the namespace's
+    `copy/documents` row."""
+
+    def __init__(self, chunks: dict[str, int]) -> None:
+        self.chunks = dict(chunks)
+        self.copied: dict[str, int] = {}  # address -> cluster id of its rows
+        self.state: dict[str, Any] | None = None
+        self.age_ms = 0
+        self.batches: list[list[str]] = []
+        self.inserted: list[dict[str, Any]] = []
+        self.asked: list[int] = []
+
+    # copy store
+    async def fill_uris(self, org, namespace, *, model, after, uris):
+        self.asked.append(uris)
+        found = sorted(u for u in self.chunks if u > after)[:uris]
+        return [(u, self.chunks[u]) for u in found]
+
+    async def fill_copy(self, org, namespace, *, model, uris):
+        self.batches.append(list(uris))
+        for u in uris:
+            self.copied.setdefault(u, 0)
+
+    async def missing_copy(self, org, namespace, *, model, uris):
+        return sum(self.chunks[u] for u in uris if u not in self.copied)
+
+    async def fill_rows(self, org, namespace, *, model, uris):
+        self.batches.append(list(uris))
+        return [
+            _chunk(u, i, model) for u in uris if u not in self.copied for i in range(self.chunks[u])
+        ]
+
+    async def insert_copy_rows(self, rows):
+        self.inserted.extend(rows)
+        for r in rows:
+            self.copied[r["source_uri"]] = r["cid"]
+
+    async def cluster_sizes(self, org, namespace, *, model):
+        return {0: sum(self.chunks[u] for u in self.copied)}
+
+    # state
+    async def copy_state(self, org, namespace):
+        if self.state is None:
+            return "", {}, 0
+        return self.state["value"], dict(self.state["detail"]), self.age_ms
+
+    async def write(self, org, namespace, value, detail, *, actor, start=False):
+        self.state = {"value": value, "detail": dict(detail)}
+        if start or value != vi.BACKFILLING or detail.get("phase") == fill.PHASE_SETTLE:
+            self.age_ms = 0
+
+
+def _chunk(uri: str, idx: int, model: str) -> dict[str, Any]:
+    # the vector points at the cluster its address names: `x` rows near the first axis
+    vector = [1.0, 0.1, 0.0, 0.0] if uri.startswith("x") else [0.1, 1.0, 0.0, 0.0]
+    return {
+        "org": ORG,
+        "namespace": NS,
+        "embedding_model": model,
+        "source_uri": uri,
+        "chunk_idx": idx,
+        "doc_version": 1,
+        "hidden": 0,
+        "agent": "writer",
+        "user_id": "alice",
+        "session_id": "s1",
+        "embed_input_sha256": "",
+        "embedding": vector,
+        "embedding_dim": 4,
+        "created_at": datetime(2026, 1, 2, 3, 4, 5),
+    }
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch):
+    def _install(chunks: dict[str, int]) -> _World:
+        w = _World(chunks)
+        for name in ("fill_uris", "fill_copy", "missing_copy", "fill_rows", "cluster_sizes"):
+            monkeypatch.setattr(copy_repo, name, getattr(w, name))
+        monkeypatch.setattr(copy_repo, "insert_copy_rows", w.insert_copy_rows)
+        monkeypatch.setattr(fill, "copy_state", w.copy_state)
+        monkeypatch.setattr(fill, "_write", w.write)
+        monkeypatch.setattr(fill, "settle_ms", lambda: SETTLE_MS)
+        return w
+
+    return _install
+
+
+async def _always() -> bool:
+    return True
+
+
+async def _walk(cents: ivf.Centroids | None = None, **over: Any) -> str:
+    kwargs: dict[str, Any] = {
+        "model": MODEL,
+        "cents": cents,
+        "spent": lambda: False,
+        "before": _always,
+        "actor": "process:test",
+    }
+    return await fill.walk(ORG, NS, **(kwargs | over))
+
+
+async def test_the_walk_follows_the_cursor_settles_catches_up_and_writes_ready(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fill, "FILL_URIS_MAX", 2)
+    w = world({"a": 1, "b": 2, "c": 1, "d": 3, "e": 1})
+
+    assert await _walk() == vi.BACKFILLING
+    assert w.batches == [["a", "b"], ["c", "d"], ["e"]]
+    assert w.state["detail"] == {
+        "phase": fill.PHASE_SETTLE,
+        "cursor": "",
+        "copied": 8,
+        "model": MODEL,
+    }
+
+    # a write that read the gate shut may still be running
+    w.age_ms = SETTLE_MS - 1
+    assert await _walk() == "waiting"
+    assert len(w.batches) == 3
+
+    # it left one address out: the catch-up copies it and walks again
+    w.chunks["bb"] = 2
+    w.age_ms = SETTLE_MS
+    assert await _walk() == vi.BACKFILLING
+    assert w.state["detail"]["phase"] == fill.PHASE_CATCH_UP
+    assert w.state["detail"]["cursor"] == "" and w.state["detail"]["caught"] == 0
+    assert "bb" in w.copied
+
+    # a catch-up that copies nothing is the last
+    assert await _walk() == vi.READY
+    assert w.state == {"value": vi.READY, "detail": {"model": MODEL, "copied": 10, "total": 10}}
+    batches = len(w.batches)
+    assert await _walk() == vi.READY
+    assert len(w.batches) == batches
+
+
+async def test_a_walk_of_another_model_starts_again_and_a_spent_pass_stops_it(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fill, "FILL_URIS_MAX", 1)
+    w = world({"a": 1, "b": 1})
+    w.state = {"value": vi.READY, "detail": {"model": "m0", "total": 9}}
+    turns = iter([False, True])
+
+    assert await _walk(spent=lambda: next(turns)) == vi.BACKFILLING
+    assert w.batches == [["a"]]
+    assert w.state["detail"] == {
+        "phase": fill.PHASE_WALK,
+        "cursor": "a",
+        "copied": 1,
+        "model": MODEL,
+    }
+
+    # another process continues where the row says
+    assert await _walk() == vi.BACKFILLING
+    assert w.batches == [["a"], ["b"]]
+
+
+async def test_a_batch_reads_at_most_the_address_bound(world: Any) -> None:
+    w = world({f"u{i:04d}": 1 for i in range(1_500)})
+    await _walk()
+    assert set(w.asked) == {fill.FILL_URIS_MAX} == {1_000}
+    assert [len(b) for b in w.batches] == [1_000, 500]
+
+
+async def test_a_clustered_batch_carries_each_rows_cluster_and_band(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = world({"xa": 2, "yb": 1, "yc": 3})
+    threaded: list[Any] = []
+    real = asyncio.to_thread
+
+    async def to_thread(fn: Any, *args: Any) -> Any:
+        threaded.append(fn)
+        return await real(fn, *args)
+
+    monkeypatch.setattr(fill.asyncio, "to_thread", to_thread)
+    cents = ivf.Centroids(
+        generation=3,
+        matrix=ivf.unit_rows(np.asarray([[1, 0, 0, 0], [0, 1, 0, 0]], dtype=np.float32)),
+        ids=np.asarray([7, 9], dtype=np.uint32),
+        sizes={7: 10, 9: 10},
+        band=72,
+    )
+
+    assert await _walk(cents) == vi.BACKFILLING
+
+    assert threaded == [ivf.assign_rows]
+    assert {(r["source_uri"], r["cid"], r["band"]) for r in w.inserted} == {
+        ("xa", 7, 72),
+        ("yb", 9, 72),
+        ("yc", 9, 72),
+    }
+    assert len(w.inserted) == 6
+    assert w.state["detail"]["copied"] == 6
+
+
+def test_a_clustered_batch_holds_about_its_row_bound_and_one_address_at_least() -> None:
+    bound = fill.FILL_ROWS_CLUSTERED
+    found = [("a", bound - 10), ("b", 10), ("c", 1), ("d", 1)]
+    assert fill._batch_uris(found, clustered=True) == ["a", "b"]
+    assert fill._batch_uris([("big", bound * 3), ("b", 1)], clustered=True) == ["big"]
+    assert fill._batch_uris(found, clustered=False) == ["a", "b", "c", "d"]
+
+
+async def test_a_batch_its_before_refuses_copies_nothing(world: Any) -> None:
+    w = world({"a": 1})
+
+    async def refuse() -> bool:
+        return False
+
+    assert await _walk(before=refuse) == "waiting"
+    assert w.batches == [] and w.copied == {}
+    assert w.state["detail"]["cursor"] == ""
+
+
+async def test_a_clustered_batch_past_its_insert_bound_inserts_nothing(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = world({"xa": 1})
+    monkeypatch.setattr(fill, "INSERT_BY_SECONDS", -1.0)
+    cents = ivf.Centroids(
+        generation=1,
+        matrix=np.asarray([[1, 0, 0, 0]], dtype=np.float32),
+        ids=np.asarray([1], dtype=np.uint32),
+        sizes={1: 1},
+        band=0,
+    )
+    assert await _walk(cents) == vi.BACKFILLING
+    assert w.inserted == []
+    assert w.state["detail"]["cursor"] == ""
+    assert fill.INSERT_BY_SECONDS < copy_repo.FILL_SECONDS
+
+
+def _select_list(sql: str) -> list[str]:
+    body = sql.split(") SELECT ", 1)[1].split(" FROM ", 1)[0]
+    return [c.strip() for c in body.split(",")]
+
+
+def test_every_copy_insert_names_the_write_columns_and_the_stamps() -> None:
+    """The fill's insert names the columns a chunk write sets, in order, and the
+    stamps; its select list holds one value for each."""
+    columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
+    for sql in (copy_repo.FILL_COPY,):
+        named = re.search(r"INSERT INTO loom\.chunk_ivf \(([^)]*)\)", sql)
+        assert named is not None
+        assert tuple(c.strip() for c in named.group(1).split(",")) == columns
+        assert len(_select_list(sql)) == len(columns)
+    assert "part_key" not in copy_repo.FILL_COPY

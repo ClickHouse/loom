@@ -121,7 +121,31 @@ def _show_status(out: dict[str, Any]) -> None:
                 f"Checked recall@10 on this namespace's own chunks: {out['checked_recall']:.3f} "
                 f"(built {out['built_at'] or 'never'}, verified {out['verified_at'] or 'never'})."
             )
-    print("\n".join(lines + _trade(out) + _class_defaults(out)))
+    print("\n".join(lines + _ivf(out) + _trade(out) + _class_defaults(out)))
+
+
+def _ivf(out: dict[str, Any]) -> list[str]:
+    """The clusters of a namespace whose method is `ivf`; no line for any other, or from
+    a server that does not report them."""
+    block = out.get("ivf")
+    if not block:
+        return []
+    if not block["generation"]:
+        clusters = "read as one cluster"
+    else:
+        capped = (
+            f" (capped by {block['clusters_capped_by']})" if block["clusters_capped_by"] else ""
+        )
+        clusters = f"generation {block['generation']}, {block['clusters']:,} clusters{capped}"
+    line = f"ivf: {clusters}, probes {block['probes']}, multiplier {block['codes_multiplier']}"
+    if block["checked_recall"] is not None:
+        line += f", recall {block['checked_recall']:.3f}"
+        if block["checked_recall_strict"] is not None:
+            line += f" (strict {block['checked_recall_strict']:.3f})"
+    line += f", fresh tier {block['fresh_rows']:,} rows"
+    if block["phase"]:
+        line += f"; build {block['phase']}"
+    return [line + "." + (f" {block['detail']}" if block["detail"] else "")]
 
 
 def _show_set(out: dict[str, Any]) -> None:

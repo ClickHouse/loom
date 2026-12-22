@@ -33,7 +33,9 @@ Last, the module holds the Postgres side of the boot's copy of the ClickHouse ta
 
 from __future__ import annotations
 
+import functools
 import json
+import re
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
@@ -52,6 +54,7 @@ from server.core.vectors.index.domain import (
     READY,
     READY_AT,
     RESET,
+    SLOTS,
     HeldBytes,
     IndexState,
     build_rows,
@@ -449,6 +452,39 @@ async def write_build(
     `keep`, with Postgres's clock under each key of `stamp`."""
     await _write_layered(
         WRITE_BUILD, org, namespace, value, detail=detail, keep=keep, stamp=stamp, actor=actor
+    )
+
+
+# The slots `write_slot` writes, with the slot a literal of each statement: an `ivf`
+# build's generation, coded copy and band rows (`methods.slot`).
+_SLOT_NAME = re.compile(r"[a-z_]+(/[a-z_]+){0,2}")
+
+
+@functools.cache
+def _write_slot_sql(slot: str) -> str:
+    if not _SLOT_NAME.fullmatch(slot) or slot in SLOTS:
+        raise ValueError(f"no layered statement writes the slot {slot!r}")
+    return _layered(slot)
+
+
+async def write_slot(
+    org: str,
+    namespace: str,
+    slot: str,
+    value: str,
+    *,
+    detail: str,
+    keep: Sequence[str] = (),
+    stamp: Sequence[str] = (),
+    actor: str,
+) -> None:
+    """The namespace's `slot` row, in the layers of `write_build`; a slot of the index's
+    own (`vi.SLOTS`) has its own writer."""
+    statement = _write_slot_sql(slot)
+    if pg.unstorable(org) or pg.unstorable(namespace):
+        return
+    await pg.execute(
+        statement, org, namespace, value, encoded(detail), list(keep), list(stamp), _actor(actor)
     )
 
 

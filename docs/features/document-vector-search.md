@@ -72,6 +72,7 @@ Class defaults: documents hnsw; memory codes_first; code codes_first (exact: cod
 | `eligible`          | Whether `hnsw` may be set now.                                                                                                                                                                           |
 | `refusal`           | The sentence a set to `hnsw` would be refused with; empty when `eligible`.                                                                                                                               |
 | `class_defaults`    | Every vector class with its default method ([vector classes](#vector-classes-and-their-default-method)).                                                                                                 |
+| `ivf`               | For a namespace whose method row says `ivf`: its clusters ([below](#namespaces-read-through-clusters)); null otherwise.                                                                                  |
 
 Recall is shown beside time: `reference` carries both methods' recall and both
 methods' p95, on synthetic vectors, and the command prints them in one sentence. At a
@@ -208,6 +209,7 @@ them all under `class_defaults`, each as `vector_class`, `method` and `exact_tab
 | `exact`       | A full-precision scan.                                                                                                                                         |
 | `codes_first` | A scan of the column's Quantized codes, rescored at full precision. A table whose vector column carries no codec is read exactly, and `exact_tables` names it. |
 | `hnsw`        | A graph index. Documents only.                                                                                                                                 |
+| `ivf`         | A codes-first scan of the coded copy's clusters nearest the query. Documents only.                                                                             |
 
 The defaults are reported, and no search reads them: a namespace keeps the method its
 row stores, and one with no row is ranked by brute force. The memory default sets the
@@ -215,36 +217,81 @@ method of a write's conflict check candidate read in a namespace with no row. A 
 is changed by a platform administrator (`/v1/admin/settings.set`), and a method this
 release does not serve for the class is refused.
 
-A later release can store a method this one does not serve, such as `ivf`, or a method
-for another class or for a part of a namespace. This release ranks a namespace whose
-stored method is anything but `hnsw` by brute force, so while a fleet runs both releases
-a search returns the same rows from either. A set to `brute_force` over such a stored
-method writes `brute_force`.
+A namespace whose stored method is `ivf` is read through its clusters
+([below](#namespaces-read-through-clusters)). A later release can store a method this
+one does not serve, or a method for another class or for a part of a namespace. This
+release ranks a namespace whose stored method is neither `hnsw` nor `ivf` by brute
+force, so while a fleet runs both releases a search returns the same rows from either. A
+set to `brute_force` over such a stored method writes `brute_force`. The documents
+default `ivf` is refused while a server below this release is live.
 
 ## The coded copy
 
 Each document chunk that carries a vector also has a row in `loom.chunk_ivf`, a narrow
 copy of its vector under the Quantized codec, beside its key, identity, labels and hidden
-flag. No search reads it. A write stores the copy row first, and a write whose copy row
-cannot be stored stores nothing and answers a retryable 503 (`BACKEND_UNAVAILABLE`). The
-copy is written once every server of the deployment runs the migration that adds it, and
-deletes, purges, erasure and the chunks' retention remove its rows with their chunks
+flag. A namespace whose method is `ivf` is read through this copy instead of
+`loom.chunks`. A write stores the copy row first, and a write whose copy row cannot be
+stored stores nothing and answers a retryable 503 (`BACKEND_UNAVAILABLE`). The copy is
+written once every server of the deployment runs the migration that adds it, and deletes,
+purges, erasure and the chunks' retention remove its rows with their chunks
 ([the coded copy](../architecture/clickhouse.md#the-coded-copy-of-document-vectors)).
+
+## Namespaces read through clusters
+
+A namespace whose method row says `ivf` is read through its coded copy, which the
+`knowledge_vector_index` worker completes and clusters:
+
+- Below `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks with a vector, a search
+  scans the whole copy, codes first, as one cluster. An hourly look starts the
+  clustering once the namespace has grown past it.
+- Past it, the build trains centroids on a sample of the namespace's vectors (one
+  cluster for each `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` rows, at most 32,768), moves
+  every copy row into its nearest cluster, and checks recall@10 of the clustered read
+  against an exact scan of the copy on the namespace's own vectors. Below 0.95 it raises
+  the codes multiplier, then the probes; when neither can rise the build is `failed`
+  (`recall_check_failed`, alert `LoomVectorBuildFailed`) and searches read the copy as
+  one cluster.
+- A search reads the clusters nearest the query
+  (`max(LOOM_VECTOR_IVF_PROBES, the build's probes)`), the fresh tier of rows written
+  since, and nothing else. Probes whose rows would pass the threshold are cut, and the
+  answer's `applied` names the cut: `field` `probes`, the probes asked for and read, and
+  `setting` `vector_method_threshold_documents`. A read that fails is answered by the
+  scan, and the leg says `brute_force` for the namespace.
+
+The status's `ivf` block holds the serving `generation` (0 while the copy is read as one
+cluster), `clusters`, `clusters_capped_by` (`router` or `sample_memory` when the
+clusters are fewer than the rows ask for), `probes`, `codes_multiplier`, `fresh_rows`,
+the last check's `checked_recall` and `checked_recall_strict` (ties not counted), the
+build's `phase` and a `detail` sentence when the copy is read as one cluster. The
+command prints it on one line:
+
+```text
+ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 0.975), fresh tier 1,200 rows.
+```
+
+An erasure of a user rebuilds the centroids of each clustered namespace it touched from
+the rows left; an erasure of a namespace deletes its centroids
+([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
 
 ## Settings
 
 All are live settings ([configuration](../reference/configuration.md)).
 
-| Setting                                      | Default       | Meaning                                                                                                                                     |
-| -------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES`      | unset         | The bytes of each replica's vector index cache every graph may take, counted as loaded. Unset: 80% of the cache. `0` turns every index off. |
-| `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX`     | `1.0`         | The share of the budget one org's graphs may take; past it only that org's builds are held.                                                 |
-| `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`         | `2`           | Builds of an index that has never been ready running at once in the deployment; the others wait `queued`.                                   |
-| `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` | `1`           | Of those, builds of one org at once.                                                                                                        |
-| `LOOM_VECTOR_INDEX_PART_BUDGET`              | `2500`        | The active parts one index table may take (four times this for a managed ClickHouse service as a whole). No build of this release reads it. |
-| `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks a namespace needs before `hnsw` may be set.                                                                                 |
-| `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first` or `hnsw`.                                                                |
-| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`MEMORY`, `CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.       |
+| Setting                                      | Default       | Meaning                                                                                                                                                                                        |
+| -------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES`      | unset         | The bytes of each replica's vector index cache every graph may take, counted as loaded. Unset: 80% of the cache. `0` turns every index off.                                                    |
+| `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX`     | `1.0`         | The share of the budget one org's graphs may take; past it only that org's builds are held.                                                                                                    |
+| `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`         | `2`           | Builds of an index that has never been ready running at once in the deployment; the others wait `queued`.                                                                                      |
+| `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` | `1`           | Of those, builds of one org at once.                                                                                                                                                           |
+| `LOOM_VECTOR_INDEX_PART_BUDGET`              | `2500`        | The active parts one index table may take (four times this for a managed ClickHouse service as a whole). A clustered namespace takes 8 partitions of the coded copy of its own only within it. |
+| `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks a namespace needs before `hnsw` may be set.                                                                                                                                    |
+| `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first`, `hnsw` or `ivf`.                                                                                                            |
+| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`MEMORY`, `CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.                                                          |
+| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, and the rows a clustered read's probes are cut to.                                                                           |
+| `LOOM_VECTOR_METHOD_THRESHOLD_<CLASS>`       | `1070000`     | The same for each other class. No read of this release uses them.                                                                                                                              |
+| `LOOM_VECTOR_IVF_PROBES`                     | `64`          | Clusters a clustered read probes besides the fresh tier, unless its build's recall check raised them.                                                                                          |
+| `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`        | `10000`       | The rows a cluster is trained to hold.                                                                                                                                                         |
+| `LOOM_VECTOR_IVF_CODES_MULTIPLIER`           | `50`          | Codes a clustered read rescores, as a multiple of its candidates, unless its build's recall check raised it.                                                                                   |
 
 With the budget at `0`, no server writes an index row or reads an index, `hnsw` is
 refused, and the index builds drop every index's storage about 90 seconds after they
