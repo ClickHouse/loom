@@ -103,8 +103,8 @@ _SCALA = "class Spec {\n  def near(x: Double, tol: Double) = x + -tol\n}\n"
 # operators side by side
 _VIEW = "CREATE VIEW notes AS\nSELECT 'a ,\nb , c' AS t\nFROM x;\n"
 _HEREDOC = (
-    "<?php\nclass Notice\n{\n    const BODY = <<<EOT\nIt's late\nEOT;\n"
-    "    public $limit = array( 1, 2 );\n    const PAIR = 1 . 2;\n\n"
+    "<?php\nclass Notice\n{\n    const BODY = <<<EOT\nSorry, it's late, again\nEOT;\n"
+    "    public $limit = array( 1, 2 );\n    const PAIR = 1 . 2 . -3;\n\n"
     "    public function f( $a ) {\n        return $a;\n"
     "    }\n}\n"
 )
@@ -213,6 +213,7 @@ _EDITS = [
     ("db/v.sql", "b , c", "b, c", _TEXT),
     ("n.php", "array( 1, 2 )", "array(1, 2)", _TEXT),
     ("n.php", "f( $a )", "f($a)", _TEXT),
+    ("n.php", "Sorry, it's", "Sorry , it's", _TEXT),  # a heredoc's line before its quote
     ("N.cs", "i++ + j", "i++ +j", _TEXT),
     ("l.proto", "[default = -1]", "[default=-1]", _TEXT),
     ("db/o.sql", "total > -1", "total>-1", _TEXT),
@@ -230,6 +231,7 @@ _EDITS = [
     # arguments or two operator characters, or is prose
     ("s.graphql", "use # cents", "use #cents", _OWN),
     ("db/o.sql", "AND id", "ANDid", _OWN),  # two words: `NOT NULL` is not `NOTNULL`
+    ("n.php", "late, again", "late , again", _OWN),  # a quote opens one to the line's end
     ("a.rb", "@closed = true", "@closed=true", _BODY),
     ("a.scala", "x + -tol", "x +- tol", _BODY),  # one operator, not `+` and a negation
     ("a.md", "How we bill.", "How we bill .", _OWN),
@@ -238,6 +240,7 @@ _EDITS = [
     ("N.cs", "i++ + j", "i + ++j", _BODY),  # two operators, not `i+++j` either way
     ("N.cs", "i - -1", "i --1", _BODY),  # `-` joins a sign after it: `--` is one operator
     ("N.cs", "on = !off", "on =!off", _OWN),  # kept, though `=!` joins no operator
+    ("n.php", ". -3", ".-3", _OWN),  # kept, though `.` joins no sign: an extra flag
     # a child's body edited: the container's own print keeps
     ("a.proto", "int32 qty = 1;", "int64 qty = 1;", _BODY),
     ("A.cs", "closed = true;", "closed = reason != null;", _BODY),
@@ -471,7 +474,7 @@ _PINNED = {
     "db/tax.sql": "6d03b8f7bf8c27c2",
     "db/v.sql": "6b03f9b78cc82672",
     "models/orders.sql": "a22f5107f0ae6c07",
-    "n.php": "b41e1a9169e364a8",
+    "n.php": "7c38134d231695f7",
     "q.graphql": "341eca7d72c55525",
     "s.graphql": "f4c133d93448833c",
     "s.prisma": "479aa83cd6e906c1",

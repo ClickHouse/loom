@@ -96,16 +96,15 @@ COMMENT_SYNTAX: Final[Mapping[str, CommentSyntax]] = {
 
 
 # The languages whose lexer splits tokens at punctuation, so whitespace beside it is
-# layout: `id : ID!` is `id: ID!`. A space between any two operator characters is kept, as
-# two can join one operator (`i++ + j` is not `i + ++j`), unless a sign follows one of
-# `_BEFORE_SIGN`; PHP's `1 . 2`, a concatenation, still prints as the number `1.2`. Ruby
-# and the shell are not among them (a space there separates a call's arguments: `f -1` is
-# not `f - 1`), nor Swift (it decides whether an operator is prefix, postfix or infix),
-# Scala (an identifier can end in operator characters after `_`: `empty_? : Boolean` is
-# not `empty_?: Boolean`), YAML (`key:value` is no pair) or markup, whose text keeps its
-# spaces. A string keeps them, and it ends at its line (`_strings`): the text of a heredoc
-# (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the lines of a multi-line string
-# after its first lose them.
+# layout, which `_kept` drops or keeps: `id : ID!` is `id: ID!`. Known limit: PHP's
+# `1 . 2`, a concatenation, prints as the number `1.2`. Ruby and the shell are not among
+# them (a space there separates a call's arguments: `f -1` is not `f - 1`), nor Swift (it
+# decides whether an operator is prefix, postfix or infix), Scala (an identifier can end
+# in operator characters after `_`: `empty_? : Boolean` is not `empty_?: Boolean`), YAML
+# (`key:value` is no pair) or markup, whose text keeps its spaces. A string keeps them,
+# and it ends at its line (`_strings`): the text of a heredoc (PHP, HCL), a Jsonnet `|||`
+# block, a SQL `$$` body and the lines of a multi-line string after its first lose them,
+# up to a quote on that line, which opens a string to the line's end.
 _FREE_SPACING: Final = frozenset(
     {
         "sql",
@@ -152,11 +151,12 @@ _OPERATORS: Final = frozenset("-+*/%=<>!&|^~?.")
 _SIGNS: Final = frozenset("-+")
 # The operator characters that join no operator with a sign after them, except for the
 # known limits below, so `_kept` drops a space between the two: `x = -1` is `x=-1` and
-# `a > -1` is `a>-1`. Every other operator character keeps that space, as it can join a
-# sign: `- -1` is not `--1`, and PostgreSQL reads `%-` and `?-` as one operator each.
-# Known limits: PostgreSQL joins a sign to an operator that holds one of ~ ! @ # % ^ & | `
-# ? (`!=-`, `@>-`), and HCL's `<<-` opens a heredoc, so an edit between `!= -1` and
-# `!=-1`, or between `<<-EOT` and `<< -EOT`, reads unchanged.
+# `a > -1` is `a>-1`. Every other operator character keeps that space: `- -1` is not
+# `--1`, and PostgreSQL reads `%-` and `?-` as one operator each. `.` joins no sign, and
+# keeps it too, so that the error there is an extra flag, never a missed one. Known
+# limits: PostgreSQL joins a sign to an operator that holds one of ~ ! @ # % ^ & | ` ?
+# (`!=-`, `@>-`), and HCL's `<<-` opens a heredoc, so an edit between `!= -1` and `!=-1`,
+# or between `<<-EOT` and `<< -EOT`, reads unchanged.
 _BEFORE_SIGN: Final = frozenset("=<>*/")
 # over the lines before they are folded, so a string ends at its line: a string, and
 # whitespace with punctuation on either side of it, which `_kept` drops or keeps. Each
