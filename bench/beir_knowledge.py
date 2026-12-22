@@ -33,17 +33,17 @@ holds: false on `knowledge.search`, and at `search.query`'s default on that op, 
 is judged as an agent gets the section; filters, scope, depth and order are refused.
 `--setting NAME` records the value in force of a runtime setting in the report, as
 `knowledge_retrieval.py` does, for an arm set through `loom settings set`. An arm that
-names no reranker runs with `rerank="none"`, whatever the deployment default. A run
+leaves `rerank` out runs with `rerank="none"`, whatever the deployment default. A run
 records the server's embedding model and build and the corpus, queries and judgements
 it scored, and refuses a fake embedder; a hybrid or lexical arm whose lexical leg never
 fired, and an arm whose reranker did not run as it says (`check_reranked`), fail.
 `--op search.query` scores the knowledge section of `search.query` instead, as
 `knowledge_retrieval.py --op search.query` does: under the similarity floor, with that
-op's own defaults and its knobs only. An arm that names no reranker is reranked by the
-deployment default, which the report records in `settings`; one that names a reranker
-fails when it did not run as it says, as on `knowledge.search`. On either op,
-`literal_ran` counts the queries whose literal passes ran, and a query whose passes
-failed fails the run.
+op's own defaults and its knobs only. An arm that leaves `rerank` out is reranked by
+the deployment default, which the report records in `settings`; one that names a
+reranker, or `none`, fails when it did not run as it says, as on `knowledge.search`. On
+either op, `literal_ran` counts the queries whose literal passes ran, and a query whose
+passes failed fails the run.
 
 A search returns at most 100 hits, which are chunks: recall@100 is over the
 documents they hold (`depth` in the report: 100 when every passage is one chunk,
@@ -283,7 +283,7 @@ def search(
     mode = params.get("search_mode", KnowledgeSearchInput.model_fields["search_mode"].default)
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
-    # A `search.query` arm that names no reranker runs at the deployment default, which
+    # A `search.query` arm that leaves `rerank` out runs at the deployment default, which
     # the report records in `settings`; every other arm names the reranker it ran with.
     if "rerank" in sent:
         check_reranked(sent["rerank"], reranked)

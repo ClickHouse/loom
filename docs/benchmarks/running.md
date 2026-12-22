@@ -549,7 +549,7 @@ you name, search it once per arm and pass, and compare the reports:
   --compare /tmp/kr_baseline.json /tmp/kr_rerank_1.json
 ```
 
-An arm that names no reranker sends `rerank: "none"`, whatever the deployment default, and
+An arm that leaves `rerank` out sends `rerank: "none"`, whatever the deployment default, and
 an arm whose answers contradict what it sent fails. A reranked search calls the server's
 `llm_model` once. The named namespace is kept: the ingest prints the `loom namespaces-gc`
 command that erases it.
@@ -592,7 +592,7 @@ PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
 alone and scores that section's hits as an agent gets them: under the similarity floor,
 and with `literal` at that op's default unless the arm sets it. An arm sets only the knobs
 `search.query` takes, its floor `min_similarity` and `rerank` among them. An arm that
-names no reranker reranks the section as the deployment does by default: the report counts
+leaves `rerank` out reranks the section as the deployment does by default: the report counts
 the reranked answers in `reranked` and records the reranker in force
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
 the gate refuses a pair whose reranker changed between the arms. An arm that names a

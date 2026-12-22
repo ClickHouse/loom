@@ -146,7 +146,7 @@ def test_the_search_scores_each_query_and_counts_what_ran() -> None:
     baseline = bk.search(
         lambda p, b: sent.append(b) or plain, "o", "beir-x", {"q1": "r"}, {"q1": {"d1": 1}}, {}
     )
-    # an arm that names no reranker pins none, whatever the deployment default, and
+    # an arm that leaves `rerank` out pins none, whatever the deployment default, and
     # its report says so
     assert sent[-1]["rerank"] == "none" and baseline["reranked"] == 0
     assert baseline["params"] == {"rerank": "none"}
@@ -255,7 +255,7 @@ def test_the_ingest_adds_only_what_the_namespace_lacks_in_tagged_batches(monkeyp
 
 
 def test_a_search_query_arm_scores_its_knowledge_section_at_the_op_defaults() -> None:
-    """Fails when an arm through `search.query` that names no reranker sends one, or sends
+    """Fails when an arm through `search.query` that leaves `rerank` out sends one, or sends
     `collapse_sections`, which the harness leaves at that op's default; scores anything
     but its knowledge section; does not count the queries whose literal passes ran;
     scores one whose passes failed; or may set `collapse_sections`."""

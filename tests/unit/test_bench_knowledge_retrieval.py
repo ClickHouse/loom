@@ -513,7 +513,7 @@ def test_an_arm_may_not_send_an_empty_reranker(op: str) -> None:
     for value in ("rerank=", 'rerank=""', "rerank=null", "rerank= ", 'rerank=" "'):
         with pytest.raises(SystemExit, match="rerank is refused: name a reranker or none"):
             parse_params([value], op)
-    # A value JSON reads as no string names no reranker either.
+    # A value JSON reads as no string is no reranker's name either.
     for value in ("rerank=true", "rerank=1", "rerank=[]"):
         with pytest.raises(SystemExit, match="rerank is refused: name a reranker or none"):
             parse_params([value], op)

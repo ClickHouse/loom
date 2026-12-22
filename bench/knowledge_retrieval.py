@@ -34,9 +34,9 @@ changed only by `loom settings set` ran its arm (`bench/retrieval_gate.py
 
 `--param KEY=VALUE` (JSON value, or a plain string) sets one of the ranking
 knobs of `knowledge.search` (`SEARCH_FIELDS`), so two arms differ by one flag;
-the depth, scope, filters and order the harness fixes (`FIXED_FIELDS`) and any
-other key are refused, and a search over a namespace that does not hold exactly the
-fixture's documents fails the run. An arm that names no reranker runs with
+the depth, scope, filters, order and reply shape the harness fixes (`FIXED_FIELDS`)
+and any other key are refused, and a search over a namespace that does not hold exactly
+the fixture's documents fails the run. An arm that leaves `rerank` out runs with
 `rerank="none"`, whatever the deployment default, and an arm whose reranker did
 not run as it says fails (`check_reranked`).
 
@@ -44,7 +44,7 @@ not run as it says fails (`check_reranked`).
 that section's hits, as an agent gets them: under the similarity floor and with
 `literal` at that op's default unless the arm sets it. Its arms set the knobs
 `search.query` takes (`QUERY_FIELDS`), the floor `min_similarity` and `rerank` among
-them. An arm that names no reranker reranks its section as the deployment does by
+them. An arm that leaves `rerank` out reranks its section as the deployment does by
 default, which the report counts in `reranked` and records in `settings`
 (`knowledge_search_rerank_default`, read with an admin token as `--setting` reads); an
 arm that names one fails when it did not run as it says, as on `knowledge.search`. A
@@ -280,7 +280,8 @@ def parse_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
         key, _, raw = pair.partition("=")
         if key in FIXED_FIELDS:
             raise SystemExit(
-                f"--param {key} is refused: the harness fixes depth, scope, filters and order"
+                f"--param {key} is refused: the harness fixes depth, scope, filters, order"
+                " and reply shape"
             )
         if key not in knobs:
             raise SystemExit(f"--param {key} is refused: not a ranking knob an arm may set on {op}")
@@ -508,7 +509,7 @@ def search(
     mode = params.get("search_mode", KnowledgeSearchInput.model_fields["search_mode"].default)
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
-    # A `search.query` arm that names no reranker runs at the deployment default, which
+    # A `search.query` arm that leaves `rerank` out runs at the deployment default, which
     # the report records in `settings`; every other arm names the reranker it ran with.
     if "rerank" in sent:
         check_reranked(sent["rerank"], reranked)
