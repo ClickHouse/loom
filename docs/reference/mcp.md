@@ -1093,8 +1093,9 @@ that serves it, and give it a `viewer` token in any case. On it:
   copy. `memory.get` falls back to the key's row under any agent of the caller's user, so a
   read named by a shared hit's fields reads that row or none.
 - **Reads do not record usage.** `memory.search` runs with `auto_touch: false` and
-  `memory.ask` with `reinforce: false`, whatever the call sends, so an investigation does
-  not raise the recall counts that rank results; `memory.ask` also runs with
+  `memory.ask` with `reinforce: false`, whatever the call sends, and `loom_search`'s
+  memory section records no recall usage and no served row, so an investigation does not
+  raise the recall counts that rank results; `memory.ask` also runs with
   `precedents: false`, so no answer is stored for reuse. What remains is telemetry and
   caches: the request ledger row; the exposure row every read of a memory leaves
   (`loom.memory_exposures`, the record of who was served which row); the code search

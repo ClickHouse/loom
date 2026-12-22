@@ -527,7 +527,8 @@ SYNTHETIC_TOOL_OPS: frozenset[str] = frozenset({"search.query"})
 # searches through (`server/assistant/domain/corpus.py`). On it every call
 # names consumer `loom-assistant` (a token whose `consumer` claim names another keeps its
 # claim), so usage reports leave the assistant's own reads out, and the reads that record
-# usage as a side effect are told not to (`ASSISTANT_FORCED_ARGS`).
+# usage as a side effect are told not to (`ASSISTANT_FORCED_ARGS`); `search.query`, which
+# takes no such argument, reads the connection instead (`assistant_call`).
 ASSISTANT_TOOLSET = "assistant"
 MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
     {

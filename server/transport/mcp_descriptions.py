@@ -3120,8 +3120,8 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
 
 
 # Descriptions for the assistant toolset, where the tools these replace point at
-# `loom_search`, `loom_op` or code tools the connection does not carry. Each names only
-# tools the assistant listing has, and says what a citation takes from the result.
+# `loom_op` or code tools the connection does not carry. Each names only tools the
+# assistant listing has, and says what a citation takes from the result.
 ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # The answer's citation check matches the statement itself, not a digest the answer
     # writes (`_sql_match` in server/assistant/app/evidence.py).

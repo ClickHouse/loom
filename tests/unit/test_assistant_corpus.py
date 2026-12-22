@@ -19,7 +19,7 @@ from server.assistant.domain import context, corpus
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as model
 from server.operations.registry import OPERATIONS_BY_NAME
-from server.operations.toolsets import ASSISTANT_OP_INPUTS
+from server.operations.toolsets import ASSISTANT_OP_INPUTS, MCP_ASSISTANT_OPS
 from server.settings import settings
 from server.transport.mcp_context import CONTEXT_FIXED_SETS, CONTEXT_RESERVED
 from tests.unit._assistant_script import Turn, run_answer
@@ -183,11 +183,11 @@ def test_the_plan_searches_the_item_a_dashboard_line_names_and_not_its_page() ->
 
 
 def test_the_corpus_roster_is_assistant_reads_with_the_read_surface_tools() -> None:
-    assert corpus.roster() == corpus.ROSTER
     assert {"loom_search", "loom_fetch", "loom_code_search", "loom_code_symbol"} <= _tool_names(
-        corpus.ROSTER
+        corpus.roster()
     )
-    for op in corpus.ROSTER:
+    for op in corpus.roster():
+        assert op in MCP_ASSISTANT_OPS and OPERATIONS_BY_NAME[op].read_only, op
         assert op in context.DESCRIPTIONS, op
     # The plane searches the search replaces stay out of a corpus answer, and the search
     # stays out of any other.

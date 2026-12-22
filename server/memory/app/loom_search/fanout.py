@@ -113,6 +113,7 @@ from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
 from server.observability import degradations, metrics
+from server.observability.assistant_call import assistant_call
 
 if TYPE_CHECKING:
     from server.core.past_time import Instants, Kind
@@ -613,6 +614,9 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         exclude_keys=list(plan.exclude.keys),
         **_memory_mode(plan.input),
         **memory_shaping(plan.input),
+        # The assistant toolset's reads record no usage: its `memory.search` is forced to
+        # `auto_touch: false`, and this op takes no argument the connection could force.
+        auto_touch=not assistant_call(),
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True

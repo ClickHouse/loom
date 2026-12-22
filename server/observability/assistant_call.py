@@ -2,8 +2,10 @@
 
 Set once per call when its tool is resolved (`mcp_call._resolve_connection_tool`) and
 read by the phases that behave differently on that connection: the namespace and agent
-defaults, the session-run stamp and the result shape. A connection property, never the
-self-reported `consumer` argument, so a caller on another toolset cannot claim it.
+defaults, the session-run stamp and the result shape, and `search.query`, which takes no
+argument the connection could force to keep its memory section from recording usage
+(`loom_search.fanout`, `served_reads`). A connection property, never the self-reported
+`consumer` argument, so a caller on another toolset cannot claim it.
 """
 
 from __future__ import annotations

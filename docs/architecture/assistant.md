@@ -334,9 +334,11 @@ as a search's own row does. They are counts and states: no source name or filter
 reaches the ledger. A failed answer's row counts the searches it made before it failed.
 The same row carries `out_cache_read_tokens` and `out_cache_write_tokens`, the prompt
 tokens its model turns read from the provider's cache and wrote to it, both lifetimes
-summed ([Prompt caching](#prompt-caching)). The row of an answer that ended carries its
-completion's `out_cost_status` and `out_outcome` too. A mirrored answer's row is marked
-and keeps none of them (`event_args.marked_request_args`).
+summed ([Prompt caching](#prompt-caching)), and `out_corpus_mode` and `out_planned_ops`,
+whether the answer ran in [corpus mode](#corpus-mode) and the ops of its host plan. The
+row of an answer that ended carries its completion's `out_cost_status` and `out_outcome`
+too. A mirrored answer's row is marked and keeps none of them
+(`event_args.marked_request_args`).
 
 ### What an abstention lists
 
@@ -664,7 +666,11 @@ schema. `reply_chars` is the exception: a reply's `cut.next` names it, and the h
 replaces it. The host sends `loom_search` no namespace; the connection forces
 `namespace_scope: "this"` and `explain: false`, so the search reads the connection's
 default namespace alone, which for an answer's token, `viewer` on one namespace, is the
-answer's. Every call that takes `reply_chars` is sent the bound on one tool result less
+answer's. Its memory section records no recall usage and no served row. Its tracker
+section reads every tracker the token may read, so the answer's later turns are judged
+by the trackers the search read, or as text of no single namespace when the call named
+none, as on a later page ([model endpoint posture](security.md#model-endpoint-posture)).
+Every call that takes `reply_chars` is sent the bound on one tool result less
 512 characters, the most the MCP transport adds after it fits a reply (`ignored_args`, a
 request id, a degraded note), so a long document comes back cut within the bound with
 the call that reads on.

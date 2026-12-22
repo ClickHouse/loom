@@ -341,12 +341,18 @@ async def _call(
 def _records_held(receipt: Receipt) -> set[endpoint_posture.RecordKind | Literal["unknown"]]:
     """The kinds of record another namespace stores that a result holds beside the
     answer's own rows (`endpoint_posture.RecordKind`): `tracker` for a code search's
-    history items with the tracker's; for a memory.ask answered from a record, the kind
-    each of its keys names (`ask_record_keys.record_kind`), and `unknown`, which no call
-    notes, for a key of no known form or an answer with no key."""
+    history items with the tracker's, and for a search's tracker section, which reads
+    every tracker the caller may read whatever namespace the search addresses; for a
+    memory.ask answered from a record, the kind each of its keys names
+    (`ask_record_keys.record_kind`), and `unknown`, which no call notes, for a key of no
+    known form or an answer with no key."""
     if receipt.op == "code.search":
         # the predicate the search handler notes the tracker by
         return {"tracker"} if holds_tracker_records(receipt.result.get("history")) else set()
+    if receipt.op == "search.query":
+        # present only when the leg served records; a first page notes the trackers it
+        # read (`tracker_leg._noted`), a later page none
+        return {"tracker"} if receipt.result.get("tracker") else set()
     if receipt.op != "memory.ask" or receipt.result.get("source") != "record":
         return set()
     keys = receipt.result.get("memory_keys") or []

@@ -89,7 +89,7 @@ def test_a_loom_search_call_reads_the_answers_namespace_alone(
 
 
 def test_an_assistant_search_hit_keeps_its_version() -> None:
-    from server.transport.assistant_call import set_assistant_call
+    from server.observability.assistant_call import set_assistant_call
     from server.transport.lean_results import lean_search_result
 
     payload = {"memory": {"results": [{"memory_key": "k", "version": 3, "similarity": 0.4}]}}
@@ -100,6 +100,45 @@ def test_an_assistant_search_hit_keeps_its_version() -> None:
         set_assistant_call(False)
     trimmed = lean_search_result(payload, {"query": "q"})
     assert "version" not in trimmed["memory"]["results"][0]
+
+
+async def test_an_assistant_search_records_no_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `loom_search` on the assistant toolset searches memory, the scoped
+    repository's decisions included, with recall usage on, or records its memory hits as
+    served: `search.query` takes no argument the connection could force, so its memory
+    section reads the connection."""
+    from types import SimpleNamespace
+
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app import served_reads
+    from server.memory.app.loom_search import fanout, repo_decisions
+    from server.observability.assistant_call import set_assistant_call
+    from tests.unit._search_plan import plan_of
+
+    plan = plan_of(SearchInput(org="acme", namespace="home", query="deploy day"), "code-kj")
+    kept = SimpleNamespace(memory={"results": [{"memory_key": "a"}]})
+    searched: list[MemorySearchInput] = []
+
+    async def memory_search(inp: MemorySearchInput) -> MemorySearchOutput:
+        searched.append(inp)
+        return MemorySearchOutput(results=[], embedding_model="fake", abstain=True)
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", memory_search)
+
+    async def usage() -> tuple[set[bool], list[tuple[str, str]]]:
+        searched.clear()
+        asked = fanout._memory_input(plan)
+        await repo_decisions.memory_with_repo_decisions(asked, repo_namespace="code-kj")
+        assert {i.namespace for i in searched} == {"home", "code-kj"}
+        return {i.auto_touch for i in searched}, served_reads.search_query_keys(plan.input, kept)
+
+    assert await usage() == ({True}, [("home", "a")])
+    set_assistant_call(True)
+    try:
+        assert await usage() == ({False}, [])
+    finally:
+        set_assistant_call(False)
 
 
 def test_assistant_never_joins_a_union() -> None:
@@ -329,7 +368,7 @@ def test_every_field_the_assistant_primer_names_is_served() -> None:
 
 
 def test_an_assistant_result_is_the_full_output() -> None:
-    from server.transport.assistant_call import set_assistant_call
+    from server.observability.assistant_call import set_assistant_call
     from server.transport.lean_results import lean_result
 
     payload = {"results": [{"memory_key": "k", "session_id": "s1", "verified": True}]}
@@ -408,7 +447,7 @@ def test_an_unknown_tool_name_writes_no_ledger_row(
 
 
 def test_an_assistant_call_opens_no_session_run() -> None:
-    from server.transport.assistant_call import set_assistant_call
+    from server.observability.assistant_call import set_assistant_call
 
     op = OPERATIONS_BY_NAME["memory.search"]
     defaults = {"org": "o", "namespace": "ns", "agent": "a"}
@@ -654,7 +693,7 @@ def test_every_field_an_assistant_description_names_is_served() -> None:
 def test_an_assistant_read_naming_no_agent_keeps_the_ops_default(
     monkeypatch: pytest.MonkeyPatch, op_name: str, on_assistant: bool, agent: str
 ) -> None:
-    from server.transport.assistant_call import set_assistant_call
+    from server.observability.assistant_call import set_assistant_call
 
     async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return {"org": "o", "namespace": "ns", "agent": "claude-code", "user_id": "-"}
@@ -700,7 +739,7 @@ def test_an_assistant_read_of_one_writers_rows_needs_the_writer_named(
 ) -> None:
     from pydantic import ValidationError
 
-    from server.transport.assistant_call import set_assistant_call
+    from server.observability.assistant_call import set_assistant_call
 
     async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return {"org": "o", "namespace": "ns", "agent": "claude-code", "user_id": "-"}
@@ -814,9 +853,9 @@ def test_an_assistant_call_reads_its_first_claim_the_gate_admits(
     # Through the call's own connection (no `assistant=`), with the real claim filter: a
     # claim the gate refuses is skipped, and a token never reads past what it names.
     from server.auth.jwt import AuthInfo
+    from server.observability.assistant_call import set_assistant_call
     from server.operations.base import Role
     from server.transport import mcp_identity
-    from server.transport.assistant_call import set_assistant_call
 
     _home_pick(monkeypatch, lambda ns: ns != "revoked-ns")
     auth = AuthInfo(
@@ -840,8 +879,8 @@ def test_an_assistant_tool_call_naming_no_namespace_is_filled_with_the_tokens(
 ) -> None:
     # The whole fill of a tools/call's arguments, as the assistant's agent sends them.
     from server.auth.jwt import AuthInfo
+    from server.observability.assistant_call import set_assistant_call
     from server.operations.base import Role
-    from server.transport.assistant_call import set_assistant_call
 
     _home_pick(monkeypatch, lambda ns: True)
     auth = AuthInfo(
@@ -1142,8 +1181,8 @@ def test_every_toolset_tells_a_token_whose_own_org_is_elsewhere_to_name_the_org(
 def test_an_assistant_tool_call_is_ledgered_under_its_answer(on_assistant: bool, run: str) -> None:
     # The agent's MCP server sends the answer's id as X-Loom-Run-Id; only an assistant
     # call takes it as its row's run_id (it opens no session run).
+    from server.observability.assistant_call import set_answer_run, set_assistant_call
     from server.observability.run_context import current_ledger_run
-    from server.transport.assistant_call import set_answer_run, set_assistant_call
 
     async def _run() -> str:
         set_assistant_call(on_assistant)
@@ -1192,9 +1231,9 @@ def test_a_refused_assistant_tool_call_is_ledgered_under_its_answer(
     # answer most needs: it keeps the answer's id, as an admitted call does.
     from server.auth.jwt import AuthInfo
     from server.observability import ledger
+    from server.observability.assistant_call import set_answer_run
     from server.observability.run_context import current_ledger_run
     from server.transport import mcp_ledger
-    from server.transport.assistant_call import set_answer_run
 
     seen: list[str] = []
     monkeypatch.setattr(ledger, "emit_agent_event", lambda **_kw: seen.append(current_ledger_run()))
@@ -1224,7 +1263,7 @@ def test_an_assistant_memory_read_is_recorded_under_its_answer(
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
     from server.memory.app import after_write, exposure_ledger
-    from server.transport.assistant_call import set_answer_run, set_assistant_call
+    from server.observability.assistant_call import set_answer_run, set_assistant_call
 
     monkeypatch.setattr(exposure_ledger, "enabled", lambda: True)
     monkeypatch.setattr(after_write, "schedule", lambda coro, **_kw: coro.close())
