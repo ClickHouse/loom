@@ -3616,7 +3616,10 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `last_synced_at`                   | When the last turn ended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `status`                           | `ok`, `rate_limited` (the next pass retries), `credential_invalid` (the stored key no longer opens or is refused: rotate it), `credential_revoked` (a Slack token refused as revoked for a day: see [when the token is revoked](../guides/slack-channels.md#when-the-token-is-revoked)), `upstream_budget_unavailable` (the [upstream budget](../architecture/upstream-budgets.md) store did not answer, so nothing was sent; the next pass retries), `upstream_disabled` (the upstream's admin turned its API off: no turn runs until an admin updates the source, asks for a sync, or a check or scheduled probe of the upstream's API passes; `disabled` names what to do, [an upstream that turned its API off](../architecture/failure-and-recovery.md#source-freshness-and-an-upstream-that-turned-its-api-off)) or `failed`; empty before any turn, or after a check or probe released the source until its next turn; a source assigned to a worker subject has [its own statuses](#a-source-assigned-to-a-worker-subject). |
 | `disabled`                         | With `status` `upstream_disabled`: `reason`, the code the upstream answered (`accessnotconfigured`, say); `action`, what an admin of the upstream does; and `at`, when Loom recorded the answer. Null otherwise.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `probe`                            | The source's last probe: a passing check that released it from `upstream_disabled`, or a [scheduled probe](../architecture/failure-and-recovery.md#scheduled-probes) while its last turn failed or its upstream API is turned off. Its `status` (`ok`, `failed`, `timeout`, `unconfigured` or `skipped`), `at`, `failures` (the failed and timed-out probes since the last passing probe or turn that ended ok) and `reason`, a fixed code. Null before one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `probe`                            | The source's last probe: a passing check that released it from `upstream_disabled`, or a [scheduled probe](../architecture/failure-and-recovery.md#scheduled-probes) while its last turn failed or its upstream API is turned off. Its `status` (`ok`, `failed`, `timeout`, `unconfigured` or `skipped`), `at`, `failures` (the failed and timed-out probes since the last passing probe or turn that ended ok) and `reason`, a fixed code (`credential_invalid`, `credential_refused`, `unreachable`, `unknown_user`, `upstream_disabled`, `timeout`, `rate_limited`, `budget_unavailable` or `kind_unsupported`; empty for a passing probe and for a code this server does not know). Null before one, and for a source not shown to every reader of its namespace (mirrored, connected, crawl or a worker's).                                                                                                                                                                                                                    |
+| `health`                           | `list` only: how current the source's copies are, by the rule a read's coverage uses: `current`, `behind`, `not_syncing`, `paused` (its admin paused it, or, for a namespace admin, its upstream budget is paused) or `unknown`. Null in `inspect`, and for a source not shown to every reader of its namespace (mirrored, connected, crawl or a worker's).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `last_success_age_s`               | `list` only: seconds since the source's last successful turn, or since it was registered when none has succeeded, so a failing source's age keeps growing. Null when no time is known, and where `health` is null.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `lag_bound_s`                      | `list` only: the age its copies may reach before the source stops reading `current`. Null when its admin paused it or it reads `unknown`, and where `health` is null.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `documents_seen`                   | Files (or a project's documents, pages, or recordings) the turn listed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `changed`, `removed`               | Documents it wrote and retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `unconverted`, `skipped`           | Files it did not write: the store gave no https link, no extractor, refused or too large, a recording with no transcript yet, or given up after three passes on the same revision; another writer's document at the address.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -3863,6 +3866,12 @@ A document source's row holds:
   null, as `knowledge.source.list` shows a namespace's readers no rate. A connected
   source's budget belongs to its owner's account, so its `rate` is null too.
 - `can_retry`: whether the caller administers the row's namespace.
+- `last_success_age_s`: seconds since the source's last successful turn, or since it was
+  registered when none has succeeded, so a failing source's age keeps growing against its
+  `lag_bound_s`; null when no time is known.
+- `probe`: its last probe (`status`, `at`, `failures`, `reason`), as `knowledge.source.list`
+  shows it; null before one and for a source not shown to every reader of its namespace
+  (mirrored, connected, crawl or a worker's).
 
 Each page also carries `sync_concurrency`, the sync turns each process that runs them
 runs at once (`LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`), as the answering server reads it.
@@ -3878,20 +3887,38 @@ and added again under its name shows the new registration's breaker and outcomes
 flight, since each process holds its own count.
 
 A page holds `page_size` rows, at most 200, and `next` is the call that reads the next one.
-Its cursor reads back only for the same org and `rows`: another org's or the other table's
-answers `VALIDATION_ERROR`. The scope is applied again on every page. When the budgets
-cannot be read, every `rate` is null, and `degraded` names `rate_unread` when a row of the
-page would have shown one; when the live rows cannot be read, the page holds none and
-`degraded` names `live_unread`. A failed read of the sync states fails the call.
+Its cursor reads back only for the same org, `rows` and filters: another org's, the other
+table's or one read under other filters answers `VALIDATION_ERROR`. The scope is applied
+again on every page.
+
+Two filters narrow the synced rows: `states`, the states to list, and `kinds`, the kinds as
+rows name them (`mcp` for a worker's registration), at most 16; `rows: "live"` takes
+neither. A state is judged after the read, so a filtered call reads a bounded number of
+pages of sources: its page may hold fewer rows than `page_size`, or none, and still carry
+`next`, which a caller follows to read on until `next` is null. The first page of synced
+rows (no `cursor`) also answers `totals`: `sources`, the active sources of the caller's
+scope, and `failing`, those of them shown to every reader of their namespace whose last turn
+failed. The totals count every page and ignore the filters, but never a namespace the
+caller's reach leaves out, so a restricted namespace enters them only with a grant on it.
+Later pages answer `totals` null, and so does a first page whose totals cannot be read,
+with `degraded` naming `totals_unread`. When the budgets cannot be read, every `rate` is
+null, and `degraded` names `rate_unread` when a row of the page would have shown one; when
+the live rows cannot be read, the page holds none and `degraded` names `live_unread`. A
+failed read of the sync states fails the call.
 
 In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a
 page at a time, and reads the page shown again every 30 seconds. Each row shows its last
-error under its state, the first 120 characters with the rest behind **Show all**, and an
-open breaker shows the failing outcome it most likely opened on. A namespace admin's tab
-reads the namespaces they administer five at a time with `knowledge.source.list` and
-`live.source.list`, and refreshes the first five. Those lists carry each source's kind,
-last sync, last error and rate, and each live source's engine, breaker and outcomes, up to
-1,000 a namespace, but no state or bound, so those cells read "—".
+error under its state, the first 120 characters with the rest behind **Show all**, its
+success age against its bound ("2h 0m / 3h 0m"), its failed items by class, and its last
+probe with why it failed and when; an open breaker shows the failing outcome it most
+likely opened on. The first page's totals ("7 sources · 2 failing") stay above the synced
+table while paging. The **State** filter lists the sources of one state from the first
+page; a page that matched none says so, and while `next` is set **Next** reads on. A
+namespace admin's tab reads the namespaces they administer five at a time with
+`knowledge.source.list` and `live.source.list`, refreshes the first five, and totals the
+rows it loaded. Those lists carry each source's kind, last sync, last error, rate, failed
+items and probe, its state, success age and bound when it is shown to every reader of the
+namespace, and each live source's engine, breaker and outcomes, up to 1,000 a namespace.
 
 ### A recording source
 
@@ -5698,7 +5725,9 @@ Search finds a passage; three other reads cover the rest of the work with a long
   [review](./memory/history-and-provenance.md#stewardship) of the document, and compare
   it with no other hash. It is null on a row stored without one. With `lines` or
   `chars` it returns only that span of the text, and past a reply budget it serves the
-  text a page at a time ([ranges and pages](#reading-ranges-and-pages)). For an extracted
+  text a page at a time ([ranges and pages](#reading-ranges-and-pages)). With `fresh` it
+  also reads the document from its source now
+  ([fresh reads](#reading-a-document-from-its-source-now)). For an extracted
   file, `extraction` says how much of its text was extracted; `coverage` holds the same
   report and is deprecated, since a later contract makes it the shared coverage block. It
   also answers where the text is changed
@@ -6169,6 +6198,75 @@ hold a whole document, or the whole range asked, with the notes (`degraded`,
 `deferred: true`, and the answer then says `truncated: true`. `get` keeps reading one. A
 server a release behind refuses `items` with a 422, as it needs `source_uri` ([rolling
 upgrades](../architecture/rolling-upgrades.md)).
+
+### Reading a document from its source now
+
+`knowledge.get` with `fresh: true` serves the stored copy and also reads the document from
+the source that synced it, now, through the source's own credential, as a
+[fresh read](../architecture/live-broker.md#fresh-reads) does. Each document served
+answers one of two fields beside its copy:
+
+- **`fresh`**: what the source holds now. `read_at` is when it was read, `changed` says
+  whether the document differs from the copy, `state` is `present`, `gone` (deleted or
+  archived upstream), `moved` (out of the source's scope) or `no_access` (the source's
+  credential can no longer open it), with the source's `revision`, `source_modified_at`,
+  `status`, `title` and `permalink`. It holds no text: a document's text is served only
+  as the [secret screen](#secret-screening) of its write stored it, and the sync a
+  changed document asks for stores its new text that way. A copy written without a
+  revision is compared with its source by the hash of the source's text, which is never
+  served. The title is masked as a write masks a title, the link is served only when a
+  stored link would be, and the whole field takes at most 1,024 characters of the reply:
+  past that, the link, then the revision and the status, are left out while the rest
+  does not fit without the title, and the title is cut to the room left.
+- **`fresh_unavailable`**: why the source was not read, the copy being served as stored:
+  `no_binding` for a document no source sync wrote (an upload, an agent's write, a
+  catalogue card) or one whose source has no reader for it, `rate_limited` when the
+  source's budget or the upstream held the call, `deadline`, `unavailable`,
+  `not_permitted` (another person's connected source) or `excluded` (an exclusion rule of
+  the source removes the copy).
+
+```bash
+loom call knowledge.get --namespace team-docs source_uri=https://docs.example.com/d/plan \
+  fresh:=true
+loom docs cat https://docs.example.com/d/plan --fresh
+```
+
+- **Authorized first.** A document is read from its source only once the copy is
+  authorized: a read of a namespace you cannot read is refused as it is without `fresh`,
+  and an item there, or a mirrored copy its access list keeps from you, answers
+  `found: false` as a missing address does, with no read of its source and no `live.leg`
+  row.
+  A mirrored copy whose upstream permissions no longer admit you answers `found: false`
+  too, exactly as an address that holds no document, with no read receipt. A copy any
+  reader of the namespace reads, whose source's own credential lost access, is served
+  with `fresh.state: "no_access"`.
+- **Never stored.** Nothing the source returns is written: not the copy, not a cache, not
+  the request ledger, which counts each outcome alone (`out_fresh`). A document found
+  changed, gone or moved asks its source's sync to run. Each source read leaves one
+  `live.leg` row in the audit log naming the source, its credential mode and, outside
+  private work, the document's address
+  ([live broker](../architecture/live-broker.md#spans-and-audit-rows)); a document with
+  no binding leaves none.
+- **Once a document.** Under a reply budget, the first page answers `fresh`; its
+  `cut.next` reads the rest of the stored copy without reading the source again.
+- **A count bound.** A call reads at most `knowledge_fetch_fresh_max_items` documents from
+  their sources (10 by default, 1 to 50), a [live setting](../reference/configuration.md).
+  More, counting a read of one document as one and a read of several by its `items`, is
+  refused with 422 `reason: "limit_exceeded"`, naming `field: "fresh"`, the setting, its
+  `limit` and what was `sent`. `fresh` with `known_as_of` or `revision` is refused with
+  `PAST_TIME_UNSUPPORTED`.
+- **With `items`**, only the documents the answer serves are read from their sources,
+  all at once; a deferred one is read by the answer's `cut.next`, which carries `fresh`.
+  Each served document holds 1,024 characters of the reply budget for its fresh answer.
+- **Bounded in time.** Each source read stops at `knowledge_live_search_timeout_s`, or
+  sooner when the op's latency budget for a read with `fresh` runs out, and then answers
+  `fresh_unavailable: "deadline"`.
+
+The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send
+it with `fresh=True`, and `loom docs cat --fresh` prints, after the text, one line per
+document on standard error: `<address>: fresh: read <time>, changed`. A server a release behind serves the copy
+alone and names `fresh` in `ignored_args`, which the clients raise as not applied
+([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Grepping lines
 

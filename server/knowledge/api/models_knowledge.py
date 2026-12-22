@@ -1366,9 +1366,13 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
     # `source_uri`, `namespace`, `source_class`, `deferred`, what says which answer it is
     # (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`, `since`,
     # `history_coverage`) and what says which span the answer holds and how it continues
-    # (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`);
-    # an unknown name is refused (reason `unknown_field`). Unset = every field.
+    # (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`,
+    # and with `fresh` `fresh` and `fresh_unavailable`); an unknown name is refused
+    # (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
+    # Also read each document served from its source now, answered in `fresh` or
+    # `fresh_unavailable` and never stored; false serves the stored copy alone.
+    fresh: bool = False
     # Hidden text
     # Also return the passages the original hid, each listed in hidden_passages. A
     # person's token over HTTP only; refused to agents and over MCP.
@@ -1671,8 +1675,10 @@ class DocumentAnswer(FetchEvidence):
             data.pop("bidi_controls", None)
         if not self.machine_omitted:
             data.pop("machine_omitted", None)
-        # The hold fields ride only on an answer to a namespace admin.
-        return self._shaped(project(omit_none(data, ("on_hold", "hold_ids")), self._projection))
+        # The hold fields ride only on an answer to a namespace admin, and the fresh ones
+        # only on an answer to a request that sent `fresh`.
+        omitted = omit_none(data, ("on_hold", "hold_ids", "fresh", "fresh_unavailable"))
+        return self._shaped(project(omitted, self._projection))
 
     def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
         """`data` as this kind of answer serves it."""
@@ -1859,6 +1865,9 @@ class DocumentAnswer(FetchEvidence):
     # The text the read serves from and the passages of it the original hid, which a page
     # is cut from; not served.
     _served: Served | None = PrivateAttr(default=None)
+    # What the page planner held for the answer beside its page's text, its margin
+    # included; None when no page was cut to a reply budget. Not served.
+    _beside_page: int | None = PrivateAttr(default=None)
     # A source's copy the read served, as its read receipt names it (in its mirror); None
     # for a namespace's own document. Not served.
     _source_copy: ReceiptedDocument | None = PrivateAttr(default=None)

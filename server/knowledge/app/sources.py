@@ -60,7 +60,7 @@ from server.core import ch, governance_journal, ifc, leases, pg, request_work, r
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
 from server.core.ch_errors import retry_may_pass
-from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
+from server.core.datetimes import as_aware_utc, naive_utc_now_ms, parse_iso_aware, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
@@ -179,6 +179,7 @@ from server.knowledge.domain.source_links import (
 )
 from server.knowledge.domain.source_rules import Rule, parse_rule
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import discussion_turns, pg_source_lock
@@ -1420,8 +1421,19 @@ async def handle_knowledge_source_list(
             )
         )
     rates = await _list_rates(input.org, rated, viewer)
+    # Judged as the org-wide list judges them, from the states read above, for the sources
+    # whose sync block the namespace's readers are shown: one whose rate the caller is shown
+    # also reads paused while that budget's pause runs.
+    pauses = {i: parse_iso_aware(r.paused_until) for i, r in rates.items() if r.paused_until}
+    served = [s for s in found if domain.served(s)]
+    health = sync_health.health_of_details(
+        served, {s.source_id: sync_details[s.name] for s in served}, pauses, now
+    )
     for s, entry in zip(found, entries, strict=True):
         entry.rate = rates.get(s.source_id)
+        if (h := health.get(s.source_id)) is not None:
+            entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
+            entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
     await _count_withheld(input.org, input.namespace, found, entries)
     await _fill_access_counts(
         input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
@@ -3831,16 +3843,18 @@ async def _mark_removed(src: KnowledgeSource, at: datetime) -> None:
         log.warning("a removed source in %s not marked: %s", src.org, type(e).__name__)
 
 
-async def mark_removal_done(src: KnowledgeSource, at: datetime) -> None:
+async def mark_removal_done(src: KnowledgeSource, at: datetime, *, wait_s: float) -> None:
     """The governance pass's link repair left removed `src` holding no item, under its
     turn lease: `done_at` on the removal's mark, so later passes skip it. Under the
-    namespace's sources lease, as every sync-state write; nothing when the state no
-    longer carries this source's mark."""
-    async with sources_lease(src.org, src.namespace):
+    namespace's sources lease, as every sync-state write, waiting up to `wait_s` for it
+    (OVERLOADED past that); nothing when the state no longer carries this source's
+    mark."""
+    async with sources_lease(src.org, src.namespace, wait_s=wait_s):
         state = await _read_state(src)
-        if domain.removal_mark(state.get("detail", ""), src.source_id) is None:
+        detail = domain.json_object(state.get("detail", ""))
+        if domain.removal_mark(detail.get(domain.REMOVAL_MARK), src.source_id) is None:
             return
-        mark = domain.json_object(state["detail"])[domain.REMOVAL_MARK]
+        mark = detail[domain.REMOVAL_MARK]
         await _update_state(src, state, {domain.REMOVAL_MARK: {**mark, "done_at": at.isoformat()}})
 
 

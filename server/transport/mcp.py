@@ -749,7 +749,9 @@ def _startup_recall_call() -> dict[str, Any]:
 
 # The toolsets that list the memory loop. A coding connection keeps its fixed-wording
 # instructions and a plugin's hook prints its own recall; a tracker or task inbox entry,
-# often registered beside a coding one, reads no memory.
+# often registered beside a coding one, reads no memory, nor does a `context` entry, which
+# reads what a question asks for through its typed read tools (`core+context` recalls as
+# `core` does).
 _RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
 # What the recall may add to the handshake, its gates included.
 _RECALL_WAIT_S = 1.5  # not a setting: the pack's deadline_ms above is sized under it

@@ -284,7 +284,8 @@ def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
     (`fields`), and `bidi_controls` when it is 0. The last page says whether the pages
     cover the whole text (`complete`) and how the read ended (`truncated`, `cut`);
     `set_changed` is true when any page read another version of the text than the
-    first."""
+    first. The first page's `fresh` or `fresh_unavailable` stands: a later page does not
+    read the source again."""
     if len(pages) == 1:
         return pages[0]
     contents = [str(page.get("content") or "") for page in pages]
@@ -602,6 +603,7 @@ class KnowledgeClient:
         draft_id: str | None = None,
         machine_authored: MachineAuthored = "demote",
         fields: list[str] | None = None,
+        fresh: bool = False,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
         live document replaces the address (a rename) or you hold an open draft there (a
@@ -666,13 +668,25 @@ class KnowledgeClient:
         continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
         `set_changed`). An unknown name is refused (`ValidationError`, reason
         `unknown_field`); without `content` the answer covers the whole span. A server a
-        release behind names `fields` in `ignored_args` and answers every field."""
+        release behind names `fields` in `ignored_args` and answers every field.
+
+        `fresh=True` also reads the document from its source now, through the source's
+        own credential: the answer's `fresh` holds what the source holds now (`read_at`,
+        `changed`, `state`, `revision`, `title`, `permalink`; never its text), or
+        `fresh_unavailable` says why it was not read (`no_binding` for a document no
+        source sync wrote, `rate_limited`, ...); the stored copy is served either way, and
+        nothing the source returns is stored. A page's `cut.next` does not read the
+        source again. A mirrored copy you can no longer open at its source answers as a
+        missing document. The server refuses `fresh` with `known_as_of` or `revision`.
+        Raises `NotAppliedError` when the server that answered does not know `fresh`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
         payload.update(_span(chars, lines, reply_chars))
         if fields is not None:
             payload["fields"] = list(fields)
+        if fresh:
+            payload["fresh"] = True
         if known_as_of is not None:
             payload["known_as_of"] = (
                 known_as_of.isoformat() if isinstance(known_as_of, datetime) else known_as_of
@@ -709,6 +723,7 @@ class KnowledgeClient:
         include_hidden: bool = False,
         include_superseded: bool = False,
         fields: list[str] | None = None,
+        fresh: bool = False,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """Every page of a read of the document, in order: the first answer as `get`
         answers it with these fields (one with `found: False` too), then the answer of
@@ -727,7 +742,8 @@ class KnowledgeClient:
         `NotAppliedError` when the server that answered does not know a field a page
         sent, as a server a release behind answers a continuation, so a read never serves
         its first page again. `fields` projects every page as `get` does, and each
-        `cut.next` carries it on."""
+        `cut.next` carries it on. `fresh=True` reads the document from its source with the
+        first page, as `get` does; a later page does not read it again."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -736,6 +752,8 @@ class KnowledgeClient:
             payload["fields"] = list(fields)
         if include_hidden:
             payload["include_hidden"] = True
+        if fresh:
+            payload["fresh"] = True
         answer = await self._agent.transport.post("/v1/knowledge.get", payload)
         yield answer
         async for page in self._follow(answer):
@@ -749,6 +767,7 @@ class KnowledgeClient:
         reply_chars: int | None = None,
         include_hidden: bool = False,
         include_superseded: bool = False,
+        fresh: bool = False,
     ) -> dict[str, Any]:
         """Fetch several documents in one answer. Each of `items` names one:
         `{"source_uri": ...}`, with its `namespace` (the agent's by default) and `lines`
@@ -773,7 +792,13 @@ class KnowledgeClient:
         The server bounds how many documents one call names (`knowledge_fetch_max_items`,
         20 unless an admin changed it): more is refused (`ValidationError`, reason
         `limit_exceeded`). A server a release behind refuses the call
-        (`ValidationError`), as it needs `source_uri`."""
+        (`ValidationError`), as it needs `source_uri`.
+
+        `fresh=True` reads each document served from its source too, as `get` does: each
+        item holds `fresh` or `fresh_unavailable`, read with its first page. The server
+        reads at most `knowledge_fetch_fresh_max_items` documents (10 unless an admin
+        changed it) from their sources in one call: more is refused (`ValidationError`,
+        reason `limit_exceeded`)."""
         payload = self._scope()
         payload["items"] = [dict(item) for item in items]
         if fields is not None:
@@ -784,6 +809,8 @@ class KnowledgeClient:
             payload["include_hidden"] = True
         if include_superseded:
             payload["include_superseded"] = True
+        if fresh:
+            payload["fresh"] = True
         first = await self._agent.transport.post("/v1/knowledge.get", payload)
         # The deferred items first, then the pages of each item served in part.
         answers = [first, *[answer async for answer in self._follow(first)]]

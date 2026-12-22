@@ -3,21 +3,31 @@
  * source (a token only when GitHub refuses, or when the person says the repository is
  * private), and who may READ the index in Loom (open / restricted) — two different axes.
  * Under Advanced, its compiler tier select sends the producer `code.repo.add` takes.
+ * The one user of a single-user server may name a checkout on the server's disk instead of
+ * a remote: the form sends the path as typed, asks for no token and shows the server's
+ * refusal; for anyone else a path stays a value the form does not take.
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../lib/errors";
+import { axeViolations } from "../test/axe";
 import { AddRepositoryDialog, sandboxProblem } from "./Code";
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  return { ...actual, addCodeRepo: vi.fn(), remoteBranches: vi.fn(), isAuthDisabled: () => false };
+  return {
+    ...actual,
+    addCodeRepo: vi.fn(),
+    remoteBranches: vi.fn(),
+    isAuthDisabled: () => false,
+    isSingleUser: vi.fn(() => false),
+  };
 });
 vi.mock("../components/Toast", () => ({ toast: vi.fn() }));
 
-import { addCodeRepo, remoteBranches } from "../api";
+import { addCodeRepo, isSingleUser, remoteBranches } from "../api";
 import { toast } from "../components/Toast";
 
 const added = () => ({
@@ -34,10 +44,19 @@ const added = () => ({
   remote_head: "abc",
 });
 
-function mount() {
+function mount(onSandboxRefused?: () => void) {
   const onAdded = vi.fn();
-  render(<AddRepositoryDialog open org="dev" onOpenChange={() => {}} onAdded={onAdded} />);
-  return { onAdded };
+  const onOpenChange = vi.fn();
+  render(
+    <AddRepositoryDialog
+      open
+      org="dev"
+      onOpenChange={onOpenChange}
+      onAdded={onAdded}
+      onSandboxRefused={onSandboxRefused}
+    />,
+  );
+  return { onAdded, onOpenChange };
 }
 
 async function fillRepo(repo = "acme/app") {
@@ -289,6 +308,417 @@ describe("Add repository — fetching versus reading are two questions", () => {
     expect(screen.getByLabelText("Access token")).toBeTruthy();
     // without a listing the single Branch field remains the way in
     expect(screen.getByLabelText("Branch")).toBeTruthy();
+  });
+});
+
+// What the server answers for a checkout: a name it derives from the path, the path as its
+// remote, and the branch the checkout is on as the default.
+const PATH = "/home/me/src/widgets";
+const LOCAL = {
+  ...REMOTE,
+  repo: "local/0123456789/widgets",
+  remote: PATH,
+  provider: "git",
+  default_branch: "main",
+  branches: [
+    { name: "main", sha: "a" },
+    { name: "fix/thing", sha: "b" },
+  ],
+  suggested: [],
+  indexed: [],
+  total: 2,
+  matched: 2,
+};
+const refused = (code: string, message: string) => new ApiError({ status: 422, code, message });
+const findBranches = () => screen.getByRole("button", { name: /Find branches/ });
+const addButton = () => screen.getByRole("button", { name: /Add and start indexing/ });
+const tokenField = () => screen.queryByLabelText("Access token");
+const TOKEN_OFFER = "It is private — add a token now";
+/** The dialog's texts for a remote, which it keeps wherever the value is not a path. */
+const expectRemoteTexts = () => {
+  expect(screen.getByText("Fetching from Git")).toBeTruthy();
+  expect(screen.getByText(TOKEN_OFFER)).toBeTruthy();
+  expect(screen.getByText("The remote is asked first; nothing is written if it refuses.")).toBeTruthy();
+  expect(screen.getByLabelText("Branch")).toHaveAccessibleDescription(
+    "Or use Find branches to choose from what the remote shows.",
+  );
+  expect(screen.getByRole("radio", { name: "Open" })).toHaveAccessibleDescription(
+    "Anyone in the org joins as a reader at once.",
+  );
+  expect(screen.getByRole("radio", { name: "Restricted" })).toHaveAccessibleDescription(
+    "You approve each reader. Access is per person; the source's own visibility does not change this.",
+  );
+};
+
+describe("Add repository — a checkout on a single-user server", () => {
+  beforeEach(() => {
+    vi.mocked(isSingleUser).mockReturnValue(true);
+    vi.mocked(addCodeRepo).mockReset();
+    vi.mocked(remoteBranches).mockReset();
+    vi.mocked(toast).mockClear();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.mocked(isSingleUser).mockReturnValue(false);
+  });
+
+  it.each([[PATH], [`file://${PATH}`], [`FILE://${PATH}`]])(
+    "takes %s: Find branches and Add are enabled, and the hint gives the setting as a step",
+    async (value) => {
+      mount();
+      expect(screen.getByLabelText("Repository")).toHaveAccessibleDescription(
+        "owner/name, an HTTPS/SSH Git URL, or the absolute path of a checkout on this machine. For a path, first list a directory that holds it in LOOM_CODE_LOCAL_ROOTS and restart the server.",
+      );
+      expect(findBranches()).toBeDisabled();
+      expect(addButton()).toBeDisabled();
+      await fillRepo(value);
+      expect(findBranches()).toBeEnabled();
+      expect(addButton()).toBeEnabled();
+    },
+  );
+
+  // The server refuses a path that is not absolute and a file URL with a host: the form
+  // sends neither.
+  it.each([["~/src/widgets"], ["file://localhost/home/me/src/widgets"]])("does not take %s", async (value) => {
+    mount();
+    await fillRepo(value);
+    expect(findBranches()).toBeDisabled();
+    expect(addButton()).toBeDisabled();
+  });
+
+  it("sends the path as typed, less the whitespace around it, with no token, and says what was added", async () => {
+    vi.mocked(remoteBranches).mockResolvedValueOnce(LOCAL);
+    vi.mocked(addCodeRepo).mockResolvedValueOnce({
+      ...added(),
+      repo: "local/0123456789/my-repo",
+      remote: "/home/me/src/My Repo",
+      provider: "git",
+      branch: "main",
+      join_policy: "approval",
+    });
+    const { onAdded, onOpenChange } = mount();
+    await fillRepo("  /home/me/src/My Repo/  ");
+    fireEvent.click(findBranches());
+    await waitFor(() => expect(remoteBranches).toHaveBeenCalledWith("dev", "/home/me/src/My Repo/", "", ""));
+    const list = await screen.findByRole("list", { name: "Branches" });
+    expect(within(list).getByRole("button", { name: /^main/ })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(addCodeRepo).mock.calls[0][1]).toMatchObject({
+      repo: "/home/me/src/My Repo/",
+      branch: "main",
+      access_token: "",
+    });
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    // What the person sees: the toast names the entry the server made, and the dialog
+    // closes, empty for the next add.
+    expect(toast).toHaveBeenCalledWith(
+      "Added local/0123456789/my-repo — 1 branch indexing within two minutes; you maintain them",
+      "ok",
+    );
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.getByLabelText("Repository")).toHaveValue("");
+  });
+
+  it("offers no path to anyone else: the texts are a remote's and a path keeps both buttons disabled", async () => {
+    vi.mocked(isSingleUser).mockReturnValue(false);
+    mount();
+    const field = screen.getByLabelText("Repository");
+    expect(field).toHaveAccessibleDescription("owner/name, or paste an HTTPS/SSH Git URL");
+    expect(
+      screen.getByText(/whether the Git host lets Loom fetch the source, and who may read the index/),
+    ).toBeTruthy();
+    for (const value of [PATH, `file://${PATH}`]) {
+      await fillRepo(value);
+      expect(findBranches()).toBeDisabled();
+      expect(addButton()).toBeDisabled();
+      expectRemoteTexts();
+      // Neither leaving the field nor Enter in it asks the server about the value.
+      fireEvent.blur(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+    }
+    expect(remoteBranches).not.toHaveBeenCalled();
+  });
+
+  it("says what is read, which branch an empty field means and what each reading rule does", async () => {
+    mount();
+    // Before anything is typed the dialog names both sources, and its text stays as the
+    // value changes: it sits above the field.
+    const intro =
+      /whether Loom can get the source, from a Git host that lets it fetch or from a checkout on this machine, and who may read the index/;
+    expect(screen.getByText(intro)).toBeTruthy();
+    // A remote reads on this server as on any other: the path's texts follow the value,
+    // not the server.
+    await fillRepo("acme/app");
+    expectRemoteTexts();
+    await fillRepo(PATH);
+    expect(screen.getByText(intro)).toBeTruthy();
+    expect(screen.getByText("Reading from this machine")).toBeTruthy();
+    expect(screen.queryByText("Fetching from Git")).toBeNull();
+    expect(
+      screen.getByText(
+        "Loom reads what the branch has committed, from this disk and with no token. Uncommitted changes and untracked files are not indexed.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("The repository is read first; nothing is written if that fails.")).toBeTruthy();
+    expect(screen.queryByText("The remote is asked first; nothing is written if it refuses.")).toBeNull();
+    expect(screen.getByLabelText("Branch")).toHaveAccessibleDescription(
+      "Empty means the branch the checkout is on. Or use Find branches to choose one.",
+    );
+    // The server registers a path with approval under either choice: Open promises no
+    // instant join, and Restricted says what it adds.
+    expect(screen.getByRole("radio", { name: "Open" })).toHaveAccessibleDescription(
+      "A checkout on this machine starts with approval: a maintainer approves each reader, and nobody joins at once.",
+    );
+    expect(screen.getByRole("radio", { name: "Restricted" })).toHaveAccessibleDescription(
+      "A maintainer approves each reader here too. Restricted adds that a reader's token must name the index, and that it is never open to the whole org.",
+    );
+    expect(await axeViolations(screen.getByRole("dialog"))).toEqual([]);
+  });
+
+  it("a refused branch lookup of a path shows the server's words and opens no token step", async () => {
+    vi.mocked(remoteBranches).mockRejectedValueOnce(
+      refused("REMOTE_REFUSED", "local/0123456789/widgets has no branches"),
+    );
+    mount();
+    await fillRepo(PATH);
+    fireEvent.click(findBranches());
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/local\/0123456789\/widgets has no branches/);
+    expect(alert.textContent).not.toMatch(/without a token/);
+    expect(tokenField()).toBeNull();
+    // The typed branch is still the way in.
+    expect(screen.getByLabelText("Branch")).toBeTruthy();
+    expect(addButton()).toBeEnabled();
+  });
+
+  it("a refused add of a path shows the server's words; the button stays Add and stays enabled", async () => {
+    vi.mocked(addCodeRepo)
+      .mockRejectedValueOnce(refused("REMOTE_REFUSED", "local/0123456789/widgets has no branch named 'nope'"))
+      .mockResolvedValueOnce({ ...added(), repo: "local/0123456789/widgets", join_policy: "approval" });
+    const { onAdded } = mount();
+    await fillRepo(PATH);
+    fireEvent.change(screen.getByLabelText("Branch"), { target: { value: "nope" } });
+    fireEvent.click(addButton());
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/local\/0123456789\/widgets has no branch named 'nope'/);
+    expect(screen.queryByRole("button", { name: /Add with token/ })).toBeNull();
+    expect(tokenField()).toBeNull();
+    expect(addButton()).toBeEnabled();
+    // Fixed, the same button sends it again.
+    fireEvent.change(screen.getByLabelText("Branch"), { target: { value: "main" } });
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(addCodeRepo).mock.calls[1][1]).toMatchObject({ repo: PATH, branch: "main", access_token: "" });
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+  });
+
+  it.each([
+    // No directory is listed: the refusal of a path, then what to set.
+    "repository must use HTTPS or SSH; local and file remotes are not allowed; to add a path on this machine, list its directory in LOOM_CODE_LOCAL_ROOTS and restart the server",
+    // The path is under no listed directory: the list as the server holds it.
+    "the path is not under a directory LOOM_CODE_LOCAL_ROOTS lists; it is compared as written, with no symlink followed, against the list as the server resolved it: /home/me/code",
+    "/home/me/src/widgets is a linked worktree; add its main repository /home/me/src/main instead",
+    // Another entry holds the checkout's name: BAD_REPO, so no lead-in says it is indexed already.
+    "another entry already holds the name this checkout gets; rename the checkout's folder",
+  ])("shows the server's reason for a path it does not take: %s", async (sentence) => {
+    vi.mocked(remoteBranches).mockRejectedValueOnce(refused("BAD_REPO", sentence));
+    vi.mocked(addCodeRepo).mockRejectedValueOnce(refused("BAD_REPO", sentence));
+    mount();
+    await fillRepo(PATH);
+    fireEvent.click(findBranches());
+    expect((await screen.findByRole("alert")).textContent).toBe(`Not accepted: ${sentence}.`);
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect((await screen.findByRole("alert")).textContent).toBe(`Not accepted: ${sentence}.`);
+    expect(tokenField()).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add with token/ })).toBeNull();
+    expect(addButton()).toBeEnabled();
+  });
+
+  it("a repository whose HEAD names no branch is refused in the server's words, with the Branch field to fill", async () => {
+    const sentence = "the repository's HEAD names no branch that has a commit; name a branch";
+    vi.mocked(addCodeRepo).mockRejectedValueOnce(refused("BAD_BRANCH", sentence));
+    mount();
+    await fillRepo(PATH);
+    fireEvent.click(addButton());
+    expect((await screen.findByRole("alert")).textContent).toBe(`Not accepted: ${sentence}.`);
+    // The add went without a branch, which the server reads as the one the checkout is on.
+    expect(vi.mocked(addCodeRepo).mock.calls[0][1]).toMatchObject({ repo: PATH, branch: "" });
+    expect(tokenField()).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add with token/ })).toBeNull();
+    expect(screen.getByLabelText("Branch")).toBeTruthy();
+    expect(addButton()).toBeEnabled();
+  });
+
+  it("a host without the sandbox refuses a path in the server's words, with no token step", async () => {
+    // The sentence `_require_sandbox` (server/code/app/repo_admin.py) gives where the
+    // deployment cannot run the sandbox.
+    const sentence =
+      "adding repositories or branches from the page needs the repository-job sandbox, which this deployment cannot run (`loom doctor` says why); ask the operator, who can list the repository in LOOM_CODE_REPOS_JSON instead";
+    vi.mocked(remoteBranches).mockRejectedValueOnce(refused("SANDBOX_UNAVAILABLE", sentence));
+    vi.mocked(addCodeRepo).mockRejectedValueOnce(refused("SANDBOX_UNAVAILABLE", sentence));
+    const onSandboxRefused = vi.fn();
+    mount(onSandboxRefused);
+    await fillRepo(PATH);
+    fireEvent.click(findBranches());
+    expect((await screen.findByRole("alert")).textContent).toContain(sentence);
+    expect(onSandboxRefused).toHaveBeenCalledTimes(1);
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect((await screen.findByRole("alert")).textContent).toContain(sentence);
+    // The page reads the server's health again after each refusal.
+    await waitFor(() => expect(onSandboxRefused).toHaveBeenCalledTimes(2));
+    expect(tokenField()).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add with token/ })).toBeNull();
+    expect(addButton()).toBeEnabled();
+  });
+
+  it("a path ends the token step a remote's refusal opened: the next remote is asked with no token first", async () => {
+    // By value: the token field takes the focus when it opens, and the Repository field
+    // asks for the branches again as it loses it.
+    vi.mocked(remoteBranches).mockImplementation(async (_org, repo) => {
+      if (repo !== PATH) throw refused("REMOTE_REFUSED", "no");
+      return LOCAL;
+    });
+    mount();
+    // A remote refuses: the token step opens, and Add waits for a token.
+    await fillRepo("acme/private");
+    expect(screen.getByText("Fetching from Git")).toBeTruthy();
+    expect(screen.getByText(TOKEN_OFFER)).toBeTruthy();
+    fireEvent.click(findBranches());
+    await screen.findByLabelText("Access token");
+    expect(screen.getByRole("button", { name: /Add with token/ })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Access token"), { target: { value: "github_pat_x" } });
+    expect(screen.getByRole("button", { name: /Add with token/ })).toBeEnabled();
+    // A path: no token field, no offer of one, and the plain Add, enabled.
+    await fillRepo(PATH);
+    expect(tokenField()).toBeNull();
+    expect(screen.queryByText(TOKEN_OFFER)).toBeNull();
+    expect(screen.queryByText(/without a token/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add with token/ })).toBeNull();
+    expect(addButton()).toBeEnabled();
+    // A remote again is asked as in a fresh dialog: the offer, no field, and no token sent.
+    await fillRepo("acme/other");
+    expect(tokenField()).toBeNull();
+    expect(screen.queryByText(/without a token/)).toBeNull();
+    expect(screen.getByText(TOKEN_OFFER)).toBeTruthy();
+    expect(addButton()).toBeEnabled();
+    fireEvent.click(findBranches());
+    await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/other", "", ""));
+    // Refused again, the step opens with an empty field.
+    expect(await screen.findByLabelText("Access token")).toHaveValue("");
+    // The remote's token goes with its add: only a path is sent without one.
+    vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
+    fireEvent.change(screen.getByLabelText("Access token"), { target: { value: "github_pat_y" } });
+    fireEvent.click(screen.getByRole("button", { name: /Add with token/ }));
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(addCodeRepo).mock.calls[0][1]).toMatchObject({ repo: "acme/other", access_token: "github_pat_y" });
+  });
+
+  // Pins what the dialog does between two remotes on any server, not what it should do: the
+  // kept step names a remote that was not asked, and the first remote's token goes to it.
+  it("keeps a refused remote's token step and its token when the value becomes another remote", async () => {
+    vi.mocked(remoteBranches).mockRejectedValue(refused("REMOTE_REFUSED", "no"));
+    mount();
+    await fillRepo("acme/private");
+    fireEvent.click(findBranches());
+    fireEvent.change(await screen.findByLabelText("Access token"), { target: { value: "github_pat_x" } });
+    await fillRepo("acme/other");
+    expect(tokenField()).toHaveValue("github_pat_x");
+    expect(screen.getByRole("button", { name: /Add with token/ })).toBeEnabled();
+  });
+
+  // Typed, as a person does it: the keys after the one that makes the value a remote again
+  // must land in the Repository field, not in a token field that opens under them.
+  it("typing a path and then a remote after a refusal keeps the focus in the Repository field", async () => {
+    vi.mocked(remoteBranches).mockImplementation(async (_org, repo) => {
+      if (repo === "acme/x") throw refused("REMOTE_REFUSED", "no");
+      return repo === "/src/w" ? LOCAL : REMOTE;
+    });
+    const user = userEvent.setup();
+    mount();
+    const field = screen.getByLabelText("Repository");
+    await user.type(field, "acme/x");
+    await user.click(findBranches());
+    await screen.findByLabelText("Access token");
+    // Back in the Repository field, a path is typed over the remote: the step ends.
+    await user.clear(field);
+    await user.keyboard("/src/w");
+    expect(field).toHaveValue("/src/w");
+    expect(tokenField()).toBeNull();
+    // A remote is typed over the path, select-all first.
+    await user.keyboard("{Control>}a{/Control}{Backspace}acme/y");
+    expect(tokenField()).toBeNull();
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("acme/y");
+    await user.click(findBranches());
+    await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/y", "", ""));
+  }, 20_000);
+
+  it("a remote's refusal that arrives after a path is typed opens no token step, then or when the path is left", async () => {
+    let refuse: (reason: unknown) => void = () => {};
+    vi.mocked(remoteBranches).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuse = reject;
+        }),
+    );
+    mount();
+    const field = screen.getByLabelText("Repository");
+    await fillRepo("acme/private");
+    fireEvent.click(findBranches());
+    await waitFor(() => expect(remoteBranches).toHaveBeenCalledTimes(1));
+    await fillRepo(PATH);
+    await act(async () => refuse(refused("REMOTE_REFUSED", "no")));
+    // The path keeps its plain Add: the refusal was of the remote typed before it.
+    expect(tokenField()).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add with token/ })).toBeNull();
+    expect(addButton()).toBeEnabled();
+    // The path is replaced by a remote: the late refusal asks for no token and moves no focus.
+    await fillRepo("acme/other");
+    expect(tokenField()).toBeNull();
+    expect(screen.getByText(TOKEN_OFFER)).toBeTruthy();
+    expect(field).toHaveFocus();
+  });
+
+  it("hides a token field the person asked for while the value is a path, and sends its token with neither call", async () => {
+    vi.mocked(remoteBranches).mockResolvedValue(LOCAL);
+    vi.mocked(addCodeRepo).mockResolvedValueOnce({ ...added(), repo: "local/0123456789/widgets" });
+    mount();
+    await fillRepo("acme/private");
+    fireEvent.click(screen.getByText(TOKEN_OFFER));
+    fireEvent.change(screen.getByLabelText("Access token"), { target: { value: "github_pat_x" } });
+    await fillRepo(PATH);
+    expect(tokenField()).toBeNull();
+    expect(screen.queryByText(TOKEN_OFFER)).toBeNull();
+    // The remote again: the field is back with what was typed, and takes no focus.
+    await fillRepo("acme/private");
+    expect(tokenField()).toHaveValue("github_pat_x");
+    expect(screen.getByLabelText("Repository")).toHaveFocus();
+    // The path: the token goes with neither call.
+    await fillRepo(PATH);
+    fireEvent.click(findBranches());
+    await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", PATH, "", ""));
+    await screen.findByRole("list", { name: "Branches" });
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(addCodeRepo).mock.calls[0][1]).toMatchObject({ repo: PATH, branch: "main", access_token: "" });
+  });
+
+  it("searches a long branch list of a path as its branches, and a remote's as the remote", async () => {
+    vi.mocked(remoteBranches).mockResolvedValue({ ...LOCAL, total: 300, matched: 300, truncated: true });
+    mount();
+    await fillRepo(PATH);
+    fireEvent.click(findBranches());
+    fireEvent.change(await screen.findByLabelText("Search branches"), { target: { value: "release" } });
+    expect(screen.getByRole("button", { name: "Search all branches" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Search the remote" })).toBeNull();
+    // A remote on the same server, with the search text kept, is searched as a remote.
+    await fillRepo("acme/app");
+    fireEvent.click(findBranches());
+    expect(await screen.findByRole("button", { name: "Search the remote" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Search all branches" })).toBeNull();
   });
 });
 
