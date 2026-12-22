@@ -1577,13 +1577,25 @@ async def test_no_password_anywhere(store: Store, caplog: pytest.LogCaptureFixtu
 async def test_reseal_registry_reseals_under_the_claim(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A credential under another root is resealed under the registration's claim; once it
+    is under the current seal root, a reseal takes no claim and writes nothing."""
     store.seed(credential_enc=seal(PURPOSE, "kept"))
     store.seed(source_name="gone", deleted=1, credential_enc="")
 
     async def sealed_keys(*, ch: Any = None) -> list[dict[str, Any]]:
-        return [{"org": "acme", "namespace": "team", "source_name": "events"}]
+        head = [r for r in store.rows if r["source_name"] == "events"][-1]
+        key = {"org": "acme", "namespace": "team", "source_name": "events"}
+        return [key | {"credential_enc": head["credential_enc"]}]
+
+    claims: list[tuple[str, str]] = []
+    writing = registrations.writing
+
+    def claimed(org: str, namespace: str, **kw: Any) -> Any:
+        claims.append((org, namespace))
+        return writing(org, namespace, **kw)
 
     monkeypatch.setattr(sources, "sealed_keys", sealed_keys)
+    monkeypatch.setattr(registrations, "writing", claimed)
     monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
     monkeypatch.setattr(settings, "jwt_secret", "another-root-secret-of-enough-length-000")
     assert await handlers.reseal_registry(dry_run=True, ch=None) == (1, [])
@@ -1592,6 +1604,9 @@ async def test_reseal_registry_reseals_under_the_claim(
     new = store.rows[-1]
     assert unseal(PURPOSE, new["credential_enc"]) == "kept"
     assert (new["actor"], new["updated_at"], new["generation"]) == ("explicit", _T, 3)
+    claims.clear()
+    assert await handlers.reseal_registry(dry_run=False, ch=None) == (0, [])
+    assert claims == [] and len(store.rows) == 3
 
 
 def test_check_items_round_trip_through_the_row_model() -> None:

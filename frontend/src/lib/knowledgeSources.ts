@@ -38,9 +38,9 @@ export interface KnowledgeSourceSync {
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
   /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
-   *  upstream_budget_unavailable · dependency_hold · upstream_disabled; "" = never run, or released by a
-   *  passing check or probe and not synced since. A source assigned to a worker subject also answers importing ·
-   *  needs_reconnect · blocked · revoked. */
+   *  upstream_budget_unavailable · dependency_hold · upstream_disabled · credential_unavailable;
+   *  "" = never run, or released by a passing check or probe and not synced since. A source
+   *  assigned to a worker subject also answers importing · needs_reconnect · blocked · revoked. */
   status: string;
   /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */
   reason?: string;
@@ -2308,6 +2308,12 @@ export function syncBadge(
         text: "Waiting to sync",
         tone: "warn",
         tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
+      };
+    case "credential_unavailable":
+      return {
+        text: "Waiting to sync",
+        tone: "warn",
+        tip: "The deployment's key manager has not answered, so Loom could not open the source's credential and read nothing; the next pass tries again.",
       };
     case "credential_revoked": {
       // Both times come with the status: the deletion date is derived from the first.

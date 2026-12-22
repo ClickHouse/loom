@@ -60166,12 +60166,23 @@
            "description": null,
            "dests": [
             "help",
+            "to_sealing_root",
             "dry_run",
-            "check"
+            "check",
+            "check_open"
            ]
           }
          ],
-         "mutually_exclusive": [],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "check",
+            "check_open"
+           ]
+          }
+         ],
          "arguments": [
           {
            "option_strings": [
@@ -60187,6 +60198,21 @@
            "type": null,
            "required": false,
            "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--to-sealing-root"
+           ],
+           "dest": "to_sealing_root",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Refuse unless the target is the sealing root (exit 2)",
            "metavar": null
           },
           {
@@ -60216,20 +60242,102 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Write nothing; exit 1 while a value, or a sign-in in flight, opens only with LOOM_JWT_SECRET_PREVIOUS",
+           "help": "Write nothing; exit 1 while a value, or a sign-in in flight, opens only with a root other than the current seal root",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--check-open"
+           ],
+           "dest": "check_open",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Write nothing; exit 1 while a stored value opens under neither LOOM_SEALING_SECRET nor LOOM_SEALING_SECRET_PREVIOUS",
+           "metavar": null
+          }
+         ]
+        },
+        "rotate": {
+         "prog": "loom secrets rotate",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.secrets:_cmd_rotate"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "audit_key"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--audit-key"
+           ],
+           "dest": "audit_key",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": true,
+           "help": "Rotate the audit key",
            "metavar": null
           }
          ]
         }
        },
        "aliases_of": {
-        "reseal": "loom secrets reseal"
+        "reseal": "loom secrets reseal",
+        "rotate": "loom secrets rotate"
        },
        "choices_help": [
         {
          "dest": "reseal",
-         "help": "Seal again under LOOM_JWT_SECRET what only LOOM_JWT_SECRET_PREVIOUS opens.",
+         "help": "Seal again under the current seal root (the sealing root once one is configured, else LOOM_JWT_SECRET) what another root opens.",
          "metavar": "reseal"
+        },
+        {
+         "dest": "rotate",
+         "help": "Make a new audit key. A compromised sealing root needs this rotation too.",
+         "metavar": "rotate"
         }
        ]
       }
@@ -75026,7 +75134,7 @@
     },
     {
      "dest": "secrets",
-     "help": "Credentials and signing keys stored sealed in the deployment's stores.",
+     "help": "Credentials, signing keys and the audit key stored sealed in the deployment's stores.",
      "metavar": "secrets"
     },
     {

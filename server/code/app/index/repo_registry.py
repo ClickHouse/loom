@@ -11,8 +11,8 @@ reader) stay synchronous, so this module keeps an in-process snapshot refreshed 
 every ingest pass, every code.repos call, and at once after an add). Under the Postgres
 authority each read after a process's first re-reads only the orgs whose entries changed.
 
-A private remote's token is stored encrypted (Fernet keyed from the JWT
-secret with a domain separator) and never returned over the wire.
+A private remote's token is stored sealed (`server.core.secrets_at_rest`, with a
+purpose of its own) and never returned over the wire.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ from server.core import governance_journal, pg, readiness
 from server.core.diagnostics import public_diagnostics
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.secrets_at_rest import seal, unseal
+from server.core.secrets_at_rest import SealingUnavailable, root_names, seal, unseal
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
@@ -200,6 +200,13 @@ def indexing_columns(cfg: RepoConfig) -> dict[str, Any]:
 
 
 def row_to_config(r: dict[str, Any]) -> RepoConfig:
+    """The snapshot entry of a row. A token under the sealing root while the key manager has
+    not unwrapped it loads unopened: the registry is read again whole once it does
+    (`server.boot.reopen_sealed_snapshots`)."""
+    try:
+        token, unopened = decrypt_token(str(r.get("github_token_enc") or "")), False
+    except SealingUnavailable:
+        token, unopened = "", True
     classification = str(r.get("classification") or "standard")
     restricted = classification == "restricted"
     policy = str(r.get("join_policy") or ("approval" if restricted else "open"))
@@ -216,7 +223,8 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         # A row with no prefixes (or only the empty one) is the whole tree, as an operator entry
         # is: `()` would keep no path where a consumer tests `startswith(prefixes)`.
         path_prefixes=_strings(r.get("path_prefixes")) or WHOLE_TREE,
-        github_token=decrypt_token(str(r.get("github_token_enc") or "")),
+        github_token=token,
+        github_token_unopened=unopened,
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
         org_readable=False,
         scip_checkout_dir=checkout_dir_for(org, namespace),
@@ -301,17 +309,17 @@ def _one_read() -> asyncio.Lock:
     return _reading[1]
 
 
-async def _read_changes() -> None:
+async def _read_changes(*, whole: bool = False) -> None:
     """The registry under the Postgres authority: the whole head on the process's first
-    read, its cursor taken before it, then only the orgs whose rows changed past the
-    cursor, whose entries and page namespaces replace theirs in the snapshot. Every write
-    marks its org in its own transaction (`pg_code_repos.mark`), so a read after a write
-    sees it as a whole read would."""
+    read (or with `whole`), its cursor taken before it, then only the orgs whose rows
+    changed past the cursor, whose entries and page namespaces replace theirs in the
+    snapshot. Every write marks its org in its own transaction (`pg_code_repos.mark`), so a
+    read after a write sees it as a whole read would."""
     global _cursor
     from server.core import pg_code_repos
 
     async with _one_read():
-        if _cursor is None:
+        if whole or _cursor is None:
             cursor = await pg_code_repos.change_cursor()
             set_registry_repos(*_snapshot(await pg_code_repos.registry_rows()))
             _cursor = cursor
@@ -325,15 +333,17 @@ async def _read_changes() -> None:
         _cursor = changed[-1][1]
 
 
-async def read_registry(ch: Any | None = None) -> bool:
-    """Read loom.code_repos into the snapshot now. False when that read failed
-    and the last snapshot was kept, noted; True with self-service off."""
+async def read_registry(ch: Any | None = None, *, whole: bool = False) -> bool:
+    """Read loom.code_repos into the snapshot now; under the Postgres authority every org's
+    rows with `whole`, not only those changed since the last read (a token that did not
+    open then may open now). False when that read failed and the last snapshot was kept,
+    noted; True with self-service off."""
     global _LOADED_AT
     if not settings.code_self_service_enabled:
         return True
     try:
         if pg.enabled():
-            await _read_changes()
+            await _read_changes(whole=whole)
         else:
             from server.code.store.index import CodeRepo
 
@@ -618,8 +628,9 @@ async def branch_base(cfg: Any) -> Any:
     A registry entry is its row, as a registry read builds it: its remote, proxy identity,
     access rule, path rules and token are one row's. An operator entry is its
     configuration, token included, under its maintainer's access row when it has one.
-    CREDENTIAL_REFUSED where the row stores a token no secret of this process opens: the
-    branch would be asked for and registered without one."""
+    SealingUnavailable (503) while the row's token waits for the key manager, and
+    CREDENTIAL_REFUSED where it stores a token no root of this process opens: the branch
+    would be asked for and registered without one."""
     from server.core.errors import ValidationError
 
     row = await live_row(cfg)
@@ -628,12 +639,14 @@ async def branch_base(cfg: Any) -> Any:
     entry = row_to_config(row)
     if cfg.source == "config":
         return under_access(cfg, entry)
+    if entry.github_token_unopened:
+        raise SealingUnavailable()
     if row.get("github_token_enc") and not entry.github_token:
         raise ValidationError(
-            f"the access token stored for {quoted_name(cfg.namespace)} opens with neither "
-            "this deployment's root secret nor its previous one, so its branch would be "
-            "registered without one; ask the operator to set LOOM_JWT_SECRET_PREVIOUS to the "
-            "secret that sealed it and run `loom secrets reseal`, or add the branch with "
+            f"the access token stored for {quoted_name(cfg.namespace)} does not open with "
+            f"{root_names()}, so its branch would be registered without one; ask the "
+            "operator to set the previous root to the one that sealed it and run "
+            "`loom secrets reseal`, or add the branch with "
             "code.repo.add, giving the token and this entry's classification, join_policy "
             "and path filters, none of which that operation inherits (for a closed entry: "
             "approval, then code.repo.set_access)",

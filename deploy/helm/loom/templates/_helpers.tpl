@@ -168,7 +168,7 @@ emitted: an unquoted 12345 is a YAML integer, and Kubernetes wants a string. */}
 {{- /* Chart-owned settings, as env names.
 A JSON array: `include "loom.guardedNames" . | fromJsonArray`. */}}
 {{- define "loom.guardedNames" -}}
-["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_JWT_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
+["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_JWT_SECRET_PREVIOUS", "LOOM_SEALING_SECRET", "LOOM_SEALING_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
 {{- end -}}
 
 {{- /* "true" when cache.cloneMirrors is false. A release upgraded with --reuse-values
@@ -185,13 +185,13 @@ two differ. A JSON array. */}}
 ["LOOM_CODE_SCIP_DELTA_ENABLED", "LOOM_CODE_SCIP_TS_DELTA_ENABLED", "LOOM_CODE_SCIP_PY_DELTA_ENABLED", "LOOM_CODE_SCIP_GO_DELTA_ENABLED", "LOOM_CODE_SCIP_JVM_DELTA_ENABLED", "LOOM_CODE_SCIP_FULL_ENABLED"]
 {{- end -}}
 
-{{- /* Where a setting the chart guards is set instead: the root secret and its previous
-value through secrets.* (or the existingSecret, which then holds them, unchecked by the
-chart), the embedding space through embedding.*. Takes (dict "key" <env or
+{{- /* Where a setting the chart guards is set instead: the signing and sealing roots and
+their previous values through secrets.* (or the existingSecret, which then holds them,
+unchecked by the chart), the embedding space through embedding.*. Takes (dict "key" <env or
 settings-file name> "root" $). */}}
 {{- define "loom.guardedThrough" -}}
 {{- $key := upper .key | trimPrefix "LOOM_" -}}
-{{- $values := dict "JWT_SECRET" "secrets.jwtSecret" "JWT_SECRET_PREVIOUS" "secrets.jwtSecretPrevious" -}}
+{{- $values := dict "JWT_SECRET" "secrets.jwtSecret" "JWT_SECRET_PREVIOUS" "secrets.jwtSecretPrevious" "SEALING_SECRET" "secrets.sealingSecret" "SEALING_SECRET_PREVIOUS" "secrets.sealingSecretPrevious" -}}
 {{- if eq $key "CELL_PROBE_PORT" -}}cellProbe.port
 {{- else if not (hasKey $values $key) -}}embedding.*, which the chart guards
 {{- else if include "loom.existingSecret" .root -}}the Secret {{ include "loom.existingSecret" .root }} (secrets.existingSecret)
@@ -883,6 +883,9 @@ key against; a root change itself rolls through the publish token. */}}
 {{- define "loom.secretChecksum" -}}
 {{- $s := .Values.secrets -}}
 {{- $keys := dict "ch" (ternary .Values.devClickhouse.password $s.clickhousePassword .Values.devClickhouse.enabled) "extra" $s.extra "previous" $s.jwtSecretPrevious "extractor" (ternary $s.extractorToken "" (or .Values.extractor.enabled (eq (include "loom.transcriberEnabled" .) "true"))) -}}
+{{- /* Keyed only when set, so a release without a sealing root keeps its checksum. */}}
+{{- with $s.sealingSecret }}{{ $_ := set $keys "sealing" . }}{{ end -}}
+{{- with $s.sealingSecretPrevious }}{{ $_ := set $keys "sealingPrevious" . }}{{ end -}}
 {{- printf "%s\n%s" $s.jwtSecret ($keys | toJson) | sha256sum -}}
 {{- end }}
 

@@ -896,7 +896,7 @@ async def test_no_client_is_built_for_a_source_whose_stored_password_no_longer_o
     monkeypatch.setattr(qi, "_build_client", REAL_BUILD_CLIENT)
 
     assert qs.credential_unopened(KEY) and qs.credentials_for(KEY) == ("loom_ro", "")
-    with pytest.raises(qi.QaIntelUnavailable, match="stored password opens with neither"):
+    with pytest.raises(qi.QaIntelUnavailable, match="stored password does not open with"):
         await qi._get_client(KEY)
     assert connected == []
     # An operator's source has no stored password to open.

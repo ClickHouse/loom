@@ -378,12 +378,14 @@ main() {
   umask 077
   if [ ! -f "$INSTALL_DIR/.env" ]; then
     secret=$(LC_ALL=C od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    sealing=$(LC_ALL=C od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
     extractor_token=$(LC_ALL=C od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
     project="loom-local-$(LC_ALL=C od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
     sed \
       -e "s/__COMPOSE_PROJECT_NAME__/$project/" \
       -e "s/__LOOM_VERSION__/$version/" \
       -e "s/__LOOM_JWT_SECRET__/$secret/" \
+      -e "s/__LOOM_SEALING_SECRET__/$sealing/" \
       -e "s/__LOOM_DOCUMENT_EXTRACTOR_TOKEN__/$extractor_token/" \
       "$bundle/env.example" >"$INSTALL_DIR/.env"
     printf 'Created %s/.env\n' "$INSTALL_DIR"
@@ -393,6 +395,13 @@ main() {
     printf 'Preserved existing %s/.env\n' "$INSTALL_DIR"
     had_env=1
     set_env LOOM_VERSION "$version"
+    # An install from before the sealing root: give it one, drawn as a new install's is.
+    # A root already there, or a key manager's, is never rewritten: what it sealed would
+    # stop opening.
+    if [ -z "$(get_env LOOM_SEALING_SECRET)" ] && [ -z "$(get_env LOOM_SEALING_KMS_KEY)" ]; then
+      set_env LOOM_SEALING_SECRET "$(LC_ALL=C od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+      printf 'Added LOOM_SEALING_SECRET to .env: stored credentials are sealed under it from this release\n'
+    fi
     # An install from before the extractor service: give it the token and the
     # server its URL, as a new install's template does; a URL already there is
     # the operator's and stays. Values are read as Compose reads them (quotes and
@@ -545,6 +554,11 @@ main() {
       *,bundled,*) ;;
       *) printf 'Before the first `up`, prepare your ClickHouse with:\n  docker compose --project-directory %s run --rm loom loom ch-setup\n' "$INSTALL_DIR" ;;
     esac
+    # The reseal below runs only on a stack this run starts. A kept .env holds a sealing
+    # root by now, and its stored credentials stay under LOOM_JWT_SECRET until it runs.
+    if [ -n "${had_env:-}" ]; then
+      printf 'After `up`, move stored credentials to the sealing root: run `docker compose --project-directory %s exec loom loom secrets reseal`, then `... reseal --check-open`; the next Loom release does not install until --check-open passes\n' "$INSTALL_DIR"
+    fi
     exit 0
   fi
 
@@ -633,6 +647,29 @@ main() {
     fi
     sleep 2
   done
+
+  # Stored credentials move to the sealing root once this build serves, so the next
+  # release, which opens them under it alone, finds none under LOOM_JWT_SECRET. A refusal
+  # to start (exit 2: a replica of the earlier build still stopping) is retried; any other
+  # failure leaves Loom up with every value still opening, and says what to run.
+  if [ -n "$(get_env LOOM_SEALING_SECRET)$(get_env LOOM_SEALING_KMS_KEY)" ]; then
+    resealed="$tmp_dir/reseal.out"
+    retries=0
+    while :; do
+      reseal_status=0
+      compose exec -T loom loom secrets reseal >"$resealed" 2>&1 || reseal_status=$?
+      [ "$reseal_status" = 2 ] && [ "$retries" -lt 6 ] || break
+      retries=$((retries + 1))
+      sleep 10
+    done
+    if [ "$reseal_status" = 0 ]; then
+      compose exec -T loom loom secrets reseal --check-open >>"$resealed" 2>&1 || reseal_status=$?
+    fi
+    if [ "$reseal_status" != 0 ]; then
+      cat "$resealed" >&2
+      printf 'Stored credentials are not yet sealed under the sealing root: run `docker compose --project-directory %s exec loom loom secrets reseal`, then `... reseal --check-open`; the next Loom release does not install until --check-open passes\n' "$INSTALL_DIR" >&2
+    fi
+  fi
 
   dashboard="http://$host:$port/"
   printf '\nLoom is ready.\n'

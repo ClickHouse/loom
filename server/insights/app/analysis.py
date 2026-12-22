@@ -44,7 +44,7 @@ from server.core.errors import (
     ValidationError,
     error_kind,
 )
-from server.core.secrets_at_rest import seal, unseal
+from server.core.secrets_at_rest import root_names, seal, unseal
 from server.insights.api.models_analysis import (
     AnalysisColumn,
     CatalogColumn,
@@ -217,9 +217,8 @@ async def _secrets_refusal(*, may_draw: bool) -> str:
     opened = opened_secrets(sealed)
     if opened is None:
         return (
-            "loom.analysis_secrets does not open with LOOM_JWT_SECRET (set "
-            "LOOM_JWT_SECRET_PREVIOUS to the secret it was sealed under and run "
-            "`loom secrets reseal`)"
+            f"loom.analysis_secrets does not open with {root_names()} (set the previous "
+            "root to the one it was sealed under and run `loom secrets reseal`)"
         )
     _loaded = opened
     return ""
@@ -228,7 +227,7 @@ async def _secrets_refusal(*, may_draw: bool) -> str:
 def opened_secrets(sealed: str | None) -> tuple[bytes, str] | None:
     """The scope key and the analyst password a `loom.analysis_secrets` row
     holds, or None when there is none or it does not open with this process's
-    JWT secrets."""
+    roots."""
     plain = unseal(_SECRETS_PURPOSE, sealed or "")
     if not plain:
         return None

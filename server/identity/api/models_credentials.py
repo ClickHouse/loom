@@ -102,7 +102,11 @@ class CredentialEntry(BaseModel):
     age_days: int | None = Field(None, description="Whole days since sealed_at.")
     overdue: bool = Field(False, description="Older than credential_max_age_days.")
     root: Literal["sealing", "sealing_previous", "jwt", "jwt_previous", "none"] | None = Field(
-        None, description="The root its value opens under; none when no root opens it."
+        None,
+        description=(
+            "The root its value opens under: none when no root opens it, null with no value "
+            "or while it waits for the key manager."
+        ),
     )
     uses: list[CredentialUse] = Field(
         default_factory=list,

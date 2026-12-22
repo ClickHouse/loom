@@ -29,7 +29,7 @@ from server.clients.connected_oauth import Kind, OAuthClient, OAuthError, Tokens
 from server.core import governance_journal, leases, pg, shielded
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.errors import AuthInsufficientError, ValidationError
-from server.core.secrets_at_rest import seal, unseal
+from server.core.secrets_at_rest import require_sealable, seal, unseal
 from server.knowledge.domain.connected_accounts import (
     CREDENTIAL_PURPOSE,
     EMAIL_PURPOSE,
@@ -909,6 +909,9 @@ async def token_for(
             credential = unseal(CREDENTIAL_PURPOSE, account.credential_enc, warn=False)
             if not credential:
                 raise unavailable()
+            # The provider rotates the refresh token: its successor must be sealable before
+            # the old one is spent, or the account would stop with nothing kept.
+            require_sealable()
             reservation = secrets.token_hex(16)
             await store.put(refreshing(account, refresh_id=reservation))
         if request_guard is not None:
@@ -1171,31 +1174,35 @@ async def available(account: ConnectedAccount) -> bool:
 async def reseal_registry(
     column: str, purpose: str, *, dry_run: bool, ch: Any
 ) -> tuple[int, list[str]]:
-    """Re-read under the same writer lease so resealing cannot revive a stopped secret."""
+    """Re-read under the same writer lease so resealing cannot revive a stopped secret. An
+    account the page holds under the current seal root needs nothing and takes no lease."""
     from server.core.ch import set_query_tag
-    from server.core.secrets_at_rest import resealed
+    from server.core.secrets_at_rest import resealed, under_target
 
     if (column, purpose) not in {
         ("credential_enc", CREDENTIAL_PURPOSE),
         ("account_email_enc", EMAIL_PURPOSE),
     }:
         raise ValueError("unknown connected account secret")
+
+    def secret(account: ConnectedAccount) -> str:
+        return account.credential_enc if column == "credential_enc" else account.account_email_enc
+
     set_query_tag("knowledge.connected_accounts.reseal")
     after, count, missing = ("", "", ""), 0, []
     while rows := await store.page(after, ch=ch):
         for account in rows:
             after = account.org, account.subject, account.kind
+            seen = secret(account)
+            if not seen or under_target(purpose, seen):
+                continue
             async with account_lease(*after, ch=ch):
                 current = await store.get(*after, ch=ch)
                 if current is None:
                     continue
                 if not await _fence_current(current, ch=ch):
                     continue
-                raw = (
-                    current.credential_enc
-                    if column == "credential_enc"
-                    else current.account_email_enc
-                )
+                raw = secret(current)
                 if not raw:
                     continue
                 if not unseal(purpose, raw, warn=False):

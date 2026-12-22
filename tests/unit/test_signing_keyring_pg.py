@@ -20,7 +20,7 @@ from server.auth import keyring, pg_keyring
 from server.cli import doctor, signing_keys
 from server.cli import secrets as secrets_cli
 from server.cli.app import main
-from server.core import leases, mode_steps, pg, pg_code_repos
+from server.core import audit_keys, leases, mode_steps, pg, pg_code_repos
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import problems
 from server.observability.problems import HealthState
@@ -344,6 +344,8 @@ def test_record_root_runs_once_the_copy_is_done(
     [
         ("table_copied:signing_keys", "the signing keys", "refresh grants"),
         ("table_copied:oauth_state", "the sessions' refresh grants", "signing keys"),
+        (pg_code_repos.STEP, "the repository fetch tokens", "audit keys"),
+        (audit_keys.STEP, "the audit keys", "repository fetch tokens"),
     ],
 )
 @pytest.mark.parametrize("dry_run, check", [(True, False), (False, True), (False, False)])
@@ -357,19 +359,33 @@ def test_reseal_refuses_while_the_copy_is_pending_naming_a_later_publish(
     named: str,
     other: str,
 ) -> None:
-    """The full-stop upgrade's publish hook runs `reseal --dry-run` before any process of
-    the new build has copied the keyring and the sessions' refresh grants, the keyring
-    first: it fails there, naming the copy still pending."""
+    """An upgrade's publish hook runs `reseal --dry-run` before any process of the new build
+    has copied the tables the reseal reads, the keyring first: it fails at the first copy
+    still pending, naming it."""
+    from server import boot
 
     async def require_passed(step: str) -> None:
-        assert step in ("table_copied:signing_keys", "table_copied:oauth_state")
+        assert step in (
+            "table_copied:signing_keys",
+            "table_copied:oauth_state",
+            boot.COPY_PROVIDERS,
+            pg_code_repos.STEP,
+            audit_keys.STEP,
+        )
         if step == pending:
             raise mode_steps.StepOpen(step)
 
     monkeypatch.setattr(mode_steps, "require_passed", require_passed)
     monkeypatch.setattr(settings, "jwt_secret_previous", "p" * 40)
     monkeypatch.setattr(secrets_cli, "run_connected", lambda go, **_: asyncio.run(go(_Recorder())))
-    assert secrets_cli._cmd_reseal(argparse.Namespace(dry_run=dry_run, check=check)) == 1
+    assert (
+        secrets_cli._cmd_reseal(
+            argparse.Namespace(
+                dry_run=dry_run, check=check, check_open=False, to_sealing_root=False
+            )
+        )
+        == 1
+    )
     err = capsys.readouterr().err
     assert f"{named} are not yet copied into Postgres" in err and other not in err
     assert "loom migrate" not in err and "publish a root change with a later upgrade" in err
@@ -442,10 +458,10 @@ async def test_reseal_all_skips_the_clickhouse_signing_keys_under_postgres(
         return None
 
     monkeypatch.setattr(secrets_cli, "_refuse_pending_model_change", no_pending)
-    # The repository registry's head was copied, as a boot leaves it.
-    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
+    # The repository registry's head and the audit keys were copied, as a boot leaves them.
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP, audit_keys.STEP})
     ch = _Recorder(strict=False)
-    counts, lost, _ = await secrets_cli.reseal_all(ch, dry_run=True)
+    counts, _, lost, _ = await secrets_cli.reseal_all(ch, dry_run=True)
     assert counts == {} and lost == {}
     assert not any("signing_keys" in s for s in ch.statements)
 

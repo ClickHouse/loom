@@ -79,14 +79,18 @@ def test_live_results_bound_every_private_field_and_do_not_become_served_keys() 
 
 
 def test_mcp_declares_and_renders_the_separate_live_section() -> None:
-    from server.transport.mcp_tools import _synthetic_tool_descriptors_core, search_answer
+    from server.transport.mcp_tools import (
+        _synthetic_tool_descriptors_core,
+        search_answer,
+        search_output_schema,
+    )
 
     descriptor = next(d for d in _synthetic_tool_descriptors_core() if d["name"] == "loom_search")
     live_input = descriptor["inputSchema"]["properties"]["live"]
     assert live_input["type"] == "boolean"
     assert live_input["default"] is False
     assert "live" not in descriptor["inputSchema"]["required"]
-    assert descriptor["outputSchema"]["properties"]["live"]["type"] == "object"
+    assert search_output_schema()["properties"]["live"]["type"] == "object"
 
     payload = _output().model_dump(mode="json")
     answer = search_answer(payload, {"query": "question"}, "scope")

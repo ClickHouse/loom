@@ -5448,7 +5448,7 @@ export interface CredentialEntry {
   age_days?: number | null;
   /** Older than credential_max_age_days. */
   overdue?: boolean;
-  /** The root its value opens under; none when no root opens it. */
+  /** The root its value opens under: none when no root opens it, null with no value or while it waits for the key manager. */
   root?: "sealing" | "sealing_previous" | "jwt" | "jwt_previous" | "none" | null;
   /** What uses it, within the caller's view. */
   uses?: CredentialUse[];
