@@ -90,6 +90,7 @@ server/code/app/index/scip_delta.py::_declaration_line_test::2                  
 server/code/app/index/scip_delta.py::_gone_at::1                                       logged_only_nonanswer  # the SCIP apply's stale marks, a worker pass: a failed read keeps every mark
 server/code/app/index/scip_delta.py::_indexable_prefixes::1                            logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
+server/code/app/index/store_fill.py::fill_when_owed::1                                 logged_only_nonanswer  # the copy goes on from its marker in the next pass
 server/code/app/index/store_sweep.py::sweep_when_due::1                                 logged_only_nonanswer  # the daily freeing's listing: the next pass lists again
 server/code/app/index/store_sweep.py::sweep_when_due::2                                 logged_only_nonanswer  # one store's freeing: it stays on the day's list for the next pass
 server/code/app/index/shards.py::_keep_presence::1                                     logged_only_nonanswer  # a workers pod's presence loop: a failed take or release is logged and tried again at the next check
