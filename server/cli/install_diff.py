@@ -118,6 +118,32 @@ def _redact_headers_blocks(text: str) -> str:
     return text
 
 
+def _redact_json_credentials(text: str) -> str:
+    tokens = [m for m in _JSON_TOKEN.finditer(text) if not m.group().startswith(("//", "/*"))]
+    replacements: list[tuple[int, int, str]] = []
+    header_next = False
+    for index, token in enumerate(tokens):
+        if not token.group().startswith('"'):
+            continue
+        try:
+            value = json.loads(token.group())
+        except ValueError:
+            continue
+        sensitive = False
+        if index >= 2 and tokens[index - 1].group() == ":":
+            key = tokens[index - 2].group()
+            sensitive = key.startswith('"') and _sensitive_key(json.loads(key))
+        if sensitive or header_next:
+            replacements.append((token.start(), token.end(), '"<redacted>"'))
+        elif value.startswith(("--header=", "-H=")):
+            flag = value.split("=", 1)[0]
+            replacements.append((token.start(), token.end(), json.dumps(flag + "=<redacted>")))
+        header_next = value in ("--header", "-H")
+    for start, end, replacement in reversed(replacements):
+        text = text[:start] + replacement + text[end:]
+    return text
+
+
 def _redact_line(line: str, secrets: tuple[str, ...]) -> str:
     redacted = line
     for secret in secrets:
@@ -186,7 +212,7 @@ def redact_text(text: str, secrets: tuple[str, ...] = ()) -> str:
         )
 
     text = _STRINGS.sub(redact_literal, text)
-    pre = _redact_headers_blocks(text)
+    pre = _redact_json_credentials(_redact_headers_blocks(text))
     pre = _JSON_PAIR.sub(_redact_json_pair, pre)
     lines = []
     headers = False

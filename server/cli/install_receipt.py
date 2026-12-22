@@ -417,6 +417,7 @@ class ReceiptRecorder:
         self.receipt = load_receipt(self.path)
         self._before: dict[Path, bytes | None] = {}
         self._missing_dirs: set[Path] = set()
+        self._resources: dict[Path, str] = {}
         self.conflicts: list[str] = []
         self._mutated: set[str] = set()
 
@@ -457,7 +458,7 @@ class ReceiptRecorder:
             loom_config_path,
             resolve_install_path,
         )
-        from server.cli.install_hooks import BUNDLE, bundle_version, bundles_dir, hook_config
+        from server.cli.install_hooks import hook_config
         from server.code.domain.clients import HOOK_INSTALL_CLIENTS
 
         paths = {
@@ -468,12 +469,8 @@ class ReceiptRecorder:
         }
         paths.update(resolve_install_path(client) for client in clients)
         paths.update(hook_config(client) for client in HOOK_INSTALL_CLIENTS)
-        try:
-            bundle = bundles_dir() / bundle_version()
-            paths.add(bundle / "cursor" / "loom-session-hook.sh")
-            paths.update(bundle / p.relative_to(BUNDLE) for p in BUNDLE.rglob("*") if p.is_file())
-        except Exception:  # noqa: BLE001 — a missing bundle is handled by install itself
-            pass
+        self._resources.update(self._resource_paths())
+        paths.update(self._resources)
         for path in paths:
             self._snapshot(path)
 
@@ -802,8 +799,14 @@ class ReceiptRecorder:
             change["previous_present"] = before is not None
         mutated = before is None or fingerprint_text(before) != change["fingerprint"]
         if mutated:
-            if previous is None and before is not None and change["kind"] in (
-                "plugin_file", "capture_wrapper",
+            if (
+                previous is None
+                and before is not None
+                and change["kind"]
+                in (
+                    "plugin_file",
+                    "capture_wrapper",
+                )
             ):
                 self.conflicts.append(
                     f"{change['path']}: conflicting unowned "
@@ -916,6 +919,38 @@ class ReceiptRecorder:
             if created_dirs:
                 change["created_dirs"] = sorted(created_dirs)
 
+    def _resource_paths(self) -> dict[Path, str]:
+        from server.cli import install_hooks
+
+        try:
+            root = install_hooks.bundles_dir() / install_hooks.bundle_version()
+            paths = {
+                root / source.relative_to(install_hooks.BUNDLE): "bundle_file"
+                for source in install_hooks.BUNDLE.rglob("*")
+                if source.is_file()
+            }
+            paths[root / install_hooks._WRAPPER] = "capture_wrapper"
+            return paths
+        except (install_hooks.HookInstallError, OSError):
+            # Installation reports the bundle failure; existing ownership stays in the receipt.
+            return {}
+
+    def _resource_changes(self) -> list[dict[str, Any]]:
+        """Use the pre-write inventory even if shipped metadata subsequently becomes unreadable."""
+        changes = []
+        for path, kind in self._resources.items():
+            text = self._read_text(path)
+            if text is not None:
+                changes.append(
+                    {
+                        "kind": kind,
+                        "path": str(path),
+                        "fingerprint": fingerprint_text(text),
+                        "file_created": self._file_created(path),
+                    }
+                )
+        return changes
+
     def collect(
         self,
         clients: list[str],
@@ -928,7 +963,6 @@ class ReceiptRecorder:
         record_sessions: bool | None = None,
         force: bool = False,
     ) -> None:
-        from server.cli import install_hooks
         from server.cli._install_common import (
             claude_settings_path,
             resolve_install_path,
@@ -991,38 +1025,8 @@ class ReceiptRecorder:
                 if client in HOOK_INSTALL_CLIENTS:
                     changes.extend(self._hook_changes(client, hook_failed=hook_failed))
                     changes.extend(dict(change) for change in config_changes)
-                    if client == "cursor":
-                        wrapper = (
-                            install_hooks.bundles_dir()
-                            / install_hooks.bundle_version()
-                            / install_hooks._WRAPPER
-                        )
-                        wrapper_text = self._read_text(wrapper)
-                        if wrapper_text is not None and self._before_text(wrapper) is None:
-                            changes.append(
-                                {
-                                    "kind": "capture_wrapper",
-                                    "path": str(wrapper),
-                                    "fingerprint": fingerprint_text(wrapper_text),
-                                    "file_created": True,
-                                }
-                            )
-            bundles = [change for change in changes if change["kind"] == "bundle"]
-            for bundle in bundles:
-                root = Path(bundle["path"])
-                for source in sorted(install_hooks.BUNDLE.rglob("*")):
-                    if source.is_file():
-                        target = root / source.relative_to(install_hooks.BUNDLE)
-                        text = self._read_text(target)
-                        if text is not None:
-                            changes.append(
-                                {
-                                    "kind": "bundle_file",
-                                    "path": str(target),
-                                    "fingerprint": fingerprint_text(text),
-                                    "file_created": self._file_created(target),
-                                }
-                            )
+            if client in HOOK_INSTALL_CLIENTS:
+                changes.extend(self._resource_changes())
             changes = [change for change in changes if self._managed(change, client=client)]
             self._record_created_dirs(changes)
             changed = self._refresh_fingerprints(client, name, changes) or changed

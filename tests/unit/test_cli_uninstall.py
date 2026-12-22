@@ -1221,7 +1221,7 @@ def test_blocked_cli_receives_no_untracked_changes_with_hooks_enabled(
     path = cli.codex_config_path() if failed_client == "codex" else cli.claude_config_path()
     path.parent.mkdir(exist_ok=True)
     path.write_text(
-        '[mcp_servers.loom]\ncommand = "user-command"\n' if failed_client == "codex" else '{invalid'
+        '[mcp_servers.loom]\ncommand = "user-command"\n' if failed_client == "codex" else "{invalid"
     )
     before = _snapshot(home)
     assert _install("--client", failed_client, "gemini", "--hook", "--no-record-sessions") == 1
@@ -1235,8 +1235,7 @@ def test_blocked_cli_receives_no_untracked_changes_with_hooks_enabled(
     tracked = {change["path"] for change in receipt["installs"]["gemini"]["changes"]}
     tracked.add(str(receipt_path))
     assert all(
-        str(home / name) in tracked
-        for name, text in after.items() if before.get(name) != text
+        str(home / name) in tracked for name, text in after.items() if before.get(name) != text
     )
 
 
@@ -1563,8 +1562,17 @@ def test_ambiguous_shared_hooks_remain_owned_after_named_client_removal(
 @pytest.mark.parametrize(
     "corruption",
     [
-        "entry", "changes-null", "change", "unknown-kind", "missing-path", "key-path",
-        "created-dirs", "created-sections", "fingerprint", "boolean", "client",
+        "entry",
+        "changes-null",
+        "change",
+        "unknown-kind",
+        "missing-path",
+        "key-path",
+        "created-dirs",
+        "created-sections",
+        "fingerprint",
+        "boolean",
+        "client",
     ],
 )
 def test_malformed_later_receipt_entry_blocks_all_mutation(
@@ -1607,7 +1615,9 @@ def test_malformed_later_receipt_entry_blocks_all_mutation(
 
 
 @pytest.mark.parametrize("client", ["cursor", "gemini"])
-def test_missing_hook_is_distinguished_from_recorded_unowned_siblings(home: Path, client: str) -> None:
+def test_missing_hook_is_distinguished_from_recorded_unowned_siblings(
+    home: Path, client: str
+) -> None:
     path = hooks.hook_config(client)
     event = hooks._EVENTS[client][0]
     mine: dict[str, object] = {"command": "echo mine", "matcher": "mine"}
@@ -1642,7 +1652,9 @@ def test_changed_hook_shape_keeps_receipt_and_dependencies(
     assert all(path.read_bytes() == content for path, content in dependencies.items())
 
 
-@pytest.mark.parametrize("field", ["nested_fingerprints", "command_fingerprints", "group_fingerprint"])
+@pytest.mark.parametrize(
+    "field", ["nested_fingerprints", "command_fingerprints", "group_fingerprint"]
+)
 def test_invalid_hook_receipt_metadata_blocks_external_cli_removal(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
 ) -> None:
@@ -1650,9 +1662,7 @@ def test_invalid_hook_receipt_metadata_blocks_external_cli_removal(
     assert _install("--client", "claude-code", "gemini", "--no-record-sessions") == 0
     receipt_path = home / ".loom/install-receipt.json"
     receipt = json.loads(receipt_path.read_text())
-    change = next(
-        c for c in receipt["installs"]["gemini"]["changes"] if c["kind"] == "hook_entry"
-    )
+    change = next(c for c in receipt["installs"]["gemini"]["changes"] if c["kind"] == "hook_entry")
     change[field] = {"invalid": True}
     receipt_path.write_text(json.dumps(receipt))
     before = _snapshot(home)
@@ -1672,7 +1682,9 @@ def test_failed_named_registration_refresh_does_not_rewrite_other_owners(
 ) -> None:
     _cli_home(home, tmp_path, monkeypatch)
     for name in ("one", "two"):
-        assert _install("--client", client, "--name", name, "--no-hook", "--no-record-sessions") == 0
+        assert (
+            _install("--client", client, "--name", name, "--no-hook", "--no-record-sessions") == 0
+        )
     receipt_path = home / ".loom/install-receipt.json"
     before = json.loads(receipt_path.read_text())
     found = {name: shutil.which(name) for name in ("node", "loom", "claude", "codex")}
@@ -1747,9 +1759,7 @@ def test_gemini_ambiguous_groups_can_be_retried_after_manual_disambiguation(
 
 def _complete_snapshot(root: Path) -> dict[str, bytes]:
     return {
-        str(path.relative_to(root)): path.read_bytes()
-        for path in root.rglob("*")
-        if path.is_file()
+        str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()
     }
 
 
@@ -1782,9 +1792,7 @@ def test_removal_keeps_commented_created_jsonc_sections(
     )
 
 
-@pytest.mark.parametrize(
-    "client", ["cursor", "gemini", "vscode", "zed", "opencode", "claude-code"]
-)
+@pytest.mark.parametrize("client", ["cursor", "gemini", "vscode", "zed", "opencode", "claude-code"])
 @pytest.mark.parametrize("value", [None, [], "user-value", 17])
 @pytest.mark.parametrize("mode", [[], ["--dry-run"], ["--diff"]])
 def test_invalid_mcp_parent_is_refused_without_any_writes(
@@ -2076,3 +2084,288 @@ def test_inline_parent_comments_and_unrelated_jsonc_bytes_survive_removal(
     path.write_bytes((prefix + member + suffix).encode())
     assert _uninstall("--all") == 0
     assert path.read_bytes() == (prefix + suffix).encode()
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_conflicting_cli_preview_uses_apply_client_plan(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    client: str,
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    path = cli.codex_config_path() if client == "codex" else cli.claude_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[mcp_servers.loom]\ncommand = "mine"\n' if client == "codex" else "{invalid")
+    before = _complete_snapshot(home)
+    capsys.readouterr()
+    assert _install("--client", client, "vscode", "--no-record-sessions", "--diff") == 1
+    preview = capsys.readouterr()
+    assert _complete_snapshot(home) == before
+    assert not log.exists()
+    assert str(home / ".loom/config.json") not in preview.out
+    assert str(cli.resolve_install_path("vscode")) in preview.out
+    assert _install("--client", client, "vscode", "--no-record-sessions") == 1
+    after = _complete_snapshot(home)
+    for name in set(after) - set(before):
+        assert str(home / name) in preview.out
+    assert not (home / ".loom/config.json").exists()
+    assert not log.exists()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"args": ["--header", "X-Custom: EXISTING-SECRET"]}',
+        '{"args": ["-H", /* note */ "X-Custom: EXISTING-SECRET"]}',
+        '{"args": ["--header=X-Custom: EXISTING-SECRET"]}',
+        '{"apiKey": /* comment */ "EXISTING-SECRET"}',
+        '{"apiKey": // comment\n "EXISTING-SECRET"}',
+        'args = ["--header", "X-Custom: EXISTING-SECRET"]\n',
+    ],
+)
+def test_phase3_credentials_are_redacted_in_unified_previews(text: str) -> None:
+    from server.cli.install_diff import redact_text, unified_diff
+
+    assert "EXISTING-SECRET" not in redact_text(text)
+    preview = unified_diff(Path("client.jsonc"), text, text + "\n")
+    assert "EXISTING-SECRET" not in preview
+    assert "<redacted>" in preview
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+@pytest.mark.parametrize("mode", ["dry-run", "missing", "error"])
+def test_cli_instructions_and_errors_redact_url_credentials(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    client: str,
+    mode: str,
+) -> None:
+    import subprocess
+
+    url = "https://user-private:pass-private@loom.test?token=query-private"
+    found = {"claude": "/fake/claude", "codex": "/fake/codex"}
+    monkeypatch.setattr(
+        shutil, "which", lambda name: None if mode == "missing" else found.get(name)
+    )
+    calls = []
+
+    def fail(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 1, stdout=url + "\n", stderr=url + "\n")
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    install = cli._install_codex_mcp if client == "codex" else cli._install_claude_code_mcp
+    assert install(server_url=url, name="loom", dry_run=mode == "dry-run", toolset="coding") == (
+        mode == "dry-run"
+    )
+    output = capsys.readouterr()
+    for secret in ("user-private", "pass-private", "query-private"):
+        assert secret not in output.out + output.err
+    if mode == "error":
+        assert calls and url.split("?")[0] in " ".join(calls[0])
+        assert "exited 1" in output.err
+    else:
+        assert not calls
+    assert not (home / ".loom/install-receipt.json").exists()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_codex_capture_failure_preserves_registration_and_independent_hook_writes(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    partial: bool,
+) -> None:
+    _cli_home(home, tmp_path, monkeypatch)
+    capture = cli._install_codex_capture
+
+    def fail(*args, **kwargs):
+        if kwargs["dry_run"]:
+            return capture(*args, **kwargs)
+        if partial:
+            capture(*args, **kwargs)
+        raise OSError("capture failed with " + TOKEN)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cli, "_install_codex_capture", fail)
+        assert _install("--client", "codex", "gemini", "--no-record-sessions") == 1
+    output = capsys.readouterr()
+    assert TOKEN not in output.out + output.err
+    receipt = json.loads((home / ".loom/install-receipt.json").read_text())
+    assert any(c["kind"] == "cli_server" for c in receipt["installs"]["codex"]["changes"])
+    assert json.loads(hooks.hook_config("gemini").read_text())["hooks"]["BeforeTool"]
+    tracked = {c["path"] for e in receipt["installs"].values() for c in e["changes"]}
+    assert all(
+        str(home / name) in tracked
+        for name in _complete_snapshot(home)
+        if name != ".loom/install-receipt.json"
+    )
+    # The fake Codex CLI appends on add, so retry capture without duplicating registration.
+    assert capture(
+        "https://loom.test",
+        TOKEN,
+        dry_run=False,
+        record_sessions=cli.RecordSessions(False, ["codex"]),
+    )
+    assert _uninstall("--all") == 0
+    assert not (home / ".loom/install-receipt.json").exists()
+
+
+@pytest.mark.parametrize("failure", ["self-test", "hook-write"])
+def test_partial_cursor_resources_are_receipted_and_removable(
+    home: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    before = _complete_snapshot(home)
+
+    def fail(*args, **kwargs):
+        raise hooks.HookInstallError("simulated hook failure")
+
+    with monkeypatch.context() as patch:
+        if failure == "self-test":
+            patch.setattr(hooks, "_cursor_self_test", fail)
+        else:
+            patch.setattr(hooks._Install, "_write", fail)
+        assert _install("--client", "cursor", "--record-sessions") == 1
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    changes = receipt["installs"]["cursor"]["changes"]
+    tracked = {c["path"] for c in changes}
+    assert any(c["kind"] == "bundle_file" for c in changes)
+    assert any(c["kind"] == "config_key" for c in changes)
+    for name in set(_complete_snapshot(home)) - set(before) - {".loom/install-receipt.json"}:
+        assert str(home / name) in tracked
+    if failure == "hook-write":
+        assert any(c["kind"] == "capture_wrapper" for c in changes)
+    snapshot = _complete_snapshot(home)
+    assert _uninstall("--all", "--diff") == 0
+    assert _complete_snapshot(home) == snapshot
+    assert _uninstall("--all") == 0
+    assert _complete_snapshot(home) == before
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    assert _uninstall("--all") == 0
+
+
+@pytest.mark.parametrize("client", ["vscode", "zed"])
+def test_existing_header_args_and_commented_secrets_do_not_leak_to_install_output(
+    home: Path, capsys: pytest.CaptureFixture[str], client: str
+) -> None:
+    path = cli.resolve_install_path(client)
+    path.parent.mkdir(parents=True)
+    section = "servers" if client == "vscode" else "context_servers"
+    secret = (
+        '"args": ["--header", "X-Custom: EXISTING-SECRET"]'
+        if client == "vscode"
+        else '"apiKey": /* comment */ "EXISTING-SECRET"'
+    )
+    path.write_text('{"' + section + '": {"mine": {' + secret + "}}}\n")
+    before = _complete_snapshot(home)
+    capsys.readouterr()
+    assert _install("--client", client, "--no-hook", "--diff") == 0
+    output = capsys.readouterr()
+    assert "EXISTING-SECRET" not in output.out + output.err
+    assert "<redacted>" in output.out
+    assert _complete_snapshot(home) == before
+
+
+@pytest.mark.parametrize("client", ["copilot", "cursor"])
+@pytest.mark.parametrize(
+    "metadata", ["missing", "invalid-json", "missing-version", "invalid-version"]
+)
+@pytest.mark.parametrize("mode", ["", "--dry-run", "--diff"])
+def test_unavailable_bundle_metadata_is_controlled_and_preserves_existing_ownership(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    client: str,
+    metadata: str,
+    mode: str,
+) -> None:
+    assert _install("--client", client, "--no-record-sessions") == 0
+    receipt_path = home / ".loom/install-receipt.json"
+    original = json.loads(receipt_path.read_text())["installs"][client]
+    bundle = tmp_path / "unavailable-bundle"
+    bundle.mkdir()
+    if metadata != "missing":
+        contents = {
+            "invalid-json": "{invalid",
+            "missing-version": "{}",
+            "invalid-version": '{"version": "../invalid"}',
+        }
+        (bundle / "code-hook.json").write_text(contents[metadata])
+    monkeypatch.setattr(hooks, "BUNDLE", bundle)
+    before = _complete_snapshot(home)
+    capsys.readouterr()
+    assert (
+        _install("--client", client, "vscode", "--no-record-sessions", *([mode] if mode else []))
+        == 1
+    )
+    output = capsys.readouterr()
+    assert f"ERROR ({client}):" in output.err
+    assert "bundle" in output.err
+    if mode:
+        assert _complete_snapshot(home) == before
+    else:
+        assert cli.resolve_install_path("vscode").is_file()
+        assert json.loads(receipt_path.read_text())["installs"][client] == original
+        for name, contents in before.items():
+            if name != ".loom/install-receipt.json":
+                assert (home / name).read_bytes() == contents
+
+
+@pytest.mark.parametrize("mode", ["", "--dry-run", "--diff"])
+def test_missing_bundle_on_first_install_keeps_independent_client_available(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    monkeypatch.setattr(hooks, "BUNDLE", tmp_path / "absent")
+    before = _complete_snapshot(home)
+    capsys.readouterr()
+    assert (
+        _install("--client", "cursor", "vscode", "--no-record-sessions", *([mode] if mode else []))
+        == 1
+    )
+    output = capsys.readouterr()
+    assert "ERROR (cursor): this loom has no code-hook bundle" in output.err
+    assert not hooks.bundles_dir().exists()
+    if mode:
+        assert _complete_snapshot(home) == before
+    else:
+        assert cli.resolve_install_path("vscode").is_file()
+        receipt = json.loads((home / ".loom/install-receipt.json").read_text())
+        assert set(receipt["installs"]) == {"cursor", "vscode"}
+        assert all(
+            c["kind"] == "mcp_entry" for e in receipt["installs"].values() for c in e["changes"]
+        )
+
+
+def test_completed_bundle_writes_stay_tracked_when_metadata_becomes_unavailable(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _complete_snapshot(home)
+
+    def fail_after_copy(*args, **kwargs):
+        patch.setattr(hooks, "BUNDLE", tmp_path / "absent")
+        raise hooks.HookInstallError("metadata disappeared after bundle copy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hooks, "_cursor_self_test", fail_after_copy)
+        assert _install("--client", "cursor", "--no-record-sessions") == 1
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    changes = receipt["installs"]["cursor"]["changes"]
+    tracked = {change["path"] for change in changes}
+    assert any(change["kind"] == "bundle_file" for change in changes)
+    assert any(change["kind"] == "config_key" for change in changes)
+    for name in set(_complete_snapshot(home)) - set(before) - {".loom/install-receipt.json"}:
+        assert str(home / name) in tracked
+    assert _uninstall("--all") == 0
+    assert _complete_snapshot(home) == before
