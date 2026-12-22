@@ -465,7 +465,8 @@ async def window_stats_many(
 _CHECKPOINT_COLUMNS = (
     "window_start, window_end, row_count, toString(rows_digest) AS rows_digest, "
     "toString(prev_checkpoint_hash) AS prev_checkpoint_hash, "
-    "toString(checkpoint_hash) AS checkpoint_hash, receipt_count, receipts_digest, note, key_id"
+    "toString(checkpoint_hash) AS checkpoint_hash, receipt_count, receipts_digest, note, key_id, "
+    "receipts_chain"
 )
 
 
@@ -481,6 +482,7 @@ def _checkpoint(r: dict[str, Any]) -> Checkpoint:
         receipts_digest=str(r.get("receipts_digest") or ""),
         note=str(r.get("note") or ""),
         key_id=str(r.get("key_id") or ""),
+        receipts_chain=str(r.get("receipts_chain") or ""),
     )
 
 
@@ -546,6 +548,19 @@ async def chain_position(window_start: datetime, *, ch: _CHClient | None = None)
         params={"ws": window_start},
     )
     return int((row or {}).get("n") or 0) + 1
+
+
+async def receipts_chain_before(window_start: datetime, *, ch: _CHClient | None = None) -> str:
+    """The newest receipt chain of a window starting before `window_start` ('' for none):
+    the one the receipt chain at that window links to (`audit_chain.receipt_links`)."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        "SELECT receipts_chain FROM loom.audit_checkpoints "
+        "WHERE window_start < {ws:DateTime} AND receipts_chain != '' "
+        "ORDER BY window_start DESC LIMIT 1",
+        params={"ws": window_start},
+    )
+    return str((row or {}).get("receipts_chain") or "")
 
 
 async def insert_checkpoint(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:

@@ -189,6 +189,29 @@ async def test_a_window_past_the_bound_reads_the_same_by_hash_bucket(
 
 
 @pytest.mark.asyncio
+async def test_a_window_whose_one_statement_fails_is_read_again_by_bucket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A window grown far past the seal before it can fail one grouped statement: it is
+    read again one hash bucket at a time, to the same seal, before the pass gives up its
+    receipts."""
+    ch = _Counted(tmp_path)
+    await _fill(ch)
+    (whole,) = await _sealed(ch, [0])
+    read = ch.query_all
+
+    async def _grouped_fails(sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        if "{b:String}" not in sql:
+            raise RuntimeError("memory limit exceeded")
+        return await read(sql, params, **kw)
+
+    monkeypatch.setattr(ch, "query_all", _grouped_fails)
+    ch.reads = 0
+    assert await _sealed(ch, [0]) == [whole]
+    assert ch.reads == len(chain.BUCKETS)
+
+
+@pytest.mark.asyncio
 async def test_a_receipt_moved_to_the_next_window_breaks_both(tmp_path: Path) -> None:
     """A receipt's time is in its hash: moved into the next window, it is a deletion from
     its own window and a late insert into the next."""

@@ -2,13 +2,17 @@
 -- (server/insights/domain/audit_chain.py). Each checkpoint gains the count and digest of
 -- the window's receipt hashes in both receipt tables ('' = the stream not sealed, as every
 -- row written before this file and by the previous build), the signed note over the
--- checkpoint ('' = unsigned) and the id of the audit key that signed it. checkpoint_hash
--- keeps its formula, so the previous build recounts and chains a row this build sealed.
+-- checkpoint ('' = unsigned), the id of the audit key that signed it, and the receipt
+-- chain, a hash over its receipt seal and the newest receipt chain before it, which the
+-- note signs so a later note vouches for every earlier receipt seal ('' = written by the
+-- previous build). checkpoint_hash keeps its formula, so the previous build recounts and
+-- chains a row this build sealed.
 ALTER TABLE loom.audit_checkpoints
     ADD COLUMN IF NOT EXISTS `receipt_count` UInt64 DEFAULT 0,
     ADD COLUMN IF NOT EXISTS `receipts_digest` String DEFAULT '',
     ADD COLUMN IF NOT EXISTS `note` String DEFAULT '',
-    ADD COLUMN IF NOT EXISTS `key_id` String DEFAULT '';
+    ADD COLUMN IF NOT EXISTS `key_id` String DEFAULT '',
+    ADD COLUMN IF NOT EXISTS `receipts_chain` String DEFAULT '';
 
 -- The removals a recount reads as lawful. An erasure writes one `erased` marker per receipt
 -- it deletes, with the record's own time and hash, before the delete; the verifier writes

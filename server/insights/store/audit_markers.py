@@ -11,10 +11,15 @@ The `ts` bounds are in PREWHERE, so the hashed columns are read only for granule
 a record of the range. The window just closed lies in the newest, small parts, so a seal
 reads little; once merges have joined a month's parts, the table's key scatters any
 window over the whole month, and each statement reads the receipts of the months its
-windows touch. A seal is one statement (one per hash bucket after a window sealed past
-`ONE_PASS_MAX`) and a recount one per run, at most `RECOUNT_MAX_RUNS` runs a verifier
-pass, so a pass reads such a month a bounded number of times
-(`tests/unit/test_audit_receipt_stats.py` measures it).
+windows touch (`tests/unit/test_audit_receipt_stats.py` measures it). So a verifier pass
+reads such a month once per statement:
+
+- the recount, one statement per run, at most `RECOUNT_MAX_RUNS` runs, and 16 for a run
+  of one window sealed past `ONE_PASS_MAX`, read by hash bucket;
+- the seal, one statement per window sealed: one window a pass, the one just closed, but
+  up to `audit_checkpoint_max_seal_per_pass` in a pass that catches up, and 16 for a
+  window read by hash bucket (after a seal past `ONE_PASS_MAX`, with no receipt seal
+  before it, or after its one statement failed).
 """
 
 from __future__ import annotations
@@ -95,10 +100,21 @@ async def receipt_seal(
 ) -> chain.ReceiptObs:
     """The receipt stream of one window as the seal digests it: one statement, or one per
     hash bucket when the newest receipt seal before it (`expected`) held more than
-    `ONE_PASS_MAX` records or there is none (`seal_bucketed`)."""
+    `ONE_PASS_MAX` records or there is none (`seal_bucketed`). A window read in one
+    statement that fails, such as one grown far past the seal before it, is read again by
+    bucket."""
+    ch = ch or _default_client()
     params = {"ws": window_start, "we": window_end, "ends": [window_end]}
-    stats = await _stats(params, bucketed=chain.seal_bucketed(expected), ch=ch or _default_client())
-    return chain.receipt_obs(stats.get(1, []))
+    if not chain.seal_bucketed(expected):
+        try:
+            return chain.receipt_obs((await _stats(params, bucketed=False, ch=ch)).get(1, []))
+        except Exception as e:  # noqa: BLE001 — a window past one statement's memory is read by bucket
+            log.warning(
+                "audit chain: window %s read again by hash bucket: %s",
+                window_start.isoformat(),
+                type(e).__name__,
+            )
+    return chain.receipt_obs((await _stats(params, bucketed=True, ch=ch)).get(1, []))
 
 
 async def receipt_stats_many(
@@ -129,14 +145,8 @@ async def receipt_stats_many(
 
 async def receipts_from(*, ch: _CHClient | None = None) -> datetime | None:
     """When the receipt stream starts (`RECEIPTS_FROM_SQL`); None when the ledger holds no
-    row or cannot be read, so a pass seals no receipts rather than a window it cannot
-    place."""
-    try:
-        row = await (ch or _default_client()).query_one(chain.RECEIPTS_FROM_SQL)
-    except Exception as e:  # noqa: BLE001 — an unread ledger seals no receipts this pass
-        log.warning("audit chain: the migration ledger read failed: %s", type(e).__name__)
-        return None
-    return chain.stream_start(row)
+    row for it."""
+    return chain.stream_start(await (ch or _default_client()).query_one(chain.RECEIPTS_FROM_SQL))
 
 
 async def expiry_coverage(*, ch: _CHClient | None = None) -> dict[str, datetime | None]:

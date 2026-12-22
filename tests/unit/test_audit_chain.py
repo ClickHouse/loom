@@ -330,26 +330,80 @@ def test_the_checkpoint_hash_leaves_out_the_receipt_seal_and_the_note() -> None:
     assert chain.recomputes(sealed) and svc.chain_breaks([sealed]) == []
 
 
+def _chained(*cps: svc.Checkpoint, before: str = "") -> list[svc.Checkpoint]:
+    """`cps` with their receipt chains, as the verifier seals them."""
+    out = []
+    for cp in cps:
+        cp = replace(cp, receipts_chain=chain.receipts_chain(before, cp))
+        out.append(cp)
+        before = cp.receipts_chain
+    return out
+
+
+def _three(**b: Any) -> list[svc.Checkpoint]:
+    """Three chained windows, the middle one sealed with `b`."""
+    a = _cp(T0)
+    mid = _cp(T0 + timedelta(hours=1), prev=a.checkpoint_hash, **b)
+    return _chained(a, mid, _cp(T0 + timedelta(hours=2), prev=mid.checkpoint_hash))
+
+
 def test_a_later_signature_covers_the_windows_chained_to_it() -> None:
-    a = _cp(T0)
-    b = _cp(T0 + timedelta(hours=1), prev=a.checkpoint_hash)
-    c = _cp(T0 + timedelta(hours=2), prev=b.checkpoint_hash)
-    assert chain.covered_by_signature([a, b, c], ["none", "none", "ok"]) == [True, True, False]
-    assert chain.covered_by_signature([a, b, c], ["none", "none", "none"]) == [False] * 3
+    a, b, c = _three()
+    links = chain.receipt_links([a, b, c], "")
+    assert links == [True] * 3
+    assert chain.covered_by_signature([a, b, c], ["none", "none", "ok"], links) == [
+        True,
+        True,
+        False,
+    ]
+    assert chain.covered_by_signature([a, b, c], ["none", "none", "none"], links) == [False] * 3
     broken = replace(c, prev_checkpoint_hash="f" * 64)
-    assert chain.covered_by_signature([a, b, broken], ["none", "none", "ok"]) == [False] * 3
-    assert chain.covered_by_signature([a, b, c], ["none", "ok", "none"]) == [True, False, False]
-    assert chain.covered_by_signature([], []) == []
+    assert chain.covered_by_signature([a, b, broken], ["none", "none", "ok"], links) == [False] * 3
+    assert chain.covered_by_signature([a, b, c], ["none", "ok", "none"], links) == [
+        True,
+        False,
+        False,
+    ]
+    assert chain.covered_by_signature([], [], []) == []
 
 
-def test_a_later_signature_never_vouches_for_a_receipt_seal() -> None:
-    """A note signs `checkpoint_hash`, which leaves out the receipt seal, so a later note
-    vouches for an unsigned window's audit fields only: a receipt-sealed window is never
-    covered, though the link through it still carries coverage to the windows before."""
-    a = _cp(T0)
-    b = _cp(T0 + timedelta(hours=1), receipts=3, digest="e" * 64, prev=a.checkpoint_hash)
-    c = _cp(T0 + timedelta(hours=2), prev=b.checkpoint_hash)
-    assert chain.covered_by_signature([a, b, c], ["none", "none", "ok"]) == [True, False, False]
+def test_a_later_signature_vouches_for_the_receipt_seals_chained_to_it() -> None:
+    """A note signs the receipt chain, which chains every earlier receipt seal as
+    `checkpoint_hash` chains the audit fields: an unsigned window that sealed receipts is
+    covered too, and a seal blanked or rewritten breaks a link, so no window before it is
+    covered and the break is reported."""
+    sealed = _three(receipts=3, digest="e" * 64)
+    links = chain.receipt_links(sealed, "")
+    assert links == [True] * 3
+    assert chain.covered_by_signature(sealed, ["none", "none", "ok"], links) == [
+        True,
+        True,
+        False,
+    ]
+    a, b, c = sealed
+    for forged in (
+        [a, replace(b, receipts_digest=""), c],  # the seal blanked: its own link breaks
+        [a, replace(b, receipts_digest="", receipts_chain=""), c],  # with it the next one's
+        [a, replace(b, receipts_digest="f" * 64), c],
+    ):
+        links = chain.receipt_links(forged, "")
+        assert links.count(False) == 1
+        assert chain.covered_by_signature(forged, ["none", "none", "ok"], links) == [False] * 3
+
+
+def test_the_receipt_chain_goes_on_past_a_window_the_previous_build_sealed() -> None:
+    """A window the previous build sealed holds no receipt chain and no receipt seal: the
+    next window chains to the one before it, and so links, from the anchor before the
+    first window too."""
+    a, b, c = _three(receipts=3, digest="e" * 64)
+    older = _cp(c.window_end, prev=c.checkpoint_hash)
+    (d,) = _chained(_cp(older.window_end, prev=older.checkpoint_hash), before=c.receipts_chain)
+    assert chain.receipt_links([b, c, older, d], a.receipts_chain) == [True] * 4
+    assert chain.receipts_chain_tip([b, c, older], "") == c.receipts_chain
+    assert chain.receipts_chain_tip([older], a.receipts_chain) == a.receipts_chain
+    assert chain.receipt_links([b, c, older, d], "") == [False, True, True, True]
+    # a receipt seal with no chain is no previous build's
+    assert chain.receipt_links([replace(b, receipts_chain="")], a.receipts_chain) == [False]
 
 
 # ----------------------------------------------------------------------
@@ -358,10 +412,14 @@ def test_a_later_signature_never_vouches_for_a_receipt_seal() -> None:
 
 
 def test_the_note_text_names_the_window_its_position_and_both_seals() -> None:
-    cp = _cp(T0, receipts=4, digest="e" * 64)
+    (cp,) = _chained(_cp(T0, receipts=4, digest="e" * 64), before="c" * 64)
+    assert (
+        cp.receipts_chain
+        == hashlib.sha256(f"{'c' * 64}\n1796119200\n4\n{'e' * 64}\n".encode()).hexdigest()
+    )
     assert chain.note_text(cp, 7) == (
         "loom-audit-checkpoint/v1\n1796119200\n1796122800\n7\n"
-        f"{cp.checkpoint_hash}\n4\n{'e' * 64}\n"
+        f"{cp.checkpoint_hash}\n4\n{'e' * 64}\n{cp.receipts_chain}\n"
     )
     # no receipt seal: no blank line inside the text
     assert "\n\n" not in chain.note_text(_cp(T0), 1)
@@ -396,8 +454,8 @@ def test_a_note_verifies_under_the_key_it_names_and_for_this_window_only(digest:
     assert chain_app.signature(signed, 4, keys) == "bad"  # another position
     assert chain_app.signature(replace(signed, key_id="kid2"), 3, keys) == "bad"
     assert chain_app.signature(replace(signed, key_id="gone"), 3, keys) == "bad"
-    forged = replace(signed, receipt_count=5)
-    assert chain_app.signature(forged, 3, keys) == "bad"
+    assert chain_app.signature(replace(signed, receipt_count=5), 3, keys) == "bad"
+    assert chain_app.signature(replace(signed, receipts_chain="f" * 64), 3, keys) == "bad"
     by_other = replace(signed, note=_signed(chain.note_text(cp, 3), k2))
     assert chain_app.signature(by_other, 3, keys) == "bad"
     assert chain_app.signature(cp, 3, keys) == "none"
@@ -474,7 +532,7 @@ def test_notes_verify_after_a_reseal_restore_and_a_rotation(
     assert [chain_app.signature(cp, seq, keys) for seq, cp in enumerate((a, b, c), 1)] == ["ok"] * 3
 
 
-def _c2sp_verify(note: str, vkey: str) -> bool:
+def _signed_note_verify(note: str, vkey: str) -> bool:
     """A signed note checked as the signed-note format reads it, with nothing of
     `server.core.audit_keys`: the verifier key's name, key hash and Ed25519 key; the text up
     to the last blank line; a signature line by that name whose first four bytes are the
@@ -510,7 +568,7 @@ def test_a_checkpoint_note_verifies_under_an_independent_signed_note_verifier(
     signed = _fresh(chain_app.sign(cp, 5))
     keys = _fresh(chain_app.public_keys())
     assert keys is not None
-    assert _c2sp_verify(signed.note, keys[signed.key_id])
+    assert _signed_note_verify(signed.note, keys[signed.key_id])
     assert signed.note.startswith(chain.note_text(cp, 5) + "\n")
     altered = signed.note.replace(f"\n5\n{cp.checkpoint_hash}", f"\n6\n{cp.checkpoint_hash}")
-    assert altered != signed.note and not _c2sp_verify(altered, keys[signed.key_id])
+    assert altered != signed.note and not _signed_note_verify(altered, keys[signed.key_id])

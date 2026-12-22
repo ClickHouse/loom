@@ -2,14 +2,16 @@
 
 For every checkpoint of the range it recounts both streams as the audit verifier does
 (the audit rows, and the read receipts with their erased markers), checks the note under
-the audit key's history and the links between checkpoints, and recomputes each audit
-row's hash, which a rewrite that kept its stored hash would otherwise pass. It prints one
-state per window and never a row count, digest, org, namespace or person. An unsigned
-window with no receipt seal is `covered` once a later signed checkpoint chains over it.
+the audit key's history and the links between checkpoints, of `checkpoint_hash` and of
+the receipt chain, and recomputes each audit row's hash, which a rewrite that kept its
+stored hash would otherwise pass. It prints one state per window and never a row count,
+digest, org, namespace or person. An unsigned window is `covered` once a later signed
+checkpoint chains over it through both links; a window from the receipt stream's start
+that holds no receipt seal is `unsealed`, whose receipts no seal protects.
 
-Exit codes: 0 every window verified, unsigned or covered; 1 a break, the first named on
-stderr; 2 unreadable input (bad arguments, no database, a failed query, an unreadable key
-history).
+Exit codes: 0 every window verified, unsigned, covered or unsealed; 1 a break, the first
+named on stderr; 2 unreadable input (bad arguments, no database, a failed query, an
+unreadable key history).
 
 `server.cli.app.main` routes `loom compliance verify-chain` here before the SDK's
 commands, so the route holds if the SDK comes to name `compliance` too.
@@ -47,7 +49,7 @@ VERIFY_HELP: Final = (
     "Recount every audit checkpoint window of a range (the audit rows and the read "
     "receipts), check each signed note and link, and recompute every audit row's hash; "
     "one state per window, never a count or digest. Exit 0 when every window is verified, "
-    "unsigned or covered, 1 on a break, 2 when the chain cannot be read."
+    "unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read."
 )
 _READS: Final = "reads the audit chain of every org"
 
@@ -176,28 +178,38 @@ async def check(start: datetime, end: datetime, ch: _CHClient) -> list[WindowRep
     keys = await chain_app.public_keys()
     if keys is None:
         raise KeyHistoryUnreadable("the audit key history could not be read")
-    before = await audit_repo.latest_checkpoints(1, before=checkpoints[0].window_start, ch=ch)
+    first_start = checkpoints[0].window_start
+    before = await audit_repo.latest_checkpoints(1, before=first_start, ch=ch)
+    receipts_before = await audit_repo.receipts_chain_before(first_start, ch=ch)
+    receipts_from = await audit_markers.receipts_from(ch=ch)
     coverage = await audit_markers.expiry_coverage(ch=ch)
-    first = await audit_repo.chain_position(checkpoints[0].window_start, ch=ch)
+    first = await audit_repo.chain_position(first_start, ch=ch)
     receipts = await audit_markers.receipt_stats_many(checkpoints, ch=ch)
     recounted = await chain_app.recount(checkpoints, first, keys, coverage, receipts, ch=ch)
-    sigs = [r.signature for r in recounted]
-    covered = [False] * len(checkpoints)
+    ahead: list[Checkpoint] = []
+    ahead_sigs: list[chain.Signature] = []
     if any(r.verdict.state == "unsigned" for r in recounted):
         ahead, ahead_sigs = await _ahead_signatures(end, recounted[-1].seq + 1, keys, ch)
-        covered = chain.covered_by_signature([*checkpoints, *ahead], [*sigs, *ahead_sigs])[
-            : len(checkpoints)
-        ]
+    every = [*checkpoints, *ahead]
+    receipt_links = chain.receipt_links(every, receipts_before)
+    covered = chain.covered_by_signature(
+        every, [*(r.signature for r in recounted), *ahead_sigs], receipt_links
+    )
     links = {b["window_start"] for b in chain_breaks([*before, *checkpoints])}
     modified = await _modified(checkpoints, ch)
     out = []
-    for r, is_covered in zip(recounted, covered, strict=True):
+    n = len(checkpoints)
+    for r, is_covered, receipts_linked in zip(
+        recounted, covered[:n], receipt_links[:n], strict=True
+    ):
         cp, verdict = r.cp, r.verdict
         found = [(b["kind"], b["stream"]) for b in verdict.breaks if b["kind"] != "signature"]
         if cp.window_start in modified:
             found.append(("modification", "audit"))
         if cp.window_start.isoformat() in links:
             found.append(("chain", ""))
+        if not receipts_linked:
+            found.append(("chain", "receipts"))
         if r.signature == "bad":
             found.append(("signature", ""))
         if found:
@@ -206,12 +218,18 @@ async def check(start: datetime, end: datetime, ch: _CHClient) -> list[WindowRep
         state: chain.WindowState = (
             "covered" if verdict.state == "unsigned" and is_covered else verdict.state
         )
-        out.append(
-            WindowReport(
-                cp.window_start, cp.window_end, state, lawful=tuple(sorted(verdict.removals))
-            )
-        )
+        stream = ""
+        if state != "unsigned" and _unsealed(cp, receipts_from):
+            state, stream = "unsealed", "receipts"
+        lawful = tuple(sorted(verdict.removals))
+        out.append(WindowReport(cp.window_start, cp.window_end, state, stream, lawful))
     return out
+
+
+def _unsealed(cp: Checkpoint, receipts_from: datetime | None) -> bool:
+    """The window lies from the receipt stream's start but holds no receipt seal: it was
+    sealed while an older build still served, or its receipts could not be read."""
+    return receipts_from is not None and cp.window_start >= receipts_from and not cp.receipts_digest
 
 
 def _iso(t: datetime) -> str:
@@ -219,7 +237,7 @@ def _iso(t: datetime) -> str:
 
 
 def _line(w: WindowReport) -> str:
-    detail = w.stream if w.broken else ", ".join(w.lawful)
+    detail = w.stream or ", ".join(w.lawful)
     return f"{_iso(w.start)}..{_iso(w.end)} {w.state}" + (f" ({detail})" if detail else "")
 
 

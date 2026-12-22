@@ -38,6 +38,7 @@ from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import (
     census,
     hold_waits,
+    removal_markers,
     speaker_code_rows,
     steps_living_documents,
     steps_memory,
@@ -419,6 +420,31 @@ async def _provisioning_decision(client: _SettingsRecorder) -> None:
     assert "loom.sso_links" in client.sent[-1][0]
 
 
+async def _receipt_marking(client: _SettingsRecorder) -> None:
+    """The statements that decide which receipts an erasure marks before it deletes them:
+    the receipt stream's start, the months holding such receipts and each month's insert
+    of their markers."""
+
+    async def start(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
+        client._record(sql, settings)
+        return {"applied_at": datetime(2026, 1, 1)}
+
+    async def months(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
+        client._record(sql, settings)
+        return [{"m": 202601}]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_one", start)
+        patch.setattr(client, "query_all", months)
+        await removal_markers.mark_erased(
+            "loom.read_receipts",
+            "org = {org:String}",
+            {"org": "acme"},
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert client.sent[-1][0].startswith("INSERT INTO loom.audit_removal_markers")
+
+
 async def _scim_deactivation(client: _SettingsRecorder) -> None:
     """The SCIM deactivation check of one address under the ClickHouse authority, whose
     row refuses the address."""
@@ -662,6 +688,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "org deletion count": _org_deletion_count,
     "repository add registry read": _repo_add_registry_read,
+    "erased receipt markers": _receipt_marking,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
     # A person's consent to a bot, by bot and person and by its whole key, the consents a

@@ -134,11 +134,12 @@ async def run_checkpoints(
 
     Once every live process runs the chain's migration, no build that deletes receipts
     without marking them is left: a window from the receipt stream's start then seals its
-    receipts too, and, with the audit key loaded, carries a signed note. The receipt
-    stream never stalls the audit chain: a window whose receipts cannot be read is sealed
-    on its audit rows alone, and a failed receipt recount leaves the recounted windows
-    classified on theirs. A pass recounts the receipts of the newest `RECOUNT_MAX_RUNS`
-    runs of windows. Each pass also advances the expiry coverage of both streams
+    receipts too, and, with the audit key loaded, carries a signed note. Every window
+    chains its receipt seal (`receipts_chain`), which the note signs. The receipt stream
+    never stalls the audit chain: a window whose receipts cannot be read is sealed on its
+    audit rows alone, and a failed receipt recount leaves the recounted windows classified
+    on theirs. A pass recounts the receipts of the newest `RECOUNT_MAX_RUNS` runs of
+    windows. Each pass also advances the expiry coverage of both streams
     (`audit_markers.write_expired`) and drops the erased markers the receipt stream's
     coverage has reached. The chain's gauges are set from the recount this leg made, and
     stand between the passes that skip it."""
@@ -155,13 +156,20 @@ async def run_checkpoints(
     kw = {"ch": ch} if ch is not None else {}
     fleet = await machines.fleet_at(ch or get_client(), chain_mod.AUDIT_CHAIN_MIGRATION)
     signing = fleet and await audit_keys.ready()
-    receipts_from = await audit_markers.receipts_from(**kw) if fleet else None
+    receipts_from = await _receipts_from(**kw) if fleet else None
     chain = await audit_repo.latest_checkpoints(max(cfg.verify_windows, 1), **kw)
     coverage = await audit_markers.expiry_coverage(**kw)
     keys = await chain_app.public_keys() if any(cp.note for cp in chain) else {}
     # --- verify what is already sealed -----------------------------------
     for brk in svc.chain_breaks(chain):
         result.checkpoint_breaks.append({**brk, "kind": "chain"})
+    before = await audit_repo.receipts_chain_before(chain[0].window_start, **kw) if chain else ""
+    for cp, holds in zip(chain, chain_mod.receipt_links(chain, before), strict=True):
+        if not holds:
+            start = cp.window_start.isoformat()
+            result.checkpoint_breaks.append(
+                {"window_start": start, "kind": "chain", "stream": "receipts"}
+            )
     first = await audit_repo.chain_position(chain[0].window_start, **kw) if chain else 1
     recounted_receipts = await _recount_receipts(chain, result, **kw)
     recounted = await chain_app.recount(chain, first, keys, coverage, recounted_receipts, **kw)
@@ -180,6 +188,7 @@ async def run_checkpoints(
     prev_hash = chain[-1].checkpoint_hash if chain else ""
     # The newest receipt seal, which tells how to read the next window (`seal_bucketed`).
     expected = chain[-1].receipt_count if chain and chain[-1].receipts_digest else None
+    tip = chain_mod.receipts_chain_tip(chain, before)
     first_ts = None if chain else await audit_repo.earliest_audit_ts(**kw)
     for ws, we in svc.windows_to_seal(
         last_end,
@@ -207,6 +216,8 @@ async def run_checkpoints(
                 result.receipts_sealed += receipts.count
                 metrics.record_receipts_sealed(receipts.count)
         expected = cp.receipt_count if cp.receipts_digest else None
+        cp = replace(cp, receipts_chain=chain_mod.receipts_chain(tip, cp))
+        tip = cp.receipts_chain
         if signing:
             cp = await chain_app.sign(cp, seq)
         await audit_repo.insert_checkpoint(
@@ -221,6 +232,7 @@ async def run_checkpoints(
                 "receipts_digest": cp.receipts_digest,
                 "note": cp.note,
                 "key_id": cp.key_id,
+                "receipts_chain": cp.receipts_chain,
                 "created_at": now,
             },
             **kw,
@@ -232,8 +244,22 @@ async def run_checkpoints(
         try:
             await audit_markers.drop_covered_erased(expired["receipts"], **kw)
         except Exception as e:  # noqa: BLE001 — the next advance drops them, their TTL at last
-            log.warning("audit chain: the covered erased markers were not dropped: %s", e)
+            log.warning(
+                "audit chain: the covered erased markers were not dropped: %s", type(e).__name__
+            )
             pass_context.note_failure(e, "erased marker drop")
+
+
+async def _receipts_from(*, ch: Any = None) -> datetime | None:
+    """When the receipt stream starts; None when the migration ledger cannot be read, so
+    the pass seals no receipts rather than a window it cannot place."""
+    from server.insights.store import audit_markers
+
+    try:
+        return await audit_markers.receipts_from(ch=ch)
+    except Exception as e:  # noqa: BLE001 — an unread ledger seals no receipts this pass
+        log.warning("audit chain: the migration ledger read failed: %s", type(e).__name__)
+        return None
 
 
 async def _recount_receipts(

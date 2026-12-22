@@ -411,7 +411,8 @@ CREATE TABLE IF NOT EXISTS loom.audit_checkpoints
     `receipt_count` UInt64 DEFAULT 0,
     `receipts_digest` String DEFAULT '',
     `note` String DEFAULT '',
-    `key_id` String DEFAULT ''
+    `key_id` String DEFAULT '',
+    `receipts_chain` String DEFAULT ''
 )
 ENGINE = MergeTree
 ORDER BY window_start

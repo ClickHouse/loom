@@ -43,6 +43,9 @@ class Checkpoint:
     # The signed note over the checkpoint and the key that signed it; '' when unsigned.
     note: str = ""
     key_id: str = ""
+    # The receipt seals chained up to this one (`audit_chain.receipts_chain`), which the
+    # note signs; '' when the previous build sealed the window.
+    receipts_chain: str = ""
 
 
 def floor_window(ts: datetime, window_seconds: int) -> datetime:

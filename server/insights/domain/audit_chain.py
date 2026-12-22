@@ -8,7 +8,9 @@ the seal read. The verifier writes an expired marker per stream one day before r
 drops a window's records; a window ending at or before it is covered, and a recount there
 reads fewer records as lawful. Once every live process runs `AUDIT_CHAIN_MIGRATION` and
 the audit key is loaded, each checkpoint carries a signed note over its fields and its
-position in the chain.
+position in the chain. `checkpoint_hash`, which the previous build computes too, chains
+the audit fields of every earlier window; the receipt chain (`receipts_chain`) chains the
+receipt seals the same way, so a note vouches for both streams of every window before it.
 
 Pure helpers: the record hash and the receipt seal's digest (their SQL mirrors), the note
 text, how a recount is classified and how a recount is split into statements. Statements
@@ -114,9 +116,11 @@ RECEIPTS_FROM_SQL: Final = (
 # each (about 650 MB at the bound); a receipt window sealed past it is read one hash bucket
 # at a time
 ONE_PASS_MAX: Final = 2_000_000
-# not a setting: the receipt runs (`runs`) one verifier pass recounts, the newest first, so a
-# pass reads a merged month at most this many times (16 for a window sealed past
-# ONE_PASS_MAX, read by hash bucket); `loom compliance verify-chain` recounts the rest
+# not a setting: the receipt runs (`runs`) one verifier pass recounts, the newest first, so
+# its recount reads a merged month once a run, 16 times for a run of one window sealed past
+# ONE_PASS_MAX (read by hash bucket). Contiguous windows are all recounted while they hold
+# at most twice ONE_PASS_MAX, since each two neighbouring runs hold more than it;
+# `loom compliance verify-chain` recounts the rest
 RECOUNT_MAX_RUNS: Final = 4
 # not a setting: an expired marker is written this long before retention may drop the
 # window's first part, so coverage always precedes the drop
@@ -136,6 +140,7 @@ WindowState = Literal[
     "verified",
     "unsigned",
     "covered",
+    "unsealed",
     "deletion",
     "modification",
     "late_insert",
@@ -232,14 +237,48 @@ def runs(
     return out
 
 
+def receipts_chain(prev: str, cp: Checkpoint) -> str:
+    """The receipt chain at `cp`: SHA-256 over the newest receipt chain before it (`prev`,
+    '' for none), its window and its receipt seal, as `checkpoint_hash` chains the audit
+    fields. A note signs it, so the note vouches for the receipt seal of every earlier
+    window."""
+    text = f"{prev}\n{epoch(cp.window_start)}\n{cp.receipt_count}\n{cp.receipts_digest or '-'}\n"
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def receipt_links(chain: Sequence[Checkpoint], before: str) -> list[bool]:
+    """For each checkpoint of `chain` (in order), whether its receipt chain is the one its
+    receipt seal and the newest receipt chain before it give, `before` being the newest
+    one before the first. A checkpoint the previous build sealed holds none, and no
+    receipt seal: the chain goes on past it, so blanking a checkpoint's receipt chain
+    breaks the next link."""
+    out: list[bool] = []
+    prev = before
+    for cp in chain:
+        if not cp.receipts_chain:
+            out.append(not cp.receipts_digest)
+            continue
+        out.append(cp.receipts_chain == receipts_chain(prev, cp))
+        prev = cp.receipts_chain
+    return out
+
+
+def receipts_chain_tip(chain: Sequence[Checkpoint], before: str) -> str:
+    """The newest receipt chain of `chain`, else `before`: the one the next window's
+    chains to."""
+    return next((cp.receipts_chain for cp in reversed(chain) if cp.receipts_chain), before)
+
+
 def note_text(cp: Checkpoint, seq: int) -> str:
     """The text a checkpoint's note signs: the window, its 1-based position in the chain,
-    the checkpoint hash (which chains every earlier window) and the receipt seal. A window
-    with no receipt seal reads `-` for its digest, so the text holds no blank line, which
-    would end it for a reader that splits a note at its first blank line."""
+    the checkpoint hash (which chains every earlier window's audit fields), the receipt
+    seal and the receipt chain (which chains every earlier window's receipt seal). A field
+    with no value reads `-`, so the text holds no blank line, which would end it for a
+    reader that splits a note at its first blank line."""
     return (
         f"{NOTE_HEADER}\n{epoch(cp.window_start)}\n{epoch(cp.window_end)}\n{seq}\n"
         f"{cp.checkpoint_hash}\n{cp.receipt_count}\n{cp.receipts_digest or '-'}\n"
+        f"{cp.receipts_chain or '-'}\n"
     )
 
 
@@ -270,22 +309,23 @@ def recomputes(cp: Checkpoint) -> bool:
 
 
 def covered_by_signature(
-    chain: Sequence[Checkpoint], signatures: Sequence[Signature]
+    chain: Sequence[Checkpoint], signatures: Sequence[Signature], links: Sequence[bool]
 ) -> list[bool]:
     """For each checkpoint of `chain` (in order), whether a later signed one ('ok') vouches
-    for every field it sealed: each link from this one to it holds, and it sealed no
-    receipts. A note signs its `checkpoint_hash`, which chains the audit fields of every
-    earlier window but not their receipt seals, so only a window's own note vouches for
-    its receipts."""
+    for every field it sealed: each link from this one to it holds, of `checkpoint_hash`
+    and of the receipt chain (`links`, from `receipt_links`)."""
     out = [False] * len(chain)
     reachable = bool(chain) and signatures[-1] == "ok"  # from the next checkpoint on
     for i in range(len(chain) - 2, -1, -1):
         nxt = chain[i + 1]
-        linked = (
-            reachable and nxt.prev_checkpoint_hash == chain[i].checkpoint_hash and recomputes(nxt)
+        out[i] = (
+            reachable
+            and links[i]
+            and links[i + 1]
+            and nxt.prev_checkpoint_hash == chain[i].checkpoint_hash
+            and recomputes(nxt)
         )
-        out[i] = linked and not chain[i].receipts_digest
-        reachable = signatures[i] == "ok" or linked
+        reachable = signatures[i] == "ok" or out[i]
     return out
 
 

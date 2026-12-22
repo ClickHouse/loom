@@ -14891,7 +14891,7 @@ in ClickHouse as before.
      mixed-version gate does not check this rule.
 
 656. **Receipt seals, removal markers and signed checkpoints**
-     (`335_audit_chain_receipts.sql`, four columns with defaults on
+     (`335_audit_chain_receipts.sql`, five columns with defaults on
      `loom.audit_checkpoints` and a new table; `audit_chain.AUDIT_CHAIN_MIGRATION`): N
      writes a removal marker into `loom.audit_removal_markers` before every read receipt
      it deletes, and N-1 deletes receipts without one. So N seals a window's read receipts
@@ -14901,7 +14901,9 @@ in ClickHouse as before.
      alone, as N-1 does. N signs a checkpoint's note with the audit key under the same
      gate. `checkpoint_hash` is unchanged, so N-1's recount reads N's checkpoints as it
      reads its own, and N reads a checkpoint N-1 sealed as one without a receipt seal or a
-     note (`unsigned`), never as a break. N-1 neither reads nor erases the markers table,
+     note (`unsigned`), never as a break. N chains every window it seals into
+     `receipts_chain`; a checkpoint N-1 sealed holds none, and N's receipt chain links
+     past it to the newest one before it. N-1 neither reads nor erases the markers table,
      which holds no org, person or content. N replaces the `dev/verify_audit_chain.py`
      script with `loom compliance verify-chain`. A rollback to N-1 leaves the sealed
      windows checkable, but every receipt N-1 then deletes from a sealed window has no

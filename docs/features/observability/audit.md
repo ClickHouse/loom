@@ -134,8 +134,9 @@ design is in [security architecture](../../architecture/security.md)):
    carries a note signed with the deployment's audit key.
 3. Every pass recounts the last `LOOM_AUDIT_CHECKPOINT_VERIFY_WINDOWS` (24) sealed windows
    and re-checks the links and the notes. Their receipts are recounted in runs of contiguous
-   windows holding up to 2,000,000 receipts, the newest four runs a pass; at a higher
-   receipt rate the older windows are recounted on their audit rows alone and counted in
+   windows holding up to 2,000,000 receipts, the newest four runs a pass, so contiguous
+   windows are all recounted while they hold at most 4,000,000 receipts. Past that the
+   older windows are recounted on their audit rows alone and counted in
    `receipt_recounts_skipped`, and `loom compliance verify-chain` checks every window.
 
 One worker seals, so the chain has a single writer and the request path pays nothing. A
@@ -151,10 +152,13 @@ The receipt stream starts at the window after migration `335_audit_chain_receipt
 was applied, and only once every live process runs it: no older build is left that
 deletes a receipt without the marker below. A window sealed before then has no receipt
 seal (`receipts_digest` is empty) and is recounted on its audit rows alone. So is a
-window whose receipts could not be read when it was sealed (the pass counts it in
+window whose receipts could not be read when it was sealed, after a failed read in one
+statement was tried again a hash bucket at a time (the pass counts it in
 `receipt_seals_failed`), and a recounted window whose receipts could not be read
 (`receipt_recounts_failed`); each failure is logged as one of the pass: the receipt
-stream never holds up the audit chain.
+stream never holds up the audit chain. `loom compliance verify-chain` names a window from
+the receipt stream's start that holds no receipt seal `unsealed`: no seal protects its
+receipts.
 
 Receipts leave lawfully in two ways, and each leaves a marker in
 `loom.audit_removal_markers`:
@@ -167,33 +171,35 @@ Receipts leave lawfully in two ways, and each leaves a marker in
   marker insert, or a migration ledger that names no start for the receipt stream, fails
   the step before anything is deleted.
 - **`expired`**: each pass writes, per stream whose retention is set
-  (`LOOM_RETENTION_AUDIT_LOG_DAYS`, `retention_read_receipts_days`), a marker at the last
-  sealed window end at or before one day past its retention's cut. A window ending at or
-  before the newest one is covered: retention may drop its records, so a recount that
-  finds fewer reads as lawful.
+  (`LOOM_RETENTION_AUDIT_LOG_DAYS`, `LOOM_RETENTION_READ_RECEIPTS_DAYS`), a marker at the
+  last sealed window end at or before one day past its retention's cut. A window ending
+  at or before the newest one is covered: retention may drop its records, so a recount
+  that finds fewer reads as lawful.
 
 The verifier deletes the erased markers of the windows the receipt stream's expiry
 coverage has reached, as it advances the coverage: a recount there reads fewer records as
-lawful without them. A marker's TTL, the longest retention `retention_read_receipts_days`
-accepts plus two days, is the outer bound. A marker is one row of some 100 bytes per
-erased receipt, kept about as long as the receipt would have been. An expired marker is
-kept.
+lawful without them. A marker's TTL, the longest retention
+`LOOM_RETENTION_READ_RECEIPTS_DAYS` accepts plus two days, is the outer bound. A marker
+is one row of some 100 bytes per erased receipt, kept about as long as the receipt would
+have been. An expired marker is kept.
 
 ### Signed checkpoints
 
 Once every live process runs migration 335 and the
 [audit key](../../architecture/security.md#audit-key) is loaded, each checkpoint carries
 a note in the signed-note format over its window, its position in the chain, its
-`checkpoint_hash` and its receipt seal, and the id of the key that signed it. Notes
-verify with the key's public half, retired keys included. A window sealed while an older
-build still served, or while the key could not be loaded, has no note: it is `unsigned`,
-and `covered` once a later signed checkpoint chains over it through intact links. A note
-signs its `checkpoint_hash`, which chains the audit fields of every earlier window but not
-their receipt seals, so a later note vouches for an unsigned window's audit rows only: an
-unsigned window that sealed receipts stays `unsigned`. A failed signing call leaves the
-window unsigned and never stops sealing. When the key's history cannot be read, the
-recount leaves every note unchecked, never a break, and counts them in
-`loom.audit.notes_unchecked`.
+`checkpoint_hash`, its receipt seal and its `receipts_chain`, and the id of the key that
+signed it. `checkpoint_hash` chains the audit fields of every earlier window, and
+`receipts_chain`, a SHA-256 over the window's receipt seal and the newest receipt chain
+before it, chains their receipt seals the same way, so a note vouches for both streams of
+every window before it: a receipt seal blanked or rewritten breaks a link that a later
+note signs. Notes verify with the key's public half, retired keys included. A window
+sealed while an older build still served, or while the key could not be loaded, has no
+note: it is `unsigned`, and `covered` once a later signed checkpoint chains over it
+through intact links of both chains. A window the older build sealed holds no receipt
+chain, and the chain goes on past it. A failed signing call leaves the window unsigned
+and never stops sealing. When the key's history cannot be read, the recount leaves every
+note unchecked, never a break, and counts them in `loom.audit.notes_unchecked`.
 
 ### What a recount finds
 
@@ -204,13 +210,14 @@ each stream on its own:
 | -------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------- |
 | `deletion`     | fewer records than sealed, with no marker that accounts for them; the break names its stream                 | yes                     |
 | `modification` | same count, different digest; or, from `verify-chain`, an audit row whose content no longer matches its hash | yes                     |
-| `chain`        | a checkpoint's own hash does not recompute, or it does not point at its predecessor                          | yes                     |
+| `chain`        | a checkpoint's own hash does not recompute, or its link to its predecessor breaks, in either chain           | yes                     |
 | `signature`    | a note that does not verify under the key it names, or whose text is not this window's                       | yes                     |
 | `late_insert`  | more records than sealed: a backfill or a very late async insert                                             | not by itself; reported |
 
 A window with none of these is `verified`, with the lawful removals it holds (`erased`,
-`expired`), or `unsigned`. An empty window is sealed too, with the digest of the empty
-string, so a row inserted into it later is a mismatch.
+`expired`), or `unsigned`; `verify-chain` also names a window `covered` or `unsealed`
+(above). An empty window is sealed too, with the digest of the empty string, so a row
+inserted into it later is a mismatch.
 
 ## The verifier worker
 
@@ -397,7 +404,7 @@ that day's 00:00Z and a date `--to` covers its whole day. `--all` prints every w
 same windows (`start`, `end`, `state`, `stream`, `lawful`), the `tally`, the
 `first_break` (null with none) and the `newest_checkpoint_note`.
 
-Exit 0 when every window is `verified`, `unsigned` or `covered`; 1 on a break
+Exit 0 when every window is `verified`, `unsigned`, `covered` or `unsealed`; 1 on a break
 (`deletion`, `modification`, `late_insert`, `chain`, `signature`), the first named on
 stderr; 2 when the chain cannot be read (bad arguments, no database, a failed query, an
 unreadable key history). The command reads every org's rows of its range, so its time
@@ -464,7 +471,10 @@ All settings are in the [configuration reference](../../reference/configuration.
   `loom compliance verify-chain` over the older windows.
 - **The newest checkpoints.** Deleting the newest checkpoints, with their windows' rows,
   leaves a shorter chain that still verifies: it is detectable only against an earlier
-  report of `verify-chain`, which every report says.
+  report of `verify-chain`, which every report says. So is a rewrite that blanks the note
+  of every window from the one rewritten to the newest and recomputes each later link:
+  those windows read `unsigned`, and `covered` once the next window is signed, where an
+  earlier report named them `verified`.
 - **Markers are Loom's own record.** A removal marker is a row Loom writes in ClickHouse,
   so `erased` and `expired` report what Loom recorded; a writer with ClickHouse write
   access could add one. With a retention shorter than the recounted windows (a

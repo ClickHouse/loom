@@ -1800,19 +1800,28 @@ receipt removed, altered or moved across windows after its window closed is a br
   receipts in both stores together with the window's erased markers; the window's digest
   is a SHA-256 over the 16 bucket digests. One grouped statement digests up to 2,000,000
   records (some 650 MB of hashes in memory); a window is read one bucket at a time when
-  the seal before it held more, or when there is none to go by. The recount
-  (`audit_markers.receipt_stats_many`) gives each recounted window the seal's figures, in
-  one statement per run of contiguous windows whose sealed counts fit that bound, so a
-  pass hashes each record once.
+  the seal before it held more, when there is none to go by, or when its read in one
+  statement failed. The recount (`audit_markers.receipt_stats_many`) gives each recounted
+  window the seal's figures, in one statement per run of contiguous windows whose sealed
+  counts fit that bound, so a pass hashes each record once.
+- **The receipt chain** (`audit_chain.receipts_chain`) is a SHA-256 over a window's
+  receipt seal and the newest receipt chain before it, stored with the checkpoint and
+  signed in its note, so a later note vouches for every earlier receipt seal as
+  `checkpoint_hash` does for the audit fields: a seal blanked or rewritten breaks a link
+  (`chain (receipts)`).
 - **What they read.** Neither statement names an org: each prunes by the monthly
   partition, by each part's `ts` range and, in the ordinary table, by `ts_minmax_idx`, with
   the `ts` bounds in PREWHERE. The window just closed lies in the newest, small parts, so a
   seal reads little. Once merges have joined a month's parts, the table's key scatters
-  every window over the month, and each statement reads that month's receipts: a recount
-  of the last `audit_checkpoint_verify_windows` windows reads it once per run, which is
-  once while those windows hold at most 2,000,000 receipts, and a verifier pass recounts
-  the newest four runs (`RECOUNT_MAX_RUNS`), so it reads the month at most four times
-  (`tests/unit/test_audit_receipt_stats.py` measures it on a merged month).
+  every window over the month, and each statement reads that month's receipts
+  (`tests/unit/test_audit_receipt_stats.py` measures it on a merged month). A verifier
+  pass recounts the newest four runs (`RECOUNT_MAX_RUNS`) of the last
+  `audit_checkpoint_verify_windows` windows, one statement each, or 16 for a run of one
+  window sealed past 2,000,000 receipts, so its recount reads the month at most four
+  times while no window holds more, and 64 times at most. Its seal reads it once per
+  window sealed, 16 times for a window read by bucket: the steady state seals the window
+  just closed, but a pass that catches up seals up to
+  `audit_checkpoint_max_seal_per_pass` windows.
 - **Erased markers before every delete.** A namespace's, a user's, a person's
   (`speaker.receipts`) and an org's receipt delete each first writes one `erased` marker
   per receipt it removes into `loom.audit_removal_markers`, with the delete's own

@@ -67,16 +67,18 @@ def test_the_text_report_names_states_and_never_a_count() -> None:
         _w(1, "verified", lawful=("erased", "expired")),
         _w(2, "unsigned"),
         _w(3, "deletion", stream="receipts"),
+        _w(4, "unsealed", stream="receipts"),
     ]
-    text = cli.render(T0, T0 + timedelta(hours=4), windows, show_all=False, as_json=False)
+    text = cli.render(T0, T0 + timedelta(hours=5), windows, show_all=False, as_json=False)
     assert text.splitlines() == [
-        "Checked 2026-12-01T00:00:00Z..2026-12-01T04:00:00Z",
+        "Checked 2026-12-01T00:00:00Z..2026-12-01T05:00:00Z",
         "2026-12-01T02:00:00Z..2026-12-01T03:00:00Z unsigned",
         "2026-12-01T03:00:00Z..2026-12-01T04:00:00Z deletion (receipts)",
-        "4 windows: 2 verified, 1 unsigned, 1 deletion",
+        "2026-12-01T04:00:00Z..2026-12-01T05:00:00Z unsealed (receipts)",
+        "5 windows: 2 verified, 1 unsigned, 1 unsealed, 1 deletion",
         cli.NEWEST_CHECKPOINT_NOTE,
     ]
-    every = cli.render(T0, T0 + timedelta(hours=4), windows, show_all=True, as_json=False)
+    every = cli.render(T0, T0 + timedelta(hours=5), windows, show_all=True, as_json=False)
     assert "2026-12-01T01:00:00Z..2026-12-01T02:00:00Z verified (erased, expired)" in every
     empty = cli.render(T0, T0 + timedelta(hours=1), [], show_all=False, as_json=False)
     assert empty.splitlines()[1] == "0 windows"
@@ -123,9 +125,14 @@ def _run(monkeypatch: pytest.MonkeyPatch, outcome: Any, *argv: str) -> int:
 
 
 def test_every_window_intact_exits_zero(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    windows = [_w(0, "verified"), _w(1, "unsigned"), _w(2, "covered")]
+    windows = [
+        _w(0, "verified"),
+        _w(1, "unsigned"),
+        _w(2, "covered"),
+        _w(3, "unsealed", stream="receipts"),
+    ]
     assert _run(monkeypatch, windows) == 0
-    assert "3 windows" in capsys.readouterr().out
+    assert "4 windows" in capsys.readouterr().out
 
 
 def test_a_break_exits_one_and_names_the_first(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
@@ -183,12 +190,16 @@ def _sign(cp: svc.Checkpoint, seq: int, private: Any) -> svc.Checkpoint:
     return replace(cp, note=note, key_id="kid1")
 
 
-def _chain(n: int) -> list[svc.Checkpoint]:
+def _chain(n: int, **receipts: Any) -> list[svc.Checkpoint]:
+    """`n` windows sealed as the verifier seals them, with the receipt seal `receipts`."""
     out: list[svc.Checkpoint] = []
+    prev_hash = before = ""
     for i in range(n):
         start = T0 + timedelta(hours=i)
-        prev = out[-1].checkpoint_hash if out else ""
-        out.append(svc.seal(start, start + timedelta(hours=1), 1, "d", prev))
+        cp = replace(svc.seal(start, start + timedelta(hours=1), 1, "d", prev_hash), **receipts)
+        cp = replace(cp, receipts_chain=chain.receipts_chain(before, cp))
+        out.append(cp)
+        prev_hash, before = cp.checkpoint_hash, cp.receipts_chain
     return out
 
 
@@ -204,6 +215,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "altered": [],
         "stats": {},
         "private": private,
+        "receipts_from": None,
     }
 
     async def _between(start: datetime, end: datetime | None, **_: Any) -> list[Any]:
@@ -214,6 +226,12 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def _position(ws: datetime, **_: Any) -> int:
         return 1
+
+    async def _receipts_before(ws: datetime, **_: Any) -> str:
+        return ""
+
+    async def _receipts_from(**_: Any) -> datetime | None:
+        return state["receipts_from"]
 
     async def _stats(windows: list[svc.Checkpoint], **_: Any) -> dict[datetime, tuple[int, str]]:
         return {cp.window_start: state["stats"].get(cp.window_start, (1, "d")) for cp in windows}
@@ -236,6 +254,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(audit_repo, "checkpoints_between", _between)
     monkeypatch.setattr(audit_repo, "latest_checkpoints", _latest)
     monkeypatch.setattr(audit_repo, "chain_position", _position)
+    monkeypatch.setattr(audit_repo, "receipts_chain_before", _receipts_before)
+    monkeypatch.setattr(audit_markers, "receipts_from", _receipts_from)
     monkeypatch.setattr(audit_repo, "window_stats_many", _stats)
     monkeypatch.setattr(audit_markers, "receipt_stats_many", _receipts)
     monkeypatch.setattr(audit_repo, "verify_page", _page)
@@ -263,16 +283,40 @@ async def test_unsigned_windows_are_covered_by_a_later_signature(store: dict[str
 
 
 @pytest.mark.asyncio
-async def test_a_later_signature_never_covers_an_unsigned_windows_receipts(
+async def test_a_later_signature_covers_receipt_seals_and_a_blanked_one_is_a_break(
     store: dict[str, Any],
 ) -> None:
-    """A note signs its checkpoint hash, which chains the audit fields of earlier windows
-    but not their receipt seals: an unsigned window that sealed receipts stays unsigned,
-    and the windows before it are still covered through its link."""
-    a, b, c = _chain(3)
-    b = replace(b, receipt_count=2, receipts_digest="e" * 64)
+    """A note signs the receipt chain, which chains every earlier receipt seal: unsigned
+    windows that sealed receipts are covered by a later note. A writer who blanks one
+    window's receipt seal and note, to rewrite its receipts unseen, breaks the receipt
+    chain there, and blanking its receipt chain too breaks the next window's link."""
+    a, b, c = _chain(3, receipt_count=2, receipts_digest="e" * 64)
     store["cps"] = [a, b, _sign(c, 3, store["private"])]
-    assert await _states(store) == [("covered", ""), ("unsigned", ""), ("verified", "")]
+    assert await _states(store) == [("covered", ""), ("covered", ""), ("verified", "")]
+    store["cps"][1] = replace(b, receipts_digest="")
+    assert await _states(store) == [("unsigned", ""), ("chain", "receipts"), ("verified", "")]
+    store["cps"][1] = replace(b, receipts_digest="", receipts_chain="")
+    assert await _states(store) == [("unsigned", ""), ("unsigned", ""), ("chain", "receipts")]
+
+
+@pytest.mark.asyncio
+async def test_a_window_from_the_stream_start_without_a_receipt_seal_is_unsealed(
+    store: dict[str, Any],
+) -> None:
+    """A window sealed from the receipt stream's start without its receipts (an older
+    build still served, or they could not be read) reads `unsealed`, never `verified` or
+    `covered`: no seal protects its receipts. An unsigned one stays `unsigned`; neither
+    is a break."""
+    a, b, c = _chain(3)
+    store["receipts_from"] = b.window_start
+    store["cps"] = [_sign(a, 1, store["private"]), b, _sign(c, 3, store["private"])]
+    assert await _states(store) == [
+        ("verified", ""),
+        ("unsealed", "receipts"),
+        ("unsealed", "receipts"),
+    ]
+    store["cps"] = [a, b, c]
+    assert await _states(store) == [("unsigned", "")] * 3
 
 
 @pytest.mark.asyncio
@@ -310,11 +354,12 @@ async def test_a_rewrite_with_its_checkpoints_recomputed_fails_as_signature(
     store["cps"] = [a, b, c]
     assert await _states(store) == [("verified", "")] * 3
     rewritten = svc.seal(b.window_start, b.window_end, 1, "d2", a.checkpoint_hash)
-    b2 = replace(rewritten, note=b.note, key_id=b.key_id)
+    b2 = replace(rewritten, note=b.note, key_id=b.key_id, receipts_chain=b.receipts_chain)
     c2 = replace(
         svc.seal(c.window_start, c.window_end, 1, "d", b2.checkpoint_hash),
         note=c.note,
         key_id=c.key_id,
+        receipts_chain=c.receipts_chain,
     )
     store["cps"], store["stats"] = [a, b2, c2], {b.window_start: (1, "d2")}
     assert await _states(store) == [("verified", ""), ("signature", ""), ("signature", "")]

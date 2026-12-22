@@ -8,12 +8,12 @@
  "loom compliance": [
   "usage: loom compliance [-h] SUBCOMMAND ...",
   "Check the audit checkpoint chain with database access (verify-chain).",
-  "positional arguments: SUBCOMMAND verify-chain Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned or covered, 1 on a break, 2 when the chain cannot be read.",
+  "positional arguments: SUBCOMMAND verify-chain Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read.",
   "options: -h, --help show this help message and exit"
  ],
  "loom compliance verify-chain": [
   "usage: loom compliance verify-chain [-h] [--from DATE] [--to DATE] [--all] [--json]",
-  "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned or covered, 1 on a break, 2 when the chain cannot be read.",
+  "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read.",
   "options: -h, --help show this help message and exit --from DATE First window, a date (its 00:00Z) or an ISO time (default: --to less 7 days) --to DATE End of the range, a date (through its whole day) or an ISO time (default: now) --all Print every window, verified ones included --json Print one JSON object"
  ],
  "loom login": [

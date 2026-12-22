@@ -96,9 +96,21 @@ class _CH:
         self.rows = list(rows)
         self.checkpoints: list[dict[str, Any]] = []
         self.markers: list[dict[str, Any]] = []
+        self.executed: list[str] = []
+        self.execute_fails = False
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):
         params = params or {}
+        if "receipts_chain != ''" in sql:
+            chained = [
+                c
+                for c in self.checkpoints
+                if c.get("receipts_chain") and c["window_start"] < params["ws"]
+            ]
+            return max(chained, key=lambda c: c["window_start"], default=None)
+        if "FROM loom.audit_removal_markers" in sql:
+            erased = [m for m in self.markers if m["reason"] == "erased"]
+            return {"n": len([m for m in erased if m["record_ts"] < params["through"]])}
         if "min(ts)" in sql:
             return {"first_ts": min((t for t, _ in self.rows), default=None), "n": len(self.rows)}
         if "FROM loom.audit_log" in sql:
@@ -133,6 +145,11 @@ class _CH:
         assert "FROM loom.audit_checkpoints" in sql
         rows = sorted(self.checkpoints, key=lambda r: r["window_start"], reverse=True)
         return rows[: int(params.get("lim") or 10)]
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> None:
+        if self.execute_fails:
+            raise TimeoutError()
+        self.executed.append(sql)
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings=None):
         if table == "loom.audit_removal_markers":
@@ -398,6 +415,19 @@ async def test_once_the_fleet_is_upgraded_windows_seal_receipts_and_are_signed(
     moved = AuditVerifierResult()
     await run_checkpoints(_cfg(), moved, ch=ch, now=now)
     assert [b["kind"] for b in moved.checkpoint_breaks] == ["signature"]
+    # a receipt seal blanked with its note breaks the receipt chain there, and blanked with
+    # its receipt chain too, the next window's link, which the next note signs
+
+    async def _breaks() -> list[tuple[str, str, str]]:
+        res = AuditVerifierResult()
+        await run_checkpoints(_cfg(), res, ch=ch, now=now)
+        return [(b["kind"], b.get("stream", ""), b["window_start"]) for b in res.checkpoint_breaks]
+
+    ch.checkpoints[1].update(note="", receipts_digest="")
+    starts = [c["window_start"].isoformat() for c in ch.checkpoints]
+    assert await _breaks() == [("chain", "receipts", starts[1])]
+    ch.checkpoints[1]["receipts_chain"] = ""
+    assert await _breaks() == [("chain", "receipts", starts[2])]
 
 
 @pytest.mark.asyncio
@@ -420,6 +450,21 @@ async def test_while_the_fleet_is_mixed_windows_seal_as_before(
     again = AuditVerifierResult()
     await run_checkpoints(_cfg(), again, ch=ch, now=T0 + timedelta(hours=1, minutes=20))
     assert (again.windows_verified, again.windows_unsigned, again.checkpoint_breaks) == (1, 1, [])
+    # the previous build, holding the lease in turn, seals the next window with none of the
+    # new fields: recounted with no break, and the receipt chain links past it
+    start, end = T0 + timedelta(hours=1), T0 + timedelta(hours=2)
+    older = svc.seal(start, end, 0, "", ch.checkpoints[0]["checkpoint_hash"])
+    fields = ("row_count", "rows_digest", "prev_checkpoint_hash", "checkpoint_hash")
+    ch.checkpoints.append(
+        {"window_start": start, "window_end": end, **{f: getattr(older, f) for f in fields}}
+    )
+    later = T0 + timedelta(hours=3, minutes=20)
+    mixed = AuditVerifierResult()
+    await run_checkpoints(_cfg(), mixed, ch=ch, now=later)
+    assert (mixed.windows_verified, mixed.windows_sealed, mixed.checkpoint_breaks) == (2, 1, [])
+    last = AuditVerifierResult()
+    await run_checkpoints(_cfg(), last, ch=ch, now=later)
+    assert (last.windows_verified, last.checkpoint_breaks) == (3, [])
 
 
 @pytest.mark.asyncio
@@ -523,6 +568,42 @@ async def test_a_failed_receipt_recount_classifies_on_the_audit_rows_and_still_s
     await run_checkpoints(_cfg(), bounded, ch=ch, now=T0 + timedelta(hours=4, minutes=20))
     assert (bounded.receipt_recounts_failed, bounded.receipt_recounts_skipped) == (0, 3)
     assert bounded.checkpoint_breaks == []
+
+
+@pytest.mark.asyncio
+async def test_an_advance_of_the_receipt_coverage_drops_the_covered_erased_markers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once the receipt stream's expiry coverage advances, the pass deletes the erased
+    markers of the windows it now reaches, in one lightweight delete. A delete that fails
+    is a failure of the pass, and the leg still completes."""
+    from server.insights.workers.audit_verifier import AuditVerifierResult, run_checkpoints
+
+    monkeypatch.setattr("server.settings.settings.retention_read_receipts_days", 90)
+    monkeypatch.setattr("server.settings.settings.retention_audit_log_days", 0)
+    rows = [(T0 + timedelta(minutes=m), _hash(m)) for m in (1, 61)]
+    erased = {"stream": "receipts", "reason": "erased", "record_ts": T0 + timedelta(minutes=5)}
+    # retention cuts at now - 90 days, and coverage leads it by a day: through 12:00
+    now = T0 + timedelta(days=89, hours=2, minutes=20)
+    ch = _CH(rows)
+    ch.markers.append(erased)
+    res = AuditVerifierResult()
+    with pass_context.ensure_pass("audit_verifier") as ctx:
+        await run_checkpoints(_cfg(), res, ch=ch, now=now)
+    assert [m["record_ts"] for m in ch.markers if m["reason"] == "expired"] == [
+        T0 + timedelta(hours=2)
+    ]
+    [delete] = ch.executed
+    assert delete.startswith("DELETE FROM loom.audit_removal_markers WHERE")
+    assert delete.endswith("SETTINGS lightweight_deletes_sync = 0") and ctx.count == 0
+    failed = _CH(rows)
+    failed.markers.append(erased)
+    failed.execute_fails = True
+    res = AuditVerifierResult()
+    with pass_context.ensure_pass("audit_verifier") as ctx:
+        await run_checkpoints(_cfg(), res, ch=failed, now=now)
+    assert res.windows_sealed == 48 and len(failed.checkpoints) == 48
+    assert ctx.count == 1 and ctx.first() == ("erased marker drop", "TimeoutError", "")
 
 
 @pytest.mark.asyncio
