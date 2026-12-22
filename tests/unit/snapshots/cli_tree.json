@@ -21418,7 +21418,7 @@
             "set-spec": {
              "prog": "loom live source set-spec",
              "usage": null,
-             "description": "Store a live source's spec, its named operations, for approval\n(live.source.set_spec). It prints the spec's digest, what approving it adds, changes and\nremoves, the hosts approving it lets the live broker reach, and the command that approves\nit. Nothing serves until a namespace admin approves that digest. Needs a namespace admin.\n\n  loom live source set-spec --namespace analytics --name events --spec-file spec.json\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A --spec-file that is not a JSON object also exits 2.\n",
+             "description": "Store a live source's spec, its named operations, for approval\n(live.source.set_spec). It prints the spec's digest, what approving it changes operation by\noperation (who may run it and what it runs first, each before and after), the hosts\napproving it lets this live source reach, and the command that approves it. Nothing serves\nuntil a namespace admin approves that digest. Needs a namespace admin.\n\n  loom live source set-spec --namespace analytics --name events --spec-file spec.json\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A --spec-file that is not a JSON object also exits 2.\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -21877,7 +21877,7 @@
             "list": {
              "prog": "loom live source list",
              "usage": null,
-             "description": "List the namespace's live sources (live.source.list): each with its engine, whether it\nserves and when it was last checked, its host and login to a namespace admin, and each\noperation you may call with its probe state.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
+             "description": "List the namespace's live sources (live.source.list): each with its engine, whether it\nserves and when its checks last passed, its host and login to a namespace admin, and each\noperation you may call with its probe state. A namespace admin also reads the spec a\nsource waits to approve: who set it, what approving it changes and the command that\napproves it.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,

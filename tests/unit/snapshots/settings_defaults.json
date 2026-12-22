@@ -1503,6 +1503,7 @@
  "session_brief_window_chars": 24000,
  "shutdown_ready_delay_s": 15.0,
  "smtp_timeout_seconds": 10.0,
+ "source_probe_interval_seconds": 300,
  "sql_surface_pg_ca_pem": "",
  "sql_surface_pg_connections": 32,
  "sql_surface_pg_host": "",

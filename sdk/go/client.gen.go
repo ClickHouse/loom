@@ -3227,6 +3227,9 @@ type LiveParamIn = wire.LiveParamIn
 // LiveParamView is a model used by Loom operations.
 type LiveParamView = wire.LiveParamView
 
+// LivePendingSpec is a model used by Loom operations.
+type LivePendingSpec = wire.LivePendingSpec
+
 // LiveQueryInput is the request to live.query.
 type LiveQueryInput = wire.LiveQueryInput
 
@@ -3235,6 +3238,9 @@ type LiveQueryOutput = wire.LiveQueryOutput
 
 // LiveReceipt is a model used by Loom operations.
 type LiveReceipt = wire.LiveReceipt
+
+// LiveRowHit is a model used by Loom operations.
+type LiveRowHit = wire.LiveRowHit
 
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
@@ -3295,6 +3301,9 @@ type LiveSourceSetSpecInput = wire.LiveSourceSetSpecInput
 
 // LiveSourceSetSpecOutput is the response from live.source.set_spec.
 type LiveSourceSetSpecOutput = wire.LiveSourceSetSpecOutput
+
+// LiveSpecDiff is a model used by Loom operations.
+type LiveSpecDiff = wire.LiveSpecDiff
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName

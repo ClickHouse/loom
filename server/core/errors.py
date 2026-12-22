@@ -1837,6 +1837,11 @@ class BackendUnavailableError(LoomServerError):
     model words differently are kept twice. Before the insert it answers without the
     field, and nothing was written.
 
+    A change that holds a claim of `server.auth.grant_claims` (operation `grant_change`)
+    answers it when it outruns the claim's bound, with `outcome_unknown: true` when the
+    bound cut a Postgres commit's wait: the change may be in force, and is read before it
+    is sent again.
+
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the

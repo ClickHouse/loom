@@ -1,7 +1,7 @@
 // The `knowledge.source.*` client, imported from here rather than through the `api.ts`
 // barrel (as `api/tasks.ts`): a re-export there adds bytes to the boot chunk, and only the
 // repository card's Sources facet and its dialogs call these.
-import { LONG_CALL_MS, post } from "../api";
+import { longSignal, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type {
   AccessRule,
@@ -232,20 +232,6 @@ export function listOrgSources(
   opts: RequestOpts = {},
 ): Promise<OrgSourcePage> {
   return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
-}
-
-/** A namespace's live registration, the fields Health → Sources reads. */
-export interface LiveSourceEntry {
-  name: string;
-  engine: string;
-}
-
-/** The most live registrations one `live.source.list` call answers. */
-export const LIVE_SOURCES_MAX = 1000;
-
-/** A namespace's live registrations, the first `LIVE_SOURCES_MAX`. */
-export function listLiveSources(id: Ns, opts: RequestOpts = {}): Promise<{ sources: LiveSourceEntry[] }> {
-  return post("/v1/live.source.list", { org: id.org, namespace: id.namespace, limit: LIVE_SOURCES_MAX }, opts.signal);
 }
 
 export async function inspectKnowledgeSource(
@@ -520,11 +506,10 @@ export function previewWorkerSource(
   setup: WorkerSourceSetupBody,
   opts: RequestOpts = {},
 ): Promise<WorkerSourcePreview> {
-  const bound = AbortSignal.timeout(LONG_CALL_MS);
   return post(
     "/v1/knowledge.source.worker_preview",
     { org: id.org, namespace: id.namespace, ...setup },
-    opts.signal ? AbortSignal.any([opts.signal, bound]) : bound,
+    longSignal(opts.signal),
   );
 }
 

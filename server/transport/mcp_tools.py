@@ -241,12 +241,12 @@ _TAG_OPTIONS: dict[str, Any] = {
 }
 
 
-# loom_search's live options: the connected-source search and its time.
+# loom_search's live options: the connected-source and live-source search and its time.
 _LIVE_OPTIONS: dict[str, Any] = {
     "live": {
         "type": "boolean",
         "default": False,
-        "description": "Search the asker's connected sources without storing results.",
+        "description": "Search connected and namespace live sources; nothing kept.",
     },
     "live_deadline_ms": {
         "type": "integer",
@@ -261,7 +261,7 @@ _UNIT_BUDGET_TOKENS = MemorySearchInput.model_fields["body_budget_tokens"].defau
 
 def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
     search_schema = _shape_schema(model_schema(SearchOutput))
-    # MCP omits the optional live section until connected sources answer.
+    # MCP omits the optional live section until a connected or live source answers.
     search_schema["properties"]["live"] = {"type": "object"}
     return [
         dict(LOOM_OP_DESCRIPTOR),
@@ -1542,15 +1542,16 @@ def _fence_note(
     memory: dict[str, Any],
     mem_hits: list[dict[str, Any]],
     know_hits: list[dict[str, Any]],
-    live_hits: list[Any],
+    live_lines: list[str],
     top_k: int,
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
-    a live hit, or a memory or knowledge hit it fences (`_copied`); none otherwise. The
-    reader block (`memory`'s) prints every memory hit, the plain lines the first `top_k`."""
+    a live hit or row (`live_lines`), or a memory or knowledge hit it fences (`_copied`);
+    none otherwise. The reader block (`memory`'s) prints every memory hit, the plain lines
+    the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
     printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k]]
-    fenced = bool(live_hits) or any(_copied(h) for h in printed)
+    fenced = bool(live_lines) or any(_copied(h) for h in printed)
     return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
 
 
@@ -1618,6 +1619,37 @@ def _knowledge_lines(
     if section.get("cut"):
         lines.append(KNOWLEDGE_CUT_LINE)
     return lines
+
+
+def _live_line(label: str, item: dict[str, Any], shown: bool) -> str:
+    """A live hit or row on one line: `[label]`, then its title, URL and, when `shown`, its
+    excerpt cut to 200 characters, fenced as its upstream's text (`_untrusted`)."""
+    title = " ".join(item["title"].split())
+    excerpt = " ".join((item.get("content") or "").split())[:200] if shown else ""
+    return f"  - [{label}] " + _untrusted(f"{title} {item['url']} {excerpt}".rstrip())
+
+
+def _live_lines(live: dict[str, Any], top_k: int, shown: bool) -> list[str]:
+    """The connected sources' hits, each under its provider, then the live sources' search
+    rows, each under the operation that answered it; excerpts only when `shown`."""
+    hits, rows = live.get("results") or [], live.get("rows") or []
+    if not (hits or rows):
+        return []
+    return [
+        "\nLive source hits:",
+        *(_live_line(hit["provider"], hit, shown) for hit in hits[:top_k]),
+        *(_live_line(row["op"], row, shown) for row in rows[:top_k]),
+    ]
+
+
+def _live_without_bodies(live: dict[str, Any]) -> dict[str, Any]:
+    """A copy of the structured live section with no hit's or row's excerpt: the payload
+    stays as the handler built it."""
+    lean = dict(live)
+    for key in ("results", "rows"):
+        if key in lean:
+            lean[key] = [{k: v for k, v in hit.items() if k != "content"} for hit in lean[key]]
+    return lean
 
 
 def search_answer(
@@ -1699,35 +1731,16 @@ def search_answer(
         )
     )
     lines.extend(_conversation_lines(conv, conv_hits[:top_k], arguments, namespace))
-    live_hits = (payload.get("live") or {}).get("results") or []
-    if live_hits:
-        lines.append("\nLive source hits:")
-        for hit in live_hits[:top_k]:
-            title = " ".join(hit["title"].split())
-            excerpt = (
-                " ".join((hit.get("content") or "").split())[:200]
-                if arguments.get("bodies") != "none"
-                else ""
-            )
-            shown = _untrusted(f"{title} {hit['url']} {excerpt}".rstrip())
-            lines.append(f"  - [{hit['provider']}] {shown}")
+    live_lines = _live_lines(payload.get("live") or {}, top_k, arguments.get("bodies") != "none")
+    lines.extend(live_lines)
     lines.extend(_catalog_lines(payload, top_k))
     structured = lean_search_result(
         payload, arguments, namespace, why_note, reads_by_address=reads_by_address
     )
-    if live_hits and arguments.get("bodies") == "none":
-        structured = {
-            **structured,
-            "live": {
-                **structured["live"],
-                "results": [
-                    {key: value for key, value in hit.items() if key != "content"}
-                    for hit in structured["live"]["results"]
-                ],
-            },
-        }
+    if live_lines and arguments.get("bodies") == "none":
+        structured = {**structured, "live": _live_without_bodies(structured["live"])}
     text = (
-        _fence_note(payload["memory"], mem_hits, know_hits, live_hits, top_k)
+        _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k)
         + _covered(payload)
         + lines
     )

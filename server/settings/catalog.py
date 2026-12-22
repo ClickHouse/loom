@@ -3502,13 +3502,15 @@ class KnowledgeSettings(BaseModel):
     # asks; a larger ask is served this and named in `applied`. At most 600, the shipped
     # proxy's read timeout, which is also the wire bound of `live_deadline_ms`.
     knowledge_live_search_timeout_max_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=600)
-    # Connected registrations one live search runs, each as its own leg in parallel; a
-    # further one reads `skipped: source_limit`. An admin limit: raise it only after every
+    # Connected registrations one live search runs, each as its own leg in parallel, and
+    # apart from them as many live sources whose search operations it runs; a further one
+    # of either reads `skipped: source_limit`. An admin limit: raise it only after every
     # replica runs a build without the old bound of 3.
     knowledge_live_search_max_sources: Annotated[int, LIVE] = Field(default=16, ge=1)
-    # Live hits across all registrations of one search, and the per-provider page bound.
-    # An admin limit: raise it only after every replica runs a build without the old bound
-    # of 10.
+    # Live hits across all connected registrations of one search, and the per-provider
+    # page bound; the rows of the live sources' search operations have a budget of their
+    # own of this size. An admin limit: raise it only after every replica runs a build
+    # without the old bound of 10.
     knowledge_live_search_max_hits: Annotated[int, LIVE] = Field(default=100, ge=1)
     # Bytes read from one live-search provider response; the document-source download
     # limit may shorten it. An admin limit: raise it only after every replica runs a build
@@ -3570,6 +3572,10 @@ class KnowledgeSettings(BaseModel):
     # and check answers reachable: false; on a crawl source each of them answers
     # BACKEND_UNAVAILABLE.
     knowledge_source_probe_timeout_s: Annotated[float, LIVE] = Field(default=20.0, gt=0, le=25.0)
+    # Seconds between two golden-parameter probes of one approved operation of a ready live
+    # source; the live_registration_check worker passes every 60 s and probes the
+    # operations this spacing makes due.
+    source_probe_interval_seconds: Annotated[int, LIVE] = Field(default=300, ge=60, le=86_400)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's
     # credential, spends embedding calls on every changed document and model calls
@@ -3942,8 +3948,9 @@ class LiveSettings(BaseModel):
     # Who may turn on a live source's ad hoc SQL: admin (a namespace admin) or org_admin.
     # Raised to org_admin, it turns off every switch a namespace admin turned on.
     live_sql_approval_role: Annotated[Literal["admin", "org_admin"], LIVE] = "admin"
-    # Run the live_registration_check worker, which runs each live source's checklist again.
-    # Off, no source is checked again, so each stops serving at its check's maximum age.
+    # Run the live_registration_check worker, which runs each live source's checklist again
+    # and probes its approved operations. Off, no source is checked again, so each stops
+    # serving at its check's maximum age, and no operation is probed.
     live_registration_check_enabled: bool = True
     # Seconds between two checklist runs of one live source; the worker passes every 60 s
     # and checks the sources this spacing makes due.

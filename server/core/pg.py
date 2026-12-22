@@ -9,8 +9,9 @@ the server's standby configuration allows (`server.core.pg_profile` checks that 
 boot): the statement timeout does not cover its standby wait, which ends at the
 standbys' flush or at the client's command timeout, a cancel that leaves the commit on
 the primary alone and raises. `transaction` reports it `outcome_unknown`; a single
-statement outside one reports it as not committed, so it writes only what a failover
-may lose: a lease, a claim, a counter.
+statement outside one reports it as not committed, which suits what a failover may
+lose: a lease, a claim, a counter. A setting, a credential, a grant or a record belongs
+in a `transaction`, one statement alone through `execute_in_transaction`.
 
 A failure to reach Postgres answers 503 POSTGRES_UNAVAILABLE: with the authority
 down, writes and authoritative reads fail closed, never fall back to ClickHouse.
@@ -107,7 +108,10 @@ def authority_state_present() -> bool:
 class PostgresUnavailableError(LoomServerError):
     """503 — Postgres, the memory authority, could not answer. Retry after
     `retry_after_s`. `outcome_unknown`: a commit was sent and its answer was
-    lost, so the write may have landed; retry with the same idempotency key."""
+    lost, so the write may have landed; retry with the same idempotency key.
+    `org.sso.set` and `org.issuers.set` answer it so too when the read that builds their
+    answer fails after the commit, and `org.scim.issue` adds the `token_id` of the token
+    that may be live."""
 
     code = "POSTGRES_UNAVAILABLE"
     status_code = 503
@@ -1897,6 +1901,14 @@ async def execute(sql: str, *args: Any) -> str:
         except Exception as e:
             _raise_if_unavailable(e)
             raise
+
+
+async def execute_in_transaction(sql: str, *args: Any) -> str:
+    """`execute` in a `transaction` of its own, for one statement that writes what a
+    failover must not lose: a commit whose answer was lost is `outcome_unknown`, which
+    `execute` reports as not committed."""
+    async with transaction() as conn:
+        return str(await conn.execute(sql, *args))
 
 
 # Seconds a holder of a delivery `d` may still send: its lease, or the last moment one

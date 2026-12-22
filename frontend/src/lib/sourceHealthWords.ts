@@ -93,3 +93,8 @@ export function breakerCell(row: {
   }
   return { words: own(BREAKER_WORDS, row.breaker) ?? row.breaker, since: null };
 }
+
+/** How many live legs the org may run at once, the cap every live source shares. */
+export function orgCapLine(cap: number): string {
+  return `This org may run ${cap} live legs at once across the deployment.`;
+}

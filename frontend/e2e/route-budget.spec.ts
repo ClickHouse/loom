@@ -20,19 +20,28 @@ const LONG_TASK_BUDGET_MS = 1500;
 // fails here.
 const CALL_BUDGET = 16;
 // An empty Documents page reads 17 times: it also reads the kinds of file the server takes
-// (`knowledge.formats`), which its text names.
-const ROUTE_CALL_BUDGET: Record<string, number> = { "/documents": 17 };
+// (`knowledge.formats`), which its text names. Its Sources panel open on the Live tab reads
+// once more, the live sources. The worker accounts wait for the Sources tab, but the
+// panel's list does not: that read draws the header's toggle that closes the panel, with
+// its count and marks, and the toggle hides until the list is read.
+const ROUTE_CALL_BUDGET: Record<string, number> = {
+  "/documents": 17,
+  "/library?sources=open&sources_tab=live": 18,
+};
 
 // A read a route makes exactly once on load: none means the page did not read what it
 // shows, and a second is a duplicate read.
 const ONE_READ: Record<string, string> = {
   "/copy-rules": "memory.copy_rule.list",
+  "/library?sources=open&sources_tab=live": "live.source.list",
 };
 
 // An op a route calls only when its reader asks: a preview is asked for from a rule's
-// menu, and the past runs are read when their section is opened.
+// menu, the past runs are read when their section is opened, and the live sources when
+// their tab is shown.
 const NOT_ON_LOAD: Record<string, string> = {
   "/copy-rules": "memory.copy_rule.run",
+  "/documents": "live.source.list",
 };
 
 const ROUTES: Array<[string, string]> = [
@@ -44,6 +53,7 @@ const ROUTES: Array<[string, string]> = [
   ["Repositories", "/repositories"],
   ["Flow", "/flow"],
   ["Documents", "/documents"],
+  ["Library live sources", "/library?sources=open&sources_tab=live"],
   ["Skills", "/skills"],
   ["Conversations", "/conversations"],
   ["Graph", "/graph"],
