@@ -171,8 +171,8 @@ CPU, longer than a search allows its query embed (`LOOM_MEMORY_SEARCH_EMBED_BOUN
 
 A search cuts its query to the lane first (`fit_search_query`, through the embedder's
 `fit_search`), so a long one searches by its head. `bounded_embed` cuts it for
-`memory.search`, `knowledge.search` and the catalogue section of `loom_search`. Each
-other leg that embeds a search's query cuts it before `embed`:
+`memory.search`, `memory.search_trace`, `knowledge.search` and the catalogue section of
+`loom_search`. Each other leg that embeds a search's query cuts it before `embed`:
 
 - the conversation leg of `conversation.search` and `loom_search`;
 - the profile leg of `loom_search`;
@@ -317,8 +317,8 @@ that margin. The image build checks each local pin against the model's tokenizer
 (`python -m server.embedding.local_models fetch`) and fails on a pin above the limit the
 files state; a pin may sit below it. `qwen3-0.6b`'s files state 32,768, and its pin is
 2048: attention memory grows with the square of the input, about 0.9 GB of activations
-for one 2048-token text on a CPU and about 11 GB for one of 8192. The limit is known without
-the files, which only a count reads.
+for one 2048-token text on a CPU and about 11 GB for one of 8192. The limit is known
+without the files, which only a count reads.
 
 - **Refused.** `embed_many` refuses an input past the limit with `EmbedderInputTooLarge`
   before any call, never cutting it. A provider's answer to a request of one input whose

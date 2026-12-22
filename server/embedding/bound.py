@@ -1,6 +1,6 @@
-"""The bounded embed of a search: every embed a memory search makes, and the query embed of a
-knowledge search and of `loom_search`'s catalogue section; and the cut of a search's query
-that every leg embedding it makes first."""
+"""The bounded embed of a search: every embed a memory search or its trace makes, the query
+and rewrite embeds of a knowledge search and the query embed of `loom_search`'s catalogue
+section; and the cut of a search's query that every leg embedding it makes first."""
 
 from __future__ import annotations
 

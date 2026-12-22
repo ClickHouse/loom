@@ -1252,11 +1252,12 @@ the square of the input.
   CPUs, or, where searches arrive one at a time, raise
   `LOOM_MEMORY_SEARCH_EMBED_BOUND_S`.
 - **Legs that cut a search's query.** With `local:qwen3-0.6b`, every leg that embeds a
-  search's query cuts it to the query lane, inside that bound or not: `memory.search` and
-  `knowledge.search`, the memory, knowledge, catalogue, conversations and profile sections
-  of `loom_search`, `context.pack` and `memory.stack`, `conversation.search`, `memory.ask`,
-  `procedure.match`'s goal and `namespace.search_categories`; `local:arctic-m-v2` has no
-  lane, so they send its query whole, up to the input limit. They share one vector where
+  search's query cuts it to the query lane, inside that bound or not: `memory.search`,
+  `memory.search_trace` and `knowledge.search`, the memory, knowledge, catalogue,
+  conversations and profile sections of `loom_search`, `context.pack` and `memory.stack`,
+  `conversation.search`, `memory.ask`, `procedure.match`'s goal and
+  `namespace.search_categories`; `local:arctic-m-v2` has no lane, so they send its query
+  whole, up to the input limit. They share one vector where
   `memory.search` embeds the bare query: across the org's requests, or, under private work
   on a model with a query lane (`local:qwen3-0.6b`), within the request while its
   inference is queued or running, or, if a caller left without the vector, until one
