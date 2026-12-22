@@ -11645,6 +11645,8 @@ type KnowledgeSourceInspectOutput struct {
 type KnowledgeSourceKindOptions struct {
 	AuthorTags       Optional[bool]                         `json:"author_tags,omitempty"`
 	IncludeComments  Optional[bool]                         `json:"include_comments,omitempty"`
+	RollingDays      Optional[int64]                        `json:"rolling_days,omitempty"`
+	RollingRederive  Optional[bool]                         `json:"rolling_rederive,omitempty"`
 	PrivateChannels  Optional[KnowledgeSourcePrivateAccess] `json:"private_channels,omitempty"`
 	AudienceAttested Optional[bool]                         `json:"audience_attested,omitempty"`
 }
@@ -11925,6 +11927,8 @@ type KnowledgeSourceSync struct {
 	SlackOldReplyEditsReflectedAt *string                             `json:"slack_old_reply_edits_reflected_at,omitempty"`
 	RevokedSince                  *string                             `json:"revoked_since,omitempty"`
 	RevokedPurgeAt                *string                             `json:"revoked_purge_at,omitempty"`
+	RollingSince                  *string                             `json:"rolling_since,omitempty"`
+	RederivedTotal                *int64                              `json:"rederived_total,omitempty"`
 	DocumentsSeen                 *int64                              `json:"documents_seen,omitempty"`
 	Changed                       *int64                              `json:"changed,omitempty"`
 	Removed                       *int64                              `json:"removed,omitempty"`

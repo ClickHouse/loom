@@ -10069,7 +10069,7 @@ export interface KnowledgeRestoreOutput {
   restored: boolean;
   reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged" | "moved";
   moved_to?: string;
-  purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure" | "credential_revoked" | "source_removed";
+  purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure" | "credential_revoked" | "source_removed" | "rolling_expired";
   purged_at?: string | null;
   doc_id?: string;
   revision?: number | null;
@@ -10450,6 +10450,10 @@ export interface KnowledgeSourceKindOptions {
   author_tags?: boolean | null;
   /** gdrive only: whether each file's copy ends with a Comments section, each comment's author name, time and text with its replies, at most 500 comments; a file tak */
   include_comments?: boolean | null;
+  /** gdrive only: the rolling window in days, 2 to 30: each copy derived from a file is fetched and derived again before it is this old. The maximum of 365 applies o */
+  rolling_days?: number | null;
+  /** gdrive only: whether a copy is fetched and derived again before its rolling_days window ends; false (strict) derives none again, so a copy changes only when its */
+  rolling_rederive?: boolean | null;
   /** slack, add only, restricted namespace, deployment switch on: read the private channels the app is in, for their members or for the namespace; null reads public  */
   private_channels?: KnowledgeSourcePrivateAccess | null;
   /** slack, add only: a person states that the namespace's readers are the private channels' intended audience; required for private_channels access namespace; refus */
@@ -10515,7 +10519,7 @@ export interface KnowledgeSourceAddInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an acc */
   credential?: string;
-  /** Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. Default true. A connected */
+  /** Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. Default true, and false f */
   mine_decisions?: boolean;
   /** Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it */
   repo?: string;
@@ -10890,6 +10894,10 @@ export interface KnowledgeSourceSync {
   revoked_since?: string;
   /** With `revoked_since`: when the source's copies are deleted for good unless the token is rotated first, `revoked_since` plus LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_ */
   revoked_purge_at?: string;
+  /** Drive only: when the source began rolling, ISO UTC, kept whatever its window becomes; a copy derived before it is derived again within the window's first days.  */
+  rolling_since?: string;
+  /** Drive only: the copies fetched and derived again before their rolling window ended, since the source began rolling; each is embedded again and charged as any sy */
+  rederived_total?: number;
   documents_seen?: number;
   changed?: number;
   removed?: number;

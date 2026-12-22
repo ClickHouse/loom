@@ -17,7 +17,7 @@ from pydantic_core import to_jsonable_python
 from server.core.errors import BadConfigError
 from server.knowledge.api.models_contract import change_of
 from server.knowledge.app import contract_view
-from server.knowledge.domain import contract_choice
+from server.knowledge.domain import contract_choice, kinds, rolling
 from server.knowledge.domain import sources as domain
 from server.settings import settings
 
@@ -32,13 +32,22 @@ def changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     sync state `ctx.detail` read under the sources lease; {} when nothing changes. A
     terms note a card's lint refuses raises its 422 (`catalog_admin.check_note`), and a
     change the contract does not allow 422 BAD_CONFIG with the refusal's reason and what
-    it names (`contract_choice.validate_change`)."""
+    it names (`contract_choice.validate_change`). A rolling Drive source refuses a rung
+    for a data set (reason `rolling_days`): its window is its mode."""
     from server.knowledge.app import catalog_admin  # it imports this module
 
     src = ctx.src
     assert src is not None  # a repository set's card takes text fields alone (`_place_card`)
     if (terms := sent.get("terms")) is not None:
         catalog_admin.check_note(terms.note)
+    modes = sent.get("modes") or {}
+    if any(choice is not None for choice in modes.values()) and rolling.rung_of(src) is not None:
+        # A connected or crawl source takes no kind options: its window is the default.
+        takes = kinds.takes_options(src.kind, src.credential_mode)
+        how = ": set kind_options.rolling_days" if takes else ""
+        raise BadConfigError(
+            f"a Drive source's mode is its rolling_days{how}", reason="rolling_days"
+        )
     stored = contract_choice.card_contract(ctx.stored)
     try:
         new = contract_choice.validate_change(

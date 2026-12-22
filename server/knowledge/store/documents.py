@@ -1170,6 +1170,21 @@ async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) 
     return await pg_documents.owed_heads_at(org, namespace, uris, actor)
 
 
+async def heads_owed_at(org: str, namespace: str, uris: Collection[str]) -> set[str]:
+    """Which of `uris` have a head, any writer's, whose own delivery to ClickHouse is owed
+    or parked under the Postgres authority (`pg_documents.heads`): ClickHouse still
+    serves an older version there. None under the ClickHouse authority, where a write
+    lands before it answers."""
+    from server.core import pg
+
+    if not pg.enabled() or not uris:
+        return set()
+    from server.knowledge.store import pg_documents
+
+    heads = await pg_documents.heads(org, namespace, list(uris), columns=_SOURCE_VERSION)
+    return {uri for uri, head in heads.items() if head.owed}
+
+
 class DocumentOwnerRow(TypedDict):
     """A document's address, whether it is retired, what decides where its text is
     changed (`text_owner`), and who protected it, which decides whether an agent may."""

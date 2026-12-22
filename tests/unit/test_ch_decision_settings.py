@@ -555,6 +555,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["kb://acme/notes.md"],
         ch=c,  # type: ignore[arg-type]
     ),
+    "source addresses another writer wrote": lambda c: source_store.written_by_others(
+        "acme",
+        "docs",
+        "source:notes",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "source revalidation page": lambda c: source_store.revalidation_page(
         "acme",
         "docs",
