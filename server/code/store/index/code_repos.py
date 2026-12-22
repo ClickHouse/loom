@@ -14,6 +14,7 @@ from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
 from server.core import governance_journal, pg, pg_code_repos
+from server.core.ch import decision_reads
 
 
 class CodeReposMixin(CodeRepoBase):
@@ -147,27 +148,30 @@ class CodeReposMixin(CodeRepoBase):
     async def _deactivate(self, org: str, ns: str) -> bool:
         if pg.enabled():
             return await pg_code_repos.deactivate(org, ns)
-        row = await self._ch.query_one(
-            """
-            SELECT count() AS n FROM loom.code_repos FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND active
-            """,
-            {"org": org, "ns": ns},
-        )
-        if not row or not int(row.get("n") or 0):
-            return False
-        # No read returns a removed row's fetch token, so the row keeps none: a sealed copy
-        # would outlive the repository.
-        await self._ch.execute(
-            """
-            INSERT INTO loom.code_repos
-            SELECT * REPLACE (false AS active, '' AS github_token_enc, now() AS updated_at,
-                              toUInt64({v:UInt64}) AS version)
-            FROM (
-                SELECT * FROM loom.code_repos FINAL
+        # Decision statements: a live row either one misses stays listed, while the
+        # removal goes on to erase its namespace.
+        with decision_reads():
+            row = await self._ch.query_one(
+                """
+                SELECT count() AS n FROM loom.code_repos FINAL
                 WHERE org = {org:String} AND namespace = {ns:String} AND active
+                """,
+                {"org": org, "ns": ns},
             )
-            """,
-            {"org": org, "ns": ns, "v": time.time_ns()},
-        )
+            if not row or not int(row.get("n") or 0):
+                return False
+            # No read returns a removed row's fetch token, so the row keeps none: a sealed
+            # copy would outlive the repository.
+            await self._ch.execute(
+                """
+                INSERT INTO loom.code_repos
+                SELECT * REPLACE (false AS active, '' AS github_token_enc, now() AS updated_at,
+                                  toUInt64({v:UInt64}) AS version)
+                FROM (
+                    SELECT * FROM loom.code_repos FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String} AND active
+                )
+                """,
+                {"org": org, "ns": ns, "v": time.time_ns()},
+            )
         return True
