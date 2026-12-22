@@ -1752,6 +1752,111 @@ def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
             assert not seed.leaked(r.text), f"{who}/{scope}/{op}: {seed.leaked(r.text)}"
 
 
+_ANALYST_DIFFERS = (
+    "insights.query answers 503 ANALYSIS_UNAVAILABLE: SQL access runs as the analyst user, "
+    "which chDB does not have"
+)
+
+
+def _doc_set_answer(base: str, token: str, body: dict[str, Any]) -> dict[str, Any]:
+    """The answer to an `insights.query` with document sets, once the replica's first
+    probe of the form a set takes has answered (OVERLOADED with a retry until then)."""
+    for _ in range(30):
+        r = _past_own_pace(base, token, "insights.query", body)
+        if r.status_code != 503 or r.json()["detail"]["code"] != "OVERLOADED":
+            break
+        time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+    assert r.status_code == 200, r.text[:300]
+    return dict(r.json())
+
+
+@pytest.mark.lite_differs(_ANALYST_DIFFERS)
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer"])
+def test_a_document_set_by_the_canary_text_holds_no_document_of_namespace_a(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """B names a document set of its own namespace by A's verbatim text: the set is
+    resolved under B's reach, so it holds, counts and reports none of A's documents."""
+    sql = "SELECT count() FROM docs_canary"
+    for q in (seed.value_text, seed.nonces[0], seed.nonces[2]):
+        body = {
+            "org": seed.org,
+            "namespace": seed.ns_b,
+            "sql": sql,
+            "doc_sets": {"canary": {"contains": q}},
+        }
+        out = _doc_set_answer(control_plane_url, tokens[who], body)
+        assert out["rows"] == [[0]] and out["doc_sets"][0]["documents"] == 0, out
+        # The statement echoes the set's own text, which the caller sent.
+        shown = json.dumps({k: v for k, v in out.items() if k != "statement"})
+        assert not seed.leaked(shown), f"{who}: {seed.leaked(shown)}"
+
+
+@pytest.mark.lite_differs(_ANALYST_DIFFERS)
+def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a document set holds, counts or reports a mirrored copy for a caller
+    its access list leaves out: the outsider's set by the copies' own text, or by their
+    source alone, holds nothing, and another reader's copy of the same mirror is in no
+    set. The control: the person the list admits holds the one copy it admits, as a
+    mirror-only member under the address readers name, on a server that requires auth."""
+    org, ns = unique_org("leak-doc-set-mirror"), f"team-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    copy = asyncio.run(
+        _two_mirrored_copies(control_plane_url, org, ns, f"{nonce} minutes of the harbour board")
+    )
+    owner = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["viewer"],
+        subject="source-owner",
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    outsider = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="outsider")
+    # By the copies' text, and by their source's name alone, which lists its mirror.
+    for spec in ({"contains": nonce}, {"sources": ["mirrored"]}):
+        body = {
+            "org": org,
+            "namespace": ns,
+            "sql": "SELECT groupArray(source_uri) FROM docs_m",
+            "doc_sets": {"m": spec},
+        }
+        mine = _doc_set_answer(control_plane_url, owner, body)
+        assert mine["rows"] == [[[copy.public_uri]]], (spec, mine)
+        (report,) = mine["doc_sets"]
+        assert (report["documents"], report["from_mirrors"]) == (1, 1), (spec, report)
+        assert "other-copy" not in json.dumps(mine)
+        theirs = _doc_set_answer(control_plane_url, outsider, body)
+        assert theirs["rows"] == [[[]]] and theirs["doc_sets"][0]["documents"] == 0, theirs
+        # The statement echoes the set's own text, which the caller sent.
+        shown = json.dumps({k: v for k, v in theirs.items() if k != "statement"})
+        assert nonce not in shown and copy.public_uri not in shown, shown
+        assert "other-copy" not in shown, shown
+
+
+async def _two_mirrored_copies(base: str, org: str, ns: str, text: str) -> Any:
+    """The mirrored source `mirrored` of `ns` with two copies of `text` in its mirror:
+    the one its owner reads, answered, and one only another person reads."""
+    from server.knowledge.domain.access_list import AccessList, to_json
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    async with process_stores(base):
+        copy = await _mirrored_copy.install(org, ns, text, AccessList(owner="source-owner"))
+        await _mirrored_copy.document(
+            org,
+            copy.mirror,
+            f"gdrive:other-copy#{copy.source}",
+            text,
+            title="Other copy",
+            access_json=to_json(AccessList(owner="other-owner")),
+            tags=("source-id:" + copy.source,),
+        )
+    return copy
+
+
 @pytest.mark.parametrize("mode", ["lexical", "hybrid"])
 def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
     control_plane_url, mint_test_token, mode: str
@@ -16013,3 +16118,82 @@ async def test_a_parked_page_withholds_a_namespace_its_caller_lost_and_serves_th
     assert served == [hit for hit in order[kept:] if hit[0] != shared]
     assert pages._withheld(page) == len(lost)
     assert "tideline" not in json.dumps(page)
+
+
+async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller_reads(
+    control_plane_url: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A viewer of Z resolves `entity:` addresses through Z alone. Alias rows for the same
+    address in A, which sorts first and holds more of them than one address's bound,
+    change neither the targets nor the outcome, an address only A's records hold stays
+    unresolved, and A's record describes as a missing one. Fails when an unreadable
+    namespace's rows reach the read, crowd Z's out of it or show in the answer."""
+    from server.auth import machines
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.core import keyed_hash
+    from server.knowledge.app import item_links_write
+    from server.knowledge.store.item_links import ENTITY_ALIASES_PER_KEY
+    from server.memory.app import entity_read, entity_records
+    from server.memory.domain.entity_kinds import EntitySpec, record_input
+    from server.memory.domain.provenance import cli_actor
+    from server.operations.base import Role
+
+    async def opened(*_: Any) -> bool:
+        return True
+
+    # The gates are their own tests'; a test key keeps the deployment's out of this one.
+    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(item_links_write, "links_open", opened)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    org, tag = unique_org("leak-entity"), uuid.uuid4().hex[:6]
+    hidden, shown = f"aaa-{tag}", f"zzz-{tag}"
+    spec = EntitySpec(key_pattern="[a-z][a-z0-9-]{1,62}")
+    ch_client.insert(
+        "loom.namespace_ontology",
+        [
+            [org, ns, "entity_type", "service", "accepted", spec.model_dump_json()]
+            for ns in (hidden, shown)
+        ],
+        column_names=["org", "namespace", "kind", "name", "status", "entity_spec"],
+    )
+    viewer = AuthInfo(
+        subject="ana", org=org, namespaces=[shown], roles=[Role.VIEWER], is_service_account=False
+    )
+
+    async def put(ns: str, *keys: str) -> None:
+        await entity_records.put_records(
+            org,
+            ns,
+            "service",
+            "catalog:inventory/services",
+            [
+                record_input(org, "service", spec, key=k, aliases=["entity:service/pay"])
+                for k in keys
+            ],
+            actor=cli_actor("entity-import"),
+            source_class="external",
+        )
+
+    async def as_viewer(read: Any) -> Any:
+        held = current_auth_var.set(viewer)
+        try:
+            return await read
+        finally:
+            current_auth_var.reset(held)
+
+    asked = ["entity:service/pay", "entity:service/billing", "entity:service/r-00"]
+    async with _in_process.stores():
+        await put(shown, "billing")
+        alone = await as_viewer(entity_read.resolve(org, asked))
+        await put(hidden, *(f"r-{i:02}" for i in range(ENTITY_ALIASES_PER_KEY + 8)))
+        crowded = await as_viewer(entity_read.resolve(org, asked))
+        hidden_view = await as_viewer(entity_read.describe(org, "entity:service/r-00"))
+        shown_view = await as_viewer(entity_read.describe(org, "entity:service/billing"))
+    billing = entity_read.Resolution(("entity:service/billing",), "strong", "exact")
+    assert alone["entity:service/pay"] == billing == alone["entity:service/billing"]
+    assert crowded == alone
+    assert crowded["entity:service/r-00"] == entity_read.UNRESOLVED
+    assert hidden_view is None
+    assert shown_view is not None and shown_view.namespace == shown

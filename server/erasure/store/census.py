@@ -509,6 +509,12 @@ _CENSUS: tuple[Substrate, ...] = (
         "entity_decisions.scrub",
         sequential=True,
     ),
+    # Entity records: the identity rows of a namespace's entity kinds, written by catalogues
+    # and identity streams, their match-key values keyed hashes only. A namespace erasure
+    # deletes them. No user axis: a person kind's records are refused until a user's
+    # erasure reaches them, so no record holds a person's contact, and the writer stores
+    # a pipeline's own actor only, never a principal.
+    Substrate("loom.entity_records", None, "entity_records.delete", None, sequential=True),
     # The entity boost's table, deleted by `entity_vectors.delete`.
     Substrate(
         "loom.entity_vectors",
@@ -1137,7 +1143,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # speaker erasure rewrites a document rule's note that names the person
     # (source_rules.retitle_document_notes), so no title naming an erased speaker stays.
     # And the source cards: an admin's description and tags of a source and its items,
-    # and who wrote them; no memory content.
+    # the contract choices and note on the terms an admin set, and who wrote them; no
+    # memory content.
     "knowledge_sources.retire": (
         "loom.knowledge_sources",
         "loom.knowledge_source_controls",
@@ -1234,6 +1241,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.knowledge_hold_key": (
         "One row: the deployment's sealed key that held values are keyed under; no org, "
         "namespace or content."
+    ),
+    "loom.entity_hash_key": (
+        "One row: the deployment's sealed key that entity records' match keys and person "
+        "keys are keyed under; no org, namespace or content."
     ),
     "loom.sql_access": (
         "Which (org, namespace) each SQL user of the SQL surface reads: ClickHouse user "
@@ -1490,7 +1501,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.namespace_policies": "admin-authored access policies (effect, actions, condition).",
     "loom.namespace_ontology": (
         "admin-registered kinds/names for the ontology, with the usage notes and code refs "
-        "an admin declared."
+        "an admin declared, and the entity kinds' specs: patterns and field names, no values."
     ),
     "loom.namespace_snapshots": (
         "counts and the source namespace of each snapshot; the payload is returned "
@@ -1551,6 +1562,11 @@ PERSON_ID_TABLES: Mapping[str, str] = {
         ("loom.document_marks", "loom.document_open_marks"),
         "none: the marked code's last commit author as the repository records it; the "
         "namespace's erasure deletes the mark",
+    ),
+    # A person kind's records hold its person keys, and its contact match keys are
+    # `<name>:<person key>`.
+    "loom.entity_records": (
+        "none: person kinds are refused until a person erasure step reaches their records"
     ),
     "loom.erasure_requests": (
         "none: who asked for each erasure, kept with the ledger for 90 days; a person "

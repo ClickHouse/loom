@@ -55,13 +55,16 @@ import {
   envSwitch,
   git,
   gitToplevel,
+  okBody,
   planeEnabled,
   postBounded,
+  postBoundedResult,
   probeHealth,
   promptPointersSetting,
   readStdinJson,
   recordRoundTrip,
   recordSessions,
+  refusedToken,
   repoHeader,
   requestTimeoutMs,
   resolveScope,
@@ -357,7 +360,7 @@ async function main() {
   const attentionSlot = slotDecision({ scope, scopeKey, client, nsRead, codeLookup, view });
   const [
     { versionLine, body: healthBody },
-    result,
+    started,
     codeIndex,
     tasks,
     briefsLine,
@@ -393,8 +396,14 @@ async function main() {
     ).then((lists) => lists.flat()),
   ]);
 
+  const result = okBody(started);
   // The prompt and file hooks match the session's team vocabulary from these files.
-  if (memory) startVocabulary(payload.session_id, result, { on: vocabularyMode() !== "off" });
+  // A pack refused for the token leaves none (not a stub), so no prompt of the
+  // session is sent to `namespace.try_ontology` to be refused again.
+  if (memory) {
+    const on = vocabularyMode() !== "off" && !refusedToken(started);
+    startVocabulary(payload.session_id, result, { on });
+  }
   // A user-scope MCP entry duplicating this plugin's mount.
   const dup = client === "claude-code" ? duplicateNotice({ serverUrl }) : "";
   // A checkout whose instruction file lacks the block that makes the agent
@@ -642,13 +651,13 @@ function settledWithin(promise, ms) {
   return Promise.race([promise, bound]).finally(() => clearTimeout(timer));
 }
 
-/** The session-start pack. A new or cleared conversation in a checkout on
- *  another branch than the project's bookmark names is not that note's
- *  session: the pack is asked again without it, and the first answer stands
- *  when the second fails. Such a conversation has had no prompt, so where the
- *  prompt recall follows (`recallFollows`) the pack runs no search and lists
- *  the pinned and newest memories; a continued one keeps the search, since
- *  under `first` its recall may be spent. */
+/** The session-start pack, as postBoundedResult answers it. A new or cleared
+ *  conversation in a checkout on another branch than the project's bookmark
+ *  names is not that note's session: the pack is asked again without it, and
+ *  the first answer stands when the second fails. Such a conversation has had
+ *  no prompt, so where the prompt recall follows (`recallFollows`) the pack
+ *  runs no search and lists the pinned and newest memories; a continued one
+ *  keeps the search, since under `first` its recall may be spent. */
 async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot }) {
   // The sync waits at most SYNC_WAIT_MS: a slow one is retried next session.
   await settledWithin(synced, SYNC_WAIT_MS);
@@ -657,7 +666,7 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   // The server leaves out what the checkout's instruction file already says.
   const headers = repoHeader(scope);
   const ask = (bookmark) =>
-    postBounded(
+    postBoundedResult(
       "context.pack",
       startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead, endedSince, attentionSlot }),
       {
@@ -666,14 +675,16 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
         headers,
       },
     );
-  const result = await ask(true);
-  const noted = opensConversation(payload) ? bookmarkBranch(result, scope.project) : "";
+  const first = await ask(true);
+  const noted = opensConversation(payload) ? bookmarkBranch(okBody(first), scope.project) : "";
   // symbolic-ref reads HEAD alone and names nothing when it is detached. The
   // full ref, as `git status` reads it for the note: the short form of a
   // branch that shares its name with a tag is `heads/<name>`.
   const ref = noted ? git(["symbolic-ref", "-q", "HEAD"], checkoutDir(payload)) : "";
   const here = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
-  return here && here !== noted ? (await ask(false)) || result : result;
+  if (!here || here === noted) return first;
+  const second = await ask(false);
+  return okBody(second) ? second : first;
 }
 
 /** The Record conversations switch for this scope and whether the token

@@ -108,6 +108,7 @@ def test_the_claim_names_the_access_its_bound_and_a_full_listing(
         "budget_reservations",
         "contract_v2",
         "put_dates",
+        "contract_declared",
         "access_lists",
     ]
 
@@ -245,6 +246,7 @@ def test_a_lists_class_is_stored_once_every_process_reads_it(
         "budget_reservations",
         "contract_v2",
         "put_dates",
+        "contract_declared",
         "access_lists",
         "discoverability",
     ]

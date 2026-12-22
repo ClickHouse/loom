@@ -80,8 +80,15 @@ class ValidationError(LoomServerError):
     `alias_taken` or `name_taken` (with the `other` entry they name); or, for a code ref,
     `ref_syntax`, `ref_repository_required`, `ref_repository_unknown`,
     `ref_repository_ambiguous`, `ref_not_indexed`, `ref_path_missing`, `ref_symbol_missing`
-    or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; and nothing was
-    written. `facts.traverse` with `closure` answers it with `reason`
+    or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; or, for an entity
+    kind's spec (`entity`), `field_not_allowed` for one sent with another kind,
+    `kind_name_invalid` for a name no entity address holds, or the spec's first refusal
+    (`key_pattern_invalid`, `field_name_invalid`, `duplicate_name`, `contact_attribute`,
+    `tie_context_undeclared`, `contact_needs_person_kind` or `person_needs_contact_key`)
+    with its `field` and every refusal in `refusals`; and nothing was written.
+    `entity.decide` and `entity.history` answer it with `reason`
+    `entity_address_unsupported` and `field` for an `entity:` value on a build without
+    entity address decisions. `facts.traverse` with `closure` answers it with `reason`
     `closure_needs_one_relation`, or `relation_not_transitive` with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
@@ -159,7 +166,15 @@ class ValidationError(LoomServerError):
     read: the same answer whether the source does not exist or sits where the caller
     cannot read. `search.query` answers it with `reason` `sources_without_section` and
     `field` for `sources` or `kinds` sent with `sections` that hold no section they
-    filter (`knowledge`, or the live sources)."""
+    filter (`knowledge`, or the live sources).
+    `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
+    more document sets than `insights_doc_sets_max`, and with a search's refusals of a
+    set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
+    among them) with the set's `name`; with `DocSetRefusedError` and `name`, `reason`
+    `doc_set_unsupplied` for a statement that reads `docs_<name>` after FROM or JOIN while
+    `doc_sets` names no such set, `doc_set_unreferenced` for a set the statement never
+    reads that way, and `doc_set_no_word` for a set whose `query` holds no letter or
+    digit."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -305,6 +320,15 @@ class LimitExceededError(ValidationError):
             limit=limit,
             sent=sent,
         )
+
+
+class DocSetRefusedError(ValidationError):
+    """422 `VALIDATION_FAILED` — an `insights.query` whose `doc_sets` and statement do not
+    match, or whose set cannot be read as sent: `reason` says which, `name` names the
+    set. Fix the set or the statement as the message says."""
+
+    def __init__(self, message: str, *, reason: str, name: str) -> None:
+        super().__init__(message, reason=reason, name=name)
 
 
 # The refusal of a source name a search cannot read. It never holds the name sent, so an
@@ -1475,7 +1499,8 @@ class OverloadedError(LoomServerError):
     query shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
     the org's share of them stayed busy, and the write is refused rather than stored
     unchecked; a conversation compaction: writes to the thread's embeddings kept landing;
-    insights.query while its replica's probe has no answer from ClickHouse; a
+    insights.query while its replica's probe has no answer from ClickHouse, or, with
+    `doc_sets`, before the probe found the form a document set takes (`retry_after_s` 5); a
     document source a build without items cannot read, while such a build may still serve; a
     source another write changed during an update's or a rotate's probe;
     `knowledge.corrections.open` while a live replica lacks the corrections table
@@ -1541,7 +1566,7 @@ class OverloadedError(LoomServerError):
     `collection.settings_set` that sets an archive field (`archived_on`,
     `preferred_namespaces`, `archived_down_rank_factor`) or changes the attribution
     opt-out list (its dry run too), a
-    `namespace.register_ontology` that sends a relation field,
+    `namespace.register_ontology` that sends a relation field or an entity kind's spec,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
@@ -2014,7 +2039,9 @@ class AnalysisUnavailableError(LoomServerError):
     replica's key or password. Only an operator's fix ends
     it, so it is not retried: `loom doctor` names the cause and the fix. A
     replica whose probe has no answer from ClickHouse, or a ClickHouse short
-    of memory, answers OVERLOADED instead."""
+    of memory, answers OVERLOADED instead. A call with `doc_sets` answers it
+    too where the analyst user reads neither form a document set takes
+    (health finding `analysis_doc_sets_unavailable`)."""
 
     code = "ANALYSIS_UNAVAILABLE"
     status_code = 503

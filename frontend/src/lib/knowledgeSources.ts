@@ -12,7 +12,7 @@ import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
-import type { SourceCardSummary } from "../api/catalog";
+import type { ContractView, SourceCardSummary } from "../api/catalog";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -514,9 +514,9 @@ export interface KnowledgeSource {
   /** The document item types the stored author-tag choice covers; null when
    *  `kind_options` is. */
   author_tag_types?: string[] | null;
-  /** How the source is read: indexed, a rolling window, a cache or live; a server without
-   *  the field sends none. */
-  mode?: string;
+  /** The source's contract: its words, bounds, terms and each data set's mode; null when
+   *  the server could not read it, absent from an older server. */
+  contract?: ContractView | null;
   /** How far the source's import has come, in the server's words; a server without the
    *  field sends none. */
   progress?: { summary: string } | null;

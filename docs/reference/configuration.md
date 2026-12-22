@@ -274,6 +274,14 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | `LOOM_CH_PROFILE_ANALYST` | `str` | `''` |  | The operator's settings profile that insights.query's and the SQL surface's profiles inherit first, under Loom's pins and caps, which win. Empty = none. |
 | `LOOM_CH_ANALYST_HOST` | `str` | `''` |  | Host of a second compute, on the same storage and access entities, for every statement run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST. Under the Postgres authority `loom migrate` splits the SQL surface's connections over both computes' replicas: run it after setting this or changing either compute's number of replicas. |
 
+### Document sets of insights.query (`doc_sets`)
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_INSIGHTS_DOC_SETS_MAX` | `int` | `8` | live | Most named document sets one insights.query statement reads; a request with more is refused (422 limit_exceeded naming this setting). |
+| `LOOM_INSIGHTS_DOC_SET_MAX_DOCUMENTS` | `int` | `10000` | live | Most documents one set holds; a set with more is cut here and flagged (`truncated`, `cut.reason: "cap"`), and the statement still runs. |
+| `LOOM_INSIGHTS_DOC_SET_RESOLVE_TIMEOUT_S` | `float` | `5.0` | live | Seconds the sets of one statement take to resolve; a set still resolving then joins the statement with what it holds, flagged (`truncated`, `cut.reason: "deadline"`). |
+
 ### Traffic classes
 
 | Variable | Type | Default | Live | Meaning |
@@ -1317,6 +1325,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_RELATIONS_MAX` | `int` | `256` | live | The most relations (relation_verb entries not tombstoned, memory verbs included) a namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`. |
 | `LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` | `int` | `16` | live | The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`. |
 | `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` | `int` | `2000` | live | The link rows one item may own over all its asserters, 100 to 20,000. Past it a write keeps its strong links first; the rest are counted in the source's `links_capped`, not stored. |
+| `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` | `int` | `180` | live | Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent. |
 
 ## Live
 

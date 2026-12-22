@@ -188,6 +188,12 @@ Then it writes from each build and reads from the other, and checks:
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
   claim of the source asks again (skipped where N-1 lists `contract_v2` or serves no
   worker turn);
+- a worker turn N claimed lists `contract_declared`; its done commit, carrying the
+  spec's contract and served by a base build, is answered `ok` with `contract` in
+  `ignored_args` and N's inspect shows the one data set of a source that declares none,
+  and N stores the contract the next done commit carries, after which its inspect shows
+  the declared data sets (skipped where N-1 lists `contract_declared` or serves no
+  worker turn);
 - a worker turn N claimed lists `put_dates`; a put carrying `created_at` and
   `source_author` that a base build serves is `stored` without them, with both in
   `ignored_args`, N then holds the copy at that revision and searchable, so the
@@ -759,6 +765,7 @@ class Scenario:
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
         self.qualification_across()
+        self.declared_contract_across()
         self.put_dates_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
@@ -3386,6 +3393,90 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-qualify"}, admin
+                )
+
+    def declared_contract_across(self) -> None:
+        """A worker turn N claimed lists `contract_declared`. Its done commit, carrying the
+        spec's contract and served by a base build that does not store one, is answered
+        `ok` with `contract` in `ignored_args`, and N's inspect shows the one data set,
+        `documents`, of a source that declares none. The next done commit, served by N,
+        stores the contract, and N's inspect shows the data sets it declares. A base build
+        whose claim answer lists `contract_declared` stores contracts and is not checked,
+        nor is one that serves no worker turn."""
+        scope = {"org": self.org, "namespace": "mixed-contract"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-declarer"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version declared contract").hexdigest()
+        source = {**scope, "name": "gate-contract"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim = "knowledge.source.worker.claim"
+        declared = {"data_sets": [{"name": "pages"}, {"name": "files"}]}
+
+        def data_sets() -> list[str]:
+            inspected = self.call("N", "knowledge.source.inspect", source, admin)
+            shown = (inspected.get("contract") or {}).get("data_sets") or []
+            return [str(d.get("name")) for d in shown]
+
+        try:
+            features = self.base_worker_features(poll, worker)
+            if features is None:
+                print("  skip  declared contract: N-1 serves no worker turn")
+                return
+            if "contract_declared" in features:
+                print("  skip  declared contract: N-1 lists contract_declared and stores it")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N", claim, poll, worker)
+            self.check(
+                "contract_declared" in (turn.get("server_features") or []),
+                "N's claim lists contract_declared",
+            )
+            done = {**source, "seq": 1, "done": True, "listing": "complete", "contract": declared}
+            ended = self.call(
+                "N-1", "knowledge.source.worker.commit", {**done, "claim": turn["claim"]}, worker
+            )
+            self.check(
+                ended.get("status") == "ok" and "contract" in (ended.get("ignored_args") or []),
+                "N-1 answers a done commit declaring a contract ok and names it in ignored_args",
+            )
+            shown = data_sets()
+            self.check(
+                shown == ["documents"],
+                f"N shows the one data set of a source whose contract N-1 dropped ({shown})",
+            )
+            self.call("N", "knowledge.source.sync_now", source, admin)
+            again = self.call("N", claim, poll, worker)
+            stored = self.call(
+                "N", "knowledge.source.worker.commit", {**done, "claim": again["claim"]}, worker
+            )
+            self.check(
+                stored.get("status") == "ok"
+                and "contract" not in (stored.get("ignored_args") or []),
+                "N stores the contract the next done commit declares",
+            )
+            shown = data_sets()
+            self.check(
+                shown == ["pages", "files"],
+                f"N shows the data sets the stored contract declares ({shown})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a done commit that declares a contract")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-contract"}, admin
                 )
 
     def put_dates_across(self) -> None:

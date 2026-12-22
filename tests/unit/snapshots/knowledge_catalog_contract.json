@@ -807,6 +807,225 @@
       "type": "boolean",
       "required": false
     },
+    "repository_sets[].contract": {
+      "type": "ContractView | null",
+      "required": false
+    },
+    "repository_sets[].contract.credential_mode": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].contract.data_sets": {
+      "type": "array<DataSetView>",
+      "required": false
+    },
+    "repository_sets[].contract.data_sets[]": {
+      "type": "DataSetView",
+      "required": true
+    },
+    "repository_sets[].contract.data_sets[].mode": {
+      "type": "ModeView",
+      "required": true
+    },
+    "repository_sets[].contract.data_sets[].mode.admin_choice": {
+      "type": "RungView | null",
+      "required": false
+    },
+    "repository_sets[].contract.data_sets[].mode.admin_choice.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].contract.data_sets[].mode.admin_choice.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "repository_sets[].contract.data_sets[].mode.admin_choice.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].contract.data_sets[].mode.capability_ceiling": {
+      "type": "RungView",
+      "required": true
+    },
+    "repository_sets[].contract.data_sets[].mode.capability_ceiling.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].contract.data_sets[].mode.capability_ceiling.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "repository_sets[].contract.data_sets[].mode.capability_ceiling.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].contract.data_sets[].mode.computed": {
+      "type": "RungView",
+      "required": true
+    },
+    "repository_sets[].contract.data_sets[].mode.computed.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].contract.data_sets[].mode.computed.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "repository_sets[].contract.data_sets[].mode.computed.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].contract.data_sets[].mode.missing": {
+      "type": "array<string>",
+      "required": false
+    },
+    "repository_sets[].contract.data_sets[].mode.missing[]": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].contract.data_sets[].mode.terms_ceiling": {
+      "type": "RungView",
+      "required": true
+    },
+    "repository_sets[].contract.data_sets[].mode.terms_ceiling.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].contract.data_sets[].mode.terms_ceiling.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "repository_sets[].contract.data_sets[].mode.terms_ceiling.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].contract.data_sets[].name": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].contract.engine": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].contract.lag_bounds": {
+      "type": "LagBoundsView",
+      "required": true
+    },
+    "repository_sets[].contract.lag_bounds.content_s": {
+      "type": "integer",
+      "required": true
+    },
+    "repository_sets[].contract.lag_bounds.deletion_s": {
+      "type": "integer",
+      "required": true
+    },
+    "repository_sets[].contract.lag_bounds.discoverability_s": {
+      "type": "integer",
+      "required": true
+    },
+    "repository_sets[].contract.lag_bounds.permissions_s": {
+      "type": "integer",
+      "required": true
+    },
+    "repository_sets[].contract.qualification": {
+      "type": "QualificationView | null",
+      "required": false
+    },
+    "repository_sets[].contract.qualification.api_version": {
+      "type": "string",
+      "required": false
+    },
+    "repository_sets[].contract.qualification.ran_at": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].contract.qualification.stage": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].contract.spec_digest": {
+      "type": "string",
+      "required": false
+    },
+    "repository_sets[].contract.terms": {
+      "type": "TermsView",
+      "required": true
+    },
+    "repository_sets[].contract.terms.bounded_days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].contract.terms.note": {
+      "type": "string",
+      "required": false
+    },
+    "repository_sets[].contract.terms.storage": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].contract.version": {
+      "type": "const",
+      "required": false,
+      "enum": [
+        2
+      ]
+    },
+    "repository_sets[].contract.words": {
+      "type": "map<WordView>",
+      "required": false
+    },
+    "repository_sets[].contract.words{}": {
+      "type": "WordView",
+      "required": true
+    },
+    "repository_sets[].contract.words{}.declared": {
+      "type": "boolean",
+      "required": true
+    },
+    "repository_sets[].contract.words{}.proven": {
+      "type": "boolean",
+      "required": true
+    },
+    "repository_sets[].contract.words{}.proven_at": {
+      "type": "null | string",
+      "required": false
+    },
+    "repository_sets[].contract.words{}.reason": {
+      "type": "string",
+      "required": false
+    },
     "repository_sets[].cost_30d": {
       "type": "CostView | null",
       "required": false
@@ -1547,6 +1766,225 @@
     },
     "sources[].continued": {
       "type": "boolean",
+      "required": false
+    },
+    "sources[].contract": {
+      "type": "ContractView | null",
+      "required": false
+    },
+    "sources[].contract.credential_mode": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].contract.data_sets": {
+      "type": "array<DataSetView>",
+      "required": false
+    },
+    "sources[].contract.data_sets[]": {
+      "type": "DataSetView",
+      "required": true
+    },
+    "sources[].contract.data_sets[].mode": {
+      "type": "ModeView",
+      "required": true
+    },
+    "sources[].contract.data_sets[].mode.admin_choice": {
+      "type": "RungView | null",
+      "required": false
+    },
+    "sources[].contract.data_sets[].mode.admin_choice.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].contract.data_sets[].mode.admin_choice.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "sources[].contract.data_sets[].mode.admin_choice.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].contract.data_sets[].mode.capability_ceiling": {
+      "type": "RungView",
+      "required": true
+    },
+    "sources[].contract.data_sets[].mode.capability_ceiling.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].contract.data_sets[].mode.capability_ceiling.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "sources[].contract.data_sets[].mode.capability_ceiling.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].contract.data_sets[].mode.computed": {
+      "type": "RungView",
+      "required": true
+    },
+    "sources[].contract.data_sets[].mode.computed.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].contract.data_sets[].mode.computed.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "sources[].contract.data_sets[].mode.computed.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].contract.data_sets[].mode.missing": {
+      "type": "array<string>",
+      "required": false
+    },
+    "sources[].contract.data_sets[].mode.missing[]": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].contract.data_sets[].mode.terms_ceiling": {
+      "type": "RungView",
+      "required": true
+    },
+    "sources[].contract.data_sets[].mode.terms_ceiling.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].contract.data_sets[].mode.terms_ceiling.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "sources[].contract.data_sets[].mode.terms_ceiling.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].contract.data_sets[].name": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].contract.engine": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].contract.lag_bounds": {
+      "type": "LagBoundsView",
+      "required": true
+    },
+    "sources[].contract.lag_bounds.content_s": {
+      "type": "integer",
+      "required": true
+    },
+    "sources[].contract.lag_bounds.deletion_s": {
+      "type": "integer",
+      "required": true
+    },
+    "sources[].contract.lag_bounds.discoverability_s": {
+      "type": "integer",
+      "required": true
+    },
+    "sources[].contract.lag_bounds.permissions_s": {
+      "type": "integer",
+      "required": true
+    },
+    "sources[].contract.qualification": {
+      "type": "QualificationView | null",
+      "required": false
+    },
+    "sources[].contract.qualification.api_version": {
+      "type": "string",
+      "required": false
+    },
+    "sources[].contract.qualification.ran_at": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].contract.qualification.stage": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].contract.spec_digest": {
+      "type": "string",
+      "required": false
+    },
+    "sources[].contract.terms": {
+      "type": "TermsView",
+      "required": true
+    },
+    "sources[].contract.terms.bounded_days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].contract.terms.note": {
+      "type": "string",
+      "required": false
+    },
+    "sources[].contract.terms.storage": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].contract.version": {
+      "type": "const",
+      "required": false,
+      "enum": [
+        2
+      ]
+    },
+    "sources[].contract.words": {
+      "type": "map<WordView>",
+      "required": false
+    },
+    "sources[].contract.words{}": {
+      "type": "WordView",
+      "required": true
+    },
+    "sources[].contract.words{}.declared": {
+      "type": "boolean",
+      "required": true
+    },
+    "sources[].contract.words{}.proven": {
+      "type": "boolean",
+      "required": true
+    },
+    "sources[].contract.words{}.proven_at": {
+      "type": "null | string",
+      "required": false
+    },
+    "sources[].contract.words{}.reason": {
+      "type": "string",
       "required": false
     },
     "sources[].cost_30d": {
