@@ -1415,7 +1415,11 @@ async def _import_concepts(
         try:
             res = await client.post("memory.set", payload)
         except RuntimeError as e:
-            if isinstance(e, _OpRefused) and e.detail.get("reason") == "forgotten":
+            if (
+                isinstance(e, _OpRefused)
+                and e.code == "VALIDATION_FAILED"
+                and e.detail.get("reason") == "forgotten"
+            ):
                 # A previous deletion at the target intentionally refuses this text.
                 n["forgotten"] += 1
                 print(f"  skipped {c.path}: refused by a previous deletion")

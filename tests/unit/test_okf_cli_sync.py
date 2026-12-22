@@ -2204,14 +2204,12 @@ def test_an_export_marks_its_links_complete_only_when_it_read_every_one(
     assert "complete" not in capped and "links_complete" not in capped
 
 
-def test_a_forgotten_refusal_exits_0_and_other_refusals_exit_1(
+def test_a_forgotten_refusal_exits_0(
     tmp_path: Path,
     loom: _FakeLoom,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    import json
-
     serve = loom.post
 
     async def post_forgotten(op: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -2241,11 +2239,25 @@ def test_a_forgotten_refusal_exits_0_and_other_refusals_exit_1(
     ]
     assert len(kept_writes) == 1
 
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [("VALIDATION_FAILED", "other"), ("BLACKLISTED", "forgotten")],
+)
+def test_other_refusals_exit_1(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    reason: str,
+) -> None:
+    serve = loom.post
+
     async def post_other(op: str, body: dict[str, Any]) -> dict[str, Any]:
         if op == "memory.set" and body.get("memory_key") == "other":
             loom.calls.append((op, body))
-            raw = json.dumps({"detail": {"code": "VALIDATION_FAILED", "reason": "other"}}).encode()
-            raise cli_okf._OpRefused("memory.set → 422 other", raw)
+            raw = json.dumps({"detail": {"code": code, "reason": reason}}).encode()
+            raise cli_okf._OpRefused(f"memory.set → {code} {reason}", raw)
         return await serve(op, body)
 
     monkeypatch.setattr(loom, "post", post_other)
