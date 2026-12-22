@@ -287,7 +287,7 @@ def test_a_reseal_moves_a_retired_key_still_in_its_grace(
     _run(audit_keys.rotate())
     table.ahead = timedelta(seconds=2 * REFRESH_S + 1)
     monkeypatch.setattr(settings, "sealing_secret", SEALING)
-    secrets_at_rest.set_seal_target(True)
+    monkeypatch.setattr(settings, "sealing_secret_previous", SEALING_FIRST)
     assert _run(audit_keys.reseal(dry_run=False, ch=table)) == (2, [])
     roots = {secrets_at_rest.sealed_root("audit_key", r["sealed_private"]) for r in table.newest()}
     assert roots == {"sealing"}
@@ -312,7 +312,7 @@ def test_only_a_reseal_that_writes_takes_the_lease_and_it_reads_the_keys_again_u
 
     monkeypatch.setattr(audit_keys, "_held", after_another_reseal)
     monkeypatch.setattr(settings, "sealing_secret", SEALING)
-    secrets_at_rest.set_seal_target(True)
+    monkeypatch.setattr(settings, "sealing_secret_previous", SEALING_FIRST)
     assert _run(audit_keys.reseal(dry_run=True, ch=table)) == (1, [])
     assert taken == []
     assert _run(audit_keys.reseal(dry_run=False, ch=table)) == (0, [])

@@ -416,15 +416,15 @@ async def test_a_write_while_the_password_waits_for_the_sealing_root_keeps_it(
 async def test_no_write_lands_while_the_sealing_root_seals_and_is_not_unwrapped(
     _cfg, present, monkeypatch
 ) -> None:
-    """Once values are sealed under the sealing root, a process the key manager has not
-    answered can neither carry the stored password forward nor seal a new one: an audience
-    change, a mapping change and a rotation each answer 503 and write nothing."""
+    """A process the key manager has not answered can neither carry the stored password
+    forward nor seal a new one: an audience change, a mapping change and a rotation each
+    answer 503 and write nothing."""
     from server.core import secrets_at_rest
     from server.core.secrets_at_rest import SealingUnavailable
 
     ch = _cfg
+    monkeypatch.setattr(settings, "sealing_secret", "")
     monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
-    monkeypatch.setattr(secrets_at_rest, "_seal_under_root", True)
     monkeypatch.setattr(secrets_at_rest, "_unwrapped", "r" * 40)
     await handle_tracker_source_add(_add_input())
     monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")  # this process's key manager is away

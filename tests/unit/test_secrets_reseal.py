@@ -758,10 +758,14 @@ def test_a_model_configuration_the_key_manager_has_not_unwrapped_refuses_with_2(
 
 
 def _grants(monkeypatch: pytest.MonkeyPatch, grants: list[dict[str, Any]]) -> None:
-    """The Postgres authority holding `grants` and, of every column Postgres holds, only
-    the grants' identity provider token, so no other Postgres table is read."""
-    from server.auth import pg_oauth_store
-    from server.core import pg
+    """The Postgres authority, every upgrade copy into it passed, holding `grants` and, of
+    every column Postgres holds, only the grants' identity provider token, so no other
+    Postgres table is read."""
+    from server.auth import keyring, pg_oauth_store
+    from server.core import mode_steps, pg
+
+    async def passed(*_: Any) -> None:
+        return None
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         assert "information_schema.columns" in sql, sql
@@ -772,6 +776,8 @@ def _grants(monkeypatch: pytest.MonkeyPatch, grants: list[dict[str, Any]]) -> No
         return [g for g in rows if (g["expires_at"], g["id"]) > after][:limit]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(keyring, "require_copied", passed)
+    monkeypatch.setattr(mode_steps, "require_passed", passed)
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg_oauth_store, "sealed_grants", sealed_grants)
     monkeypatch.setattr(cli, "_PG_BATCH", 2)  # three grants are two pages

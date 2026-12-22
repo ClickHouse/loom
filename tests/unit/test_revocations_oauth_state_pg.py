@@ -974,6 +974,9 @@ def test_reseal_check_waits_for_the_sessions_under_the_previous_root(
     async def nothing_sealed(*_a: Any, dry_run: bool) -> Any:
         return {}, {}, {}
 
+    async def nothing_sealed_in_postgres(*, dry_run: bool) -> Any:
+        return {}, {}
+
     async def none_in_flight(ch: Any) -> tuple[int, int]:
         return 0, 0
 
@@ -984,10 +987,10 @@ def test_reseal_check_waits_for_the_sessions_under_the_previous_root(
         return next(left)
 
     monkeypatch.setattr(secrets_cli, "reseal_all", nothing_sealed)
-    monkeypatch.setattr(secrets_cli, "reseal_postgres", nothing_sealed)
+    monkeypatch.setattr(secrets_cli, "reseal_postgres", nothing_sealed_in_postgres)
     monkeypatch.setattr(secrets_cli, "in_flight", none_in_flight)
     monkeypatch.setattr(secrets_cli, "_copies_pending", nothing_pending)
-    monkeypatch.setattr(secrets_cli, "_sealing_refusal", lambda: "")
+    monkeypatch.setattr(secrets_cli, "_root_refusal", lambda: "")
     monkeypatch.setattr(secrets_cli, "_previous_grants", previous)
     monkeypatch.setattr(secrets_cli, "run_connected", lambda go, **_: asyncio.run(go(object())))
     check = argparse.Namespace(dry_run=False, check=True, check_open=False, to_sealing_root=False)
