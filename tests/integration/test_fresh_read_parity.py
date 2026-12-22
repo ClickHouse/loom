@@ -13,9 +13,15 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _catalog
 from tests.integration._resources import unique_org
-from tests.integration.fixtures_live import answered_here, in_thread, tool
-from tests.integration.test_knowledge_get_fresh import STORED, STORED_REVISION, _served
+from tests.integration.fixtures_live import (
+    STORED,
+    STORED_REVISION,
+    answered_here,
+    fresh_item,
+    in_thread,
+)
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -46,17 +52,15 @@ async def _both(
 
     out: dict[str, dict[str, Any]] = {}
     began = datetime.now(UTC)
-    shown = await tool(
-        client, bearer, "loom_fetch", {"source_uri": uri, "namespace": ns, "fresh": True}
-    )
+    arguments = {"source_uri": uri, "namespace": ns, "fresh": True}
+    shown = await _catalog.mcp(client, bearer, "loom_fetch", arguments, "?toolset=context")
     ended = datetime.now(UTC)
-    assert not shown.get("isError"), shown
-    out["mcp"] = shown["structuredContent"]["fresh"]
+    out["mcp"] = shown["fresh"]
     assert began <= _read_at(out["mcp"]) <= ended
 
     async def read() -> dict[str, Any]:
         async with Agent(
-            org=org, namespace=ns, agent="reader", api_key=bearer, base_url="http://loom.invalid"
+            org=org, namespace=ns, agent="reader", api_key=bearer, base_url="http://test"
         ) as agent:
             got = await agent.knowledge.get(uri, fresh=True)
             assert got is not None and got["content"] == STORED, got
@@ -89,7 +93,7 @@ async def test_a_fresh_read_answers_alike_on_mcp_and_the_sdk(
 
     monkeypatch.setattr(notion, "page", page)
     monkeypatch.setattr(notion, "page_blocks", page_blocks)
-    async with _served(mint_test_token, monkeypatch, org, ns) as (client, headers, uri):
+    async with fresh_item(mint_test_token, monkeypatch, org, ns) as (client, headers, uri):
         bearer = headers["Authorization"].removeprefix("Bearer ")
         answered_here(client, monkeypatch, tmp_path, bearer)
 

@@ -705,10 +705,12 @@ sends `max_age_s`. A call that answers no rows prints its `status`, its `reason`
 `rewrite` (its `text`, else the whole rewrite as JSON) on standard error, and the command
 exits 1. Where the rewrite suggests operations, as for an address that names none, each
 one's example call follows as a `try:` line holding the `loom live query` command that
-runs it, with the run's `--org`, `--server` and `--profile`. The command sends no
-`reply_chars`, so each call answers whole and stores no handle. A call whose reading
-stopped short, at `max_rows` or `live_result_max_bytes`, prints its rows, then on standard
-error how many it read, the least there are in all and why.
+runs it, with the run's `--org`, `--server` and `--profile`: a parameter is written
+`name=text`, or `name:=json` for any other value and for a text that starts with `@` or
+holds a character a terminal shows escaped, so the command sends what the example holds.
+The command sends no `reply_chars`, so each call answers whole and stores no handle. A
+call whose reading stopped short, at `max_rows` or `live_result_max_bytes`, prints its
+rows, then on standard error how many it read, the least there are in all and why.
 
 `--calls-json <path>` (`-` reads standard input) sends a JSON array of calls as written,
 any call field such as `max_rows` or `format` included, in one request, and prints each
@@ -725,8 +727,8 @@ when any call answers no rows. `--json` prints the answer.
 same receipt digest and, for a refused call, the same `reason` and `rewrite`. A reader
 of another namespace or another org reads no operation on any of them: its call answers
 as one whose address names nothing. Against a server that does not serve the op,
-`agent.live.query` raises the SDK's error for a 404, and `loom live query` says the server
-does not support the op and exits 1, with nothing read.
+`agent.live.query` raises the SDK's `NotFound` (status 404), and `loom live query` says the
+server does not support the op and exits 1, with nothing read.
 
 Registering operations never changes the tool listing; agents find operations through
 search. The MCP `initialize` answer and the `tools/list` of every toolset and schema

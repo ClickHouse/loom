@@ -28,8 +28,8 @@ ANSWER = {
 }
 
 
-def _sent(*args: Any, **kwargs: Any) -> tuple[list[tuple[str, dict[str, Any]]], Any]:
-    agent = Agent(org="o", namespace="n", agent="a", api_key="k", base_url="http://x")
+def _recorded(agent: Agent) -> list[tuple[str, dict[str, Any]]]:
+    """What `agent` posts from now on, each post answered `ANSWER`."""
     sent: list[tuple[str, dict[str, Any]]] = []
 
     async def fake_post(op_path, payload, idempotency_key=None, *, timeout_s=None):
@@ -37,6 +37,12 @@ def _sent(*args: Any, **kwargs: Any) -> tuple[list[tuple[str, dict[str, Any]]], 
         return ANSWER
 
     agent.transport.post = fake_post  # type: ignore[method-assign]
+    return sent
+
+
+def _sent(*args: Any, **kwargs: Any) -> tuple[list[tuple[str, dict[str, Any]]], Any]:
+    agent = Agent(org="o", namespace="n", agent="a", api_key="k", base_url="http://x")
+    sent = _recorded(agent)
     try:
         out = asyncio.run(agent.live.query(*args, **kwargs))
     finally:
@@ -98,9 +104,10 @@ def test_calls_and_handle_go_one_at_a_time(args: tuple[Any, ...], kwargs: dict[s
         _sent(*args, **kwargs)
 
 
-def test_the_blocking_agent_has_the_client() -> None:
-    sync = SyncAgent(org="o", namespace="n", agent="a", api_key="k", base_url="http://x")
-    try:
-        assert callable(sync.live.query)
-    finally:
-        sync.close()
+def test_the_blocking_agent_sends_the_calls_and_returns_the_answer() -> None:
+    """Fails when the blocking client drops an argument or reshapes the answer."""
+    with SyncAgent(org="o", namespace="n", agent="a", api_key="k", base_url="http://x") as sync:
+        sent = _recorded(sync._agent)
+        out = sync.live.query(calls=[CALL], format="table")
+    assert sent == [("/v1/live.query", {"org": "o", "calls": [{**CALL, "format": "table"}]})]
+    assert out == ANSWER

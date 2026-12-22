@@ -184,14 +184,16 @@ with --confirm and the name again it removes it. Needs a namespace admin.
 was, retired; a --confirm that is not the name exits 2.
 """
 _QUERY_HELP: Final = """\
-Run one named operation of a live source (live.query) and print its estimate and rows.
-Name it as <namespace>/<live source>/<operation>, as a catalogue hit or `loom live source
-list` shows it, with its parameters as `name=text` or `name:=json` for a typed value
+Run one named operation of a live source (live.query) and print its rows, after its
+estimate where the source estimates or withheld the counts. Name it as
+<namespace>/<live source>/<operation>, as a catalogue hit or `loom live source list`
+shows it, with its parameters as `name=text` or `name:=json` for a typed value
 (`limit:=100`, 'services:=["checkout"]'). The server checks the parameters: a refusal
-prints its status, its reason and the fix it names. --estimate-only asks for the estimate
-alone and reads no rows, and --max-rows N returns at most N rows. --calls-json PATH
-(- reads standard input) sends a JSON array of calls as written, each with its `op` and
-`params` and any other call field, in one request.
+prints its status, its reason and the fix it names, and each operation the fix suggests
+as a `try:` line with the command that runs it. --estimate-only asks for the estimate
+alone, prints it and reads no rows, and --max-rows N returns at most N rows.
+--calls-json PATH (- reads standard input) sends a JSON array of calls as written, each
+with its `op` and `params` and any other call field, in one request.
 
   loom live query analytics/events/errors_by_service start=now-1h service=checkout
   loom live query --calls-json calls.json --json
@@ -646,19 +648,17 @@ def estimate_line(call: Mapping[str, Any]) -> str:
     return f"estimate: {read}; refused above {est.get('ceiling', '-')} estimated rows"
 
 
-def suggested_command(example: Mapping[str, Any], session: Sequence[str] = ()) -> str | None:
-    """The `loom live query` that runs a suggested operation's example call as printed: a
-    string parameter as `name=text`, any other value as `name:=json`; None for an example
-    that names no operation."""
-    op, params = example.get("op"), example.get("params") or {}
-    if not isinstance(op, str) or not isinstance(params, Mapping):
+def suggested_command(entry: object, session: Sequence[str] = ()) -> str | None:
+    """The `loom live query` that runs the example call of an operation a refusal suggests
+    (an entry of its rewrite's `operations`) as printed, each parameter as
+    `cli_fields.token` writes it; None for an entry whose example names no operation."""
+    example = entry.get("example") if isinstance(entry, Mapping) else None
+    if not isinstance(example, Mapping) or not isinstance(op := example.get("op"), str):
         return None
-    tokens = [
-        f"{name}={value}"
-        if isinstance(value, str)
-        else f"{name}:={json.dumps(value, separators=(',', ':'), ensure_ascii=False)}"
-        for name, value in params.items()
-    ]
+    params = example.get("params") or {}
+    if not isinstance(params, Mapping):
+        return None
+    tokens = [cli_fields.token(name, value) for name, value in params.items()]
     return cli_output.printed_command(["loom", "live", "query", op, *tokens], session)
 
 
@@ -668,18 +668,16 @@ def refusal_lines(command: str, call: Mapping[str, Any], session: Sequence[str] 
     suggests, with the run's `session` options, and when to retry."""
     status, reason = _line(call.get("status")), call.get("reason")
     lines = [f"{command}: {status}" + (f" ({_line(reason)})" if reason else "")]
-    rewrite = call.get("rewrite")
-    if rewrite:
-        text = rewrite.get("text") if isinstance(rewrite, Mapping) else None
+    if rewrite := call.get("rewrite"):
+        fix = rewrite if isinstance(rewrite, Mapping) else {}
+        text = fix.get("text")
         if not isinstance(text, str):
             text = json.dumps(rewrite, separators=(",", ":"), ensure_ascii=False, default=str)
         lines.append(_line(text))
-    suggested = rewrite.get("operations") if isinstance(rewrite, Mapping) else None
-    for entry in suggested if isinstance(suggested, list) else []:
-        example = entry.get("example") if isinstance(entry, Mapping) else None
-        command_line = suggested_command(example, session) if isinstance(example, Mapping) else None
-        if command_line is not None:
-            lines.append(f"  try: {command_line}")
+        suggested = fix.get("operations")
+        for entry in suggested if isinstance(suggested, list) else []:
+            if shown := suggested_command(entry, session):
+                lines.append(f"  try: {shown}")
     if (after := call.get("retry_after_s")) is not None:
         lines.append(f"retry after {_line(after)} s")
     return lines
@@ -863,10 +861,8 @@ async def _query(
         print(json.dumps(answer, indent=2, default=str))
     code, titled = EXIT_OK, args.calls_json is not None
     session = cli_output.session_words(args)
-    # The calls are answered in the request's order.
-    for at, call in enumerate(answer.get(CALLS_FIELD) or []):
+    for sent, call in zip(calls, answer.get(CALLS_FIELD) or [], strict=False):
         if isinstance(call, Mapping):
-            sent = calls[at] if at < len(calls) else {}
             code |= _print_call(
                 args.command,
                 call,

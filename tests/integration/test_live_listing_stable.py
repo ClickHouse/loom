@@ -16,15 +16,16 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._live_targets import LiveTargets, live_targets, token  # noqa: F401
+from tests.integration._live_targets import LiveTargets, live_targets  # noqa: F401
 from tests.integration._resources import unique_org
 from tests.integration.fixtures_live import (  # noqa: F401 — fixture reuse
-    ADMIN,
+    NAME,
     NAMESPACE,
     OPERATION,
+    as_admin,
     live_app,
     registered,
-    spec,
+    spec_file,
 )
 
 pytestmark = pytest.mark.lite_differs(
@@ -65,8 +66,8 @@ def usage_held(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _listings(client: httpx.AsyncClient, bearer: str) -> dict[tuple[str, str], bytes]:
-    """The `initialize` and `tools/list` answer bytes of every toolset and profile that
-    answers both, by (toolset, profile)."""
+    """The `initialize` and `tools/list` answer bytes of every toolset on every profile, by
+    (toolset, profile); each must answer."""
     out: dict[tuple[str, str], bytes] = {}
     headers = {
         "Authorization": f"Bearer {bearer}",
@@ -81,10 +82,9 @@ async def _listings(client: httpx.AsyncClient, bearer: str) -> dict[tuple[str, s
                 r = await client.post(
                     "/mcp", params=query, json=body, headers=headers, timeout=60.0
                 )
-                served = r.status_code == 200 and "error" not in r.json()
-                answers.append(r.content if served else b"")
-            if all(answers):
-                out[(toolset, profile)] = b"\n".join(answers)
+                assert r.status_code == 200 and "error" not in r.json(), (query, r.text[:300])
+                answers.append(r.content)
+            out[(toolset, profile)] = b"\n".join(answers)
     return out
 
 
@@ -111,19 +111,18 @@ async def test_twenty_operations_leave_every_listing_byte_identical(
     from server.operations.registry import OPERATIONS_BY_NAME
 
     org = unique_org("live-listing")
-    admin = token(mint_test_token, org, NAMESPACE, ADMIN)
+    admin = as_admin(live_app, mint_test_token, org)
     ops = len(OPERATIONS_BY_NAME)
     before = await _listings(live_app, admin)
-    assert {("core", "standard"), ("context", "standard"), ("all", "standard")} <= set(before)
 
-    reg = await registered(
-        live_app, mint_test_token, live_targets, org=org, raw=_twenty(spec(live_targets))
+    twenty = _twenty(spec_file(live_targets))
+    source = await registered(
+        live_app, org, NAMESPACE, name=NAME, spec=twenty, targets=live_targets
     )
-    assert reg.admin == admin
+    assert len(source["operations"]) == OPERATIONS
     after = await _listings(live_app, admin)
-    assert set(after) == set(before)
     changed = sorted(key for key in before if before[key] != after[key])
     assert changed == []
     assert len(OPERATIONS_BY_NAME) == ops
     listed = b"".join(after.values())
-    assert b"op_01" not in listed and reg.address().encode() not in listed
+    assert not any(op["address"].encode() in listed for op in source["operations"])

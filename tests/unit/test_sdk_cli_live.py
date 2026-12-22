@@ -631,7 +631,10 @@ def test_an_unknown_operation_prints_each_suggestion_as_a_command_that_runs(
     """Fails when a suggested operation is not printed as a `loom live query` that parses
     back to its address and its example's parameters, a typed value as `name:=json`."""
     near = "analytics/events/errors_by_services"
-    example = {"op": near, "params": {"service": "check out", "limit": 10, "tags": ["a"]}}
+    # A text a terminal would show escaped, or that `name=@file` would read as a file,
+    # goes as JSON, so the command sends the example's text as printed.
+    params = {"service": "check out", "limit": 10, "tags": ["a"], "note": "a\tb", "path": "@x"}
+    example = {"op": near, "params": params}
     suggestion = {"op": near, "title": "Errors by service", "params": [], "example": example}
     text = f"No operation {ADDRESS} that you can read. Close matches: {near}."
     unknown = _call(
@@ -655,9 +658,11 @@ def test_an_unknown_operation_prints_each_suggestion_as_a_command_that_runs(
 
 
 def test_suggested_command_needs_an_operation() -> None:
-    assert cli_live.suggested_command({"params": {"a": 1}}) is None
-    assert cli_live.suggested_command({"op": "a/b/c"}) == "loom live query a/b/c"
-    assert cli_live.suggested_command({"op": "a/b/c", "params": {"n": 2}}, ["--org", "x"]) == (
+    for entry in (None, {"op": "a/b/c"}, {"example": {"params": {"a": 1}}}):
+        assert cli_live.suggested_command(entry) is None
+    assert cli_live.suggested_command({"example": {"op": "a/b/c"}}) == "loom live query a/b/c"
+    entry = {"example": {"op": "a/b/c", "params": {"n": 2}}}
+    assert cli_live.suggested_command(entry, ["--org", "x"]) == (
         "loom live query a/b/c n:=2 --org x"
     )
 
@@ -791,17 +796,32 @@ def test_notes_of_fields_not_sent_print_after_the_output(
     assert _source(capsys, "check") == (0, "events: ready\n", NOTES)
 
 
+# A server that predates the op: the route miss of a framework, with no code, and one the
+# server answers itself, with `UNKNOWN_OP`.
+_UNKNOWN_OP = {
+    "code": "UNKNOWN_OP",
+    "message": "no operation {op}; GET /v1/operations lists them",
+    "did_you_mean": [],
+}
+
+
+@pytest.mark.parametrize("unknown_op", [False, True], ids=["no-code", "unknown-op"])
 @pytest.mark.parametrize(
     ("args", "op"),
     [(["query", ADDRESS], "live.query"), (["source", "list"], "live.source.list")],
 )
 def test_a_server_without_the_op_exits_1_saying_so(
-    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str], op: str
+    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str], op: str, unknown_op: bool
 ) -> None:
-    wired(ScriptedServer())
+    """Fails when either 404 of a server without the op is printed as a refusal of the
+    call instead of the line that says the server does not serve it."""
+    detail = {**_UNKNOWN_OP, "message": _UNKNOWN_OP["message"].format(op=op)}
+    replies = [(404, {"detail": detail})] if unknown_op else []
+    wired(ScriptedServer(**{op.replace(".", "_"): replies}))
     code, out, err = _live(capsys, *args)
     assert (code, out) == (1, "")
-    assert f"this server does not support {op}; nothing was read" in err
+    assert err.endswith(f": this server does not support {op}; nothing was read\n"), err
+    assert "UNKNOWN_OP" not in err and len(err.splitlines()) == 1
 
 
 def test_a_refusal_prints_the_servers_words_and_with_json_its_detail(
