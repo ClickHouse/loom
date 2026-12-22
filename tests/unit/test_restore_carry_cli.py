@@ -990,6 +990,45 @@ _NO_KEY = "skipped: the copy does not hold the key"
 _DELETED = "skipped: deleted in the copy"
 
 
+@pytest.mark.parametrize(("copied", "bound"), [(15, 15), (25, 20)])
+def test_a_delete_under_a_later_head_retires_below_its_tombstone_and_the_head(
+    copied: int, bound: int
+) -> None:
+    """A memory.delete_version of v10 tombstoned at v20 removed no write after its check:
+    one that landed between them is put back above the tombstone. A copy whose head is that
+    write keeps its rows, which lie below the tombstone and not below the head."""
+    entry = {
+        "org": "acme",
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "-",
+        "memory_key": "k1",
+        "version": 20,
+        "checked": 10,
+        "at": NOW.isoformat(),
+        "memory_type": "semantic",
+    }
+    head = SimpleNamespace(tombstoned_at=None, version=copied)
+    held = restore_carry._bound(SimpleNamespace(newest={}, deleted={}), entry, head)
+    assert held is not None and (held.version, held.checked) == (bound, True)
+
+
+def test_a_kept_head_whose_redaction_holds_nothing_beside_it_keeps_no_record() -> None:
+    """A head an earlier apply kept, under a placeholder hash with no served value, holds
+    nothing `carried` reads records for: its entry names none, as `_redaction` reads."""
+    row = {
+        "redacted_at": NOW,
+        "sha": "0",
+        "head_quotes": "",
+        "head_terms": "",
+        "head_served": "",
+        "memory_id": "m-k1",
+    }
+    entry = restore_carry._kept_head_entry("acme", row)
+    assert (entry["head_keeps"], entry["head_value"], entry["head_records"]) == (0, "", [])
+
+
 @pytest.mark.parametrize("checked", [None, 9])
 @pytest.mark.parametrize("tombstoned", [False, True])
 @pytest.mark.parametrize(
@@ -1030,7 +1069,7 @@ def test_a_delete_of_a_key_the_copy_holds_no_live_row_of_retires_what_was_derive
     asked: list[tuple[Any, ...]] = []
 
     async def retire(
-        key: Any, kinds: Any, *, version: int, before: Any, checked: bool, apply: bool
+        key: Any, kinds: Any, *, version: int, before: Any, checked: bool, apply: bool, **_: Any
     ) -> bool:
         assert before == AFTER.replace(tzinfo=None, microsecond=0)
         asked.append((key, kinds, version, checked, apply))
@@ -1077,7 +1116,7 @@ def test_a_key_the_copy_holds_no_row_of_retires_what_each_of_its_deletes_removed
     asked: list[tuple[Any, ...]] = []
 
     async def retire(
-        key: Any, kinds: Any, *, version: int, before: Any, checked: bool, apply: bool
+        key: Any, kinds: Any, *, version: int, before: Any, checked: bool, apply: bool, **_: Any
     ) -> bool:
         asked.append((kinds, version, before))
         return True

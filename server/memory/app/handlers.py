@@ -1156,6 +1156,7 @@ async def retire_headless(
     checked: bool,
     apply: bool,
     head: Any = None,
+    summaries: bool = True,
 ) -> bool:
     """What the deletes of `key` retired, the last of them tombstoning it at `version` and
     `before` (naive UTC, to the second), a memory.delete_version when `checked`, when a
@@ -1164,15 +1165,15 @@ async def retire_headless(
     after, or the derived tables before a delete and loom.memory after it, holds rows of a
     value the copy lacks, which search serves without a head, and so does one whose
     loom.memory holds a later write of the key, its live `head`, which keeps its own. As
-    `_retire_derived` retires
-    them, strictly, and none a later write made but in the last delete's own second, which
-    its time names no closer: the key's search rows below `version`; its user's memory.set
+    `_retire_derived` retires them, strictly, and none a later write made but in the last
+    delete's own second, which its time names no closer: the key's search rows below
+    `version`; its user's memory.set
     chunks created by `before` that no live head of the copy writes
     (`retire_unheaded_chunks`: no live row of the key is left to tell its own by); by
     the deleted rows' `memory_types`, a kind's active records its writer wrote below
-    `version` and a procedure's runs recorded by `before`; and the live search rows of
-    the summaries built from the key that the copy holds tombstoned, as the delete
-    tombstoned them (`retire_tombstoned_dependents`). Without `apply`, counted and
+    `version` and a procedure's runs recorded by `before`; and, with `summaries`, the live
+    search rows of the summaries built from the key that the copy holds tombstoned, as the
+    delete tombstoned them (`retire_tombstoned_dependents`). Without `apply`, counted and
     left. Returns whether the copy held any. `loom restore-carry` runs it on the ClickHouse
     authority only."""
     import server.memory.store as memory_repo
@@ -1187,9 +1188,11 @@ async def retire_headless(
     chunks = await retire_unheaded_chunks(
         key, before=before, checked=checked, apply=apply, head=head
     )
-    held = await memory_repo.retire_tombstoned_dependents(
-        org, namespace, memory_key, ch=ch, apply=apply
-    )
+    held = 0
+    if summaries:
+        held = await memory_repo.retire_tombstoned_dependents(
+            org, namespace, memory_key, ch=ch, apply=apply
+        )
     for schema in sorted({KINDS[t].schema for t in memory_types if t in KIND_TYPES}):
         held += await memory_repo.close_writer_records(
             org,

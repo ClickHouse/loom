@@ -71,6 +71,9 @@ _KEY_ROWS = "only the rows its key and text select: the copy does not hold the v
 _DERIVED_ROWS = "only the rows derived from the key: the copy does not hold it"
 _DELETED_ROWS = "only the rows derived from the key: the copy holds it deleted"
 _REMOVED_ROWS = "only the rows derived from the value it removed: the copy holds a later one"
+_SUMMARY_ROWS = (
+    "only the search rows of the summaries built from the key: the copy holds them deleted"
+)
 # The apply's exit code when nothing failed and it names an erasure it does not carry or a
 # key it leaves that the record does not prove a delete of, or the point is older than the
 # session erasures the record holds.
@@ -1332,7 +1335,7 @@ def _kept_head_entry(org: str, r: dict[str, Any]) -> dict[str, Any]:
     beside = {"head_quotes": r.pop("head_quotes"), "head_terms": r.pop("head_terms")}
     keeps = _head_keeps(sha, sha, r.pop("head_served"), beside)
     entry = {"kind": "redaction", "at": at, "org": org, **r, "memory_id": str(r["memory_id"])}
-    return entry | {"sha": sha} | keeps | {"ended_at": at}
+    return entry | {"sha": sha} | keeps | {"ended_at": at, "head_records": []}
 
 
 def _value_sha(served: str) -> str:
@@ -2702,13 +2705,12 @@ class _Bound(NamedTuple):
 
 
 def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
-    """`_Bound` of a delete entry, or None for one whose carry retires none so. With no
-    live row of the key (`_unheaded`), the record's deletes of it, the one that removed
-    the newest version tombstoning it (`_newest_deletes`, `_deletes_of_keys`); for an
-    entry the record does not prove, its own delete, unless one it proves is as late (which
-    carries it), since its rows are counted, and left (`_headless`). Under a later live
-    head (`_later_head`), the entry's own delete, which removed no row of that head: an
-    entry the record does not prove leaves it, as a head older than it."""
+    """`_Bound` of a delete entry, or None when its carry retires none so. With no live
+    row of the key (`_unheaded`): the record's deletes of the key (`_newest_deletes`,
+    `_deletes_of_keys`); for an entry the record does not prove, its own delete, unless a
+    proven one is as late. Under a later live head (`_later_head`): the entry's own
+    delete, below the head's version, since a write a memory.delete_version did not see
+    is put back above its tombstone; an unproven entry leaves it."""
     from server.memory.store.rows import identity_key
 
     key, unproven = identity_key(e), bool(e.get("unproven"))
@@ -2725,7 +2727,7 @@ def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
         newest = run.newest.get(key)
         return own if newest is None or newest[0] < own.version else None
     if head.tombstoned_at is None and int(head.version) > _removed(e) and not unproven:
-        return own
+        return own._replace(version=min(own.version, int(head.version)))
     return None
 
 
@@ -3014,6 +3016,7 @@ async def _headless(
     that done, in the dry run as in the apply. An entry the record does not prove leaves
     them, as it leaves a head: it counts those its own delete would retire and, when the
     copy holds any, names its line for the operator to carry."""
+    import server.memory.store as memory_repo
     from server.memory.app import handlers
     from server.memory.store.rows import identity_key
 
@@ -3031,10 +3034,16 @@ async def _headless(
         before=derived.before,
         checked=derived.checked,
         apply=run.apply and not unproven,
+        summaries=not unproven,
     )
     if unproven:
+        # A summary the copy holds tombstoned is removed whatever removed the key.
+        summarized = await memory_repo.retire_tombstoned_dependents(
+            key[0], key[1], key[5], ch=run.ch, apply=run.apply
+        )
         if not found:
-            return left
+            done = f"{ISSUED if run.apply else WOULD}, {_SUMMARY_ROWS}"
+            return done if summarized else left
         run.deletes_left.add(key)
         line = run.lines[_entry_at(e)]
         return (

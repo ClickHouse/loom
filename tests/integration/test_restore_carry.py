@@ -1210,7 +1210,16 @@ async def test_a_delete_a_split_backup_copied_across_leaves_none_of_the_value_li
     assert statuses == [*issued, "skipped: deleted in the copy"]
 
 
-@pytest.mark.parametrize("case", ["a later head", "a summary of it", "an unproven delete"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "a later head",
+        "a later head, after a memory.delete_version",
+        "a summary of it",
+        "an unproven delete",
+        "an unproven delete of a summarized key",
+    ],
+)
 async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_key(
     control_plane_url: str,
     mint_test_token: Any,
@@ -1227,8 +1236,9 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
     keeps it and retires the deleted value's rows, within the delete's own bound. A
     summary built from the key, which the delete tombstoned, keeps a live search row in
     the copy: the apply retires it with the key's. A delete the record does not prove
-    leaves the rows, names its line and exits 3; a write of the key and its delete retire
-    them. The dry run counts them and leaves them, and a second apply finds none left."""
+    leaves the key's rows, names its line and exits 3, and still retires the summary's,
+    which the copy holds tombstoned; a write of the key and its delete retire them. The
+    dry run counts them and leaves them, and a second apply finds none left."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1251,15 +1261,20 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
     # Longer than a search row's excerpt: it is chunked too.
     value = f"the long head: {_HEAD_SECRET}. " + " ".join(f"note {i}" for i in range(400))
     written = await o.call("memory.set", {**k, "value": value})
-    if case == "a summary of it":
+    later, unproven = case.startswith("a later head"), case.startswith("an unproven")
+    summarized = case in ("a summary of it", "an unproven delete of a summarized key")
+    if summarized:
         tags = ["consolidated", f"src:{key}"]
         built = {**k, "memory_key": summary, "value": "a summary of the vault", "tags": tags}
         await o.call("memory.set", built)
     backup = {t: _rows(ch_client, o.org, t) for t in derived}
-    deleted = await o.call("memory.delete", k)
+    if case.endswith("memory.delete_version"):
+        deleted = await o.call("memory.delete_version", {**k, "version": written["version"]})
+    else:
+        deleted = await o.call("memory.delete", k)
+        assert deleted["dependents_tombstoned"] == summarized
     assert deleted["tombstoned"]
-    assert deleted["dependents_tombstoned"] == (case == "a summary of it")
-    if case == "a later head":
+    if later:
         await asyncio.sleep(1.1)  # its second is after the delete's
         await o.call("memory.set", {**k, "value": "a later head"})
     backup |= {t: _rows(ch_client, o.org, t) for t in _TABLES if t not in derived}
@@ -1269,7 +1284,7 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
     lines = record.read_text().splitlines()
     (n,) = [i for i, x in enumerate(lines, 1) if json.loads(x).get("kind") == "memory_delete"]
-    if case == "an unproven delete":  # as when the audit log no longer holds its call
+    if unproven:  # as when the audit log no longer holds its call
         lines[n - 1] = json.dumps({**json.loads(lines[n - 1]), "unproven": True})
         record.write_text("\n".join(lines) + "\n")
 
@@ -1295,10 +1310,9 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
 
     copied = held()
     assert copied["search"] and copied["chunks"], copied
-    assert copied["summary"] == (case == "a summary of it"), copied
+    assert copied["summary"] == summarized, copied
     assert await traced()
-    assert await o.served("u", key) is (case == "a later head")
-    unproven = case == "an unproven delete"
+    assert await o.served("u", key) is later
     statuses = []
     for apply in (False, True, True):
         with pipeline_actor(cli_actor("restore-carry")):
@@ -1311,7 +1325,8 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
         assert written["memory_id"] in line, line
         statuses.append(line.split(": ", 1)[1])
         gone = apply and not unproven
-        assert held() == ({"search": 0, "chunks": 0, "summary": 0} if gone else copied), out
+        left = copied | {"summary": 0} if apply else copied
+        assert held() == ({"search": 0, "chunks": 0, "summary": 0} if gone else left), out
         assert bool(await traced()) is not gone, out
     if unproven:
         assert all(s.startswith("not carried: ") and f"line {n} " in s for s in statuses)
@@ -1319,7 +1334,7 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
         assert (await o.call("memory.delete", k))["tombstoned"]
         assert held() == {"search": 0, "chunks": 0, "summary": 0}
         return
-    if case == "a later head":
+    if later:
         assert (await o.call("memory.get", k))["value"] == "a later head"
         rows, skipped = restore_carry._REMOVED_ROWS, "skipped: the copy holds a later version"
     else:
