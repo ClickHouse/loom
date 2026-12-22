@@ -990,6 +990,38 @@ async def test_an_alias_that_folds_as_another_terms_name_or_alias_is_refused(
     assert (await _entity(name="order", aliases=["purchase order", "PO"])).registered
 
 
+async def test_a_relation_that_follows_the_seed_is_checked_with_the_seeds_aliases(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # Stored with its description alone, `references` follows the seed and serves the seed's
+    # alias `related_to`: the names filter finds it by that alias, and a register refuses a
+    # name or an alias that folds as it, as the dashboard's name check does before the save.
+    await _register(name="references", description="Ours.")
+    found = await _list(names=["RelatedTo"], origin="namespace", status=None)
+    assert [(e.name, e.aliases) for e in found] == [("references", ["related_to"])]
+    with pytest.raises(ValidationError) as refused:
+        await _entity(name="RelatedTo")
+    assert refused.value.message == (
+        "Not registered: RelatedTo is already an alias of relation references; edit "
+        "references instead, or remove that alias from it first: in Structure, or with `loom "
+        "ontology set references --kind relation_verb --namespace eng` (add `--remove-alias "
+        "related_to` to remove it)."
+    )
+    assert (refused.value.extra["reason"], refused.value.extra["other"]) == (
+        "alias_taken",
+        "references",
+    )
+    with pytest.raises(ValidationError) as refused:
+        await _entity(name="invoice", aliases=["related to"])
+    assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
+        "alias_taken",
+        "aliases[0]",
+    )
+    # A seed relation the namespace never stored is compared by neither.
+    assert await _list(names=["Backport"], origin="namespace", status=None) == []
+    assert (await _entity(name="Backport")).registered
+
+
 async def test_a_new_or_changed_description_over_the_cap_is_refused(
     table: Ontology, fleet: list[int]
 ) -> None:

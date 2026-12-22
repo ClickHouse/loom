@@ -153,17 +153,20 @@ def clean_time(value: datetime | None) -> datetime | None:
     return at if at >= EPOCH_FLOOR else None
 
 
-def clean_iso(value: object) -> str | None:
-    """`value`, a time or its ISO 8601 text, as ISO 8601 in UTC (`clean_time`); None for
-    anything that is no time."""
+def clean_datetime(value: object) -> datetime | None:
+    """`value`, a time or its ISO 8601 text, in UTC (`clean_time`); None for anything that
+    is no time."""
     if isinstance(value, str) and value:
         try:
             value = datetime.fromisoformat(value)
         except ValueError:
             return None
-    if not isinstance(value, datetime):
-        return None
-    at = clean_time(value)
+    return clean_time(value) if isinstance(value, datetime) else None
+
+
+def clean_iso(value: object) -> str | None:
+    """`clean_datetime(value)` as ISO 8601 text."""
+    at = clean_datetime(value)
     return at.isoformat() if at is not None else None
 
 
@@ -194,6 +197,7 @@ __all__ = [
     "SyncedFrom",
     "TextRange",
     "as_partial",
+    "clean_datetime",
     "clean_iso",
     "clean_time",
     "hit_ref",

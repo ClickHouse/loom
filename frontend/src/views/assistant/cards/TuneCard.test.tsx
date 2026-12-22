@@ -1001,6 +1001,31 @@ describe("the tune card's drafts from code", () => {
     expect(named(draftOf(card, ORDER), "Accept order")).toBeEnabled();
   });
 
+  // Fails if the drafts a bulk accept has still to send stay ticked: a second Accept selected
+  // would register them twice, and a Reject selected would show them Rejected until the run
+  // reached them and accepted them over it.
+  it("locks every draft of a bulk accept until its own write ends", async () => {
+    held();
+    const card = await openTune();
+    await userEvent.click(named(card, "Select all (2)"));
+    await userEvent.click(named(card, "Accept selected (2)"));
+    await waitFor(() => expect(land.customer).toBeDefined());
+    // order waits for its turn: out of the selection, its own controls locked.
+    const order = draftOf(card, ORDER);
+    expect(within(order).getByRole("checkbox", { name: "Select order" })).toBeDisabled();
+    expect(named(order, "Accept order")).toBeDisabled();
+    expect(named(order, "Reject order")).toBeDisabled();
+    await userEvent.click(named(card, "Accept selected (0)"));
+    await userEvent.click(named(card, "Reject selected (0)"));
+    expect(screen.queryByText("order: Rejected")).toBeNull();
+    land.customer();
+    await waitFor(() => expect(land.order).toBeDefined());
+    land.order();
+    await waitFor(() => expect(within(card).getByRole("status")).toHaveTextContent("Accepted 2."));
+    expect(bodies().map((b) => b.name)).toEqual(["customer", "order"]);
+    expect(within(draftOf(card, ORDER)).getByText("order: Accepted")).toBeInTheDocument();
+  });
+
   it("holds a bulk reject while its toast shows, and Undo sends nothing and ticks them again", async () => {
     const card = await openTune();
     await userEvent.click(named(card, "Select all (2)"));

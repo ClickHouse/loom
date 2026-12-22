@@ -184,7 +184,7 @@ class _SearchRenderer:
         ordered = literal_first(noise_last(all_hits))
         found: dict[Key, PageDocument] | None = None
         uncreated: list[tuple[int, _SearchHit]] = []
-        if _by_creation(self.input):
+        if by_creation(self.input):
             ordered, uncreated, found = await _created_only(self.input.org, ordered)
         top, position = _page(self.input, ordered, edge)
         no_created_at = _uncreated_skipped(self.input, uncreated, top, len(ordered), position)
@@ -1331,7 +1331,7 @@ def _page(
     return search_cursor.cut_page(hits, input.top_k, edge, _position)
 
 
-def _by_creation(input: KnowledgeSearchInput) -> bool:
+def by_creation(input: KnowledgeSearchInput) -> bool:
     """Whether `since` and `until` compare the documents' creation times: `date:
     "created"` with a bound set."""
     return input.date == "created" and (input.since is not None or input.until is not None)
@@ -1412,7 +1412,7 @@ def page_rows(input: KnowledgeSearchInput, pool: int) -> int:
         rows = max(input.top_k * 3 if input.collapse_sections else input.top_k, pool)
     # Twice that under a creation-date filter, whose statement lets through the documents
     # that record no creation time for the render to leave out, so the page still fills.
-    return rows * 2 if _by_creation(input) else rows
+    return rows * 2 if by_creation(input) else rows
 
 
 def default_vector_leg_rows(org: str, namespace: str) -> int:
