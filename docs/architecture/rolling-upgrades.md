@@ -14053,7 +14053,7 @@ in ClickHouse as before.
      `tests/unit/test_parked_refs.py` check N's side; the mixed-version gate does not
      check this rule.
 
-628. **The route format an ingest job is queued with**
+629. **The route format an ingest job is queued with**
      (`337_ingestion_failure_class_route_format.sql`; additive column). N queues each
      ingest job with `route_format`, the format its run routes it by
      (`job_routes.route_format`; '' for a job no extractor service takes), as a
