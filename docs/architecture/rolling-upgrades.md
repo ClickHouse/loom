@@ -13673,7 +13673,9 @@ in ClickHouse as before.
      read. With N alone, the code-link worker reads such an org's namespaces from seq
      0, which links their revisions again, or rescans a namespace whose first unread
      revision is older than the queue keeps a write or whose cursor passes a journal
-     floor above zero; a recheck N-1 left cut and a catch-up start again; and a held
+     floor above zero, and until its cursor passes a memory that holds no link,
+     `namespace.validate` lists the memory as waiting for the link pass
+     (`code_unlinked`); a recheck N-1 left cut and a catch-up start again; and a held
      gate counts its wait from N's first pass. The paths N-1 left on an `unparsed/`
      cursor and the documents on a `retry/` cursor are not retried: their links and
      anchors are rechecked once a later commit changes their file. Until then an
