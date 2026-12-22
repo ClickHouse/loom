@@ -191,10 +191,11 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     (`_fenced_text`); and how many strings were fenced. A mapping is untrusted when its
     `source_class` is (`UNTRUSTED_CLASSES`): a document, a passage, a live result or a
     memory, a memory `memory.copy_to` copied included, since a read cannot tell it from
-    an import; or when it names no class inside an untrusted one (a chat document's
-    `discussion`). A table of items is fenced as the items its rows stand for
-    (`_fenced_table`). Pure: a part that fences nothing is the same object, and only the
-    containers above a fenced field are copied."""
+    an import; or when it names no class, or an empty one, inside an untrusted one (a
+    chat document's `discussion`, a draft whose write declared none). A table of items is
+    fenced as the items its rows stand for (`_fenced_table`). Pure: a part that fences
+    nothing is the same object, and only the containers above a fenced field are
+    copied."""
     return _fence(value, nonce, False, "")
 
 
@@ -202,7 +203,7 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
     """`fence_untrusted` of `value`, held under the key `under` ('' at the top, and a
     list's items under the list's key)."""
     if isinstance(value, Mapping):
-        if "source_class" in value:
+        if value.get("source_class"):
             untrusted = value["source_class"] in UNTRUSTED_CLASSES
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
         headings = HEADING_FIELDS_UNDER.get(under, frozenset())
@@ -312,7 +313,7 @@ def _text_label(name: str) -> str | None:
 
 def _untrusted_class(source_class: Any, default: bool) -> bool:
     """Whether an item of `source_class` is untrusted; `default` when it names none."""
-    return default if source_class is None else source_class in UNTRUSTED_CLASSES
+    return source_class in UNTRUSTED_CLASSES if source_class else default
 
 
 def _fenced_text(value: Any, label: str, nonce: str) -> tuple[Any, int]:

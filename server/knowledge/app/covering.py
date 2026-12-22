@@ -306,7 +306,8 @@ class _Doc:
     row: PageDocument
     marks: ServedDocumentMarks
     owner: TextOwner
-    # the document as its lines name it, and how a printed block fences it (`noted`)
+    # the document as its lines name it, and how each printed line fences its path, title
+    # and text, each under a nonce drawn from what it fences (`noted`)
     noted: Noted
     mode: WriteMode  # how the caller changes its text, under the verdict its write would get
     sections: SectionLookup | None  # its parse record, when current for the live text
@@ -1035,6 +1036,16 @@ def _rows_part(
     return out, printed, escape_invisible(left)
 
 
+def _headers(path: str, *, fenced: bool) -> dict[PieceKind, str]:
+    """The marks and documents headers; the documents header leads with the line that says
+    what the fence markers mean when `fenced`."""
+    note = [prompt_fence.UNTRUSTED_NOTE] if fenced else []
+    return {
+        "mark": escape_invisible(mark_notes.marks_header(path)),
+        "row": "\n".join([*note, escape_invisible(mark_notes.documents_header(path))]),
+    }
+
+
 def _assemble(
     rows: _Rows,
     marks: Sequence[HookMarkRow],
@@ -1046,20 +1057,32 @@ def _assemble(
 ) -> HookDocuments:
     """The marks part then the documents part, as far as `budget` keeps them; the
     overflow lines and the branch sentence print outside it. The documents header leads
-    with the line that says what the fence markers mean when a row's printed lines fence
-    its document (`Noted`)."""
-    fenced = [prompt_fence.UNTRUSTED_NOTE] if any(v.noted.fences for v in rows.views) else []
-    headers: dict[PieceKind, str] = {
-        "mark": escape_invisible(mark_notes.marks_header(path)),
-        "row": "\n".join([*fenced, escape_invisible(mark_notes.documents_header(path))]),
-    }
+    with the line that says what the fence markers mean when a kept row's printed lines
+    fence its document (`Noted`). The budget is fitted without that line, and again with
+    it when the rows kept reach a row that fences; when that line leaves out every such
+    row, the rows before the first one are fitted without it. So a copied row the budget
+    leaves out costs the rows it keeps nothing."""
     pieces = [Piece("mark", (m.line,)) for m in marks] + [
         Piece("row", (h.line, *([h.note] if h.note else []))) for h in rows.lines
     ]
     text = "\n".join(x for x in (rows.substituted, rows.text) if x)
-    fit = fit_documents(
-        headers=headers, pieces=pieces, text=text, text_row=rows.text_at, budget=budget
-    )
+
+    def fitted(fenced: bool, rows_max: int) -> Fit:
+        return fit_documents(
+            headers=_headers(path, fenced=fenced),
+            pieces=pieces[: len(marks) + rows_max],
+            text=text,
+            text_row=rows.text_at,
+            budget=budget,
+        )
+
+    # The rows kept are a prefix, so a kept row fences when they reach the first that does.
+    first = next((i for i, v in enumerate(rows.views) if v.noted.fences), len(rows.views))
+    fit = fitted(False, len(rows.views))
+    if fit.rows_kept > first:
+        with_note = fitted(True, len(rows.views))
+        fit = with_note if with_note.rows_kept > first else fitted(False, first)
+    headers = _headers(path, fenced=fit.rows_kept > first)
     kept_marks, marks_more = _marks_part(marks, fit.marks_kept, repo, path)
     kept_rows, printed, more = _rows_part(rows, fit, repo, path, total)
     lines: list[str] = []

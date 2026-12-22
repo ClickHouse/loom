@@ -13,11 +13,13 @@ import pytest
 
 from server.code.app import memory_links
 from server.code.domain.anchor import Definition
+from server.code.domain.index.repo_documents import KIND_TAG
 from server.code.store.index import CodeRepo
 from server.core import pg
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.app import covering, document_rules
 from server.knowledge.app.covering import HookDocuments
+from server.knowledge.domain.covering_rank import tokens
 from server.knowledge.domain.document_review import NO_RULES
 from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256, spans_json
 from server.knowledge.domain.mark_notes import BRANCH_FIX_ONCE, ServedMark, ServedPlace
@@ -481,6 +483,37 @@ async def test_a_copied_document_s_printed_lines_carry_its_path_and_title_fenced
     assert fence_untrusted(section.model_dump(), NONCE)[0]["text_owner"]["repo_path"] == (
         _data("repo_path", "docs/specs/auth.md")
     )
+
+
+@pytest.mark.asyncio
+async def test_a_copied_row_the_budget_leaves_out_costs_the_kept_rows_no_markers_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over MCP, the documents header leads with the markers sentence only when a row the
+    budget keeps fences: a budget that keeps the trusted nearest row and not the copied
+    page after it prints the row under the plain header, and one that keeps both without
+    the sentence but neither with it keeps the trusted row alone. Fails with the sentence
+    decided from every row, kept or not, which costs about 65 tokens and leaves the
+    trusted row out of both."""
+    hook_world(
+        monkeypatch,
+        documents=[
+            page_document(AUTH, namespace=TRUNK, tags=[KIND_TAG], actor="worker:repo-documents"),
+            page_document(BILLING, title="Billing spec", source_class="external"),
+        ],
+    )
+    header = "Docs covering src/auth/token.ts (Loom):"
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        whole = await _hook(budget=10_000)
+        assert whole.header == f"{UNTRUSTED_NOTE}\n{header}"
+        nearest, copied = whole.rows
+        rows = [nearest.line, nearest.note]
+        both = [*rows, copied.line, *([copied.note] if copied.note else [])]
+        assert tokens(UNTRUSTED_NOTE) > tokens("\n".join(both)) - tokens("\n".join(rows))
+        for lines in (rows, both):
+            got = await _hook(budget=tokens("\n".join([header, *lines])))
+            assert [r.source_uri for r in got.rows] == [AUTH]
+            assert got.header == header and UNTRUSTED_NOTE not in got.rendered
 
 
 @pytest.mark.asyncio
