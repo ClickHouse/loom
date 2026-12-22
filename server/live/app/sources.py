@@ -47,7 +47,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name, quoted_scope
-from server.core.secrets_at_rest import resealed, seal, unseal
+from server.core.secrets_at_rest import resealed, seal, under_target, unseal
 from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.live.api.models_sources import (
@@ -1312,11 +1312,14 @@ async def reseal_registry(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
     """`loom secrets reseal` of the sealed live source credentials. A namespace erasure
     deletes the namespace's rows, so each row is sealed again from a re-read under its
     namespace's claim, and written only while no erasure has reached the namespace since.
+    A credential the scan read under the current seal root needs nothing and takes no claim.
     How many were resealed (with `dry_run`, would be), and the keys of those neither root
     opens."""
     count = 0
     lost: list[str] = []
     for seen in await sources.sealed_keys(ch=ch):
+        if under_target(CREDENTIAL_PURPOSE, seen["credential_enc"]):
+            continue
         org, namespace, name = seen["org"], seen["namespace"], seen["source_name"]
         started = int(time.time())
         async with registrations.writing(org, namespace, wait_s=registrations.WRITE_WAIT_S):

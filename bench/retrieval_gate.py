@@ -9,7 +9,9 @@ must be one measurement (the same `instrument`) and differ in the arm alone: a r
 knob both carry in `params` (`--arm-field`), or a runtime setting changed between the
 two runs (`--arm-setting`), whose value in force each run recorded in `settings` (the
 harness's `--setting NAME`). Two runs of one arm are refused, so a setting that was not
-changed, or had not reached the server, never passes as a treatment.
+changed, or had not reached the server, never passes as a treatment. A field arm that a
+report left out, or sent blank or null, is refused too: that knob ran at the op's
+default.
 
 Per class the treatment is judged non-inferior by the paired bootstrap of each query's
 nDCG@10 over the report's clusters (`bench._gate.paired_score_gate`): `pass` when the
@@ -91,6 +93,26 @@ def arm_values(
     return baseline.get(part, {}).get(arm), treatment.get(part, {}).get(arm)
 
 
+def _as_served(value: Any) -> Any:
+    """A knob's or a recorded setting's value with a string stripped, as the server strips
+    `rerank` and `knowledge_search_rerank_default`."""
+    return value.strip() if isinstance(value, str) else value
+
+
+def _sides(baseline: bool, treatment: bool) -> str:
+    """The reports a refusal names, so only the run that lacks the arm is repeated: "" when
+    neither."""
+    return " and ".join(
+        side for side, hit in (("baseline", baseline), ("treatment", treatment)) if hit
+    )
+
+
+def _unnamed(value: Any) -> bool:
+    """Whether a knob's value names nothing: null, or a string the server strips to
+    nothing."""
+    return _as_served(value) in (None, "")
+
+
 def check_pair(
     baseline: Mapping[str, Any],
     treatment: Mapping[str, Any],
@@ -100,9 +122,11 @@ def check_pair(
 ) -> None:
     """Refuse (SystemExit naming the field) two reports that are not one measurement or
     differ in more than their one arm, a request knob (`arm_field`) or a runtime setting
-    (`arm_setting`): `params` or recorded `settings` that differ on another key, an arm
-    that holds one value in both, and under `arm_setting` a report that does not record
-    the setting, whose treatment cannot be shown to have run."""
+    (`arm_setting`): `params` or recorded `settings` that differ on another key (compared as
+    recorded); an arm that holds one value in both once stripped (`_as_served`); a report
+    that names no value for the arm. A knob a report left out, or sent blank or null, ran at
+    the op's default, which may be the other arm's value, and a setting it did not record
+    cannot be shown to have run."""
     if (arm_field is None) == (arm_setting is None):
         raise ValueError("one arm: a field or a setting")
     differ = _differ(baseline, treatment, "instrument")
@@ -112,14 +136,22 @@ def check_pair(
         differ = _differ(baseline, treatment, part, arm)
         if differ:
             raise SystemExit(f"the arms differ in more than their arm: on {', '.join(differ)}")
-    if arm_setting is not None and any(
-        arm_setting not in r.get("settings", {}) for r in (baseline, treatment)
-    ):
-        raise SystemExit(
-            f"a report does not record {arm_setting}: run each arm with --setting {arm_setting}"
-        )
     one, other = arm_values(baseline, treatment, arm_field=arm_field, arm_setting=arm_setting)
-    if one == other:
+    if arm_field is not None:
+        missing = _sides(_unnamed(one), _unnamed(other))
+        why = (
+            f"no {arm_field} value; run again with --param {arm_field}=VALUE, since a knob"
+            " left out, blank or null runs at the op's default"
+        )
+    else:
+        missing = _sides(
+            arm_setting not in baseline.get("settings", {}),
+            arm_setting not in treatment.get("settings", {}),
+        )
+        why = f"no recorded {arm_setting}; run again with --setting {arm_setting}"
+    if missing:
+        raise SystemExit(f"{missing}: {why}")
+    if _as_served(one) == _as_served(other):
         raise SystemExit(f"the arms do not differ in {arm_field or arm_setting}")
 
 

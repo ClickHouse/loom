@@ -9,7 +9,7 @@ statement that binds a list whole (keys to read, groups to order last) takes it 
 that each fit, measured as the driver renders them. A list one statement must carry whole
 (the names a listing leaves out before its `LIMIT`) is bound in as many parameters as it
 needs, one term each (`none_of`, `one_of`, `has_one_of`), and so is a string longer than one
-field (`text`).
+field (`text`) and a tuple of such strings (`text_tuple`).
 
 A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
 measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one
@@ -183,6 +183,18 @@ def text(value: str, name: str, *, limit: int = FIELD_BYTES) -> tuple[str, dict[
         start = end
     params = {f"{name}_{i}": part for i, part in enumerate(parts)}
     return f"concat({', '.join(f'{{{n}:String}}' for n in params)})", params
+
+
+def text_tuple(values: Sequence[str], name: str) -> tuple[str, dict[str, str]]:
+    """SQL for the tuple of the strings `values`, and its parameters: each element bound by
+    `text` as `{name}{i}`, so a tuple of strings of any length compares as one."""
+    terms: list[str] = []
+    params: dict[str, str] = {}
+    for i, value in enumerate(values):
+        term, bound = text(value, f"{name}{i}")
+        terms.append(term)
+        params |= bound
+    return f"tuple({', '.join(terms)})", params
 
 
 def encodes(value: object) -> bool:

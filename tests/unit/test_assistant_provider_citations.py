@@ -401,6 +401,18 @@ def test_a_search_sends_at_most_its_bound_and_later_hits_keep_their_text() -> No
     assert [("content" in h) for h in json.loads(details)["results"][-3:]] == [False, True, True]
 
 
+def test_a_search_of_memory_and_documents_sends_its_document_hits() -> None:
+    memory = {"results": [{"memory_key": "refunds/window", "value": "30 days", "version": 2}]}
+    sent, details = documents("search.query", {"memory": memory, "knowledge": {"results": HITS}})
+    assert [r.source for r in sent] == [h["source_uri"] for h in HITS]
+    shown = json.loads(details)
+    # The memory section is left as it came; each sent document's text is its index.
+    assert shown["memory"] == memory
+    assert [h.get("search_result") for h in shown["knowledge"]["results"]] == [0, 1]
+    assert all("content" not in h for h in shown["knowledge"]["results"])
+    assert documents("search.query", {"memory": memory}) == ([], "")
+
+
 def test_a_read_sends_its_document_only_when_found_with_text() -> None:
     found = {"found": True, "source_uri": "kb://refunds.md", "title": None, "content": "Text."}
     (sent,), details = documents("knowledge.get", found)

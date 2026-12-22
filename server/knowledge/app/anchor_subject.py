@@ -22,6 +22,7 @@ from server.code.app.index.gitrepo import CommitRef
 from server.code.domain.anchor import Link, cited_fingerprint
 from server.code.domain.anchor_rows import FileRead, Move
 from server.core.datetimes import naive_utc_now_ms
+from server.core.state_keys import scope_key
 from server.knowledge.app import anchor_lag, mark_writes
 from server.knowledge.app.mark_writes import DocKey, MarkWrites, WavePlan
 from server.knowledge.domain import marks
@@ -72,7 +73,7 @@ class QuietCounts:
 
 def retry_cursor(org: str, cns: str) -> Cursor[dict[str, Any]]:
     """The documents of a repository whose claim was busy when a pass wrote them."""
-    return Cursor(f"retry/{org}/{cns}", {}, namespace=CURSOR_NS)
+    return Cursor(scope_key("retry/", org, cns), {}, namespace=CURSOR_NS)
 
 
 @dataclass(frozen=True)

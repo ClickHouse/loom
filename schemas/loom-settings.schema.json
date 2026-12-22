@@ -8676,6 +8676,11 @@
           "type": "number",
           "description": "Seconds the schema status (applied against shipped migrations) is cached for the health probe."
         },
+        "sealing_kms_command": {
+          "default": "",
+          "type": "string",
+          "description": "JSON array: the argv that unwraps LOOM_SEALING_KMS_KEY, which it reads on stdin, writing the root to stdout and exiting 0. Run once per process, then on a backoff after a failure. \"\" = none."
+        },
         "search_archived_down_rank_factor": {
           "default": 0.5,
           "maximum": 1.0,

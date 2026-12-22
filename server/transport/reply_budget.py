@@ -87,6 +87,7 @@ from typing import Any, Final, NamedTuple
 from pydantic import BaseModel
 
 from server.auth.jwt import AuthInfo
+from server.code.app import search_cursor
 from server.core import escaped_text, evidence, request_work
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.read_envelope import (
@@ -110,7 +111,7 @@ from server.core.read_envelope import (
     with_clamp,
     with_values,
 )
-from server.memory.app import search_pages
+from server.memory.app import procedure, search_pages
 from server.memory.app.loom_search import parked
 from server.memory.domain import prompt_fence
 from server.observability import degradations, metrics
@@ -132,9 +133,13 @@ MIN_MARGIN_CHARS: Final = 64
 # Ends a clipped text. A `next` that replays the call reads on inside the clipped item
 # (`reply_item_offset`); a parked page or an op's own continuation reads on after it.
 CLIP_MARKER: Final = "…[clipped: read the item by its address]"
-# A continuation argument as long as the handles a parker writes, so a reply measured with
-# it seldom overflows once the real continuation is filled in.
-_PLACEHOLDER_ARG: Final = "0" * 64
+# The argument a parker's continuation sets on the call, and a value as long as the longest
+# it writes there, so a reply measured with it seldom overflows once the real continuation
+# is filled in: a page handle, or the cursor into a code search's pool.
+_PLACEHOLDER_ARG: Final = ("page", "0" * 64)
+_PLACEHOLDER_ARGS: Final[Mapping[str, tuple[str, str]]] = {
+    "code.search": ("cursor", "0" * search_cursor.CUT_CURSOR_CHARS),
+}
 # The read of a live handle, which a connection reaches by its op alone (`render`).
 _LIVE_READ: Final = NextCall(op="live.query")
 # The tries a range cut makes while the continuation a cut names outgrows the one its
@@ -169,6 +174,21 @@ PARKERS: dict[str, Callable[[Any, AuthInfo | None, BaseModel], ParkFn]] = {
     # and `memory.search` its dropped hits as a page of its own list.
     **{op: parked.parker(op) for op in (*_NOTING_OPS, "conversation.search")},
     "memory.search": search_pages.memory_search_parker,
+    # A code search continues in the ranked pool its units were served from, and a bisect
+    # parks the candidates it left out as references.
+    "code.search": search_cursor.code_search_parker,
+    "code.bisect_candidates": parked.parker("code.bisect_candidates"),
+    # The ops that build each item from a memory search hit park the hits of the items a
+    # cut leaves out as a page of `memory.search`'s format, which their `page` reads.
+    "decision.precedents": search_pages.hit_list_parker(
+        "decision.precedents", "precedents", "query"
+    ),
+    "memory.demonstrate": search_pages.hit_list_parker(
+        "memory.demonstrate", "demonstrations", "query"
+    ),
+    "procedure.match": search_pages.hit_list_parker(
+        "procedure.match", "matches", "situation", procedure.parked_goal_similarity
+    ),
 }
 # The same, of the live items a cut of a relevance search left out
 # (`ReplyShape.live_paths`): never parked with the rest, but stored as one live handle
@@ -564,7 +584,8 @@ class _Fit:
             return None
         if self.park is None and self.offset is not None:
             return self.replay_from(REPLY_OFFSET_MAX, REPLY_OFFSET_MAX)
-        return NextCall(op=self.op, arguments={**self.args, "page": _PLACEHOLDER_ARG})
+        name, value = _PLACEHOLDER_ARGS.get(self.op, _PLACEHOLDER_ARG)
+        return NextCall(op=self.op, arguments={**self.args, name: value})
 
     def placeholders(
         self, is_live: Sequence[bool], k: int
@@ -591,7 +612,7 @@ class _Fit:
         `live_count` items, for a measure; None when no live handle can be stored."""
         if not live_count or not self.live_reached:
             return None
-        return parked.live_next(self.args, _PLACEHOLDER_ARG, live_count)
+        return parked.live_next(self.args, _PLACEHOLDER_ARG[1], live_count)
 
 
 async def fit_reply(

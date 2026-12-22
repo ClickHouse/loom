@@ -248,6 +248,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/pg_calibration.py": {("copy", "INSERT INTO", "{table}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("_reseal_pg_table", "UPDATE", "{table}"): 1},
+    # The audit keys (`loom.audit_keys`): a key's earlier versions once it is resealed or
+    # blanked, and the rows the upgrade's copy carried into Postgres.
+    "server/core/audit_keys.py": {
+        ("_drop_older", "DELETE FROM", "{TABLE}"): 1,
+        ("copy_step.clear", "DELETE FROM", "{TABLE}"): 1,
+    },
     # The boot's seal of the rows stored plain, over the tables whose writers seal.
     "server/core/content_keys.py": {("_update", "UPDATE", "loom.{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.

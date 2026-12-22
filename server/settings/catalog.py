@@ -490,20 +490,38 @@ class AuthSettings(BaseModel):
             )
         return self
 
-    # The root secret, and the one secret a deployment carries: it signs tokens
-    # as kid `default` and seals every stored credential and every signing key
-    # in loom.signing_keys (`loom signing-key rotate` adds those). Required when
-    # auth is on. The default is the checked-in DEV secret anyone can mint
-    # with: a deployment with auth on refuses to start with it, except the
-    # `make dev` stack (`loom doctor` warns everywhere else). A non-loopback bind
-    # refuses an HMAC secret under 32 bytes or an RSA key under 2048 bits.
+    # The signing root: it signs tokens as kid `default`, and seals stored
+    # credentials and signing keys only while no sealing root seals them
+    # (LOOM_SEALING_SECRET). Required when auth is on. The default is the
+    # checked-in DEV secret anyone can mint with: a deployment with auth on
+    # refuses to start with it, except the `make dev` stack (`loom doctor` warns
+    # everywhere else). A non-loopback bind refuses an HMAC secret under 32 bytes
+    # or an RSA key under 2048 bits.
     jwt_secret: str = DEV_JWT_SECRET
-    # The root secret LOOM_JWT_SECRET replaced, while a rotation is under way:
-    # credentials and signing keys sealed under it still open (tokens it signed
-    # as kid `default` do not verify: a leaked root mints nothing). `loom
-    # secrets reseal` rewrites the stored ones under the new root; then remove
-    # this. "" = none.
+    # The signing root LOOM_JWT_SECRET replaced, while a rotation is under way:
+    # values sealed under it still open (tokens it signed as kid `default` do not
+    # verify: a leaked root mints nothing). `loom secrets reseal` rewrites the
+    # stored ones under the current seal root; then remove this. "" = none.
     jwt_secret_previous: str = ""
+    # The sealing root: once every replica runs this release's migration, every
+    # stored credential, signing key and the audit key is sealed under it instead
+    # of LOOM_JWT_SECRET, so a leaked signing root opens nothing stored. At least
+    # 32 bytes, different from LOOM_JWT_SECRET and LOOM_JWT_SECRET_PREVIOUS
+    # (readiness refuses otherwise). Set this or LOOM_SEALING_KMS_KEY. "" =
+    # values stay sealed under LOOM_JWT_SECRET in this release; the next release
+    # refuses to start with auth on and no sealing root.
+    sealing_secret: str = ""
+    # The sealing root LOOM_SEALING_SECRET replaced, while `loom secrets reseal`
+    # moves values off it; then remove it. Set alone, it opens values and seals
+    # none: the first roll of a new root. "" = none.
+    sealing_secret_previous: str = ""
+    # The sealing root wrapped by an external key manager; LOOM_SEALING_KMS_COMMAND
+    # unwraps it at start. "" = none.
+    sealing_kms_key: str = ""
+    # JSON array: the argv that unwraps LOOM_SEALING_KMS_KEY, which it reads on
+    # stdin, writing the root to stdout and exiting 0. Run once per process, then
+    # on a backoff after a failure. "" = none.
+    sealing_kms_command: Annotated[str, JsonArray] = ""
     # Seconds between re-reads of loom.signing_keys in every process (at least
     # 1); `loom signing-key rotate` waits out two of the slowest process's.
     jwt_keyring_refresh_seconds: float = Field(default=30.0, ge=1.0)

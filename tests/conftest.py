@@ -244,6 +244,28 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
 
 @pytest.fixture
+def patched_fleet_at(monkeypatch: pytest.MonkeyPatch):
+    """`machines.fleet_at` answering per migration constant, with no heartbeat read: call
+    the fixture with `{MIGRATION: True}` to have every live replica run it. A migration
+    not named answers False, as an older fleet does. Returns the answers, which a test may
+    change later."""
+    from server.auth import machines
+
+    answers: dict[int, bool] = {}
+
+    async def fleet_at(_ch: object, migration: int) -> bool:
+        return answers.get(migration, False)
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+
+    def patch(changes: dict[int, bool]) -> dict[int, bool]:
+        answers.update(changes)
+        return answers
+
+    return patch
+
+
+@pytest.fixture
 def mint_test_token():
     """A callable minting a JWT for the test's own org (a service account's unless
     `is_service_account=False`, a person's), for tests that construct `Agent(...)`

@@ -28,6 +28,7 @@ from server.transport import mcp_op
 from server.transport import mcp_tools as mt
 from server.transport.mcp_context import CONTEXT_FIXED_SETS
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.mcp_listing import listed_tools
 from tests.unit.principals import principal
 
 # Writes of every kind, and the assistant's question, which is not idempotent.
@@ -39,16 +40,6 @@ _REFUSED = (
     "namespace.register",
     "assistant.ask",
 )
-
-
-def _listing(toolset: str, *, code: bool = False, profile: str | None = None) -> list[dict]:
-    monkey = pytest.MonkeyPatch()
-    monkey.setattr(settings, "mcp_toolset", "core")
-    monkey.setattr(settings, "mcp_code_tools", code)
-    try:
-        return asyncio.run(mt._tools_descriptor(toolset=toolset, schema_profile=profile))
-    finally:
-        monkey.undo()
 
 
 def _loom_op(op: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -64,7 +55,7 @@ def _loom_op(op: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]
 @pytest.mark.parametrize("code", [False, True])
 @pytest.mark.parametrize("profile", [None, "compact", "full"])
 def test_context_lists_the_typed_read_tools_in_order(code: bool, profile: str | None) -> None:
-    names = [d["name"] for d in _listing("context", code=code, profile=profile)]
+    names = list(listed_tools("context", profile, code=code))
     assert names == ["loom_search", "loom_fetch", "loom_query", "loom_op"]
 
 
@@ -74,7 +65,7 @@ def test_the_live_query_op_is_listed_and_routed() -> None:
     live = OPERATIONS_BY_NAME["live.query"]
     assert live.read_only and mcp_op.reachable(live, "context")
     assert live.mcp_tool_name == "loom_query"
-    assert live.mcp_tool_name in {d["name"] for d in _listing("context")}
+    assert live.mcp_tool_name in listed_tools("context")
     rewritten, early = mcp_op.route(_loom_op("live.query"), toolset="context", auth=None)
     assert early is None and rewritten["params"]["name"] == live.mcp_tool_name
 
@@ -95,7 +86,7 @@ def test_the_listing_is_byte_identical_for_any_caller_and_sources(
                 )
                 try:
                     for profile in (None, "full"):
-                        descriptors = _listing("context", profile=profile)
+                        descriptors = list(listed_tools("context", profile).values())
                         listings.add(json.dumps(descriptors, sort_keys=True) + str(profile))
                 finally:
                     current_auth_var.reset(token)
@@ -108,18 +99,16 @@ def test_the_listing_is_byte_identical_for_any_caller_and_sources(
     ("union", "parent"), [("core+context", "core"), ("coding+context", "coding")]
 )
 def test_unions_hold_the_parent_fields_plus_the_context_set(union: str, parent: str) -> None:
-    by_union = {d["name"]: d for d in _listing(union)}
-    by_parent = {d["name"]: d for d in _listing(parent)}
-    names = [d["name"] for d in _listing(union)]
-    assert len(names) == len(set(names))
-    assert set(names) == set(by_parent) | {"loom_fetch", "loom_query"}
+    by_union = listed_tools(union)
+    by_parent = listed_tools(parent)
+    assert set(by_union) == set(by_parent) | {"loom_fetch", "loom_query"}
     search = list(by_union["loom_search"]["inputSchema"]["properties"])
     assert len(search) == len(set(search))
     assert set(by_parent["loom_search"]["inputSchema"]["properties"]) <= set(search)
     context = [n for n in CONTEXT_FIXED_SETS["loom_search"] if n in set(search)]
     assert search[: len(context)] == context
     assert {"since", "until", "sections", "fields"} <= set(search), "listed on the context set"
-    context_tools = {d["name"]: d for d in _listing("context")}
+    context_tools = listed_tools("context")
     for tool in ("loom_fetch", "loom_query"):
         assert by_union[tool]["inputSchema"] == context_tools[tool]["inputSchema"], tool
 

@@ -18,6 +18,11 @@ from server.settings import settings
 from server.transport.mcp_outcome import PAGE_EXPIRED_TEXT, page_expired_result
 
 
+def _reply_chars() -> int:
+    """The reply budget every read is sent: the result bound less the transport's headroom."""
+    return settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS
+
+
 def _sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The arguments of each tool request, answered with no hits."""
     sent: list[dict[str, Any]] = []
@@ -36,7 +41,7 @@ def test_an_assistant_read_asks_for_a_reply_within_its_result_bound(
     sent = _sent(monkeypatch)
     call = tools.Tools("acme", "team", "token", "run").call
     asyncio.run(call("loom_memory_search", {"query": "policy"}, origin="model_tool"))
-    assert sent[0]["reply_chars"] == settings.assistant_max_tool_result_chars
+    assert sent[0]["reply_chars"] == _reply_chars()
 
 
 def test_a_long_document_comes_back_cut_within_the_result_bound(
@@ -44,7 +49,7 @@ def test_a_long_document_comes_back_cut_within_the_result_bound(
 ) -> None:
     """A 200,000-character document, which once ended the answer past the tool result
     bound, is read as the tool's answer: the MCP call fits it to the `reply_chars` the
-    assistant sends."""
+    assistant sends, the bound less what the transport adds after fitting."""
     from server.knowledge.api.models_knowledge import KnowledgeGetOutput
     from server.transport import gates, mcp_call
     from tests.unit.test_loom_search_mcp_render import ORG, _make_harness, _principal
@@ -75,7 +80,7 @@ def test_a_long_document_comes_back_cut_within_the_result_bound(
     tool = tools.Tools(ORG, "team", "token", "run")
     receipt = asyncio.run(tool.call("loom_fetch", {"source_uri": "doc/handbook"}, origin="model"))
     result = receipt.result
-    assert receipt.arguments["reply_chars"] == settings.assistant_max_tool_result_chars
+    assert receipt.arguments["reply_chars"] == _reply_chars()
     assert result["truncated"] is True and result["cut"]["reason"] == "reply_budget"
     assert content.startswith(result["content"]) and 0 < len(result["content"]) < len(content)
     assert len(json.dumps(result, ensure_ascii=False)) <= settings.assistant_max_tool_result_chars
