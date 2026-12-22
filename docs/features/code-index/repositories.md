@@ -373,9 +373,9 @@ changing what is indexed. A maintainer (role `admin` on the namespace) names the
 | `forge`, `scip_producer`, `scip_extra_producers`, `scip_ts_projects` | at the next ingest pass                                                                                                       |
 | `access_token` (a rotation)                                          | at the next fetch; the new token is checked with `git ls-remote` of the entry's branch, then stored sealed and never returned |
 
-The call takes the entry's account claim without waiting, reads the row under it and
-writes only that row: another change to the entry in progress answers busy and nothing
-changes. The answer lists the fields written and when each applies.
+The call takes the entry's account claim, waiting as the other registry writers do,
+reads the row under it and writes only that row: if another change still holds the entry
+when the wait ends, it answers busy and nothing changes. The answer lists the fields written and when each applies.
 
 An update does not change the remote, the branch, `git_dir`, `scip_checkout_dir`, the
 paths and excludes, `embed_exclude`, the contrib and ignore-file rules or the embedding

@@ -1063,7 +1063,7 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
     """The repository's maintainer (the transport's ADMIN gate on the namespace) changes
     what its registry entry says about itself without changing what is indexed
     (`CodeRepoUpdateInput`). The entry's row is read under the account claim every writer
-    of the whole row holds (busy when another holds it), with the caller's admin right on the
+    of the whole row holds (busy once the usual wait ends), with the caller's admin right on the
     namespace, and the write is refused when the row is not the one read: nothing is written
     on a refusal. Each
     process re-reads the entry within `code_repos_refresh_seconds`; this one at once."""
@@ -1078,8 +1078,7 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
     from server.operations.base import Role
 
     ch = get_client()
-    # Taken at once: anything else holding the entry refuses the update busy, changing nothing.
-    async with account_change(cfg.org, cfg.namespace, wait_s=0):
+    async with account_change(cfg.org, cfg.namespace):
         # Under the claim: the caller's right, and the row as it stands now.
         await authz.check_authorized(
             current_auth(), Role.ADMIN, org=cfg.org, namespace=cfg.namespace, allow_trunk_read=False
