@@ -2313,6 +2313,29 @@ async def test_with_no_router_an_admin_write_that_has_not_the_lease_writes_nothi
     assert len(admin_table.rows) == 1
 
 
+async def test_with_no_router_a_bind_says_the_grant_may_be_in_force_unless_its_lease_was_refused(
+    admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An insert whose reply was lost raises an error nothing marks, and its row is live."""
+
+    async def _spent(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(org_claims, "_spend", _spent)
+    monkeypatch.setattr(org_admins, "LEASE_WAIT_S", 0.0)
+    found: Any = SimpleNamespace(org="acme")
+    admin_table.claims.held.add(org_admins.lease_name("acme"))  # another change holds it
+    page = await org_claims._bind(found, "claim", "ann@x.com", "ann")
+    assert page.status_code == 503 and b"not made the org's admin" in page.body
+    assert not await org_admins.is_admin("acme", "ann")
+    admin_table.claims.held.clear()
+    admin_table.after_insert = ConnectionError("the reply was lost")
+    page = await org_claims._bind(found, "claim", "ann@x.com", "ann")
+    assert page.status_code == 503 and b"you may be the org's admin" in page.body
+    assert b"not made the org's admin" not in page.body
+    assert await org_admins.is_admin("acme", "ann")
+
+
 @pytest.mark.parametrize(
     "cut_off",
     [ConnectionError("the reply was lost"), leases.ClaimExpired("cut off", operation="acme")],

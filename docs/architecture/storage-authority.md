@@ -3330,6 +3330,8 @@ again: most of them write the same row in place, or find it and write nothing. T
   that names no token makes a second one.
 - `knowledge.source.add` answers 422 `SOURCE_EXISTS` once the source landed, and
   `knowledge.source.push_confirm` answers 422 once the setup it confirms is active.
+- `/oauth/register` makes a new client at each call. The first one, which no sign-in used,
+  is deleted once `LOOM_OAUTH_UNUSED_CLIENT_SECONDS` have passed since its registration.
 
 These answer in a form of their own, which carries no `outcome_unknown: true`:
 
