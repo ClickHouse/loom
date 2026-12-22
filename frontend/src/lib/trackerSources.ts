@@ -68,7 +68,7 @@ export interface TrackerAudienceCheck {
 }
 
 export interface TrackerContract {
-  /** null = no verdict yet ("unchecked"). */
+  /** null = no verdict: "unchecked", or the reason nothing is read from the source. */
   ok: boolean | null;
   summary: string;
   checked_at: string;
@@ -679,6 +679,10 @@ export interface TrackerStatus {
   detail: string;
 }
 
+/** The contract summary of a source whose check has not answered yet: the server's word
+ *  (`CONTRACT_UNCHECKED` in server/tracker/app/sources.py). */
+export const CONTRACT_UNCHECKED = "unchecked";
+
 /** A tracker's state in the words the Trackers list and the card use. */
 export function trackerStatus(
   s: Pick<TrackerSource, "configured" | "contract" | "breaker" | "namespaces">,
@@ -702,6 +706,15 @@ export function trackerStatus(
       tone: "danger",
       label: "schema failing",
       detail: `Reads are paused until the views match: ${s.contract.summary || "a table or column is missing"}.`,
+    };
+  }
+  // No verdict, with the reason the server gives for making no check (a stored password
+  // that no longer opens); `CONTRACT_UNCHECKED` is a check that has not answered yet.
+  if (s.contract.ok === null && s.contract.summary && s.contract.summary !== CONTRACT_UNCHECKED) {
+    return {
+      tone: "danger",
+      label: "credential refused",
+      detail: `No new sign-in is made to it: ${s.contract.summary}.`,
     };
   }
   if (s.breaker.state === "OPEN") {

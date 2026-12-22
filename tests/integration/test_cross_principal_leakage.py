@@ -16349,6 +16349,67 @@ def test_a_qualification_turns_access_probe_is_read_by_no_principal(
         assert (contract["qualification"] is not None) is admits, (principal.name, contract)
 
 
+def test_a_bot_whose_label_maps_to_a_principal_a_copys_list_does_not_name_reads_nothing_of_it(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A registered bot reading on its own token, whose label the copy's source maps to a
+    service user the copy's list does not name: no read, listing or count of the bot
+    tells of the copy, as compared with an org whose mirror holds nothing. Mapped to the
+    person the list names, the bot finds it, so those reads ran through the mapping.
+    Fails when either differs."""
+    from tests.integration.fixtures.access import (
+        READER,
+        Principal,
+        assert_invisible,
+        leak_probe,
+    )
+
+    probe = leak_probe(control_plane_url, mint_test_token, ch_client, worker_source_org)
+    bot = Principal(f"desk{uuid.uuid4().hex[:8]}", bot=True)
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    made = _post(
+        control_plane_url,
+        operator,
+        "admin/bots.create",
+        {
+            "name": bot.name,
+            "org": probe.org,
+            "namespace_roles": [f"{probe.namespace}=viewer"],
+            "generate_key": True,
+            "reads_as": ["desk"],
+        },
+    )
+    assert made.status_code == 200, made.text[:300]
+    admin = mint_test_token(
+        org=probe.org,
+        namespaces=[probe.namespace],
+        roles=["admin"],
+        subject="ns-admin@example.com",
+    )
+
+    def mapped(principal: str) -> None:
+        body = {
+            "org": probe.org,
+            "namespace": probe.namespace,
+            "name": probe.source,
+            "reads_as": {"desk": [principal]},
+        }
+        r = _post(control_plane_url, admin, "knowledge.source.update", body)
+        assert r.status_code == 200 and r.json()["labels_without_bot"] == [], r.text[:300]
+
+    mapped("user:service-desk@example.com")
+    assert_invisible(probe, [bot])
+    mapped(f"user:{READER.email}")
+    found = probe.read(bot, "knowledge.search", {"query": f"{probe.word} beacon"})
+    assert found.status_code == 200 and probe.word in found.text, found.text[:300]
+
+
 async def _alias_accounts(ch: Any, org: str, emails: dict[str, str]) -> None:
     """Active SSO accounts of `org`, each handle with the verified email `emails` maps it to."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)

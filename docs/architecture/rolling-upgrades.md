@@ -14464,7 +14464,55 @@ in ClickHouse as before.
      `tests/unit/test_source_freshness.py` the dating of a state N-1 wrote; the
      mixed-version gate does not check this rule.
 
-644. **A meeting's participants once a read** (no migration; wire change:
+644. **An accepted invitation keeps no stored answer** (no migration; wire change:
+     `replays` of `grants.accept_invite` in `GET /v1/operations` and
+     `ops.capabilities`). N declares `grants.accept_invite` `replays=False`: it neither
+     stores the answer of a keyed call nor reads one, so a repeat of the key runs the
+     handler, which answers the accepter the role they hold now while it is at least the
+     link's, and 404 otherwise. N-1 stores the answer for 24 hours and serves it to the
+     same caller with `X-Idempotent-Replay: true`. A call is answered by the build of
+     the replica it reaches: while both serve, a repeat that reaches an N-1 replica is
+     served the answer N-1 stored for the key, and one that reaches N runs. N takes no
+     in-progress claim for the op, so a duplicate that reaches N while the first call
+     runs is answered by the handler, as used until the first call's grant has landed,
+     where N-1 answers 503 `IDEMPOTENT_IN_PROGRESS`; a key reused with another body runs
+     on N and is 409 `IDEMPOTENT_CONFLICT` on N-1. Those answers of N-1 are for a key
+     whose first call reached N-1: a first call on N leaves no claim and no answer, so a
+     duplicate or a repeat of it that reaches N-1 runs the handler there, and N-1 stores
+     that call's answer for 24 hours when it succeeds. By default no SDK resends the op
+     after a timeout, as it is not idempotent. Under a policy that resends after every
+     timeout, the Python SDK's resend carries the call's key: where the first attempt
+     reached N-1, N-1 answers it 503 `IDEMPOTENT_IN_PROGRESS` or the stored answer, and
+     N runs the handler. An answer N-1 stored expires unread once every replica runs N,
+     and a rollback needs no step.
+     `tests/unit/test_replay_handler_checks.py` and
+     `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
+645. **A session whose stored identity provider token does not open ends at its
+     refresh, and with single sign-on off so does one that carries a verified email**
+     (`oauth._refresh_session`, `oauth.issue_first_tokens`; no migration, no stored
+     form): on N a refresh of a session whose stored identity provider refresh token
+     opens with neither `LOOM_JWT_SECRET` nor `LOOM_JWT_SECRET_PREVIOUS` is refused and
+     its refresh token retired, so no build serves that token again, and a code or a
+     device grant whose token does not open is refused at its exchange and stays spent.
+     With single sign-on off, N refuses the refresh of a grant that came through no org
+     connection and carries a verified email as it refuses one that holds a token, and
+     retires its refresh token the same way. On N a sign-in in flight whose record holds
+     a token that does not open starts again at the account link, the org-host hand-off
+     and the org chooser, and its connect approval mints no code. A device approval in
+     flight when the root secret is replaced answers the expired page on both builds,
+     since the user code that finds its record is keyed with that secret, and its device
+     code lapses; N saves an approval whose record it finds with a token that does not
+     open as a denial, which every build answers `access_denied`. A call is answered by
+     the build of the replica it reaches, so each holds for every call once every replica
+     runs N. A refresh grant, a code, a device grant and a sign-in record are the same on
+     both builds, and the mark of a token that does not open is computed at each read
+     and stored nowhere, so a rollback needs no step. `tests/unit/test_device_login.py`,
+     `tests/unit/test_platform_signin.py` and `tests/unit/test_secrets_at_rest.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+647. **A meeting's participants once a read** (no migration; wire change:
      `reply_participant_offset` on `knowledge.get`, `participant_count` on its
      `discussion`): N serves a meeting's or chat's participants once a read. Its first
      page serves as many as fit beside a page of text, and while some are left its

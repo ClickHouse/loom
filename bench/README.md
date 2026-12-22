@@ -155,6 +155,11 @@ built from it is right.
   only, with no ClickHouse access and no model call, except that under
   `--op search.query` the server's default reranker ranks each search, which
   may call a model ([running](../docs/benchmarks/running.md#parity-replay)).
+- **`bot_parity_replay.py`** — a headless bot's parity: a recorded question set
+  asked through `assistant.ask` as a person, as a bot on its own token and as the bot's
+  delegation token for that person, with the mean overlap of the documents each pair's
+  answers cite, and a failure for any bot answer that cites a namespace outside the
+  token's roles (`/v1/whoami`). Three model calls a question.
 - **`beir_knowledge.py`** — BEIR passage retrieval through `knowledge.search`:
   nDCG@10, recall@10/100 and MRR@10 against the dataset's graded judgements;
   `--fetch` pulls one small dataset (checked against its published MD5) into

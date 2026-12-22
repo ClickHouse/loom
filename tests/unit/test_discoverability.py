@@ -33,7 +33,7 @@ from server.knowledge.domain.access_list import (
     named_only,
 )
 from server.knowledge.domain.assigned_source import AssignedSourceRefused, with_discovery
-from server.knowledge.domain.sources import KnowledgeSource, discovers_org_wide
+from server.knowledge.domain.sources import KnowledgeSource, discovers_org_wide, json_object
 from server.knowledge.store import sources as store
 from tests.unit import test_assigned_source as assigned
 from tests.unit.principals import acting_as, principal
@@ -216,7 +216,7 @@ def test_an_assigned_row_keeps_it_in_its_stored_options() -> None:
     [(ON, True), ("{}", False), ('{"discover_org_wide":1}', False), ("[true]", False), ("", False)],
 )
 def test_only_true_turns_it_on(stored: str, on: bool) -> None:
-    assert discovers_org_wide(stored) is on
+    assert discovers_org_wide(json_object(stored)) is on
 
 
 # ---- knowledge.source.update ----

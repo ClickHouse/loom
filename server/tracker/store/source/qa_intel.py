@@ -155,6 +155,13 @@ async def _get_client(credential: str) -> Any:
 async def _build_client(credential: str) -> Any:
     if not _sources.credential_configured(credential):
         raise QaIntelUnavailable(f"tracker credential {credential!r} is not configured")
+    if _sources.credential_unopened(credential):
+        # No sign-in with an empty password: the source would count each read as a failed
+        # one, and its answer would name the wrong cause.
+        raise QaIntelUnavailable(
+            f"qa_intel[{credential}] the stored password opens with neither this "
+            "deployment's root secret nor its previous one"
+        )
     user, password = _user_password(credential)
     ep = _sources.endpoint(credential)
     if ep is None:
