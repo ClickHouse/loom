@@ -13329,12 +13329,12 @@ in ClickHouse as before.
      mixed-version gate claims a turn on N, has N-1 answer its done commit `ok` with
      `contract` in `ignored_args`, and checks that N's next done commit stores it.
 
-606. **A person's consent to a bot reading as them** (`326_delegation_consents.sql`;
+607. **A person's consent to a bot reading as them** (`327_delegation_consents.sql`;
      `consent.DELEGATION_CONSENTS_MIGRATION`): the migration adds
      `loom.delegation_consents`, which no earlier build reads or writes. N answers
      `delegation.consent_link` and `delegation.grant` with 503 `OVERLOADED`
      (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
-     every live process runs migration 326, and the authorization page (`/oauth/delegate`)
+     every live process runs migration 327, and the authorization page (`/oauth/delegate`)
      says so too, so no link exists and no consent is recorded while N-1 serves. N-1
      answers 404 to the page and to both `delegation.*` ops, and fails the identity
      provider's callback of a `delegation` sign-in; the gate keeps every such round trip
