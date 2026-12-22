@@ -593,10 +593,12 @@ def _frees(
     --remove-alias` does, frees the term `name`, which serves the aliases `own`: the
     register of `other` that the removal makes passes its definition and name checks over
     the namespace's `rows`, and `other` then serves no alias that folds as one of the
-    term's words, which would refuse the term again. Another kind serves its other stored
-    aliases. A relation verb is stored as `_candidate` builds it, over the fields it
-    serves, and one left with no relation field follows the seed relation, spelling the
-    seed's inverse and aliases."""
+    term's words, which would refuse the term again. A word of a third term that folds as
+    `theirs` is left to the callers, which count them in `holders`. Another kind serves
+    its other stored aliases. A relation verb is stored as `_candidate` builds it, over the
+    fields it serves: one of a seed relation's name left with no relation field follows
+    that seed, spelling its inverse and aliases; any other becomes a memory verb that
+    serves no alias."""
     rel = _served_relation(other)
     left = tuple(a for a in _served_aliases(other.get("aliases"), rel) if a != theirs)
     if rel is not None:

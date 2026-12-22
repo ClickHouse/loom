@@ -1755,7 +1755,10 @@ RELATED_TO_NAME_RETIRED = (
 # frees nothing. With `related to` an alias of both `Citation` and `Source` (`Citation`
 # retired while `Source` took it, then restored), neither removal frees it, so the refusal
 # names the retire of `Citation`, as `name_taken` does for a name two terms hold, and then
-# the removal from `Source`.
+# the removal from `Source`. With `related to` the name of `RelatedTo` and an alias of
+# `Citation` (`RelatedTo` retired while `Citation` took it, then restored), the refusal is
+# `name_taken` for `RelatedTo`, as a name comes before an alias, and then the removal from
+# `Citation`.
 RELATED_DASH_TO: dict[str, Any] = {"kind": "entity_type", "name": "Related-To"}
 SET_RELATED_TO_COMMAND = "loom ontology set RelatedTo --kind entity_type --namespace eng"
 RELATED_DASH_TO_NAME_TAKEN = (
@@ -1781,26 +1784,47 @@ RELATED_TO_SOURCE_FREED = (
     "or remove that alias from it first: in Structure, or with `loom ontology set Source "
     "--kind entity_type --namespace eng` (add `--remove-alias 'related to'` to remove it)."
 )
+NAMED_AND_ALIASED_APART: list[dict[str, Any]] = [
+    RELATED_TO,
+    {**RELATED_TO, "status": "tombstoned"},
+    {"kind": "entity_type", "name": "Citation", "aliases": ["related to"]},
+    {**RELATED_TO, "status": "accepted"},
+]
+RELATED_DASH_TO_CITATION_FREED = (
+    "Not registered: Related-To is already an alias of entity type Citation; edit Citation "
+    f"instead, or remove that alias from it first: in Structure, or with `{SET_CITATION_COMMAND}` "
+    "(add `--remove-alias 'related to'` to remove it)."
+)
+CITATION_NOTED = "also matches: Citation (accepted)\n"
 
 
-# The terms stored before, the new term, its refusal, the command run, and the new term's
-# refusal after it, None when it registers.
+# The terms stored before, the new term, its refusal, the command run and what it prints on
+# standard error, and the new term's refusal after it, None when it registers.
 @pytest.mark.parametrize(
-    ("before", "write", "message", "command", "then"),
+    ("before", "write", "message", "command", "noted", "then"),
     [
         (
             [SEED_FOLLOWED_BY_COPY],
             RELATED_TO,
             RELATED_TO_NAME_FREED,
             REMOVE_FROM_REFERENCES_COMMAND,
+            "",
             None,
         ),
-        ([SEED_ALIAS_LEFT], RELATED_TO, RELATED_TO_NAME_RETIRED, RETIRE_REFERENCES_COMMAND, None),
+        (
+            [SEED_ALIAS_LEFT],
+            RELATED_TO,
+            RELATED_TO_NAME_RETIRED,
+            RETIRE_REFERENCES_COMMAND,
+            "",
+            None,
+        ),
         (
             [SEED_ALIAS_LEFT],
             RELATED_TO,
             RELATED_TO_NAME_RETIRED,
             REMOVE_FROM_REFERENCES_COMMAND,
+            "",
             RELATED_TO_NAME_FREED,
         ),
         (
@@ -1808,6 +1832,7 @@ RELATED_TO_SOURCE_FREED = (
             RELATED_DASH_TO,
             RELATED_DASH_TO_NAME_TAKEN,
             RETIRE_RELATED_TO_COMMAND,
+            "",
             None,
         ),
         (
@@ -1815,6 +1840,7 @@ RELATED_TO_SOURCE_FREED = (
             RELATED_TO,
             RELATED_TO_CITATION_RETIRED,
             RETIRE_CITATION_COMMAND,
+            "",
             None,
         ),
         (
@@ -1822,7 +1848,16 @@ RELATED_TO_SOURCE_FREED = (
             RELATED_TO,
             RELATED_TO_CITATION_RETIRED,
             RETIRE_CITATION_COMMAND,
+            "",
             RELATED_TO_SOURCE_FREED,
+        ),
+        (
+            NAMED_AND_ALIASED_APART,
+            RELATED_DASH_TO,
+            RELATED_DASH_TO_NAME_TAKEN,
+            RETIRE_RELATED_TO_COMMAND,
+            CITATION_NOTED,
+            RELATED_DASH_TO_CITATION_FREED,
         ),
     ],
 )
@@ -1837,6 +1872,7 @@ def test_a_name_another_term_holds_as_an_alias_is_told_the_fix_that_frees_it(
     write: dict[str, Any],
     message: str,
     command: str,
+    noted: str,
     then: str | None,
 ) -> None:
     for fields in before:
@@ -1844,7 +1880,7 @@ def test_a_name_another_term_holds_as_an_alias_is_told_the_fix_that_frees_it(
     with pytest.raises(ValidationError) as refused:
         asyncio.run(_register(**write))
     assert refused.value.message == message
-    _cli_register(monkeypatch, tmp_path, capsys, command)
+    _cli_register(monkeypatch, tmp_path, capsys, command, noted)
     if then is None:
         assert asyncio.run(_register(**write)).registered
         return
