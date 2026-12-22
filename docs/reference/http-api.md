@@ -42,8 +42,10 @@ without the header. A server that predates them returns neither.
 
 `GET /v1/whoami` also returns `bot_flags`, whether every replica enforces bot flags
 (`pending` or `enforced`, as `ops.capabilities` reports it), and never the token's claim of
-the same name. A bot's token (an `sa:` subject) gets `flags` too, the flags the token
-carries in the shape `/v1/admin/bots.list` lists them: `read_only`, `grants_only`,
+the same name, and `write_labels`, whether a write is labelled with the namespaces its
+caller read ([labels](../architecture/labels.md); `pending` or `enforced`, as
+`ops.capabilities` reports it). A bot's token (an `sa:` subject) gets `flags` too, the
+flags the token carries in the shape `/v1/admin/bots.list` lists them: `read_only`, `grants_only`,
 `grants_only_max_role` (`viewer` or `writer`), `acting_for` (`attribution` or `strict`),
 `require_audience` and `unknown`. A bot token with a flag this server does not enforce, or
 a flag name or value it cannot read, is answered 503 `AUTH_UNAVAILABLE` with

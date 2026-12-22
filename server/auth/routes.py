@@ -14,7 +14,7 @@ import jwt as pyjwt
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from server.auth import bot_flags, reach, sharing
+from server.auth import bot_flags, namespace_labels, reach, sharing
 from server.auth.bearer import auth_unavailable, bearer_token, refused_acting_for
 from server.auth.context import reads_past_claims
 from server.auth.gateway import effective_auth
@@ -115,7 +115,8 @@ async def whoami(request: Request) -> dict[str, object]:
     or grants; only `holds_own_grant`, for a trusted caller, says whether it holds a grant
     of its own.
     `bot_flags`: whether every replica enforces bot flags (`pending` or `enforced`),
-    never the token's claim of that name. `flags`: for a bot's token (an `sa:`
+    never the token's claim of that name. `write_labels`: whether a write is labelled with
+    the namespaces its caller read (`pending` or `enforced`). `flags`: for a bot's token (an `sa:`
     subject), the flags it carries, in the shape `bots.list` answers.
     `act` and `acting_for_mode`: who acts in the request and how, as the op endpoint
     resolves the token and the header (`reach.resolve`): `""` and `own` for a caller
@@ -207,6 +208,7 @@ async def whoami(request: Request) -> dict[str, object]:
         "acting_for_mode": read_as.mode,
         "bot_flags": await bot_flags.state(),
         "sender_constrained": bool(info.bound_key),
+        "write_labels": await namespace_labels.capability(),
         "audience": (
             reach.parse_audience(
                 acting.aud_principal or request.headers.get(reach.AUDIENCE_HEADER) or ""

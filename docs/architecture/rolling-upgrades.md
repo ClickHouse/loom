@@ -265,16 +265,20 @@ in ClickHouse as before.
     runs keeps what an N-1 row states. A key that rows of both builds link to one fact
     reads as N's: there an N-1 row can lose that fact until it is stated again.
 12. **A request field N adds is ignored by N-1** until N-1 stops serving: it answers the
-    call as if the field were not sent, naming it in `ignored_args`. So `memory.restore`'s
-    preconditions `if_superseded_by` and `only_if_superseded` (the dashboard's Undo sends
-    them) do not hold on an N-1 replica, which restores a deleted row or one retired
-    behind another memory, and the `relations` of `memory.set`, `memory.update` and
-    `memory.update_by_id` are dropped there, so that write graphs none of the facts it
-    names. The `entities` of `memory.update` and `memory.update_by_id` are dropped there
-    too: that revision copies the replaced value's list, pairs the names it mines from the
-    new text, and removes no link of an unchanged value. `memory.get_by_id`'s
-    `omit_high_value` does not hold there either: N-1 answers a `high` row with its value
-    and hash, and audits that read as a sensitive one. `memory.verify`'s `if_match_sha256`
+    call as if the field were not sent, naming it in `ignored_args`. `dry_run` and
+    `preview_sha256` are the exception: an op that changes state and has no field for one
+    refuses it with 422 `UNKNOWN_ARGUMENT` and changes nothing (`arg_check.DRY_RUN_KEYS`),
+    so a preview a newer client sends to an older replica is never run for real. Every
+    other field is ignored, so `memory.restore`'s preconditions `if_superseded_by` and
+    `only_if_superseded` (the dashboard's Undo sends them) do not hold on an N-1 replica,
+    which restores a deleted row or one retired behind another memory, and the
+    `relations` of `memory.set`, `memory.update` and `memory.update_by_id` are dropped
+    there, so that write graphs none of the facts it names. The `entities` of
+    `memory.update` and `memory.update_by_id` are dropped there too: that revision copies
+    the replaced value's list, pairs the names it mines from the new text, and removes no
+    link of an unchanged value. `memory.get_by_id`'s `omit_high_value` does not hold there
+    either: N-1 answers a `high` row with its value and hash, and audits that read as a
+    sensitive one. `memory.verify`'s `if_match_sha256`
     does not hold on an N-1 replica, which attests or revokes the row it reads.
     `namespace.register_category`'s `if_match_sha256` does not hold there either: N-1
     replaces the category unguarded and takes no claim on its name, so its write can also
@@ -14564,9 +14568,10 @@ in ClickHouse as before.
      call returns whichever form the replica sent. `loom docs search` refuses an answer
      that names a token it sent in `ignored_args`, and prints a table page and an
      objects page alike (`answer_hits`). N's `loom.agent_events` rows hold
-     `snippet_chars` and `format` in the `args` map and count `fields` there, keys of the
-     existing map with no DDL, which N-1 does not read. A rollback leaves N's parked
-     lists, which N-1 serves as above until they expire after `search_page_ttl_s`.
+     `snippet_chars`, `format` and the names of `fields` in the `args` map (rule 670),
+     keys of the existing map with no DDL, which N-1 does not read. A rollback leaves
+     N's parked lists, which N-1 serves as above until they expire after
+     `search_page_ttl_s`.
      `tests/unit/test_reply_shaping.py`, `tests/unit/test_cli_docs_search.py`,
      `tests/unit/test_sdk_knowledge_search_shaping.py` and
      `tests/integration/test_reply_budget.py` check N's side; the mixed-version gate does
@@ -15278,6 +15283,49 @@ in ClickHouse as before.
      sources in place, serving nothing until N serves again; N-1 removes one as it
      removes any source. `tests/unit/test_live_engine_seams_mixed.py` checks N-1's side
      with the adapter removed; the mixed-version gate does not check this rule.
+
+670. **A read's ledger row names its `fields`, and rows count what a document read served
+     and what a live query sent upstream** (no migration, no statement; keys of the `args`
+     map of a `loom.agent_events` row): N stores a read's `fields` by name, joined by `,`
+     (`event_args.NAME_LIST_KEYS`), where N-1 stores how many names it held, so while both
+     builds serve `args['fields']` holds a number on N-1's rows and names on N's, and a
+     reader of the key reads both. N stores the `live_sources` of a `knowledge.search`
+     request as their count, which N-1 leaves out, and a row that no check placed in a
+     namespace keeps `snippet_chars` and `format` on N and drops them on N-1. A successful
+     `knowledge.get` row of one document carries `out_body_total`, `out_char_start`,
+     `out_char_end` and `out_complete` on N, and a `live.query` row carries `out_calls`,
+     `out_upstream_calls` and `out_format` beside its `out_status` on N; a row N-1 writes
+     lacks them all. No server path reads these keys, and the analysis views of
+     `insights.query` grant no request argument. The read-surface bench's proofs read them
+     and fail a row that lacks one: B's proof a successful `live.query` row without
+     `out_upstream_calls`, and the ablation arms' proofs (`bench/ablation_proofs.py`) a
+     row without the key their lever shows or with `fields` as a count, so a run of those
+     arms proves only once every replica of its bench server runs N. Each build writes its
+     own rows and no build rewrites one, so a rollback leaves N's rows as N wrote them;
+     the new keys hold field names, fixed words and counts, never content.
+     `tests/unit/test_event_args.py` and `tests/unit/test_ledger_invariants.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+671. **Derived namespace names are reserved, and every build carries the label columns**
+     (`350_label_state.sql` and `pg_migrations/151_label_state.sql`;
+     `label_scope.LABEL_READER_MIGRATION`): N's gate refuses every request that names a
+     namespace whose name ends in `~derived` after at least one character (only a platform
+     admin's `erasure.request` may name one), with auth on or off, as rule 51 does for
+     mirrors and through the same helper. `namespace.register` and `namespace.restore`
+     refuse the form, and N's org-wide scopes and exports leave it out; N's namespace
+     erasure also erases the name with `~derived` after it. N-1 admits the form as any
+     other name. The migration refuses to run while any namespace of the form is
+     registered or holds live rows in ClickHouse (`prechecks.no_shadow_names`), naming up
+     to ten with their tables as rule 51 does and counting the rest; the operator clears
+     it with N-1, as rule 51 says. No build registers such a name, since a new name never
+     holds `~`, so the one gap is a row an N-1 process writes under an older name of the
+     form after the migration ran. The migration also adds the label columns, each with a
+     default, to the head, dependent and history tables: N-1 writes version rows without
+     them and carries them on `memory` and `documents` (`rmt_carry`), and no build writes a
+     label yet, so nothing is lost ([labels](labels.md#rolling-upgrades)).
+     `tests/unit/test_naming_shadows.py` checks N's side, and the mixed-version gate checks
+     that a labelled memory and document keep their label through a version write by each
+     build.
 
 670. **Receipt seals, removal markers and signed checkpoints**
      (`350_audit_chain_receipts.sql`, five columns with defaults on

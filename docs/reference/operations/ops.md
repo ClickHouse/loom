@@ -35,6 +35,7 @@ Identity is optional: a client discovers the surface with whatever token it hold
 | `bot_flags` | `Literal['pending', 'enforced']` | Additive: whether every replica enforces bot flags; `pending` while one does not, and no input sets a flag before then. |
 | `audience` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process narrows a content read to its audience and reads `public` as the public principal; `pending` before, or when that is unread. |
 | `assistant_audience` | `Literal['unsupported', 'enforced']` | Whether the assistant answers under an audience; until enforced, assistant.ask and the chat route answer 403 assistant_audience_unsupported for an audience that narrows, an audience-bound token and a require_audience bot. |
+| `write_labels` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process labels a write with the namespaces its caller read and serves labelled rows only to readers of them; `pending` before. |
 
 ## `ops.health`
 

@@ -1278,14 +1278,14 @@ async def _listed_in_clickhouse(
 
 
 async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutput:
-    from server.auth.context import readable_collections, restricted_namespaces_hidden_from
+    from server.auth.context import listing_hidden_from, readable_collections
     from server.code.domain.index.repos import derived_once
 
     # A restricted namespace shows only to whom its gate admits at viewer, org and
-    # platform admins included. Asked first, so with the restricted set unread nothing
-    # else is read.
+    # platform admins included, and one with a default label to nobody. Asked first, so
+    # with the restricted set unread nothing else is read.
     with derived_once():  # the gate is asked of each restricted namespace
-        hidden = await restricted_namespaces_hidden_from(input.org)
+        hidden = await listing_hidden_from(input.org)
     if hidden == ["*"]:
         # The answer lists no namespace; the note tells it from a filter nothing matches.
         degradations.partial("identity", "restricted_unread")

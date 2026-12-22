@@ -426,6 +426,7 @@ def test_the_journal_files() -> None:
         "347_audience_gate.sql",
         "348_linear_app_credential_gate.sql",
         "349_require_audience_gate.sql",
+        "350_label_state.sql",
         "350_audit_chain_receipts.sql",
     ]
 
