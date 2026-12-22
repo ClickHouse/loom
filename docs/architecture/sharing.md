@@ -284,8 +284,11 @@ refuses whatever it names, reads for no audience on either transport: its audien
 not looked up, so no `audience_unresolved` tells it whether a group has a member or a
 person exists, and over MCP the audience does not address the call. The gate refuses it
 on the namespace it names or the one filled in, in the words of a namespace that does
-not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. A token bound to an
-audience gets its `initialize`
+not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. A token pinned to
+one user's rows, an end-user token among them, is refused `audience_user_rows` under any
+audience that narrows its read whatever it names, before the audience is looked up, so
+the refusal tells nothing of whom the audience names. A token bound to an audience gets
+its `initialize`
 and `server/discover` instructions without the caller's profile, and the primer's other
 surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refuse it
 with `audience_unsupported`: the primer is the caller's own.

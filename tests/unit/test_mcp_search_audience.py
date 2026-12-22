@@ -478,19 +478,9 @@ def test_an_assistant_connections_search_keeps_the_namespace_the_connection_set(
 
 
 @pytest.fixture
-def ticks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The outcomes `loom.read.audience` is ticked with."""
-    from server.observability import metrics
-
-    ticked: list[str] = []
-    monkeypatch.setattr(metrics, "record_read_audience", ticked.append)
-    return ticked
-
-
-@pytest.fixture
 def over_http(reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Callable[..., int]:
-    """`search.query` posted to the op endpoint by the caller, wired as `reads` wires MCP;
-    each call answers the response's status."""
+    """`search.query`, or another op of `HTTP_OPS`, posted to the op endpoint by the
+    caller, wired as `reads` wires MCP; each call answers the response's status."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -498,19 +488,49 @@ def over_http(reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Callabl
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import http as http_mod
 
-    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [OPERATIONS_BY_NAME["search.query"]])
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [OPERATIONS_BY_NAME[n] for n in HTTP_OPS])
     monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(return_value=_caller()))
     monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
     app = FastAPI()
     app.include_router(http_mod.build_router())
     client = TestClient(app)
 
-    def post(sent: dict[str, Any]) -> int:
-        body = {"org": ORG, "query": "coffee", **sent}
-        answer = client.post("/v1/search.query", json=body, headers={"Authorization": "Bearer t"})
-        return int(answer.status_code)
+    def post(sent: dict[str, Any], op: str = "search.query", **headers: str) -> int:
+        body = {"org": ORG, **({"query": "coffee"} if op == "search.query" else {}), **sent}
+        sent_headers = {"Authorization": "Bearer t", **headers}
+        return int(client.post(f"/v1/{op}", json=body, headers=sent_headers).status_code)
 
     return post
+
+
+# The ops `over_http` serves: the search, and an op whose answer a key replays.
+HTTP_OPS = ("search.query", "knowledge.synthesize")
+
+
+@pytest.fixture
+def reads_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every audience reads every namespace the caller does, so nothing is cut."""
+
+    async def _reads_all(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({HOME, ROLE_ONLY, SHARED, CALLERS_ONLY})
+
+    monkeypatch.setattr(reach, "_namespaces", _reads_all)
+
+
+def _counted(over_mcp: Callable[[], Any], over_http: Callable[[], int]) -> tuple[Any, ...]:
+    """What `loom.read.audience` counted for one call over MCP, then over HTTP, and each
+    call's answer: the MCP result, then the HTTP status."""
+    from server.observability import metrics
+
+    counts: list[list[str]] = []
+    answers: list[Any] = []
+    for call in (over_mcp, over_http):
+        ticked: list[str] = []
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(metrics, "record_read_audience", ticked.append)
+            answers.append(call())
+        counts.append(ticked)
+    return counts[0], counts[1], *answers
 
 
 @pytest.mark.parametrize(
@@ -523,31 +543,83 @@ def over_http(reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Callabl
     ],
 )
 def test_a_refused_call_is_counted_alike_over_mcp_and_http(
-    over_http: Callable[..., int], ticks: list[str], namespace: str, counted: list[str]
+    over_http: Callable[..., int], namespace: str, counted: list[str]
 ) -> None:
     """Fails when MCP, which answers the gate's refusal as a tool result, counts the call
     `served` while HTTP, which raises it, counts nothing: a refused call is never
     `served`, and both transports count it alike."""
     sent = {"audience": "group:q", "namespace": namespace}
-    assert _call(sent)["isError"] is True
-    over_mcp = ticks.copy()
-    ticks.clear()
-    assert over_http(sent) == 403
-    assert over_mcp == ticks == counted
+    mcp, http, result, status = _counted(lambda: _call(sent), lambda: over_http(sent))
+    assert (result["isError"], status) == (True, 403)
+    assert mcp == http == counted
 
 
-def test_a_served_call_is_counted_alike_over_mcp_and_http(
-    over_http: Callable[..., int], ticks: list[str], monkeypatch: pytest.MonkeyPatch
+def test_a_reply_past_its_budget_is_not_counted_served(
+    over_http: Callable[..., int], reads_all: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a transport does not count a call its handler answered as `served`."""
+    """Fails when `served` is counted once the handler answers, before the reply is
+    built: a reply that does not fit its budget is refused, and no reply is sent."""
+    from server.core.errors import ReplyBudgetTooSmallError
+    from server.transport import http as http_mod
+    from server.transport import mcp_outcome
 
-    async def _reads_all(org: str, audience: reach.Audience) -> frozenset[str]:
-        return frozenset({HOME, ROLE_ONLY, SHARED, CALLERS_ONLY})
+    async def _too_small(*_a: Any, **_k: Any) -> Any:
+        raise ReplyBudgetTooSmallError(min_reply_chars=100, bound_by="call", chars=1, narrow=())
 
-    monkeypatch.setattr(reach, "_namespaces", _reads_all)
+    for mod in (http_mod, mcp_outcome):
+        monkeypatch.setattr(mod, "fit_answer", _too_small)
     sent = {"audience": "group:q", "namespace": SHARED}
-    _search(sent)
-    over_mcp = ticks.copy()
-    ticks.clear()
-    assert over_http(sent) == 200
-    assert over_mcp == ticks == ["served"]
+    mcp, http, result, status = _counted(lambda: _call(sent), lambda: over_http(sent))
+    assert (result["isError"], status) == (True, 422)
+    assert mcp == http == []
+
+
+Calls = tuple[Callable[[], dict[str, Any]], Callable[[], int]]
+
+
+def _answered(over_http: Callable[..., int], monkeypatch: pytest.MonkeyPatch) -> Calls:
+    """A search its handler answers, over MCP and over HTTP."""
+    sent = {"audience": "group:q", "namespace": SHARED}
+    return (lambda: _call(sent)), (lambda: over_http(sent))
+
+
+def _replayed(over_http: Callable[..., int], monkeypatch: pytest.MonkeyPatch) -> Calls:
+    """A `knowledge.synthesize` sent with a key whose stored answer replays, over MCP and
+    over HTTP: no handler runs."""
+    from server.core import idempotency
+    from server.transport import gates, mcp_call
+
+    stored = idempotency.CacheHit(status_code=200, body={"answer": "stored"}, headers={})
+    monkeypatch.setattr(
+        idempotency, "check", AsyncMock(return_value=idempotency.CacheResult(stored, False))
+    )
+    monkeypatch.setattr(gates, "_stored_answer_admitted", AsyncMock(return_value=True))
+    sent = {
+        "audience": "group:q",
+        "namespace": SHARED,
+        "task": "summarize the launch",
+        "source_uris": ["launch.md"],
+    }
+
+    def over_mcp() -> dict[str, Any]:
+        arguments = {**sent, "idempotency_key": "k"}
+        params = {"name": "loom_knowledge_synthesize", "arguments": arguments}
+        answer: dict[str, Any] = asyncio.run(mcp_call._call_tool(1, params, auth=_caller()))
+        result: dict[str, Any] = answer["result"]
+        return result
+
+    return over_mcp, lambda: over_http(sent, "knowledge.synthesize", **{"Idempotency-Key": "k"})
+
+
+@pytest.mark.parametrize("calls", [_answered, _replayed], ids=["answered", "replayed"])
+def test_a_served_call_is_counted_alike_over_mcp_and_http(
+    over_http: Callable[..., int],
+    reads_all: None,
+    monkeypatch: pytest.MonkeyPatch,
+    calls: Callable[..., Calls],
+) -> None:
+    """Fails when a transport does not count `served` for a reply its handler answered,
+    or for a stored answer a key replays, which no handler runs for."""
+    mcp, http, result, status = _counted(*calls(over_http, monkeypatch))
+    assert (result["isError"], status) == (False, 200), result
+    assert mcp == http == ["served"]

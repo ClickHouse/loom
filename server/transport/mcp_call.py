@@ -622,7 +622,8 @@ async def _handled_within_budget(
     (`_handler_failed`); a success's telemetry and ledger row follow the fit, so a refused
     reply counts in no search metric, as over HTTP, and the row records the cut. Either
     row's time counts the commit of the receipts the call held (`held_commit_ms`), as a
-    direct read's counts the commit inside its handler."""
+    direct read's counts the commit inside its handler. A built success response is noted
+    served for the bound reach (`reach.note_served`), as over HTTP."""
     op, arguments, auth, request_id = call.op, call.arguments, call.auth, call.request_id
 
     def failed(e: BaseException, elapsed_ms: int) -> dict[str, Any]:
@@ -663,6 +664,7 @@ async def _handled_within_budget(
         except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as e:
             return failed(e, elapsed_ms + read_receipts.held_commit_ms())
         elapsed_ms += read_receipts.held_commit_ms()
+    reach.note_served()
     _record_success_telemetry(call, result)
     _emit_success(op, arguments, elapsed_ms, request_id, result)
     return response

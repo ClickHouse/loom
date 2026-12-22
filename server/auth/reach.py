@@ -90,6 +90,11 @@ _QUERY_TAG: Final = "auth.audience"
 _UNRESOLVED = "audience must be group:<id>, everyone, public or user:<person>"
 _NO_GROUP = "no group of this org with that name has members"
 _NO_PERSON = "no person of this org with that name"
+# A pinned token's refusal under an audience that narrows its read, whomever it names.
+_PINNED_REFUSED = (
+    "an audience-scoped read serves shared rows only, and this token reads one user's rows: "
+    "send it without an audience"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,14 +253,19 @@ async def resolve(
     field: str | None,
     header: str | None,
     content: bool,
+    pinned: bool = False,
 ) -> Reach:
     """The request's reach. `content`: whether the request reads for an audience: a call
     of an op that answers content which the gate does not refuse whatever it names
     (`gates.audience`), or the download route; any other reads for the caller alone, and
-    an op that answers no content names its `audience` field in `ignored_args`. Raises,
-    before anything is read for the request:
+    an op that answers no content names its `audience` field in `ignored_args`.
+    `pinned`: the token reads one user's rows (`read_user_id`), which the op gate refuses
+    under any audience that narrows the read (`gates.read_scope`). Raises, before
+    anything is read for the request:
     400 `audience_conflict` when the field and the header name different audiences, 403
-    `audience_bound` when the token's `aud_principal` names another, and 422
+    `audience_bound` when the token's `aud_principal` names another, 403
+    `audience_user_rows` for a pinned token's audience that narrows the read whatever it
+    names (`_narrows_unread`), so the answer tells nothing of whom it names, and 422
     `audience_unresolved` for an audience that names nothing, no group of the org with a
     member, no person of the org, or one whose membership cannot be read (the same words
     as the absent case of its kind, so a client never retries into a read). Each is
@@ -289,7 +299,16 @@ async def resolve(
         requested = claim
     if not requested.sent:
         return base
+    if pinned and _narrows_unread(base, requested):
+        raise _refused(AuthInsufficientError(_PINNED_REFUSED, reason="audience_user_rows"))
     return await _resolved(base, requested)
+
+
+def _narrows_unread(base: Reach, audience: Audience) -> bool:
+    """Whether `audience` narrows `base` whatever it names, known before it is looked up:
+    any audience narrows a reach that reads as no person, or as a trusted bot acting by
+    attribution, and any but a person's (`user:`) narrows every reach."""
+    return audience.kind != "user" or base.mode == "attribution" or not base.person
 
 
 async def _resolved(base: Reach, audience: Audience) -> Reach:
@@ -340,9 +359,9 @@ def bound(reach: Reach) -> Iterator[None]:
     """`reach` for the request inside the block: `current` answers it, and the gate
     narrows by its audience. A narrowed request ticks `loom.read.audience` once as the
     block ends, whether the transport answers a refusal by raising it or by returning it:
-    `withheld` when a namespace was cut, else `served` once its handler answered
-    (`note_served`). A request refused before its handler with nothing cut ticks nothing
-    here."""
+    `withheld` when a namespace was cut, else `served` once its reply was built or
+    replayed (`note_served`). A request refused before that with nothing cut ticks
+    nothing here."""
     from server.observability.metrics import record_read_audience
 
     held = _Bound(reach)
@@ -358,8 +377,8 @@ def bound(reach: Reach) -> Iterator[None]:
 
 
 def note_served() -> None:
-    """Note that the bound request's handler answered, which `bound` counts as `served`
-    when nothing was cut."""
+    """Note that the bound request's reply was built, or a stored one replayed, which
+    `bound` counts as `served` when nothing was cut."""
     held = _BOUND.get()
     if held is not None:
         held.served = True

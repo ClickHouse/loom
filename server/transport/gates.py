@@ -487,13 +487,18 @@ async def audience(
     """The call's reach (`reach.resolve`): the audience its `audience` field, `header`
     (HTTP's `X-Loom-Audience`; MCP reads the field alone) or its token's claim names, for
     an op that answers content; the caller alone for any other op, which names the field
-    in `ignored_args`. A refusal is raised for the transport to answer and ledger, an
-    `AuthInsufficientError` counted in `loom.auth.refusals` too. A token that may not act
+    in `ignored_args`. A refusal is raised for the transport to answer and ledger, a
+    token's `audience_bound` counted in `loom.auth.refusals` too. A token that may not act
     in the call's org, and a grants-only bot calling an op the gate refuses it whatever
     the call names (`bot_flags.refuses_op`), read for themselves: `authorize` refuses
     them next, and no group or person is looked up for them, so the answer never tells
-    whether one exists, or has a member."""
+    whether one exists, or has a member. A token pinned to one user's rows, which
+    `read_scope` refuses under an audience that narrows the read, is refused
+    `audience_user_rows` before its audience is looked up, for the same reason, when the
+    audience narrows whatever it names; as `read_scope`'s, that refusal is not counted in
+    `loom.auth.refusals`."""
     from server.auth.authz import may_act_in_org
+    from server.identity.domain.read_scope import pinned_user
     from server.operations.content import returns_content
 
     org = resolve_org(op, getattr(payload, "org", None), auth) or ""
@@ -507,9 +512,11 @@ async def audience(
             field=getattr(payload, "audience", None),
             header=header,
             content=returns_content(op) and not refused_anyway,
+            pinned=bool(pinned_user(auth)),
         )
     except AuthInsufficientError as e:
-        record_auth_refusal(e, transport=transport, surface="op")
+        if e.extra.get("reason") == "audience_bound":
+            record_auth_refusal(e, transport=transport, surface="op")
         raise
 
 
@@ -713,8 +720,7 @@ async def handled(
     call leaves what its handler's own admission leaves (`_row_admitted`). A call a
     history rule refuses in its handler, after the handler's check
     (`policy_gate.gate_row`), leaves it too, as a call `policy` refuses has left what
-    `admitted` wrote. An answer is noted for the bound reach (`reach.note_served`), so
-    `loom.read.audience` counts a call served on both transports only once it was."""
+    `admitted` wrote."""
     try:
         # A check that admits the caller on a namespace is kept only while the handler
         # runs: the stored answer of the call records what its handler asked.
@@ -723,7 +729,6 @@ async def handled(
     except Exception:  # raised again: the row is written for a call that failed too
         await _row_admitted(op, auth, target, transport=transport)
         raise
-    reach.note_served()
     await _row_admitted(op, auth, target, transport=transport)
     return _echoed(op, _with_per_item_entry(result))
 
@@ -1335,6 +1340,7 @@ async def idempotency_check(
         return Replay()
     if cached.hit is not None:
         idempotency.note(op.name, "committed" if cached.hit.committed else "replayed")
+        reach.note_served()  # the stored answer is the call's reply
     elif cached.conflict:
         idempotency.note(op.name, "in_progress" if cached.in_progress else "conflict")
     return Replay(

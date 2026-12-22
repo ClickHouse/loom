@@ -477,7 +477,8 @@ def two_bots(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """`code.search`, `memory.search` and `ops.capabilities` on both transports for two
     tokens of one bot with admin on `code-loom`: `granter` is grants-only, and `plain` is
     refused by a stand-in for the role gate in the words it gives a namespace that does
-    not exist (`authz._unnamed_message`)."""
+    not exist (`authz._unnamed_message`); and for `end_user`, an end user's token, pinned
+    to its own rows."""
     import asyncio
 
     from fastapi import FastAPI
@@ -501,7 +502,21 @@ def two_bots(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             bot_flags=flags,
         )
 
-    tokens = {"granter": bot(BotFlags(grants_only=True)), "plain": bot(BotFlags())}
+    end_user = AuthInfo(
+        subject="user:u1",
+        org="clickhouse",
+        namespaces=(),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+        impersonated_by="gateway",
+        read_scope="own_user",
+        read_user_id="u1",
+    )
+    tokens = {
+        "granter": bot(BotFlags(grants_only=True)),
+        "plain": bot(BotFlags()),
+        "end_user": end_user,
+    }
     ledger: list[dict[str, Any]] = []
     reached: list[str] = []
 
@@ -624,6 +639,51 @@ def test_a_grants_only_bots_read_tells_nothing_of_the_audience_it_names(
     assert (status, mcp["structuredContent"]["code"]) == (403, "AUTH_INSUFFICIENT")
     assert looked_up == []
     assert set(two_bots["reached"]) == set()
+
+
+@pytest.mark.parametrize("audience", ["group:g1", "user:x@corp.example"])
+def test_an_end_user_tokens_read_tells_nothing_of_the_audience_it_names(
+    two_bots: dict[str, Any], monkeypatch: pytest.MonkeyPatch, audience: str
+) -> None:
+    """Fails when an end-user token's audience is looked up before its read is refused:
+    every audience narrows a token that reads as no person, and the read scope refuses a
+    narrowed read of a token pinned to one user `audience_user_rows`, so a group with no
+    member, or a person who does not exist, answered 422 `audience_unresolved` where the
+    others answered 403."""
+    from server.auth import aliases, reach, sharing
+
+    looked_up: list[str] = []
+    state: dict[str, Any] = {}
+
+    async def _groups(org: str) -> frozenset[str]:
+        looked_up.append("group")
+        if isinstance(state["named"], Exception):
+            raise state["named"]
+        return frozenset({"group:g1"}) if state["named"] else frozenset()
+
+    async def _owner(org: str, name: str) -> str | None:
+        looked_up.append("person")
+        if isinstance(state["named"], Exception):
+            raise state["named"]
+        return "x" if state["named"] else None
+
+    monkeypatch.setattr(sharing, "groups_with_members", _groups)
+    monkeypatch.setattr(aliases, "verified_owner", _owner)
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="enforced"))
+    # The MCP namespace screen lets the call through, so it reaches the audience.
+    monkeypatch.setattr(mcp_auth, "_may_read", AsyncMock(return_value=(True, False)))
+    body = {"org": "clickhouse", "namespace": "code-loom", "query": "q", "audience": audience}
+    answers = {}
+    for named in (True, False, RuntimeError("the directory cannot be read")):
+        state["named"] = named
+        http = two_bots["http"]("end_user", "code.search", body)
+        mcp = two_bots["mcp"]("end_user", "loom_code_search", body)
+        answers[repr(named)] = (http.status_code, http.json(), mcp)
+    assert len({json.dumps(a, sort_keys=True) for a in answers.values()}) == 1, answers
+    status, said, mcp = answers["True"]
+    assert (status, said["detail"]["reason"]) == (403, "audience_user_rows")
+    assert mcp["structuredContent"]["reason"] == "audience_user_rows"
+    assert looked_up == []
 
 
 def test_a_grants_only_bots_other_op_is_refused_with_its_reason(two_bots: dict[str, Any]) -> None:
