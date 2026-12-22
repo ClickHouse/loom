@@ -128,9 +128,8 @@ def check_pair(
         differ = _differ(baseline, treatment, part, arm)
         if differ:
             raise SystemExit(f"the arms differ in more than their arm: on {', '.join(differ)}")
-    if arm_field is not None and any(
-        _unnamed(r.get("params", {}).get(arm_field)) for r in (baseline, treatment)
-    ):
+    one, other = arm_values(baseline, treatment, arm_field=arm_field, arm_setting=arm_setting)
+    if arm_field is not None and (_unnamed(one) or _unnamed(other)):
         raise SystemExit(
             f"a report names no {arm_field} value: run each arm with --param {arm_field}=VALUE,"
             " since a knob left out, blank or null runs at the op's default"
@@ -141,7 +140,6 @@ def check_pair(
         raise SystemExit(
             f"a report does not record {arm_setting}: run each arm with --setting {arm_setting}"
         )
-    one, other = arm_values(baseline, treatment, arm_field=arm_field, arm_setting=arm_setting)
     if _as_served(one) == _as_served(other):
         raise SystemExit(f"the arms do not differ in {arm_field or arm_setting}")
 
