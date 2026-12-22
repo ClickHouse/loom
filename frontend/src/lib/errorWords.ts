@@ -299,7 +299,7 @@ export const ROLLOUT_LINE = "Loom is finishing an upgrade on its servers; try ag
 export const SIGN_IN_SESSION_LINES = {
   signIn: "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on.",
   noSso:
-    "Connected accounts need a single sign-on sign-in, which this server does not offer. Ask an admin to set up single sign-on.",
+    "Connected accounts need a single sign-on sign-in, which this sign-in page does not offer. Ask an admin to set up single sign-on.",
   proxy:
     "Connected accounts need your own single sign-on sign-in, and the sign-in this page's proxy supplies cannot hold them.",
 };

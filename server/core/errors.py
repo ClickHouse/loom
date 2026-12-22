@@ -537,8 +537,8 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     sign-in to the dashboard, a minted or service token, a token acting for another
     account): single sign-on in the dashboard or `loom login` gives one. The connect route
     answers it to those and to an MCP client's sign-in, which is not first-party: connect
-    from the dashboard signed in with single sign-on. With sign-in off every caller gets it,
-    and the message names `LOOM_AUTH_REQUIRED=true`.
+    from the dashboard signed in with single sign-on. With sign-in off the message names
+    `LOOM_AUTH_REQUIRED=true` instead.
     """
 
     code = "AUTH_INSUFFICIENT"

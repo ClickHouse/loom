@@ -593,7 +593,7 @@ describe("humanizeError", () => {
         withFlags({ sso: false }, () => {
           expect(humanizeError(refused())).toBe(SIGN_IN_SESSION_LINES.noSso);
           expect(SIGN_IN_SESSION_LINES.noSso).toBe(
-            "Connected accounts need a single sign-on sign-in, which this server does not offer. Ask an admin to set up single sign-on.",
+            "Connected accounts need a single sign-on sign-in, which this sign-in page does not offer. Ask an admin to set up single sign-on.",
           );
           expect(SIGN_IN_SESSION_LINES.noSso).not.toMatch(/sign out/i);
         }));
