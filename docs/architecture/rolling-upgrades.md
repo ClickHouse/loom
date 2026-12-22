@@ -14512,7 +14512,7 @@ in ClickHouse as before.
      `tests/unit/test_platform_signin.py` and `tests/unit/test_secrets_at_rest.py` check
      N's side; the mixed-version gate does not check this rule.
 
-644. **Snippets, a field projection and a table form on search replies** (no migration;
+646. **Snippets, a field projection and a table form on search replies** (no migration;
      wire change; `search_pages.store_page`). N's `knowledge.search` and `search.query`
      take `snippet_chars`, `fields` and `format`, and N's `knowledge.get` takes `fields`.
      N-1 names each in `ignored_args`, pairs `format` with the document filter `formats`
