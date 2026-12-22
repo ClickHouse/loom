@@ -2575,10 +2575,12 @@ async def test_a_held_retry_keeps_the_tier_failing_whatever_its_window_does(
         for m in modules:
             over = (m == "svc" and held) or (m == "lib" and window == "refused")
             files = [{"path": f"{m}/z{i}.go", "symbols": [], "edges": []} for i in range(5)]
-            (out_dir / f"{m}.json").write_text(
-                json.dumps({"delta_version": 1, "commit": head, "files": files if over else []})
-            )
-            log += _WINDOW_LOGS[window] if m == "lib" else "done svc\n"
+            line = _WINDOW_LOGS[window] if m == "lib" else "done svc\n"
+            if line.startswith("done "):  # the harness writes no delta of a module it skips
+                (out_dir / f"{m}.json").write_text(
+                    json.dumps({"delta_version": 1, "commit": head, "files": files if over else []})
+                )
+            log += line
         return Unmasked(log.encode())
 
     async def fake_apply(repo, org, ns, delta, **_):
@@ -4053,3 +4055,31 @@ async def test_a_pass_another_pass_superseded_while_it_built_writes_no_retry_key
     del calls[:]
     assert await native() == "TierDegraded"  # `lib` still fails, from `b`
     assert calls == [(b, c, ["lib"])] and json.loads(state[w.RETRY]) == {"lib": b}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retried", [False, True])
+async def test_a_module_the_output_names_failed_whose_delta_applied_is_owed_in_full(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, retried: bool
+) -> None:
+    """The harness's output names `svc` failed though its delta applied, as a line a path
+    the converter prints can spell (`skip svc: scip-go failed: ...` after a line break in
+    a document's path). The rows hold this build, which a run from the window's base, or
+    the retry's, does not answer for: `svc` is owed from a full run's base."""
+    from server.code.domain.index import tier_health
+
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    state = {"git_head": c, w.WATERMARK: b}
+    if retried:
+        state[w.RETRY] = json.dumps({"svc": a})
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    log = "done svc\nskip svc: scip-go failed: x\n"
+    monkeypatch.setattr(w, "_run_harness", _harness(log, holds=("svc/a.go",)))
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["svc/a.go"]))
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        await w.run_pass()
+    assert tier_health.parse("go", state["tier_health:go"]).failing  # the line still fails it
+    assert json.loads(state[w.RETRY]) == {"svc": ""} and state[w.WATERMARK] == c

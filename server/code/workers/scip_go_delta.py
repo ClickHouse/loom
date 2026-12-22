@@ -1174,7 +1174,8 @@ async def _build(
     the module failure lines (masked, or the failure a module's marker names when the
     output lost its line) that fail the tier, those whose dependency cannot be fetched
     here, a line per module of a held run (`refusal_held`), the modules to run again with
-    the base each ran from (their dirs as printed), the number of deltas applied,
+    the base each ran from (their dirs as printed), a full run's for one whose delta
+    applied all the same, the number of deltas applied,
     each run's base with the modules it built, whose unbuilt marks from that base
     `_run_repo` ends once its move lands (`_end_unbuilt`), and the map the key holds then."""
     failed: list[str] = []
@@ -1214,8 +1215,6 @@ async def _build(
             # enters it, whatever the output names.
             selected = {d or "." for d in expected}
             broken_dirs, unreachable_dirs = log.module_dirs()
-            still_failing.update((m, base) for m in broken_dirs if m in selected)
-            unfetched.update((m, base) for m in unreachable_dirs if m in selected)
             skipped_dirs = {*broken_dirs, *unreachable_dirs}
             not_built = skipped_dirs & selected
             if foreign := len(skipped_dirs - selected):
@@ -1231,7 +1230,7 @@ async def _build(
             # having nothing to build: a harness that exits 0 has not shown that each delta
             # is there, and its output here holds only the job's last MiB.
             built = markers.pop("skip", set())
-            built |= await _apply_run(
+            delta_of = await _apply_run(
                 repo,
                 cfg,
                 checkout,
@@ -1245,7 +1244,13 @@ async def _build(
                 result,
                 retry,
             )
+            built |= delta_of
             applied += len(paths)
+            # A module the output names failed whose delta applied, as a line that a file
+            # path in the output can spell, is owed in full: its rows hold this build.
+            again = {m: "" if m in delta_of else base for m in selected}
+            still_failing.update((m, again[m]) for m in broken_dirs if m in selected)
+            unfetched.update((m, again[m]) for m in unreachable_dirs if m in selected)
             # The harness runs each module of the run, named or its own listing's, or fails:
             # one the output accounts for neither way failed, and is owed from this base.
             # One whose line the output lost names the step its marker does.
