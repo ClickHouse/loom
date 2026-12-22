@@ -1222,18 +1222,21 @@ that keep their own readers in `left_unchanged`. A branch that stops taking the 
 readers while the call runs keeps its own access too. A narrowing change writes the
 branches before the trunk, so a call that stops part way leaves no branch wider than its
 trunk; repeat it. It does not go by the server's copy of the classifications and join
-rules alone, which can be 30 seconds old: besides the branches that copy says take the
-trunk's readers, it tries every other branch whose entry is classified as the trunk's, and
-changes each one that takes the trunk's readers by its own rows. A widening change writes
-the trunk first, so a call that stops part way leaves each branch it had not reached with
-its own, narrower access: repeated, the call names those branches in `left_unchanged` and
-leaves them, and each is opened or loosened on its own. A call that finds the trunk's
-access changed while it ran answers 503 `GRANT_BUSY`; send it again. So does a call that
-finds, as it writes the trunk, a branch registered since it found the trunk's branches:
-sent again, it finds that branch, changes it where the branch takes the trunk's readers
-and leaves it otherwise. So does a call that cannot take, within 10 seconds, the claim of
-the trunk or of a branch it tries: a branch add cut off at its write holds its entry's
-claim for up to 60 seconds. The audit row names every branch the call changed, and
+rules, which can be 30 seconds old: it tries every branch of the trunk and changes each
+one that takes the trunk's readers by its own rows. A branch the change would have to open
+is left as it is, with no `confirm` asked for it, and is opened only by a call on its own
+namespace. A widening change writes the trunk first, so a call that stops part way leaves
+each branch it had not reached with its own, narrower access: repeated, the call names
+those branches in `left_unchanged` and leaves them, and each is opened or loosened on its
+own. A call that finds the trunk's access changed while it ran answers 503 `GRANT_BUSY`;
+send it again. So does a call that finds, as it writes the trunk, a branch registered
+since it found the trunk's branches: sent again, it finds that branch, changes it where
+the branch takes the trunk's readers and leaves it otherwise. So does a call that cannot
+take, within 10 seconds, the claim of the trunk or of a branch it tries, or whose change
+of a branch does not finish in time: a branch add cut off at its write holds its entry's
+claim for up to 60 seconds. Where a branch is the cause, the refusal names the trunk
+alone, whether or not `code.repos` lists that branch to you. A branch removed since the
+call found it is passed over. The audit row names every branch the call changed, and
 `audit.list` names to each reader only the branches `code.repos` lists to that reader,
 counting the others in `hidden_branches`.
 

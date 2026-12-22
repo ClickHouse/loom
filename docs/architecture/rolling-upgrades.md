@@ -15165,14 +15165,17 @@ in ClickHouse as before.
      claim is not free within the claim wait of 10 seconds. N's `code.repo.set_access`
      on a trunk reads the registry again under the trunk's claims and answers 503
      `GRANT_BUSY`, before it writes the trunk, where the trunk has a branch the call did
-     not find. A narrowing of a trunk that N serves tries the branches the
-     classification snapshot says take the trunk's readers and every other branch whose
-     entry is classified as the trunk's entry, and writes each one that takes the
-     trunk's readers by its rows under its own claims: the snapshot may be older than a
-     change another replica made. An N-1 replica makes none of these reads and gives
-     none of these answers. The access change, the removal and the registrar of either
-     build hold the entry's account claim, so a branch add N serves is ordered with each
-     of them, whichever build serves it. A branch add cut off at its write leaves every
+     not find. A narrowing of a trunk that N serves tries every branch of the trunk and
+     writes each one that takes the trunk's readers by its rows under its own claims:
+     the classification snapshot and the replica's copy of the registry may be older
+     than a change another replica made. A branch the call would have to open is left as
+     it is and opened only by a call of its own. Where a branch's claims are not free
+     within the claim wait, or its change does not finish in time, N answers 503
+     `GRANT_BUSY` in words that name the trunk alone. An N-1 replica makes none of these
+     reads and gives none of these answers, and its refusal for a branch's claim names
+     the branch. The access change, the removal and the registrar of either build hold
+     the entry's account claim, so a branch add N serves is ordered with each of them,
+     whichever build serves it. A branch add cut off at its write leaves every
      claim it holds to expire, the entry's among them, since the insert may still land
      with the access it read: for up to 60 seconds after the add took the claim, an
      access change or a removal of that entry by either build, and a branch add from it

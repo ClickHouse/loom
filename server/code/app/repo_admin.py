@@ -2070,7 +2070,13 @@ class _TrunkRead:
 
 class _LeftAlone(Exception):
     """A branch of a trunk call that, by its rows once its claims are held, does not take
-    the trunk's readers: the call leaves it as it is."""
+    the trunk's readers, or was removed since the call found it: the call leaves it as
+    it is."""
+
+
+class _TrunkChanged(Exception):
+    """The trunk's directory row is not as a trunk call expects it, whichever of the
+    call's writes found it: the call is refused (`_set_trunk_access`)."""
 
 
 async def _set_trunk_access(
@@ -2083,23 +2089,25 @@ async def _set_trunk_access(
     that splits them into those that take the trunk's readers and those that keep their
     own is this process's, and may be older than a change another process made. A
     widening writes the branches it says take the trunk's readers: one it misses stays
-    narrower than its trunk. A narrowing tries those and each branch the snapshot says
-    keeps its own readers whose entry is classified as the trunk's
-    (`_classified_as_trunk`), and each write decides by the branch's rows, under its own
-    claims, whether it takes the trunk's readers (`_hold_to`). A widening writes the
-    trunk first and a narrowing the branches first, so a call cut short leaves a branch
-    narrower than its trunk, never wider. A narrowing sent again finishes it: each branch
-    it wrote takes the trunk's readers again once the trunk is written. A widening cut
-    short after the trunk's write leaves each branch it had not reached set apart, which
-    the call sent again names in `left_unchanged` and leaves: each is opened or loosened
-    by a call of its own. The trunk's access as read here fills what the call omits and
-    decides the order, so each write refuses the call (`GrantBusyError`) where the trunk
-    changed since, and leaves alone a branch that stopped taking the trunk's readers. The
-    trunk's own write refuses the call where the trunk has a branch that was not found
-    here (`_require_branches_listed`): one registered since would keep the access the
-    call replaces. The answer names the branches written and those left as they are that
-    `code.repos` lists to the caller. The audit row names every branch written, and each
-    of its readers only those `code.repos` lists to that reader (`caller_audit_subject`)."""
+    narrower than its trunk. A narrowing tries every branch of the trunk, and each write
+    decides by the branch's rows, under its own claims, whether it takes the trunk's
+    readers (`_hold_to`): nothing read before the claims leaves a branch out. A branch
+    whose write would open it never takes the trunk's readers as the call read them, so
+    it is left with no confirm asked, and opened only by a call of its own. A widening
+    writes the trunk first and a narrowing the branches first, so a call cut short
+    leaves a branch narrower than its trunk, never wider. A narrowing sent again finishes
+    it: each branch it wrote takes the trunk's readers again once the trunk is written. A
+    widening cut short after the trunk's write leaves each branch it had not reached set
+    apart, which the call sent again names in `left_unchanged` and leaves: each is opened
+    or loosened by a call of its own. The trunk's access as read here fills what the call
+    omits and decides the order, so each write refuses the call (`GrantBusyError`) where
+    the trunk changed since, and leaves alone a branch that stopped taking the trunk's
+    readers. The trunk's own write refuses the call where the trunk has a branch that was
+    not found here (`_require_branches_listed`): one registered since would keep the
+    access the call replaces. The answer names the branches written and those left as
+    they are that `code.repos` lists to the caller, and no refusal names a branch
+    (`_write_branches`). The audit row names every branch written, and each of its
+    readers only those `code.repos` lists to that reader (`caller_audit_subject`)."""
     from server.code.app.repos import listed
     from server.code.domain.index.repos import repo_for_namespace
     from server.core.ch import get_client
@@ -2120,14 +2128,19 @@ async def _set_trunk_access(
     # writes the branches first whatever its join policy.
     opening = was_class == "restricted" and cls == "standard"
     widening = opening or (cls == was_class and inheritance.stricter(was_policy, pol))
-    # A narrowing does not leave a branch classified as the trunk to the snapshot.
-    tried = taking if widening else (*taking, *_classified_as_trunk(cfg, keeping))
+    # A narrowing leaves no branch to the snapshot: each is decided under its claims.
+    tried = taking if widening else (*taking, *keeping)
     branches = [b for ns in tried if (b := repo_for_namespace(cfg.org, ns)) is not None]
     before, after = ([], branches) if widening else (branches, [])
-    first = await _write_branches(input, before, cls, pol, read, opened=False)
-    out = await _write_access(input, cfg, cls, pol, opened=False, trunk_read=read)
-    written = replace(read, row=(cls, pol) if out.directory_updated else None)
-    last = await _write_branches(input, after, cls, pol, written, opened=opening)
+    try:
+        first = await _write_branches(input, before, cls, pol, read, opened=False)
+        out = await _write_access(input, cfg, cls, pol, opened=False, trunk_read=read)
+        written = replace(read, row=(cls, pol) if out.directory_updated else None)
+        last = await _write_branches(input, after, cls, pol, written, opened=opening)
+    except _TrunkChanged:
+        raise GrantBusyError(
+            f"the access of {quoted_name(cfg.namespace)} changed while this call ran; send it again"
+        ) from None
     await _settle([*first, cfg, *last])
     applied = [b.namespace for b in (*first, *last)]
     request_work.note_audit(applied_to=applied)
@@ -2141,38 +2154,36 @@ async def _set_trunk_access(
     )
 
 
-def _classified_as_trunk(trunk: Any, keeping: Sequence[str]) -> list[str]:
-    """Those of `keeping`, the trunk's branches the classification snapshot says keep
-    their own readers, whose entry is classified as the trunk's entry: the ones a
-    narrowing tries. The snapshot may hold the trunk's or a branch's classification or
-    join rule as it was before a change another process made, and a branch left out by
-    it that takes the trunk's readers by its rows would stay wider than its trunk. The
-    entries are the registry as the call read it at its start. One classified otherwise
-    than the trunk's is left: where its entry is restricted and the call writes
-    `standard`, its write would ask for the confirm of an opening before any claim
-    (`_write_access`)."""
-    from server.code.domain.index.repos import repo_for_namespace
-
-    return [
-        ns
-        for ns in keeping
-        if (branch := repo_for_namespace(trunk.org, ns)) is not None
-        and str(branch.classification) == str(trunk.classification)
-    ]
-
-
 async def _write_branches(
     input: Any, branches: Sequence[Any], cls: str, pol: str, read: _TrunkRead, *, opened: bool
 ) -> list[Any]:
-    """`branches` written in turn as the trunk call `read`'s, but those `_LeftAlone`."""
+    """`branches` written in turn as the trunk call `read`'s, but those `_LeftAlone`. What
+    a claim raises for a branch (`_of_a_claim`) names the branch's namespace, which
+    `code.repos` may hide from the caller. The call refuses instead with one text that
+    names the trunk, the same for every branch, and with nothing of the claim's refusal
+    chained to it."""
     written: list[Any] = []
     for branch in branches:
         try:
             await _write_access(input, branch, cls, pol, opened=opened, trunk_read=read)
         except _LeftAlone:
             continue
+        except (GrantBusyError, BackendUnavailableError) as e:
+            if not _of_a_claim(e):
+                raise
+            raise GrantBusyError(
+                f"a branch of {quoted_name(read.trunk.namespace)} could not be claimed or "
+                "changed in time; send it again",
+                retry_after_s=int(e.extra.get("retry_after_s") or 1),
+            ) from None
         written.append(branch)
     return written
+
+
+def _of_a_claim(e: LoomServerError) -> bool:
+    """Whether a claim raised `e` for what it guards (`grant_claims`): its wait, a claim
+    that could not be taken, or the bound of the change under it."""
+    return isinstance(e, GrantBusyError) or e.extra.get("operation") == "grant_change"
 
 
 def _row_access(row: dict[str, Any] | None) -> tuple[str, str] | None:
@@ -2193,7 +2204,7 @@ async def _hold_to(
 ) -> None:
     """Under `cfg`'s claims, that a write of the trunk call `read` still holds to what the
     call read. The trunk's directory row must be as the call expects (`row` on the trunk
-    itself), else GrantBusyError: what the call filled in from it, and its order, are
+    itself), else `_TrunkChanged`: what the call filled in from it, and its order, are
     stale. The trunk itself must have no branch the call did not list
     (`_require_branches_listed`). A branch, as its `row` and registry row `current` stand,
     must take the trunk's readers as the call read them, else `_LeftAlone`: one turned
@@ -2202,9 +2213,7 @@ async def _hold_to(
     on_trunk = top.namespace == cfg.namespace
     trunk_row = row if on_trunk else await _directory_row(ch, top.org, top.namespace)
     if _row_access(trunk_row) != read.row:
-        raise GrantBusyError(
-            f"the access of {quoted_name(top.namespace)} changed while this call ran; send it again"
-        )
+        raise _TrunkChanged
     if on_trunk:
         await _require_branches_listed(read, ch)
         return
@@ -2258,12 +2267,17 @@ async def _write_access(
     by name. A change that classifies that branch otherwise than its trunk, or gives it a
     stricter join policy, also stops it taking the trunk's readers, in the same row:
     taking them again is a call of its own. `trunk_read`: the trunk call this write is one
-    of, whose read it holds to under its claims (`_hold_to`)."""
+    of, whose read it holds to under its claims (`_hold_to`). A branch of that call is
+    asked for no confirm before its claims: the confirm is the trunk's, and a branch this
+    write would open is left under them. One removed since the call found it is left too
+    (`_LeftAlone`)."""
     from server.code.app.index import maintainers
     from server.core.ch import get_client
     from server.identity.app import namespace_classification as nc
 
-    if str(cfg.classification) == "restricted" and cls == "standard" and not opened:
+    of_trunk_call = trunk_read is not None and trunk_read.trunk.namespace != cfg.namespace
+    opens_entry = str(cfg.classification) == "restricted" and cls == "standard" and not opened
+    if opens_entry and not of_trunk_call:
         _require_confirm(cfg.namespace, input.confirm)  # before any claim; the row may say so too
     ch = get_client()
     subject, _org = current_caller()
@@ -2277,14 +2291,21 @@ async def _write_access(
         admins_change(cfg.org, cfg.namespace),
     ):
         row = await _directory_row(ch, cfg.org, cfg.namespace)
-        # A removed branch is refused before either row is written.
-        current = await reg.live_row(cfg, ch)
+        try:
+            # A removed branch is refused before either row is written.
+            current = await reg.live_row(cfg, ch)
+        except ValidationError as e:
+            # Removed since the trunk call found it: nothing to write.
+            if of_trunk_call and e.extra.get("code") == "NOT_A_REPO":
+                raise _LeftAlone from None
+            raise
         if trunk_read is not None:
             await _hold_to(trunk_read, ch, cfg, row, current)
         # Restricted by the snapshot or by the row read here, which may be newer.
         was_class, was_policy = _standing(cfg, row)
         cls, pol = cls or was_class, pol or was_policy
         _require_not_restricted_open(cls, pol)
+        # Never a branch of a trunk call: `_hold_to` left one this write would open.
         if was_class == "restricted" and cls == "standard" and not opened:
             await _require_widening(cfg.org, cfg.namespace, input.confirm, subject, ch)
         previous_policy = str(

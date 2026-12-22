@@ -206,21 +206,25 @@ own access. `trunk_branches` splits them by the org's classification snapshot, w
 process keeps for 30 seconds, so it can hold a classification or a join rule as it was
 before a change another process made. A widening change writes the branches the snapshot
 says take the trunk's readers: one it misses stays narrower than its trunk. A narrowing
-change tries those branches and every other branch whose registry entry is classified as
-the trunk's entry (`_classified_as_trunk`), and each write decides, by the branch's rows
-under its own claims, whether the branch takes the trunk's readers. A branch whose entry
-is classified otherwise, and that the snapshot says keeps its own readers, is left as it
-is: written `standard`, a restricted entry asks for `confirm` before any claim. The answer
-names the changed branches in `applied_to` and those left as they are in `left_unchanged`,
-each holding only the branches `code.repos` lists to the caller, so it never names a
-restricted branch the listing hides. The call's audit row stores every branch it changed
-in `applied_to` (`request_work.note_audit`), and each reader is named only those
-`code.repos` lists to that reader: `audit.list` and `erasure.export` count the others in
-`hidden_branches` (`caller_audit_subject`), and the audit tail of `namespace.snapshot`
-names none. The set does not wait for the fleet gate, since the trunk's readers are what
-the branches would take. The trunk is the one `branch_trunk` names, grouped by repository
-as the gate groups entries; `code.repos` lists it on each row as `trunk_namespace`
-(`access_trunk`), which is how the card knows which row's controls reach the others.
+change tries every branch of the trunk, whatever the snapshot or this process's copy of
+the registry holds for it, and each write decides, by the branch's rows under its own
+claims, whether the branch takes the trunk's readers. A branch whose write would open it
+does not take the trunk's readers as the call read them: it is left as it is, no `confirm`
+is asked for it, and it is opened only by a call of its own. The answer names the changed
+branches in `applied_to` and those left as they are in `left_unchanged`, each holding only
+the branches `code.repos` lists to the caller, so it never names a restricted branch the
+listing hides. A refusal names no branch either: where a branch's claims are not free
+within the claim wait or cannot be taken, or its change does not finish in time, the call
+answers 503 `GRANT_BUSY` in words that name the trunk alone (`_write_branches`), the same
+for a branch the listing hides and for one it shows. The call's audit row stores every
+branch it changed in `applied_to` (`request_work.note_audit`), and each reader is named
+only those `code.repos` lists to that reader: `audit.list` and `erasure.export` count the
+others in `hidden_branches` (`caller_audit_subject`), and the audit tail of
+`namespace.snapshot` names none. The set does not wait for the fleet gate, since the
+trunk's readers are what the branches would take. The trunk is the one `branch_trunk`
+names, grouped by repository as the gate groups entries; `code.repos` lists it on each row
+as `trunk_namespace` (`access_trunk`), which is how the card knows which row's controls
+reach the others.
 
 The trunk's access, read once before any claim, fills a classification or join rule the
 call leaves out and decides the order. Each write checks it again under its own claims
@@ -230,8 +234,9 @@ call leaves out and decides the order. Each write checks it again under its own 
   as that write left it. Otherwise the call answers 503 `GRANT_BUSY` and writes nothing
   more; sent again, it reads the new access.
 - A branch must take the trunk's readers by the access the call read, as its rows stand
-  under its claims. One whose value is off, or that is set apart, keeps its own access
-  and is named in `left_unchanged`: the trunk's `confirm` never opens it.
+  under its claims. One whose value is off, or that is set apart, keeps its own access and
+  is named in `left_unchanged`: the trunk's `confirm` never opens it. One removed since
+  the call found it has no access left to write and is passed over.
 - The trunk must have no branch the call did not find. The trunk's own write reads the
   registry again under the trunk's claims, in order (`_require_branches_listed`), and
   where it lists a branch of the trunk that the call did not find, the call answers 503

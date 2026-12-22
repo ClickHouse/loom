@@ -6,8 +6,9 @@ the branch through its trunk, and confirmed through a preview on a restricted re
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as InputError
 
-from server.auth import authz
+from server.auth import authz, grant_claims
 from server.code.api.models_repos import CodeRepoSetAccessInput
 from server.code.app import repo_admin as h
 from server.code.app import repos as repos_app
@@ -34,10 +35,13 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.leases import LeaseUnavailable
+from server.core.listed_names import quoted_name
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.app import direct_roles
 from server.identity.app import directory as identity_directory
 from server.identity.app import namespace_classification as nc
+from server.observability.event_args import bounded_error
 
 ORG = "acme"
 TRUNK, B1, B3 = "code-app", "code-app-1-0", "code-app-1-3"
@@ -74,7 +78,10 @@ class World:
     registry read a trunk's write makes under its claims fails; `unread` the namespaces
     whose join rule the classification snapshot does not hold; `stale` the classification
     and join rule the snapshot still holds for a namespace whose rows another process has
-    changed since."""
+    changed since; `entries` the classification of a namespace's registry entry where it
+    differs from its directory row; `claimed` the namespaces whose account claim a write
+    asked for, in order; `refusing` what asking for a namespace's account claim raises;
+    `removed` the branches whose registry row is gone."""
 
     classes: dict[str, str] = field(
         default_factory=lambda: dict.fromkeys((TRUNK, B1, B3), "standard")
@@ -92,6 +99,10 @@ class World:
     registry_unread: bool = False
     unread: set[str] = field(default_factory=set)
     stale: dict[str, tuple[str, str]] = field(default_factory=dict)
+    entries: dict[str, str] = field(default_factory=dict)
+    claimed: list[str] = field(default_factory=list)
+    refusing: dict[str, Callable[[str, str], Awaitable[None]]] = field(default_factory=dict)
+    removed: set[str] = field(default_factory=set)
     fail_on: str = ""
     org_admin: bool = True
     own_admin: bool = True
@@ -112,7 +123,7 @@ class World:
         return _cfg(
             ns,
             branch,
-            classification=self.classes[ns],
+            classification=self.entries.get(ns, self.classes[ns]),
             inherits=held == 1 if held != 2 else None,
         )
 
@@ -137,10 +148,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def claimed(*_a: Any, **_k: Any) -> Any:
         yield
 
+    @asynccontextmanager
+    async def account_claimed(org: str, ns: str, **_k: Any) -> Any:
+        w.claimed.append(ns)
+        if ns in w.refusing:
+            await w.refusing[ns](org, ns)
+        yield
+
     async def none(*_a: Any, **_k: Any) -> None:
         return None
 
     async def live_row(cfg: Any, ch: Any = None) -> dict[str, Any]:
+        if cfg.namespace in w.removed:
+            raise ValidationError(f"{cfg.namespace} was removed", code="NOT_A_REPO")
         return {
             "active": True,
             "classification": w.classes[cfg.namespace],
@@ -193,7 +213,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def listing_gates(_auth: Any, _org: str, names: Any) -> dict[str, bool | None]:
         return {ns: None if ns in w.hidden else True for ns in names}
 
-    monkeypatch.setattr(h, "account_change", claimed)
+    monkeypatch.setattr(h, "account_change", account_claimed)
     monkeypatch.setattr(h, "admins_change", claimed)
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     monkeypatch.setattr(h, "current_auth", lambda: None)
@@ -516,18 +536,152 @@ async def test_a_narrowing_reaches_a_branch_the_snapshot_holds_a_stricter_join_r
 
 
 @pytest.mark.asyncio
-async def test_a_join_rule_narrowing_leaves_a_branch_whose_entry_is_restricted(
+@pytest.mark.parametrize(
+    ("branch", "join_policy", "stale", "writes", "applied"),
+    [
+        (
+            B1,
+            "closed",
+            False,
+            [(B3, "standard", "closed", None), (TRUNK, "standard", "closed", None)],
+            [B3],
+        ),
+        (B3, "open", True, [(TRUNK, "standard", "open", None)], []),
+    ],
+    ids=["a-narrowing", "a-widening-by-a-stale-snapshot"],
+)
+async def test_a_trunk_call_asks_no_confirm_for_a_branch_whose_entry_is_restricted(
     world: World,
+    branch: str,
+    join_policy: str,
+    stale: bool,
+    writes: list[tuple[str, str, str, int | None]],
+    applied: list[str],
 ) -> None:
-    """Fails when a narrowing of a standard trunk's join rule tries a branch whose entry
-    is restricted: the write would ask for the confirm of an opening the call does not
-    make, and refuse the call before any claim. The branch keeps its own readers and is
-    named in `left_unchanged`."""
-    world.classes[B1] = "restricted"
+    """Fails when a join rule change of a standard trunk is refused for the confirm of a
+    branch whose entry is restricted, or writes that branch: the call opens nothing, and
+    the confirm would name a branch `code.repos` may hide from the caller. A narrowing
+    tries the branch whatever the snapshot holds, and a widening where the snapshot still
+    holds it standard. Under its claims its rows set it apart from the trunk, so it is
+    left as it is and named in `left_unchanged`."""
+    world.classes[branch] = "restricted"
+    if stale:
+        world.stale = {branch: ("standard", "approval")}
+    out = await _call(TRUNK, join_policy=join_policy)
+    assert branch in world.claimed
+    assert world.writes == writes
+    assert out.applied_to == applied and branch in out.left_unchanged
+    assert (world.classes[branch], world.policies[branch]) == ("restricted", "approval")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale", [True, False], ids=["a-stale-snapshot", "a-fresh-snapshot"])
+@pytest.mark.parametrize("apart", [TRUNK, B3], ids=["the-trunk-s-entry", "the-branch-s-entry"])
+async def test_a_narrowing_reaches_a_branch_where_an_entry_differs_from_its_directory_row(
+    world: World, apart: str, stale: bool
+) -> None:
+    """Fails when a restricted trunk is closed past a branch that takes its readers by its
+    rows because the registry entry of the trunk, or of the branch, reads standard while
+    its directory row is restricted, as after `namespace.register` restricted the row
+    alone, and this process's snapshot holds that namespace standard too: the branch
+    would keep a looser join rule under the trunk just closed. The rows read under the
+    branch's claims decide, whatever the entry and the snapshot hold."""
+    world.classify("restricted")
+    world.entries = {apart: "standard"}
+    if stale:
+        world.stale = {apart: ("standard", "approval")}
     out = await _call(TRUNK, join_policy="closed")
-    assert world.writes == [(B3, "standard", "closed", None), (TRUNK, "standard", "closed", None)]
+    assert world.writes == [
+        (B3, "restricted", "closed", None),
+        (TRUNK, "restricted", "closed", None),
+    ]
     assert (out.applied_to, out.left_unchanged) == ([B3], [B1])
-    assert (world.classes[B1], world.policies[B1]) == ("restricted", "approval")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", ["held", "unclaimable", "out-of-time", "cut-at-a-write"])
+@pytest.mark.parametrize(
+    ("branch", "hidden", "join_policy", "written"),
+    [
+        (B1, True, "closed", [B3]),
+        (B3, False, "closed", []),
+        (B3, False, "open", [TRUNK]),
+    ],
+    ids=["a-hidden-branch-of-a-narrowing", "a-listed-one", "a-listed-one-of-a-widening"],
+)
+async def test_a_trunk_call_refused_for_a_branch_s_claim_names_the_trunk_alone(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: str,
+    branch: str,
+    hidden: bool,
+    join_policy: str,
+    written: list[str],
+) -> None:
+    """Fails when a trunk call that cannot take a branch's claim, or keep it to the end of
+    the branch's change, is refused in the claim's words, which name the branch: the
+    caller may hold nothing on it, and the answer of a call that succeeds names only the
+    branches `code.repos` lists to the caller. The refusal names the trunk and is the
+    same for a hidden branch and a listed one, whichever of the claim's refusals it was;
+    its detail, its chain and the line the ledger keeps of it hold no branch."""
+
+    async def take(*_a: Any, **_k: Any) -> None:
+        if refusal == "unclaimable":
+            raise LeaseUnavailable("the lease store did not answer")
+        return None  # another change holds the claim past the wait
+
+    async def refuse(org: str, ns: str) -> None:
+        """What the claim itself raises for the account of (org, ns)."""
+        if refusal in ("held", "unclaimable"):
+            async with grant_claims.account_change(org, ns, wait_s=0):
+                return
+        async with grant_claims._bounded(f"the account {org}/{ns}", 10, 5):
+            cut = asyncio.CancelledError()
+            cut.write_in_flight = refusal == "cut-at-a-write"  # type: ignore[attr-defined]
+            raise TimeoutError from cut
+
+    monkeypatch.setattr(grant_claims, "take", take)
+    with pytest.raises((GrantBusyError, BackendUnavailableError)) as claim:
+        await refuse(ORG, branch)
+    assert branch in str(claim.value)
+    world.refusing = {branch: refuse}
+    world.hidden = {branch} if hidden else set()
+    with pytest.raises(GrantBusyError) as e:
+        await _call(TRUNK, join_policy=join_policy)
+    assert e.value.to_detail() == {
+        "code": "GRANT_BUSY",
+        "message": (
+            f"a branch of {quoted_name(TRUNK)} could not be claimed or changed in time; "
+            "send it again"
+        ),
+        "retry_after_s": 10 if refusal == "cut-at-a-write" else 1,
+    }
+    assert e.value.__cause__ is None and e.value.__suppress_context__
+    assert branch not in str(e.value) and branch not in " ".join(bounded_error(e.value))
+    assert world.claimed[-1] == branch
+    assert [ns for ns, *_ in world.writes] == written
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("removed", "writes"),
+    [
+        (B3, [(TRUNK, "restricted", "approval", None)]),
+        (B1, [(B3, "restricted", "approval", None), (TRUNK, "restricted", "approval", None)]),
+    ],
+    ids=["one-that-took-the-trunk-s-readers", "one-that-kept-its-own"],
+)
+async def test_a_branch_removed_since_the_call_found_it_is_skipped(
+    world: World, removed: str, writes: list[tuple[str, str, str, int | None]]
+) -> None:
+    """Fails when a trunk's narrowing is refused because a branch it found was removed
+    before the branch's write: the refusal would name the branch, and a removed branch
+    has no access left to narrow. The call writes the other branches and the trunk."""
+    world.on_read = {TRUNK: lambda: world.removed.add(removed)}
+    out = await _call(TRUNK, classification="restricted")
+    assert removed in world.claimed
+    assert world.writes == writes
+    assert out.applied_to == [ns for ns, *_ in writes[:-1]]
 
 
 @pytest.mark.asyncio
