@@ -54,7 +54,7 @@ from server.code.app.index.ingest_reconcile import (
 )
 from server.code.app.index.ingest_stats import EmbedResult, FileIngestStats
 from server.code.app.index.pass_fetch import _publish_clone_head
-from server.code.app.index.pass_stream import ABANDONED_KEY, drop_settled
+from server.code.app.index.pass_stream import ABANDONED_KEY, SLICE_KEY, drop_settled
 from server.code.app.index.round_reads import RoundReads, round_size, rounds
 from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, STAGES
 from server.code.domain.extract.lang_reference import (
@@ -781,13 +781,18 @@ async def _keep_chain(run: _Run, state: IndexState) -> None:
         )
 
 
-async def _clear_abandoned(run: _Run) -> None:
-    """Take the commits `abandoned_slice` held as the batch began out of the row, once a
-    complete snapshot has replaced every row they wrote: no pass or backfill of this
-    deployment does it for the entry. A commit added since stays, as it may have written a
-    row after the snapshot's round (`code_backfill._clear_abandoned`)."""
+async def _settle_found(run: _Run) -> None:
+    """Take the cursors the batch found (`_settles`) out of their rows, once a complete
+    snapshot has replaced every row their commits wrote: no pass or backfill of this
+    deployment runs for an entry indexed elsewhere. A cursor added since, or a commit that
+    went on, stays (`code_backfill._clear_abandoned`)."""
     if held := run.settles.get(ABANDONED_KEY):
         await drop_settled(run.repo, run.org, run.ns, held.split(";"))
+    if held := run.settles.get(SLICE_KEY):
+        with sequential_reads():
+            now = str(await run.repo.get_state(run.org, run.ns, SLICE_KEY) or "")
+        if now == held:
+            await run.repo.set_state(run.org, run.ns, SLICE_KEY, "")
 
 
 async def _settles(run: _Run) -> dict[str, str]:
@@ -802,7 +807,7 @@ async def _settles(run: _Run) -> dict[str, str]:
     kept = state.get(SHIPMENT_SETTLES_KEY) or {}
     if run.batch["cursor"]:
         return json.loads(kept["detail"]) if kept.get("value") == batch_id else {}
-    found = {key: held for key in (ABANDONED_KEY,) if (held := _recorded(state, key))}
+    found = {key: held for key in (ABANDONED_KEY, SLICE_KEY) if (held := _recorded(state, key))}
     # a row an earlier try kept is rewritten too, so it never outlives what it was read from
     if found or kept.get("value") == batch_id:
         await run.repo.set_state(
@@ -844,7 +849,7 @@ async def _finish(run: _Run) -> None:
         how = "snapshot" if header.complete else f"delta from {header.base_sha[:12]}"
         await repo.set_state(org, ns, "git_head", header.commit_sha, detail=how)
     if header.complete:
-        await _clear_abandoned(run)
+        await _settle_found(run)
     unfinished = _recorded(state, SHIPMENT_UNFINISHED_KEY)
     if unfinished and (header.complete or unfinished == str(run.batch["batch_id"])):
         await repo.set_state(org, ns, SHIPMENT_UNFINISHED_KEY, "")

@@ -23,10 +23,10 @@ from typing import Any
 
 import pytest
 
-from server.code.app import paths_ingest
+from server.code.app import branch_diff, paths_ingest, prose_candidates
 from server.code.app.index import bootstrap, erasing, repo_registry
 from server.code.app.index import paths_apply as apply
-from server.code.app.index.pass_stream import ABANDONED_KEY
+from server.code.app.index.pass_stream import ABANDONED_KEY, SLICE_KEY
 from server.code.domain.extract.extractor_stamp import (
     LANGUAGE_FAMILIES,
     STAGES,
@@ -1589,6 +1589,67 @@ async def test_a_batch_taken_with_no_kept_cursors_settles_none(env: Any) -> None
     await env.store.write_paths_batch(batch, cursor=f"0:0:{0:064x}")
     assert await _apply(env, batch_id) == "applied"
     assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == left
+
+
+async def _readers(env: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[bool, str]:
+    """(a branch comparison reads the entry as partway through a commit, the head prose
+    discovery takes as settled)."""
+
+    async def all_state_many(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], Any]:
+        return {(o, n): await env.store.all_state(o, n) for o, n in pairs}
+
+    env.store.all_state_many = all_state_many
+    monkeypatch.setattr(branch_diff, "external", lambda org, ns: False)
+    busy = (await branch_diff._published_heads(env.store, ORG, [NS])).busy
+    return busy, prose_candidates._settled_head(await env.store.all_state(ORG, NS), _cfg())
+
+
+@pytest.mark.parametrize("also", [(ABANDONED_KEY,), ()], ids=["both-rows", "commit-slice-alone"])
+async def test_a_complete_snapshot_settles_the_cursor_of_a_commit_in_progress(
+    env: Any, monkeypatch: pytest.MonkeyPatch, also: tuple[str, ...]
+) -> None:
+    """A stop between `settle_slice`'s two writes leaves the same cursor in both rows, and no
+    pass of this deployment runs for an entry indexed elsewhere."""
+    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A, remote_head=A)
+    assert await _apply(env, first) == "applied"
+    left = f"{A}..{C}:1"
+    for key in (SLICE_KEY, *also):
+        await env.store.set_state(ORG, NS, key, left)
+    assert await _readers(env, monkeypatch) == (True, "")
+
+    whole = _ship(env, 2, [_file("src/a.py", "h", commit=A)], commit_sha=A, remote_head=A)
+    assert await _apply(env, whole) == "applied"
+    state = env.store.state_of(ORG, NS)
+    assert [state.get(k, ("", ""))[0] for k in (SLICE_KEY, ABANDONED_KEY)] == ["", ""]
+    assert await _readers(env, monkeypatch) == (False, A)
+
+
+async def test_a_commit_that_went_on_while_a_snapshot_applied_keeps_its_cursor(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await env.store.set_state(ORG, NS, SLICE_KEY, f"{A}..{B}:1")
+    set_state = env.store.set_state
+
+    async def beside(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        await set_state(org, ns, key, value, detail)
+        if key == "git_head":
+            await set_state(org, ns, SLICE_KEY, f"{A}..{B}:2")
+
+    monkeypatch.setattr(env.store, "set_state", beside)
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f")])) == "applied"
+    assert env.store.state_of(ORG, NS)[SLICE_KEY][0] == f"{A}..{B}:2"
+
+
+async def test_a_delta_settles_no_cursor(env: Any) -> None:
+    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
+    assert await _apply(env, first) == "applied"
+    left = f"{A}..{C}:1"
+    for key in (SLICE_KEY, ABANDONED_KEY):
+        await env.store.set_state(ORG, NS, key, left)
+    delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    assert await _apply(env, delta) == "applied"
+    state = env.store.state_of(ORG, NS)
+    assert [state[k][0] for k in (SLICE_KEY, ABANDONED_KEY)] == [left, left]
 
 
 async def _left_without_a_file_row(env: Any, path: str) -> None:
