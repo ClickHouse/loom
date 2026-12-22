@@ -60,10 +60,10 @@ EXCERPT_COLUMN: Final = "content"
 SEARCH_PARAM: Final = "query"
 # A search hit's bounds: a row with a longer id or link is not served, and a longer title
 # or excerpt is cut.
-HIT_ID_MAX: Final = 1024
-HIT_TITLE_MAX: Final = 1024
-HIT_URL_MAX: Final = 4096
-HIT_EXCERPT_MAX: Final = 200
+HIT_ID_MAX: Final = 1024  # not a setting: the live hit's wire contract
+HIT_TITLE_MAX: Final = 1024  # not a setting: the live hit's wire contract
+HIT_URL_MAX: Final = 4096  # not a setting: the live hit's wire contract
+HIT_EXCERPT_MAX: Final = 200  # not a setting: the live hit's wire contract
 
 
 def too_many(most: int) -> str:

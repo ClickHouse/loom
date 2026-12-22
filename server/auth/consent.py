@@ -149,6 +149,7 @@ STATE_MAX: Final = 2048  # not a setting: the sealed cookie's size bounds it
 # so every registered URI fits a link.
 RETURN_URL_MAX: Final = STATE_MAX // 4
 # The longest state of its own a bot sends with a consent link.
+# not a setting: it shares the link's STATE_MAX with the return URL and the hint
 CLIENT_STATE_MAX: Final = 512
 # A PKCE S256 challenge (RFC 7636 §4.2).
 _CHALLENGE: Final = re.compile(r"[A-Za-z0-9._~-]{43,128}")

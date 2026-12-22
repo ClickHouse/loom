@@ -20,7 +20,7 @@ from server.live.domain.model import LegResult
 ProbeState = Literal["ok", "failing"]
 
 # The stored count's ceiling: the UInt16 column's.
-FAILURES_MAX: Final = 65_535
+FAILURES_MAX: Final = 65_535  # not a setting: the column's type bounds it
 # The refusals before a run that fail a probe: the golden parameters no longer bind, or
 # the call would read more than its ceiling.
 _REFUSED: Final[Mapping[str, str]] = {
