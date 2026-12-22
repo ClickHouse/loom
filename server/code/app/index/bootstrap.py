@@ -308,7 +308,12 @@ async def staged_clone(cfg: Any, repo: Any) -> str:
     so a mistyped operator git_dir is not a silent multi-GB clone. A remote no job
     starts for (`sandbox.unread_remote_refusal`) is answered with that fixed reason
     first: nothing is logged or staged with the remote, and nothing starts."""
-    from server.code.app.index.gitrepo import is_local_remote, job_remote, remote_access
+    from server.code.app.index.gitrepo import (
+        is_local_remote,
+        job_remote,
+        remote_access,
+        shown_remote,
+    )
     from server.code.app.index.sandbox import unread_remote_refusal
 
     indexed = bool(str(await repo.get_state(cfg.org, cfg.namespace, "git_head") or ""))
@@ -329,8 +334,6 @@ async def staged_clone(cfg: Any, repo: Any) -> str:
             cfg.git_dir,
             Path.cwd(),
         )
-    from server.code.app.index.gitrepo import shown_remote
-
     if not indexed:
         await set_stage(repo, cfg.org, cfg.namespace, "cloning", remote=shown_remote(cfg))
     reason = await clone_and_pin(cfg)

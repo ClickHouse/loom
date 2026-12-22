@@ -221,8 +221,8 @@ Rules:
   and the mirror counts. The reason holds no part of the remote. A remote that is a
   path on the server or a `file` URL is not asked this rule: an entry added by path
   is cloned and fetched while
-  [the rule of its own](#a-checkout-on-a-single-user-server) holds. The
-  entry stays listed, and what it indexed stays readable. Where the repository has a
+  [the rule of its own](#a-checkout-on-a-single-user-server) holds. An entry no job
+  starts for stays listed, and what it indexed stays readable. Where the repository has a
   remote `code.repo.add` takes, the entry's admin removes it and adds it by that remote:
   `code.repo.remove` erases the entry's namespace, and the add builds the index again.
   Where it has none, as a repository whose path holds a square bracket has none, ask the
