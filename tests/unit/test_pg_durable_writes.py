@@ -265,8 +265,3 @@ async def test_a_connection_the_table_refuses_is_rolled_back_and_named_by_its_co
         await org_connections.write("acme", "", **_NEW_CONNECTION)
     assert f"{type(refused.value).__name__}: {refused.value}" == refusal
     assert rolled_back == [True] and conn.landed == []
-
-
-# -- the census ----------------------------------------------------------------------------
-
-# A row lock is no write. Loom's SQL keywords are capitals.
