@@ -388,6 +388,7 @@ def test_the_journal_files() -> None:
         "321_delegation_gate.sql",
         "324_branch_inheritance.sql",
         "325_audience_gate.sql",
+        "332_label_state.sql",
     ]
 
 

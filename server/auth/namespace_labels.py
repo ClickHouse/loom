@@ -1,0 +1,247 @@
+"""Every read of a namespace's label state: its label settings and its incarnation
+(docs/architecture/labels.md).
+
+One value per org holds every `loom.namespace_label_settings` row and every
+`loom.namespace_incarnations` row, read together and kept as the grant cache keeps an org's
+groups (`grant_cache.org_value` under the kind `labels`): until a change in the org moves
+the watermark of that kind, or `grant_cache_ttl_seconds` passes. Both tables change rarely,
+and a namespace with neither row answers the defaults. A read that fails, or that meets the
+bound on the rows one org may hold, raises `LabelStateUnavailable`: a request is refused,
+never served as if no namespace had a setting.
+
+This build cannot apply a default label, so the gate answers a namespace whose settings
+carry one as a name that does not exist (`filter_reach`), on every request form and with
+auth off; org-wide scopes leave it out (`hidden_names`). Only a build that applies the label
+writes one (`label_scope.LABEL_READER_MIGRATION`).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, fields, replace
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+from server.core import ch, grant_cache
+from server.core.errors import BackendUnavailableError
+from server.core.logging_config import log_value
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthorizationClaims
+    from server.operations.base import Role
+
+log = logging.getLogger(__name__)
+
+# The grant cache watermark kind a change of label state moves.
+KIND: Final = "labels"
+# The rows of each table one org's read takes; a read that reaches it fails closed.
+ROWS_MAX: Final = 10_000
+# A replica's read of a namespace's label state sees every write acknowledged before it.
+_READ_SETTINGS: Final = {"select_sequential_consistency": 1}
+# Waited inserts: acknowledged once the table's replicas hold them, never buffered.
+_WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
+
+
+@dataclass(frozen=True, slots=True)
+class NamespaceLabelFacts:
+    """One namespace's label state: its incarnation (0 for a namespace never erased) and
+    its label settings. `default_label` names the namespaces every row of it is labelled
+    with; `working_for` the bots a working namespace works for; `declassify_role` who may
+    declassify ('admin', or 'group:<id>' on a collection)."""
+
+    incarnation: int = 0
+    default_label: tuple[str, ...] = ()
+    working_for: tuple[str, ...] = ()
+    declassify_role: str = "admin"
+    label_person_writes: bool = False
+    declassify_review: bool = False
+
+
+# The settings `put_settings` writes: every field but the incarnation.
+SETTINGS_FIELDS: Final = tuple(
+    f.name for f in fields(NamespaceLabelFacts) if f.name != "incarnation"
+)
+_DEFAULT: Final = NamespaceLabelFacts()
+
+
+class LabelStateUnavailable(BackendUnavailableError):
+    """503: the org's namespace label state could not be read, or holds more rows than one
+    read takes; nothing was decided. Resend after `retry_after_s`."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(
+            message or "The namespace label state could not be read; nothing was changed.",
+            retry_after_s=5,
+            reason="label_state_unavailable",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _OrgState:
+    facts: Mapping[str, NamespaceLabelFacts]
+    hidden: frozenset[str]
+
+
+async def facts(org: str, names: Iterable[str]) -> Mapping[str, NamespaceLabelFacts]:
+    """Each of `names` answered: its stored state, or the defaults for a namespace with no
+    row. Raises `LabelStateUnavailable` when the org's state cannot be read."""
+    state = await _state(org)
+    return {name: state.facts.get(name, _DEFAULT) for name in names}
+
+
+async def hidden_names(org: str) -> list[str]:
+    """The org's namespaces whose settings carry a default label, sorted: every request
+    reads them as missing. Raises `LabelStateUnavailable` when unread."""
+    return sorted((await _state(org)).hidden)
+
+
+async def filter_reach(
+    auth: AuthorizationClaims | None, org: str | None, namespace: str | None, required_role: Role
+) -> None:
+    """The label step of the gate (the last of `authz._check_authorized_claims`): refuse a
+    namespace whose settings carry a default label in the words of a namespace that does
+    not exist, for every caller and with auth off. One cached value per org; never a read
+    per namespace."""
+    if not org or not namespace:
+        return
+    if namespace not in (await _state(org)).hidden:
+        return
+    from server.auth import authz  # authz calls this function
+
+    raise PermissionError(authz._missing_words(auth, required_role, org, namespace))
+
+
+async def capability() -> Literal["pending", "enforced"]:
+    """Whether this deployment labels a write from what its caller read: not yet."""
+    return "pending"
+
+
+async def bump_incarnation(org: str, namespace: str | Sequence[str], incarnation: int) -> None:
+    """Record `incarnation` as each namespace's, as an erasure of it does: a label entry
+    written under an earlier one is held by no reader. The incarnation is the row's
+    version, so a rerun writes the same row and a replay of an older erasure never takes a
+    newer one back."""
+    names = [namespace] if isinstance(namespace, str) else list(namespace)
+    if not names:
+        return
+    await ch.get_client().insert(
+        "loom.namespace_incarnations",
+        [
+            {"org": org, "namespace": n, "incarnation": incarnation, "version": incarnation}
+            for n in names
+        ],
+        settings=dict(_WRITE_SETTINGS),
+    )
+    await grant_cache.changed(org, kind=KIND)
+
+
+async def put_settings(org: str, namespace: str, *, set_by: str = "", **changes: Any) -> None:
+    """Write the namespace's label settings: its stored settings with `changes` over them,
+    as one full row, then move the org's watermark. Raises `ValueError` for a field
+    `NamespaceLabelFacts` does not hold, and for the incarnation, which only an erasure
+    writes."""
+    unknown = sorted(set(changes) - set(SETTINGS_FIELDS))
+    if unknown:
+        raise ValueError(f"not a label setting: {', '.join(unknown)}")
+    new = replace((await _load(org)).facts.get(namespace, _DEFAULT), **_coerced(changes))
+    row = {
+        "org": org,
+        "namespace": namespace,
+        "default_label": list(new.default_label),
+        "working_for": list(new.working_for),
+        "declassify_role": new.declassify_role,
+        "label_person_writes": int(new.label_person_writes),
+        "declassify_review": int(new.declassify_review),
+        "set_by": set_by,
+        "version": time.time_ns(),
+    }
+    await ch.get_client().insert(
+        "loom.namespace_label_settings", [row], settings=dict(_WRITE_SETTINGS)
+    )
+    await grant_cache.changed(org, kind=KIND)
+
+
+def _coerced(changes: Mapping[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for name, value in changes.items():
+        if name in ("default_label", "working_for"):
+            out[name] = tuple(sorted({str(v) for v in value or ()}))
+        elif name in ("label_person_writes", "declassify_review"):
+            out[name] = bool(value)
+        else:
+            out[name] = str(value)
+    return out
+
+
+async def _state(org: str) -> _OrgState:
+    state: _OrgState = await grant_cache.org_value(KIND, org, _load)
+    return state
+
+
+_SETTINGS_SQL: Final = """
+SELECT namespace, default_label, working_for, declassify_role, label_person_writes,
+       declassify_review
+FROM loom.namespace_label_settings FINAL
+WHERE org = {org:String}
+ORDER BY namespace
+LIMIT {cap:UInt64}
+"""
+_INCARNATIONS_SQL: Final = """
+SELECT namespace, incarnation
+FROM loom.namespace_incarnations FINAL
+WHERE org = {org:String}
+ORDER BY namespace
+LIMIT {cap:UInt64}
+"""
+
+
+async def _load(org: str) -> _OrgState:
+    """The org's label state as stored now: both tables, failing as one."""
+    params = {"org": org, "cap": ROWS_MAX}
+    try:
+        settings_rows = await _read(_SETTINGS_SQL, params)
+        incarnation_rows = await _read(_INCARNATIONS_SQL, params)
+    except Exception as e:
+        raise LabelStateUnavailable() from e
+    for table, rows in (
+        ("namespace_label_settings", settings_rows),
+        ("namespace_incarnations", incarnation_rows),
+    ):
+        if len(rows) >= ROWS_MAX:
+            log.info(
+                "label state: org %s holds %d or more %s rows; refused",
+                log_value(org),
+                len(rows),
+                table,
+            )
+            raise LabelStateUnavailable()
+    return _state_of(settings_rows, incarnation_rows)
+
+
+async def _read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    return await ch.get_client().query_all(
+        sql, params, settings={**_READ_SETTINGS, **ch.decision_settings()}
+    )
+
+
+def _state_of(
+    settings_rows: Sequence[Mapping[str, Any]], incarnation_rows: Sequence[Mapping[str, Any]]
+) -> _OrgState:
+    out: dict[str, NamespaceLabelFacts] = {}
+    for r in settings_rows:
+        out[str(r["namespace"])] = NamespaceLabelFacts(
+            default_label=tuple(str(n) for n in r.get("default_label") or ()),
+            working_for=tuple(str(n) for n in r.get("working_for") or ()),
+            declassify_role=str(r.get("declassify_role") or "admin"),
+            label_person_writes=bool(r.get("label_person_writes")),
+            declassify_review=bool(r.get("declassify_review")),
+        )
+    for r in incarnation_rows:
+        name = str(r["namespace"])
+        out[name] = replace(out.get(name, _DEFAULT), incarnation=int(r.get("incarnation") or 0))
+    return _OrgState(
+        facts=MappingProxyType(out),
+        hidden=frozenset(name for name, f in out.items() if f.default_label),
+    )

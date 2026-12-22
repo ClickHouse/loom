@@ -877,6 +877,7 @@ def _version_rows(
         author=plan.author,
         hidden=_chunk_marks(marks, text.chunks, prior),
         hidden_spans=_hidden_count(marks, prior) + tag_runs,
+        head=doc_row,
     )
     return doc_row, chunk_rows
 

@@ -11900,6 +11900,15 @@ pub enum OpsCapabilitiesOutputAssistantAudience {
     Enforced,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsCapabilitiesOutputWriteLabels {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "enforced")]
+    Enforced,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsCapabilitiesOutput {
@@ -11925,6 +11934,8 @@ pub struct OpsCapabilitiesOutput {
     pub audience: OpsCapabilitiesOutputAudience,
     #[serde(default = "default_ops_capabilities_output_assistant_audience")]
     pub assistant_audience: OpsCapabilitiesOutputAssistantAudience,
+    #[serde(default = "default_ops_capabilities_output_write_labels")]
+    pub write_labels: OpsCapabilitiesOutputWriteLabels,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120054,6 +120065,9 @@ fn default_ops_capabilities_output_audience() -> OpsCapabilitiesOutputAudience {
 }
 fn default_ops_capabilities_output_assistant_audience() -> OpsCapabilitiesOutputAssistantAudience {
     serde_json::from_str("\"unsupported\"").expect("schema default")
+}
+fn default_ops_capabilities_output_write_labels() -> OpsCapabilitiesOutputWriteLabels {
+    serde_json::from_str("\"pending\"").expect("schema default")
 }
 fn default_ops_health_check_detail() -> String {
     serde_json::from_str("\"\"").expect("schema default")

@@ -30,6 +30,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.embedding.documents import document_vector, document_vectors
 from server.memory.app.chunk_projection import chunk_text_with_ranges, chunk_text_with_truncation
@@ -62,6 +63,8 @@ _CHUNK_COLUMNS = (
     "caption",
     "source_url",
     "source_local_path",
+    # The memory row's label set and removals (`label_scope.DEPENDENT_COLUMNS`).
+    *label_scope.DEPENDENT_COLUMNS,
 )
 
 
@@ -209,6 +212,7 @@ def _chunk_state_row(
             "user_id": str(r.get("user_id") or "-"),
             "created_at": r.get("created_at") or stamp,
             "tombstoned_at": None if live else stamp,
+            **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
         }
     )
     return row

@@ -29,7 +29,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from server.auth import machines
-from server.core import ch, pg
+from server.core import ch, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -527,6 +527,7 @@ def blank_version(org: str, namespace: str, reporter: str) -> dict[str, Any]:
         "written_by": "",
         "created_at": now,
         "updated_at": now,
+        **label_scope.head_defaults(),
     }
 
 

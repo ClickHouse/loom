@@ -15,7 +15,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import governance_journal, lease_writes, pg
+from server.core import governance_journal, label_scope, lease_writes, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -117,7 +117,8 @@ async def _top_row(input: Any) -> dict[str, Any] | None:
         return await get_client().query_one(
             f"""
             SELECT block_key, content, char_limit, version, created_at, updated_at,
-                   tombstoned_at
+                   tombstoned_at, input_namespaces, label_set_id, reach_removed,
+                   derived_from_run
             FROM loom.working_memory FINAL
             WHERE {_scope_where()}
               AND block_key = {{key:String}}
@@ -215,6 +216,8 @@ async def _write_block(
                 "updated_at": now,
                 "tombstoned_at": now if tombstone else None,
                 "version": version_over(int(top["version"])) if top else next_version(),
+                # The label of the head it rewrites; a new block's is the default.
+                **label_scope.carried(head or {}),
             }
             uncertain(True)
             try:

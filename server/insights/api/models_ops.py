@@ -221,6 +221,9 @@ class OpsCapabilitiesOutput(BaseModel):
     # Whether the assistant answers under an audience; until enforced, assistant.ask and
     # the chat route refuse one 403 assistant_audience_unsupported.
     assistant_audience: Literal["unsupported", "enforced"] = "unsupported"
+    # Additive: `enforced` once every live process labels a write with the namespaces its
+    # caller read and serves labelled rows only to readers of them; `pending` before.
+    write_labels: Literal["pending", "enforced"] = "pending"
 
 
 # ============================================================

@@ -20,6 +20,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
+from server.core import label_scope
 from server.erasure.domain.person_keys import person_keys
 
 ReportKind = Literal["missing", "incorrect", "outdated", "remove"]
@@ -124,7 +125,11 @@ COLUMNS: tuple[str, ...] = (
     "source_class",
     "created_at",
     "updated_at",
+    *label_scope.HEAD_COLUMNS,
 )
+# The columns the Postgres head holds: every column but the label columns, which no build
+# writes yet; an update there leaves a column it does not name as stored.
+PG_COLUMNS: tuple[str, ...] = tuple(c for c in COLUMNS if c not in label_scope.HEAD_COLUMNS)
 
 # The names on a report a user erasure reads (`predicates.REPORT_PERSON`): the reporter and
 # the user id it was filed under, its assignee, who gave its reason and who wrote its version.

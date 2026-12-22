@@ -12,7 +12,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -680,6 +680,7 @@ async def _restore_embedding_mirror(
             last_reinforced_at=existing.last_reinforced_at,
             mentioned_at=existing.mentioned_at,
             source_resource_id=existing.source_resource_id or "",
+            **label_scope.carried(existing, label_scope.DEPENDENT_COLUMNS),
         )
         from server.memory.store import insert_embedding_rows
 

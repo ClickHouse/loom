@@ -34,6 +34,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from server.core import label_scope
 from server.embedding.documents import fit_inputs
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.llm import endpoint_posture
@@ -362,6 +363,7 @@ async def queue_profile_reembed(
                 embedding=[],  # the insert pads it to the column's width
                 created_at=r.get("created_at"),
                 content_sha256=str(r.get("content_sha256") or ""),
+                **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
             )
             for r in rows
         ]

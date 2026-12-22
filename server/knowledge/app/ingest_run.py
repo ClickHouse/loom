@@ -1182,9 +1182,11 @@ def _chunk_rows(
     revision: int,
     now: datetime,
     visible: Sequence[str],
+    prior: Any = None,
 ) -> list[Any]:
     """The new version's chunk rows, embedded with the model that counted them; a chunk of
-    a passage a person shows to agents (`visible`, which the row keeps) is not hidden."""
+    a passage a person shows to agents (`visible`, which the row keeps) is not hidden. Each
+    carries the label of `prior`, the row the version replaces, which the version keeps."""
     from server.knowledge.store import chunks as chunks_repo
 
     embedder = parsed.embedder
@@ -1214,6 +1216,7 @@ def _chunk_rows(
         embedding_dim=embedder.dim,
         now=now,
         author=_author(job),
+        head=prior,
     )
 
 
@@ -1237,7 +1240,14 @@ async def _publish(
     version = documents_repo.version_past(documents_repo.version_of(prior))
     visible = prior.hidden_visible if prior is not None else []
     rows = _chunk_rows(
-        job, parsed, vectors, version=version, revision=revision, now=now, visible=visible
+        job,
+        parsed,
+        vectors,
+        version=version,
+        revision=revision,
+        now=now,
+        visible=visible,
+        prior=prior,
     )
     if not lease.held:  # another worker may have taken the job: it publishes, not this run
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
@@ -2132,6 +2142,7 @@ async def _recut_rows(
         embedding_dim=embedder.dim,
         now=datetime.now(UTC).replace(tzinfo=None),
         author={c: str(getattr(live, c)) for c in datasets_repo.AUTHOR},
+        head=live,
     )
     return rows, chunks[0].content_class
 

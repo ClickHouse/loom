@@ -1713,6 +1713,10 @@ class BackendUnavailableError(LoomServerError):
     model words differently are kept twice. Before the insert it answers without the
     field, and nothing was written.
 
+    Any request answers it with `reason: "label_state_unavailable"` and a 5 s wait when its
+    org's namespace label settings could not be read, or hold more rows than one read takes
+    (docs/architecture/labels.md): nothing was decided, so resend the call.
+
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the

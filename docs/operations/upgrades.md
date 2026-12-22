@@ -642,6 +642,29 @@ reports `audience: pending` until every live process runs this release, then
 `enforced`. A client that posts answers to an audience waits for `enforced`, or checks
 the echo on every answer.
 
+## Derived namespace names and labels
+
+From this release a name of the form `<namespace>~derived` is reserved for a namespace's
+derived rows ([labels](../architecture/labels.md)): the gate refuses it as it refuses a
+mirror's name, and org-wide reads and exports leave it out. A new namespace's name never
+holds `~`, but an older namespace may. List such namespaces before upgrading and move
+what they hold to a namespace of another name; once the upgrade serves, no request
+reaches them:
+
+```sql
+SELECT org, namespace
+FROM loom.namespaces FINAL
+WHERE match(namespace, '^[^~]+~derived$') AND active;
+```
+
+Migration 332 adds the label columns to the head and dependent tables and creates the
+label state tables, and Postgres migration 145 adds their Postgres twins and the
+working-memory columns. While a replica of the previous build serves, it writes version
+rows without the columns; no build writes a label yet, so nothing is lost.
+`ops.capabilities` reports `write_labels: pending`. An op that is not read-only refuses an
+unknown `dry_run` or `preview_sha256` argument with 422 `UNKNOWN_ARGUMENT` and changes
+nothing, so a dry run sent to a replica that does not know it is never run for real.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -2012,6 +2035,12 @@ them. A namespace erasure the previous build runs leaves the rules stored in tha
 namespace or reading from it: namespace names, conditions and the owner's subject, no
 memory value. Run the erasure again once the newer build serves
 ([copy rules](../architecture/copy-rules.md#rolling-upgrades), rule 92).
+Do not roll back past the build that adds the label columns (migration 332) while a row
+carries a label or a `reach_removed` entry, or a namespace's label settings name a default
+label: an older build rewrites such rows without the columns and serves the namespace
+([labels](../architecture/labels.md#rolling-upgrades)). This release writes neither;
+`SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
+answers 0 while no setting names one.
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

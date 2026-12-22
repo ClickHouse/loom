@@ -298,7 +298,7 @@ async def _stub_rows(
                mentioned_at, source_resource_id, status, confidence,
                memory_key_embedding, memory_key_embedding_dim,
                source_class, verified, conflict_checked_at, content_sha256,
-               version
+               label_set_id, reach_removed, version
         FROM loom.memory_embeddings FINAL
         WHERE (org, namespace, agent, user_id, session_id, scope,
                embedding_model, memory_key)
@@ -350,6 +350,9 @@ EMBEDDING_MIRROR: dict[str, str] = {
             "confidence",
             "source_class",
             "invalid_at",
+            # The row's label set and removals (`label_scope.DEPENDENT_COLUMNS`).
+            "label_set_id",
+            "reach_removed",
         )
     },
     "verified": f"toUInt8({attested_sql('m.')})",

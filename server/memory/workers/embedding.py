@@ -37,7 +37,7 @@ from typing import Any
 
 import server.memory.store as memory_repo
 from server.clients._http_errors import CredentialsRefused, refused_credentials, refused_key
-from server.core import org_registry
+from server.core import label_scope, org_registry
 from server.core.background import gather_or_cancel
 from server.core.datetimes import utc_now
 from server.core.errors import ProviderUnavailableError
@@ -213,6 +213,7 @@ def _carry_signals(r: dict[str, Any]) -> dict[str, Any]:
         "memory_key_embedding_dim": int(r.get("memory_key_embedding_dim") or 0),
         "files": list(r.get("files") or []),
         "concepts": list(r.get("concepts") or []),
+        **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
     }
 
 

@@ -69,7 +69,7 @@ INSERT INTO loom.memory_records
     (record_id, org, namespace, schema_id, schema_name, memory_key,
      memory_id, identity_agent, user_id, session_id, record_json,
      status, valid_at, valid_to, version, created_at, updated_at,
-     tombstoned_at)
+     tombstoned_at, input_namespaces, label_set_id, reach_removed, derived_from_run)
 SELECT
     record_id, org, namespace, schema_id, schema_name, memory_key,
     memory_id, identity_agent, user_id, session_id, record_json,
@@ -77,7 +77,8 @@ SELECT
     if(valid_to IS NULL, {{close:DateTime}}, valid_to) AS new_valid_to,
     greatest(version + 1, {{ver:UInt64}}) AS new_version, created_at,
     greatest(updated_at, {{now:DateTime}}) AS new_updated_at,
-    {{tombstoned_at:Nullable(DateTime)}} AS new_tombstoned_at
+    {{tombstoned_at:Nullable(DateTime)}} AS new_tombstoned_at, input_namespaces, label_set_id,
+    reach_removed, derived_from_run
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}"""
 

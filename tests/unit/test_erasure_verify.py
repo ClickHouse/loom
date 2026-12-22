@@ -146,8 +146,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # suggestions and rejections, the sources' exclusion rules, the speaker suppression
     # entries, the live sources' approved operations, the catalogue's counts and clocks
     # of each source, the links, aliases, facet values, derivation records and audit
-    # samples derived from its items, and the vocabulary refs anchored in a code namespace
-    assert len(out) == 162 and sum(out.values()) == 0
+    # samples derived from its items, the vocabulary refs anchored in a code namespace, and
+    # the label sets and removal entries of the namespace and its derived shadow
+    assert len(out) == 164 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -272,7 +273,9 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     # the links, aliases, facet values, derivation records and audit samples the user
     # wrote or that name the user's person entity
     assert {"loom.item_links", "loom.document_facet_items", "loom.link_audit_labels"} <= set(out)
-    assert len(out) == 106
+    # the label sets that hold the user's person entry
+    assert "loom.label_sets" in out and "loom.label_removals" not in out
+    assert len(out) == 107
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

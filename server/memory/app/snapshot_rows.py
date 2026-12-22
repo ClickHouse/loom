@@ -16,7 +16,7 @@ from typing import Any
 from uuid import UUID
 
 import server.memory.store as store
-from server.core import pg, pg_lease, usage_counters
+from server.core import label_scope, pg, pg_lease, usage_counters
 from server.core.datetimes import fits_datetime_column
 from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.hashing import hash_text
@@ -40,9 +40,18 @@ SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
     c
     for c in persisted_columns()
     # Capture provenance holds only for a write this deployment verified: a restored row
-    # is the restorer's import, of no captured origin, and answers no idempotency key.
+    # is the restorer's import, of no captured origin, and answers no idempotency key. A
+    # label is the reads of the run that wrote the row, which the restorer did not make.
     if c
-    not in ("org", "namespace", "memory_id", "capture_origin", "capture_sha256", "client_op_id")
+    not in (
+        "org",
+        "namespace",
+        "memory_id",
+        "capture_origin",
+        "capture_sha256",
+        "client_op_id",
+        *label_scope.HEAD_COLUMNS,
+    )
 )
 # Columns a snapshot selects as other than themselves: the usage counters a read serves
 # (a statement selecting them joins `usage_counters.usage_join`), and ids and JSON as text.
