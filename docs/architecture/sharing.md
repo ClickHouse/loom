@@ -274,7 +274,10 @@ into a `loom_search` that names none is the caller's own, which a group, `everyo
 the namespaces of its knowledge fan-out that both read, to the one named after the
 caller, else the first of them the caller reads by its own claims and grants rather than
 a platform or org admin's reach (`caller_home.first_home`), and is refused as having
-nothing to search when there is none. A token
+nothing to search when there is none. A `loom_fetch` of `items` that names no namespace,
+each item naming its own, is addressed to the first item's namespace the audience reads,
+else the first item's, which the gate decides as any other. On the `assistant` toolset
+the connection sets the namespace, and no audience moves it. A token
 bound to an audience gets its `initialize` and `server/discover` instructions without
 the caller's profile, and the primer's other surfaces (the `loom` prompt,
 `resources/read` and the `loom_activate` tool) refuse it with `audience_unsupported`:

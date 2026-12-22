@@ -366,6 +366,16 @@ def narrowed() -> bool:
     return held is not None and held.reach.narrowed
 
 
+def sent_argument() -> dict[str, str]:
+    """The `audience` argument of a call the bound request's answer names for its reader
+    to make next (a search hit's read of its document, a section's next page): the
+    audience the request named, as sent, so that call is cut to it too; none for the
+    caller alone and outside a request."""
+    held = _BOUND.get()
+    echo = held.reach.audience.echo() if held is not None else None
+    return {"audience": echo} if echo else {}
+
+
 async def audience_namespaces(org: str, audience: Audience) -> frozenset[str]:
     """Every namespace `audience` reads in `org` (the module's table), each inheriting
     branch of a repository it reads included. Read once per bound request; a read that
@@ -512,6 +522,7 @@ __all__ = [
     "note_withheld",
     "parse_audience",
     "resolve",
+    "sent_argument",
     "state",
     "withheld_namespaces",
 ]

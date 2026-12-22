@@ -51,7 +51,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.auth import machines
+from server.auth import machines, reach
 from server.core import governance_journal, leases
 from server.core.background import detached_task, register_deferred_task
 from server.core.ch import query_step_tag, query_tag, sequential_reads
@@ -598,7 +598,10 @@ def _hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
         source_uri=uri,
         ref=r.ref,
         matched_by=r.matched_by,
-        next=NextCall(op=FETCH_OP, arguments={"source_uri": uri, "namespace": card.namespace}),
+        next=NextCall(
+            op=FETCH_OP,
+            arguments={"source_uri": uri, "namespace": card.namespace, **reach.sent_argument()},
+        ),
     )
 
 

@@ -425,7 +425,10 @@ What a client gets with and without a plugin is in
   `VALIDATION_FAILED` when the fan-out holds none of them. Naming another org, it
   searches the caller's namespaces of that org, the one named after the caller first.
   When it reaches none there, it is refused with `VALIDATION_FAILED`: it has nothing to
-  search there.
+  search there. Under an `audience` that narrows the call, a `loom_fetch` of `items`
+  that names no `namespace`, each item naming its own, is addressed to the first item's
+  namespace the audience reads, else the first item's; an item that names no namespace
+  reads in the default one.
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on
@@ -918,7 +921,7 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | ---------------------------------------------- | ----: | ------: | ----: | -----: |
 | Default: `core`, `standard`                    |     9 |  20,569 |  20.6 |  5,142 |
 | `core`, `compact`                              |     9 |  12,355 |  12.4 |  3,088 |
-| `core`, `full`                                 |     9 |  96,134 |  96.1 | 24,033 |
+| `core`, `full`                                 |     9 |  96,362 |  96.4 | 24,090 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  34,434 |  34.4 |  8,608 |
 | `coding`, `standard`                           |    24 |  41,896 |  41.9 | 10,474 |
 | `coding`, `compact`                            |    24 |  29,342 |  29.3 |  7,335 |
@@ -939,8 +942,8 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,423 bytes, `tasks` 14,165,
 `tracker` 13,866, `readonly` 40,736, `assistant` 45,501, `all` 83,746, `context` 7,091,
-`core+context` 16,933 and `coding+context` 35,350. `full` on `all` is 483,630 bytes
-(120,907 tokens).
+`core+context` 16,933 and `coding+context` 35,350. `full` on `all` is 486,790 bytes
+(121,697 tokens).
 
 What selects the array:
 
@@ -1082,7 +1085,8 @@ that serves it, and give it a `viewer` token in any case. On it:
   namespace is the one it may write. For a platform admin's own token, "may read" counts
   what their claims and their grants and shares open, never platform reach, as for any
   default namespace. A token whose claim names none, or none it may read, keeps the
-  caller's default workspace.
+  caller's default workspace. An `audience` does not move it: a call whose audience does
+  not read that namespace is refused as for a namespace that does not exist.
 - **A read names whose rows it reads.** The assistant writes nothing, so its client's own
   agent holds no rows, and a read that names no `agent` is not narrowed to it:
   `memory.ask` reads across agents and `mentor.brief` briefs the namespace's top writer,

@@ -1304,8 +1304,9 @@ def memory_section(
     """A dumped `memory.search` answer as the memory section of a `search.query` answer
     to `query`, the memory search addressed to `namespace`: its `next_page` handle as the
     section's `cut`, whose `next` reads the memory leg's next page there, where it is
-    parked, over the same named `namespaces` and shaped as `request` asks
-    (`shaping_arguments`); no `cut` when it has none."""
+    parked, over the same named `namespaces`, shaped as `request` asks
+    (`shaping_arguments`) and for the audience the search named (`reach.sent_argument`);
+    no `cut` when it has none."""
     out = dict(dumped)
     if next_page := out.pop("next_page", ""):
         arguments: dict[str, Any] = {
@@ -1313,6 +1314,7 @@ def memory_section(
             "query": query,
             "namespace": namespace,
             "sections": ["memory"],
+            **reach.sent_argument(),
         }
         if namespaces:
             arguments["namespaces"] = list(namespaces)
@@ -1325,9 +1327,10 @@ def memory_section(
 
 def decision_quote(t: TrustFields | None) -> DecisionQuoteHit | None:
     """Where a decision hit's outcome quote was said, from its trust fields read with the
-    quote, and the read of the quoted document; None for a hit with no quote or whose
-    document the caller cannot read (`TrustFields.quote_source`). The quoted words are
-    left out: memory.get of the decision serves them."""
+    quote, and the read of the quoted document, for the audience the search named
+    (`reach.sent_argument`); None for a hit with no quote or whose document the caller
+    cannot read (`TrustFields.quote_source`). The quoted words are left out: memory.get
+    of the decision serves them."""
     if t is None or t.quote is None or t.quote_source is None:
         return None
     q, (namespace, uri) = t.quote, t.quote_source
@@ -1340,7 +1343,10 @@ def decision_quote(t: TrustFields | None) -> DecisionQuoteHit | None:
         offset_text=q.offset_text,
         link=q.link,
         link_kind=q.link_kind,
-        next=NextCall(op="knowledge.get", arguments={"source_uri": uri, "namespace": namespace}),
+        next=NextCall(
+            op="knowledge.get",
+            arguments={"source_uri": uri, "namespace": namespace, **reach.sent_argument()},
+        ),
     )
 
 

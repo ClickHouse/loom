@@ -432,11 +432,20 @@ _VALIDATED_BY: Final[Mapping[str, tuple[str, ...]]] = {
 
 def _next(op: str, input: Asked, handle: str) -> NextCall:
     """The call that reads the page `handle`: the handle, the budget, how the transport
-    shapes the hits (`fields`, a table) and what any build validates the call by (the
-    query, every field the op's input requires and the op's `_VALIDATED_BY`). The list
-    holds the first call's other arguments."""
+    shapes the hits (`fields`, a table), what any build validates the call by (the query,
+    every field the op's input requires and the op's `_VALIDATED_BY`) and the `audience`
+    the call named, whose reach the page is stored under. The list holds the first call's
+    other arguments."""
     required = [name for name, field in type(input).model_fields.items() if field.is_required()]
-    named = ("org", "namespace", "query", *required, *_VALIDATED_BY.get(op, ()), "reply_chars")
+    named = (
+        "org",
+        "namespace",
+        "query",
+        *required,
+        *_VALIDATED_BY.get(op, ()),
+        "reply_chars",
+        "audience",
+    )
     sent = input.model_dump(mode="json", include=set(named))
     # A query may be empty: a search ordered by date that names a literal needs no word.
     arguments = {name: sent[name] for name in named if sent.get(name) is not None}

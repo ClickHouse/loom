@@ -101,9 +101,9 @@ def item_input(
 async def authorize_items(org: str, namespaces: Iterable[str]) -> frozenset[str]:
     """The namespaces among `namespaces` the caller reads, each checked alone as a
     namespace a reference names is (`restricted_access.named_namespaces`): a mirror's
-    name, one past its bound, one the request's audience does not read (the gate's
-    audience step, which notes it withheld) and one whose check failed or could not be
-    verified are left out, the last two marking the request unverified, and a restricted
+    name, one past its bound and one the request's audience does not read (the gate's
+    audience step, which notes it withheld) are left out; so is one whose check failed
+    or could not be verified, which alone marks the request unverified; and a restricted
     one that passes leaves its audit row. Then the history rules of each judge the call,
     one after the other (`policy_gate.gate_namespace`): an enforcing denial raises
     `PolicyForbiddenError`, refusing the call as it refuses a call that names that

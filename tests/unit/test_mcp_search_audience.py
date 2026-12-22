@@ -3,7 +3,8 @@ the audience reads and reads only what the audience reads. The defaults fill in 
 caller's own namespace, which a group audience never reads, so MCP addresses the search
 again once the call's reach is bound; and MCP resolves the caller's fan-out to address
 the search before it binds that reach, so the search's plan and memory leg must not
-reuse that fan-out under the audience."""
+reuse that fan-out under the audience. A `loom_fetch` of items that names no namespace
+is addressed to one of its items' namespaces likewise."""
 
 from __future__ import annotations
 
@@ -223,3 +224,90 @@ def test_with_no_audience_the_search_stays_on_the_callers_home_and_cuts_nothing(
     assert reads["namespace"] == HOME
     assert (reads["plan"], reads["memory"]) == ((HOME,), (HOME,))
     assert reads["withheld"] == frozenset()
+
+
+def _fetch(items: list[dict[str, str]], **sent: Any) -> Any:
+    """A `loom_fetch` of `items` whose filled-in namespace is the caller's home."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput
+
+    return KnowledgeGetInput.model_validate({"org": ORG, "namespace": HOME, "items": items, **sent})
+
+
+def _addressed(
+    input: Any, audience: str | None, *, named: bool = False, assistant: bool = False
+) -> tuple[Any, dict[str, Any]]:
+    """`input` as MCP addresses it under `audience`, on an assistant connection when
+    `assistant`, and the ledger's arguments."""
+    import server.transport.mcp_call as mcp_call
+    from server.observability.assistant_call import set_assistant_call
+
+    arguments: dict[str, Any] = {}
+    bound = reach.Reach(org=ORG, audience=reach.parse_audience(audience or ""))
+
+    async def run() -> Any:
+        set_assistant_call(assistant)
+        with reach.bound(bound):
+            return await mcp_call._address_for_audience(
+                1, input, arguments, None, "r", addressed=named
+            )
+
+    return asyncio.run(run()), arguments
+
+
+@pytest.mark.parametrize(
+    ("items", "expected"),
+    [
+        # The first item's namespace the audience reads, past one it does not.
+        ([(CALLERS_ONLY, "a.md"), (SHARED, "b.md")], SHARED),
+        # None the audience reads: the first item's, which the gate refuses as missing.
+        ([(CALLERS_ONLY, "a.md"), ("col-other", "b.md")], CALLERS_ONLY),
+    ],
+)
+def test_an_unaddressed_fetch_of_items_is_addressed_to_an_items_namespace(
+    monkeypatch: pytest.MonkeyPatch, items: list[tuple[str, str]], expected: str
+) -> None:
+    """Fails when a `loom_fetch` of items that named no namespace keeps the filled-in
+    home under a group audience, which never reads it: the gate would refuse the whole
+    call though its items name namespaces the audience reads."""
+
+    async def audience_reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return AUDIENCE_READS[audience.wire()]
+
+    monkeypatch.setattr(reach, "_namespaces", audience_reads)
+    asked = _fetch([{"namespace": ns, "source_uri": uri} for ns, uri in items])
+    out, arguments = _addressed(asked, "group:q")
+    assert out.namespace == arguments["namespace"] == expected
+    assert out.items == asked.items
+
+
+def test_a_fetch_of_items_keeps_its_namespace_where_an_item_reads_in_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An item that names no namespace reads in the filled-in one, so the call keeps it,
+    and so does a call that named one, and one with no audience."""
+
+    async def audience_reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return AUDIENCE_READS[audience.wire()]
+
+    monkeypatch.setattr(reach, "_namespaces", audience_reads)
+    mixed = _fetch([{"source_uri": "a.md"}, {"namespace": SHARED, "source_uri": "b.md"}])
+    assert _addressed(mixed, "group:q") == (mixed, {})
+    named = _fetch([{"namespace": SHARED, "source_uri": "b.md"}])
+    assert _addressed(named, "group:q", named=True) == (named, {})
+    assert _addressed(named, None) == (named, {})
+
+
+def test_an_assistant_connections_search_keeps_the_namespace_the_connection_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an assistant connection's `loom_search`, which reads the connection's
+    namespace alone, is moved to another namespace under an audience that does not read
+    it: the gate refuses it as a missing namespace instead."""
+    from server.memory.api.models_loom_search import SearchInput
+
+    async def audience_reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return AUDIENCE_READS[audience.wire()]
+
+    monkeypatch.setattr(reach, "_namespaces", audience_reads)
+    search = SearchInput(org=ORG, namespace=HOME, query="launch")
+    assert _addressed(search, "group:q", assistant=True) == (search, {})

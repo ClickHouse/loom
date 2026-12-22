@@ -54,6 +54,7 @@ from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import first_home, home_namespace, search_home
 from server.identity.app.namespace_autoregister import NewNameRefused
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app import read_receipts
 from server.memory.app.receipt_commit import ReceiptsUnavailable
@@ -1406,13 +1407,28 @@ async def _address_for_audience(
     caller's home among its knowledge fan-out, read under the bound reach so it holds
     only what both read, else the first of them the caller reads by its own claims and
     grants (`first_home`). With none of them, it is refused as having nothing to search.
-    A named namespace is never rewritten. Returns the input, or the refusal as a tool
-    result; a store that cannot answer is ledgered and raised, as the gate's."""
+    A `loom_fetch` of `items` that named no namespace, each item naming its own, is
+    addressed to the first item's namespace the audience reads, else the first item's,
+    which the gate then decides as it decides every namespace: the filled-in one names no
+    document the call reads. A named namespace is never rewritten, nor is the namespace
+    of an assistant connection, which the connection sets: an audience that does not read
+    it is refused by the gate. Returns the input, or the refusal as a tool result; a store
+    that cannot answer is ledgered and raised, as the gate's."""
     from server.auth.fanout import resolve_fanout
     from server.settings import settings
 
     bound = reach.current()
-    if not isinstance(input_obj, SearchInput) or addressed or bound is None or not bound.narrowed:
+    if addressed or bound is None or not bound.narrowed or assistant_call():
+        return input_obj
+    if isinstance(input_obj, KnowledgeGetInput):
+        try:
+            return await _items_addressed(input_obj, arguments, bound.audience)
+        except LoomServerError as e:
+            _emit_refused(
+                "knowledge.get", arguments, error_code=e.code, request_id=request_id, error=e
+            )
+            raise
+    if not isinstance(input_obj, SearchInput):
         return input_obj
     org = input_obj.org
     try:
@@ -1435,6 +1451,22 @@ async def _address_for_audience(
         )
         _emit_refused(SEARCH_OP, arguments, error_code=err.code, request_id=request_id)
         return _ok(req_id, refusal_result(err))
+    arguments["namespace"] = namespace  # the ledger rows name the namespace admitted
+    return input_obj.model_copy(update={"namespace": namespace})
+
+
+async def _items_addressed(
+    input_obj: KnowledgeGetInput, arguments: dict[str, Any], audience: reach.Audience
+) -> KnowledgeGetInput:
+    """`input_obj`, a `loom_fetch` of `items` under `audience`, addressed to the first of
+    its items' namespaces the audience reads, else the first item's, when every item names
+    its own namespace; as it is otherwise, an item with none read in the filled-in one."""
+    items = input_obj.items or []
+    named = [item.namespace for item in items if item.namespace]
+    if not items or len(named) < len(items):
+        return input_obj
+    readable = await reach.audience_allows(input_obj.org, named, audience)
+    namespace = next((ns for ns in named if ns in readable), named[0])
     arguments["namespace"] = namespace  # the ledger rows name the namespace admitted
     return input_obj.model_copy(update={"namespace": namespace})
 
