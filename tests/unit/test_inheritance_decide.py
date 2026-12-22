@@ -19,6 +19,7 @@ from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import CodeRepo
 from server.core import governance_journal, leases
+from server.core.ch import decision_reads_var, sequential_reads_active
 from server.core.errors import GovernanceOutboxUnavailable, GrantBusyError
 from server.core.governance_journal import Change
 from server.identity.app import namespace_classification as nc
@@ -54,11 +55,18 @@ class _Store:
         self.decided: list[tuple[str, int]] = []
         self.fail: set[str] = set()
         self.ch: Any = None
+        # (sequential, decision) of each read and write, as `server.core.ch` would send it.
+        self.modes: list[tuple[bool, bool]] = []
+
+    def _note_mode(self) -> None:
+        self.modes.append((sequential_reads_active(), decision_reads_var.get()))
 
     async def code_repo_row(self, org: str, ns: str) -> dict[str, Any] | None:
+        self._note_mode()
         return self.rows.get(ns)
 
     async def decide_inheritance(self, row: dict[str, Any], value: int) -> bool:
+        self._note_mode()
         if row["namespace"] in self.fail:
             raise RuntimeError("down")
         if self.ch is not None and not await CodeRepo(self.ch).decide_inheritance(row, value):
@@ -166,6 +174,16 @@ async def test_a_standard_branch_with_an_equal_join_takes_its_trunks_readers(
     assert world.events == [
         ("code.repo.inheritance_decided", BRANCH, {"inherits_trunk_access": True})
     ]
+
+
+async def test_the_row_is_read_and_decided_by_decision_statements_at_sequential_consistency(
+    world: _World,
+) -> None:
+    """The row read under the claim decides whether the branch takes its trunk's readers:
+    it and the write are sent with the condition cache off, and read current."""
+    world.branches(_trunk(), _registry())
+    assert await inheritance_decide.run() == 1
+    assert world.store.modes == [(True, True), (True, True)]
 
 
 @pytest.mark.parametrize("why", ["restricted", "stricter"])

@@ -87,7 +87,7 @@ _HEADS_AT_ONCE = 8
 # The head's rows of each org's restricted or closed namespaces and of its code namespaces:
 # (restricted, closed, a code namespace's effective join rule or None). Each arm of the
 # filter is a partial index's predicate (schemas/pg_migrations/095_namespaces.sql and
-# 144_namespaces_code.sql), so the read is a scan of those indexes, not of the org's rows.
+# 146_namespaces_code.sql), so the read is a scan of those indexes, not of the org's rows.
 _Rule = tuple[bool, bool, str | None]
 _RULES = ("namespace", "classification", "join_policy", "kind", "visibility", "requires_approval")
 _SNAPSHOT_ROWS = (

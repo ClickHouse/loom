@@ -14061,13 +14061,13 @@ in ClickHouse as before.
      check this rule.
 
 629. **A repository branch takes its trunk's readers once every process applies it**
-     (`324_branch_inheritance.sql`, `pg_migrations/143_code_repos_inheritance.sql`;
+     (`337_branch_inheritance.sql`, `pg_migrations/145_code_repos_inheritance.sql`;
      `inheritance.INHERITANCE_MIGRATION`): the migrations add
      `loom.code_repos.inherits_trunk_access`, 0 no, 1 yes and 2 undecided, which a row
      written before the column, or by a build that does not know it, reads. N-1 reads no
      branch through its trunk. N decides each undecided branch once in the code-repos
      refresher, never before it serves, but reads a branch through its trunk only once
-     `machines.fleet_at` says every live process runs migration 324, asked at each
+     `machines.fleet_at` says every live process runs migration 337, asked at each
      registry read; until then both builds answer every read as N-1 does, and `code.repos`
      lists such a branch `from_upgrade`. N-1's writers of an existing row copy it whole
      (`upsert_access`, `deactivate_code_repo`'s `INSERT … SELECT *`, the Postgres head's
@@ -14211,7 +14211,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `code.repo.set_access` on that branch keeps its stored value, a branch row written
   without the column, as the base build adds one, is decided by this build, and once the
   base build stops this build serves the reader the branch
-  (`branch_inheritance_waits_for_the_fleet`, rule 594; skipped where the base build has
+  (`branch_inheritance_waits_for_the_fleet`, rule 629; skipped where the base build has
   the migration);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build

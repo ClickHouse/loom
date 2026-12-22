@@ -65,7 +65,7 @@ async def inheriting_trunk(org: str, namespace: str) -> str:
 async def branch_inheritance(org: str, namespace: str) -> BranchInheritance:
     """How `code.repos` states the branch's inheritance: its stored or configured value,
     whether it takes its trunk's readers (`inherits`), or will once every live process
-    runs migration 324 (`from_upgrade`), or keeps its own (`off`, with the reason, the
+    runs migration 337 (`from_upgrade`), or keeps its own (`off`, with the reason, the
     entry index's where its repository's trunk entries give it no trunk); all empty for a
     trunk and for an entry whose repository has none."""
     index = repos.entry_index()

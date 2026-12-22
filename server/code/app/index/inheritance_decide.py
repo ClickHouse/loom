@@ -23,7 +23,7 @@ from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import CodeRepo
 from server.core import leases
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.errors import GrantBusyError
 from server.core.logging_config import log_value
 from server.identity.app import namespace_classification as nc
@@ -109,8 +109,9 @@ async def _decide(store: CodeRepo, cfg: RepoConfig, trunk: RepoConfig, ch: Any |
         # A writer that holds the claim is not waited for: the next pass decides the row.
         async with account_change(cfg.org, cfg.namespace, wait_s=0):
             # The copy reads the row as the check did: a lagging replica's older version,
-            # written anew, would undo a writer's change.
-            with sequential_reads():
+            # written anew, would undo a writer's change. Decision statements: the rows
+            # read here decide whether the branch takes its trunk's readers.
+            with sequential_reads(), decision_reads():
                 row = await store.code_repo_row(cfg.org, cfg.namespace)
                 held = (row or {}).get("inherits_trunk_access", inheritance.UNDECIDED)
                 if not (row and row.get("active")) or int(held) != inheritance.UNDECIDED:

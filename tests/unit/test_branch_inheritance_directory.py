@@ -210,7 +210,7 @@ def test_each_arm_of_the_heads_snapshot_read_has_a_partial_index() -> None:
     from server.core.schema import pg_online_index
 
     root = Path(__file__).resolve().parents[2] / "schemas" / "pg_migrations"
-    code = pg_online_index.parse((root / "144_namespaces_code.sql").read_text())
+    code = pg_online_index.parse((root / "146_namespaces_code.sql").read_text())
     assert code is not None and (code.table, code.columns) == ("namespaces", ("org",))
     restricted = "classification = 'restricted' OR join_policy = 'closed'"
     assert (

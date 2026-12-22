@@ -256,7 +256,7 @@ class CodeRepoSummary(ProjectedRow):
     # on a row the caller may not read.
     inherits_trunk_access: bool | None = None
     # `inherits`: whoever reads the trunk reads this branch; `from_upgrade`: it will once
-    # every live process runs migration 324; `off`: it keeps its own readers, for the reason
+    # every live process runs migration 337; `off`: it keeps its own readers, for the reason
     # `inheritance_blocked_by` gives; '' on a trunk, on a branch of a repository with no
     # trunk entry, and on a row the caller may not read.
     inheritance: Literal["", "inherits", "from_upgrade", "off"] = ""
