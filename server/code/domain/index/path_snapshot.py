@@ -54,6 +54,8 @@ MIN_PART_CHARS = 64
 MAX_PARTS = 16384
 # not a setting: what one stored part may inflate to in the apply's memory
 MAX_DECODED_PART_BYTES = 64 * 1024 * 1024
+# not a setting: one path's rows, which the apply holds as one line
+MAX_RECORD_BYTES = 32 * 1024 * 1024
 # not a setting: `history_bound.CHAIN_COMMITS`, the commits the bound is resolved from
 CHAIN_MAX = 200
 # How many paths one `live_paths` line lists.
@@ -220,7 +222,8 @@ def _pairs(header: PathsHeader, cfg: RepoConfig) -> Iterator[tuple[str, Any, Any
     """(name, the indexer's value, this deployment's) of everything a header must share
     with this deployment, in the order a mismatch is reported: the format version, then
     each key of the entry's shape. Both depend on the header and the entry alone, so two
-    processes of any builds that read the format decide a header alike."""
+    processes that read the format and derive one `repo_key` for the entry decide a
+    header alike."""
     yield "format_version", header.format_version, FORMAT_VERSION
     ours_shape = shape_of(cfg)
     for key in sorted({*header.shape, *ours_shape}):

@@ -80,6 +80,8 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     named = ["confirm_channels"] if input.confirm_channels else []
     if input.members_notified:
         named.append("members_notified")
+    if (input.config or {}).get("participants_notified") is True:
+        named.append("participants_notified")
     # A new reaction removes stored threads; clearing one ('' or ':') removes nothing.
     if input.optout_reaction and input.optout_reaction.strip(" :"):
         named.append("optout_reaction")
@@ -89,6 +91,9 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
         named.append("secret_policy")
     if input.secret_allow_patterns is not None:
         named.append("secret_allow_patterns")
+    # Whose messages a chat source keeps out of its copies is an admin's choice too.
+    if input.exclude_authors is not None:
+        named.append("exclude_authors")
     return tuple(named)
 
 

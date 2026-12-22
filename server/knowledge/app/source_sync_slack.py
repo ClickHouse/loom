@@ -80,11 +80,12 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
+from server.auth.machines import fleet_at_cached
 from server.clients import slack
 from server.code.app.index.pass_budget import PassBudget
-from server.core import governance_journal, leases
+from server.core import governance_journal, ifc, leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -97,6 +98,7 @@ from server.knowledge.app import (
     private_sync,
     slack_sources,
     source_gate,
+    source_notices,
     source_revocation,
     source_sync_mirror,
 )
@@ -315,6 +317,12 @@ class _Window:
             self.some_below = ts
 
 
+class _Permissions(TypedDict, total=False):
+    """A copy's `permissions` keyword for its write, absent where the write's default holds."""
+
+    permissions: access_list.AccessList
+
+
 @dataclass(slots=True)
 class _Turn:
     src: KnowledgeSource
@@ -328,6 +336,8 @@ class _Turn:
     held: HeldSet
     # The opt-out reaction's name; '' when none is set.
     optout: str
+    # The authors whose messages the turn leaves out (`_excluded_authors`).
+    exclude_authors: tuple[str, ...]
     config: dict[str, Any]
     budget: PassBudget
     entries: dict[str, dict[str, Any]]
@@ -403,7 +413,7 @@ class _Turn:
         source's suffix."""
         return sync.bound_source_uri(self.src, address)
 
-    def lists(self, cid: str) -> dict[str, access_list.AccessList]:
+    def lists(self, cid: str) -> _Permissions:
         """The access list a mirrored copy of `cid` is written with, as a write's
         `permissions`: its members' this turn, unread when they were not read. A
         namespace-access source's copies take none."""
@@ -546,7 +556,8 @@ async def _turn(
         return result, None
     config = {**config, "team_id": auth.team_id}
     result.kind_state["slack_config"] = slack_sources.config_copy(config)
-    t = _turn_of(src, run, result, token, auth, detail, config, now, gate)
+    excluded = await _excluded_authors(gate)
+    t = _turn_of(src, run, result, token, auth, detail, config, now, gate, excluded)
     await _legs(t)
     if t.archive_kept:
         log.info(
@@ -604,6 +615,15 @@ REACTIONS_LOST = (
 )
 
 
+async def _excluded_authors(gate: source_gate.Gate) -> tuple[str, ...]:
+    """The authors the source leaves out of its copies (`Controls.exclude_authors`): none
+    until every live process runs the provenance migration, so a build that copies their
+    messages and one that leaves them out never rewrite each other's copies of a thread."""
+    if not await fleet_at_cached(ifc.PROVENANCE_MIGRATION):
+        return ()
+    return gate.controls.exclude_authors
+
+
 def _turn_of(
     src: KnowledgeSource,
     run: sync.Pass,
@@ -614,6 +634,7 @@ def _turn_of(
     config: dict[str, Any],
     now: datetime,
     gate: source_gate.Gate,
+    exclude_authors: tuple[str, ...],
 ) -> _Turn:
     return _Turn(
         src=src,
@@ -625,6 +646,7 @@ def _turn_of(
         gate=gate,
         held=gate.held,
         optout=slack_domain.optout_name(gate.controls.optout_reaction),
+        exclude_authors=exclude_authors,
         config=config,
         budget=_turn_budget(run),
         entries=result.kind_state["slack_channels"],
@@ -1438,7 +1460,7 @@ async def _notice_sha256(t: _Turn) -> str:
     notice = await slack_sources.follow_notice(
         t.src, t.gate.controls, int(t.config["backfill_days"])
     )
-    return slack_sources.notice_sha256(notice)
+    return source_notices.notice_sha256(notice)
 
 
 # ---- stopped and dropped channels -------------------------------------------------------
@@ -2288,7 +2310,8 @@ async def _write_thread(
     rendered = await _render(t, cid, messages, "slack_thread", ts, cutoff=cutoff)
     if rendered is None:
         if prior is not None:
-            t.remove(uri, cause=_empty_cause(t, messages, cutoff), shown=True)
+            cause, rule_id = _empty_cause(t, messages, cutoff)
+            t.remove(uri, cause=cause, rule_id=rule_id, shown=True)
         return "unchanged"
     replies = _reply_count(messages)
     return await _write(
@@ -2334,15 +2357,22 @@ def _within(messages: list[dict[str, Any]], cutoff: datetime | None) -> list[dic
     ]
 
 
-def _empty_cause(t: _Turn, messages: list[dict[str, Any]], cutoff: datetime | None) -> str:
-    """Why a thread with no message left to write is removed: deleted at the store when
-    none is written, else every message is past retention, the opt-out reaction on its
-    first message ahead of retention."""
-    if cutoff is None or not slack_domain.shape(messages)[0]:
-        return "store_deleted"
+def _empty_cause(
+    t: _Turn, messages: list[dict[str, Any]], cutoff: datetime | None
+) -> tuple[str, str]:
+    """Why a thread with no message left to write is removed, and the removal's rule id:
+    deleted at the store when none is written; an author the source leaves out wrote every
+    message retention keeps (`excluded_author`, with the entries that left them out,
+    `slack_domain.excluded_by`); else every message is past retention, the opt-out
+    reaction on its first message ahead of retention."""
+    if not slack_domain.shape(messages)[0]:
+        return "store_deleted", ""
+    kept = _within(messages, cutoff)
+    if slack_domain.shape(kept)[0]:  # `_render` left out every message it kept
+        return "excluded_author", slack_domain.excluded_by(kept, t.exclude_authors)
     if t.optout and t.optout in slack_domain.reaction_names(messages[0]):
-        return "optout"
-    return "retention"
+        return "optout", ""
+    return "retention", ""
 
 
 async def _render(
@@ -2354,10 +2384,13 @@ async def _render(
     *,
     cutoff: datetime | None = None,
 ) -> Rendered | None:
-    """`messages` from the retention `cutoff` on as a document; a thread's author is the
-    writer of its parent, `messages[0]`, whether the cut kept it or not."""
+    """`messages` from the retention `cutoff` on as a document, without those of the
+    authors the source excludes (`slack_domain.excluded_author`); a thread's author is the
+    writer of its parent, `messages[0]`, whether the cut kept it or not, and a thread an
+    excluded author started keeps the replies others wrote."""
     kept = _within(messages, cutoff)
     people = await t.users.resolve(slack_domain.mentioned(kept))
+    excluded = t.exclude_authors
     rendered = slack_domain.render(
         kept,
         item_type=item_type,
@@ -2366,6 +2399,9 @@ async def _render(
         team_url=t.auth.url,
         thread_ts=thread_ts,
         people=people,
+        drop=functools.partial(slack_domain.excluded_author, entries=excluded)
+        if excluded
+        else None,
         starter=messages[0] if thread_ts and messages else None,
     )
     if rendered is not None:
@@ -2453,6 +2489,9 @@ async def _day_item(
         return True
     rendered = await _render(t, cid, kept, "slack_channel_day", "")
     if rendered is None:
+        if prior is not None and slack_domain.shape(kept)[0]:  # it left out every one it kept
+            excluded = slack_domain.excluded_by(kept, t.exclude_authors)
+            t.remove(uri, cause="excluded_author", rule_id=excluded)
         return True
     listing = "" if slack_domain.mentioned(kept) & t.users.failed else key
     write = functools.partial(
@@ -3397,7 +3436,8 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     cutoff = await _rewrite_cutoff(t, uri)
     rendered = await _render(t, cid, messages, "slack_thread", ts, cutoff=cutoff)
     if rendered is None:
-        t.remove(uri, cause=_empty_cause(t, messages, cutoff), shown=True)
+        cause, rule_id = _empty_cause(t, messages, cutoff)
+        t.remove(uri, cause=cause, rule_id=rule_id, shown=True)
         return "removed"
     f = _thread_item(
         t, cid, ts, max(ts, str(messages[0].get("latest_reply") or ts), key=slack_domain.ts_key)

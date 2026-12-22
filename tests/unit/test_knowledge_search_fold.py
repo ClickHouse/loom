@@ -4,6 +4,7 @@ one hit per document (`collapse_documents`), and the rows asked for so the page 
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
@@ -20,6 +21,7 @@ from server.knowledge.app import hit_copies, knowledge_search
 from server.knowledge.domain.lifecycle import LifecycleMap
 from server.knowledge.domain.search_cursor import PageEdge
 from server.observability import metrics
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 LINK = "https://wiki.example.com/handbook/deploys"
 
@@ -432,6 +434,7 @@ def _renderer(**fields: Any) -> Any:
         skipped=[],
         marked=False,
         document_fields=True,
+        fusion=DEFAULT_FUSION,
     )
 
 
@@ -623,9 +626,9 @@ def test_a_hit_with_no_alternates_names_none() -> None:
 def test_fresh_at_reads_the_source_time_then_the_write_time() -> None:
     hit = _hit("a", "x", modified="not a time")
     hit.ingested_at = datetime(2026, 2, 1, tzinfo=UTC)
-    assert hit_copies._fresh_at(hit) == datetime(2026, 2, 1, tzinfo=UTC)
+    assert hit_copies.fresh_at(hit) == datetime(2026, 2, 1, tzinfo=UTC)
     hit.source_modified_at = "2026-03-01T00:00:00+02:00"
-    assert hit_copies._fresh_at(hit) == datetime(2026, 2, 28, 22, tzinfo=UTC)
+    assert hit_copies.fresh_at(hit) == datetime(2026, 2, 28, 22, tzinfo=UTC)
 
 
 async def test_a_search_folds_copies_by_what_the_head_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -655,14 +658,15 @@ async def test_a_search_serves_the_replacement_of_a_replaced_hit(
 ) -> None:
     from server.knowledge.app import links_read
     from tests.unit.test_knowledge_search_evidence import _chunk, _row, _search
+    from tests.unit.test_links_read_replaces import _link
 
     asked: list[list[tuple[str, str]]] = []
 
-    async def replaced_among(org: str, docs: list[tuple[str, str]]) -> dict[Any, Any]:
+    async def replaces_naming(org: str, docs: list[tuple[str, str]]) -> list[Any]:
         asked.append(sorted(docs))
-        return {("team", "docs/old.md"): ("team", "docs/new.md")}
+        return [_link(("team", "docs/new.md"), ("team", "docs/old.md"), version=1)]
 
-    monkeypatch.setattr(links_read, "replaced_among", replaced_among)
+    monkeypatch.setattr(links_read, "replaces_naming", replaces_naming)
     rows = [_row("docs/old.md", {}), _row("docs/new.md", {})]
     chunks = [_chunk("docs/old.md"), _chunk("docs/new.md", at=5)]
     out = await _search(monkeypatch, rows, chunks, dedupe=True)
@@ -682,19 +686,26 @@ async def test_a_replacer_withheld_since_the_legs_ranked_replaces_nothing(
     # Fails when the replaces links read on the head before `fill` took a copy off it name
     # a replacer that is no hit: the replaced document would rank as replaced and lose the
     # keep to a later copy of its text.
-    from types import SimpleNamespace
-
-    from server.knowledge.app import hit_documents, links_read
+    from server.knowledge.app import copy_freshness, links_read
     from tests.unit.test_knowledge_search_evidence import _chunk, _row, _search
+    from tests.unit.test_links_read_replaces import _link
 
-    async def replaced_among(org: str, docs: list[tuple[str, str]]) -> dict[Any, Any]:
-        return {("team", "docs/old.md"): ("team", "docs/new.md")}
+    async def replaces_naming(org: str, docs: list[tuple[str, str]]) -> list[Any]:
+        return [_link(("team", "docs/new.md"), ("team", "docs/old.md"), version=1)]
 
-    async def withheld_at(org: str, pairs: Any, **_k: Any) -> Any:
-        return SimpleNamespace(hides=lambda namespace, uri: uri == "docs/new.md")
+    class _ReplacerHeld(copy_freshness.Withheld):
+        """Hides the replacer alone; with every field empty, `kept` reads no tags and asks
+        only `hides_address`."""
 
-    monkeypatch.setattr(links_read, "replaced_among", replaced_among)
-    monkeypatch.setattr(hit_documents.copy_freshness, "withheld_at", withheld_at)
+        def hides_address(self, namespace: str, source_uri: str, *, tags: Collection[str]) -> bool:
+            return source_uri == "docs/new.md"
+
+    async def withheld_for(org: str, pairs: Any, **_k: Any) -> copy_freshness.Withheld:
+        return _ReplacerHeld()
+
+    monkeypatch.setattr(links_read, "replaces_naming", replaces_naming)
+    # What `fill` reads, and `kept_at` too should the page read rows through it.
+    monkeypatch.setattr(copy_freshness, "withheld_for", withheld_for)
     uris = ("docs/old.md", "docs/new.md", "docs/copy.md")
     rows = [_row(uri, {}) for uri in uris]
     chunks = [_chunk("docs/old.md"), _chunk("docs/new.md", at=5), _chunk("docs/copy.md")]

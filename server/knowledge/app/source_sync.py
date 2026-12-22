@@ -237,6 +237,7 @@ from server.knowledge.domain.sources import (
     slack_mirrored,
     source_key,
     source_tag,
+    stale_walk_keys,
     turn_lease_name,
 )
 from server.knowledge.store import document_purge, documents
@@ -1218,8 +1219,9 @@ async def _kind_turn(
     """The turn's own work in its draw scope, the connected credential checked around it:
     how it ended, and the gate it opened. Its last phase that reads the upstream is the
     kind's revalidation pass (`revalidation`), in the same gate and on the same budget;
-    the links catch-up of its unchanged copies, which fetches nothing, follows on what
-    the pass bound leaves, a turn's waves at most. Raises SourceGone."""
+    the links catch-up, which fetches nothing, follows on what the pass bound leaves, a
+    turn's waves at most: its unchanged copies whose links are behind, then the items
+    whose record the source wrote that read `pending`. Raises SourceGone."""
     # Imported here: it builds on this module's turn types.
     from server.knowledge.app import revalidation
 
@@ -1241,8 +1243,9 @@ async def _kind_turn(
         ):
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
             await revalidation.run_phase(src, state, run, turn)
-            # The unchanged copies whose links are behind, from their stored text: after
-            # the revalidation pass, so this source's freshness never waits on derived
+            # The unchanged copies whose links are behind, from their stored text, then
+            # the source's items whose record reads pending, every turn: after the
+            # revalidation pass, so this source's freshness never waits on derived
             # records, and at most a turn's waves on what the pass bound leaves.
             await item_links_write.catch_up(src, turn.links_behind, run.budget.exhausted)
         turn.secrets_masked, turn.secrets_held = screened.masked, screened.held
@@ -1550,6 +1553,7 @@ async def _folder_turn(
         for k, v in checked.items()
         if (rev := listed_at_revision.get(k)) == v or (rev is None and not trusted)
     }
+    prune_expired(turn, listed_at_revision, trusted=trusted)
     if trusted:
         listed_ids = set(listed_at_revision)
         turn.waits = {k: v for k, v in turn.waits.items() if k in listed_ids}
@@ -1614,6 +1618,31 @@ async def rolling_turn(
     )
     turn.kind_state.update(keys)
     turn.kind_state[rolling.QUEUE_KEY] = _rolling_queue(detail.get(rolling.QUEUE_KEY))
+    # A strict source's removed revisions, which no turn fetches again; one that derives
+    # again fetches a removed copy as any new file.
+    turn.kind_state[rolling.EXPIRED_KEY] = rolling.expired_map(detail, window)
+
+
+def expired_skip(turn: TurnResult, file_id: str, revision: str) -> bool:
+    """Whether a strict rolling source's file is skipped, counted, with no fetch: the
+    governance pass removed its copy at `revision` (`rolling.EXPIRED_KEY`)."""
+    if turn.kind_state.get(rolling.EXPIRED_KEY, {}).get(file_id) != revision:
+        return False
+    turn.skipped += 1
+    return True
+
+
+def prune_expired(turn: TurnResult, listed: Mapping[str, str], *, trusted: bool) -> None:
+    """Drop the removed revisions (`rolling.EXPIRED_KEY`) of the files a listing of
+    `listed` (file id -> revision) no longer reaches at them: one listed at another
+    revision, or on a `trusted` listing one not listed at all."""
+    expired = turn.kind_state.get(rolling.EXPIRED_KEY)
+    if expired:
+        turn.kind_state[rolling.EXPIRED_KEY] = {
+            k: v
+            for k, v in expired.items()
+            if (rev := listed.get(k)) == v or (rev is None and not trusted)
+        }
 
 
 def _rolling_queue(stored: Any) -> dict[str, list[Any]]:
@@ -2540,8 +2569,12 @@ async def sync_file(
     write carries (`unread` without it). A native document whose stored text still
     holds its pictures' bytes (an earlier conversion's) is fetched and converted again
     at its same revision when a full listing lists it, and a rolling source's copy that
-    is due (`rederive_due`) is fetched and derived again at its same revision."""
+    is due (`rederive_due`) is fetched and derived again at its same revision. A strict
+    rolling source's file whose copy the governance pass removed at this revision is not
+    fetched again (`rolling.EXPIRED_KEY`)."""
     revision = str(f.get("modifiedTime") or "")
+    if expired_skip(turn, str(f["id"]), revision):
+        return True
     # A copy stored with its pictures' bytes, at this revision and address, is converted
     # again; a moved file takes the ordinary write-and-retire path.
     reconvert = bool(
@@ -3164,6 +3197,7 @@ async def write_document(
             turn_map=turn_map,
             embed_path="discussion" if turn_map is not None else "sync",
             screen_policy=screening.turn_policy(),
+            author_kind="",  # an item states no kind; a chat's or meeting's turns state theirs
             # A stored vector is a copy derived earlier: a rolling source embeds again.
             reuse_vectors=window is None,
         )
@@ -3300,7 +3334,8 @@ async def _write_state(
     derived from the mirror's documents, so it goes under the mirror (`mirror_state`).
     A complete turn that served a request settles it (`_settle_request`). A source that
     holds no follow item as registered now keeps its follow keys cleared, whatever the
-    turn resolved (`slack_follow.clear_follow_state`)."""
+    turn resolved (`slack_follow.clear_follow_state`), and a recording source that lists
+    meeting ids now keeps no keys of a walk by scope (`stale_walk_keys`)."""
     asked = json_object(read.get("detail", "")).get("requested_at")
     async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
         with sequential_reads():
@@ -3325,6 +3360,8 @@ async def _write_state(
         _record_turn(detail, turn, now)
         if unfollowed:
             slack_follow.clear_follow_state(detail)
+        for key in stale_walk_keys(fresh):
+            detail.pop(key, None)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
         detail["cut_reason"] = turn.cut_reason

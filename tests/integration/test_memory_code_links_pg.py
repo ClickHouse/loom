@@ -17,8 +17,9 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import content_keys, pg
 from server.core.hashing import sha256_value
+from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import pg_memory
 from tests.integration._indexed_repo import Repo, index_commit, registry_snapshot
 from tests.integration._pg_database import own_database
@@ -123,8 +124,9 @@ async def _commit(
     published: bool = True,
     deleted: bool = False,
 ) -> None:
-    """A `repo:`-tagged write of the key as a commit stores its head, and as its
-    publication writes its `loom.memory` row when `published`."""
+    """A `repo:`-tagged write of the key as a commit stores its head, sealed under the
+    memory's content key, and as its publication writes its `loom.memory` row when
+    `published`."""
     from server.code.domain.index.remote import repo_tag
 
     when = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
@@ -135,19 +137,22 @@ async def _commit(
         "status": "active", "tombstoned_at": when if deleted else None,
         "content_sha256": sha256_value(value), "updated_at": when,
     }  # fmt: skip
-    await world.pool.execute(
-        "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
-        "memory_key, memory_id, version, seq, content_sha256, row) "
-        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10) "
-        "ON CONFLICT (org, namespace, agent, user_id, session_id, memory_key) DO UPDATE "
-        "SET memory_id = EXCLUDED.memory_id, version = EXCLUDED.version, seq = EXCLUDED.seq, "
-        "content_sha256 = EXCLUDED.content_sha256, row = EXCLUDED.row",
-        *(row[c] for c in _COLUMNS[:6]),
-        uuid.UUID(memory_id),
-        version,
-        row["content_sha256"],
-        pg_memory.sparse_row(pg_memory.encode_row(row)),
-    )
+    ref = (org, MEM, uuid.UUID(memory_id))
+    async with world.pool.acquire() as conn, conn.transaction():
+        key = (await content_keys.keys_for(conn, [ref]))[ref]
+        await conn.execute(
+            "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+            "memory_key, memory_id, version, seq, content_sha256, row) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10) "
+            "ON CONFLICT (org, namespace, agent, user_id, session_id, memory_key) DO UPDATE "
+            "SET memory_id = EXCLUDED.memory_id, version = EXCLUDED.version, "
+            "seq = EXCLUDED.seq, content_sha256 = EXCLUDED.content_sha256, row = EXCLUDED.row",
+            *(row[c] for c in _COLUMNS[:6]),
+            uuid.UUID(memory_id),
+            version,
+            row["content_sha256"],
+            seal_row(pg_memory.sparse_row(pg_memory.encode_row(row)), key),
+        )
     if published:
         stored = row | {"memory_id": uuid.UUID(memory_id)}
         await world.ch.insert("loom.memory", [stored])

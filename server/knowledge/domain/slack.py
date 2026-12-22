@@ -171,6 +171,14 @@ CONVERSATION_RE = re.compile(r"[CDG][A-Z0-9]{6,20}")
 # A mirrored copy's address ends in `#<source id>` (`mirror_uri`), which names no part.
 _SOURCE_SUFFIX_RE = re.compile(r"#[0-9a-f-]{36}$")
 SLACKBOT = "USLACKBOT"  # Slackbot's member id: its posts are never written
+# The message metadata event type that marks a post as an answer read from Loom, and the
+# `exclude_authors` entry that leaves every post so marked out of a source's copies (the
+# default list).
+ANSWER_APP_EVENT = "loom_answer"
+ANSWER_APP_AUTHOR = "answer_app"
+# At most this many `exclude_authors` entries, each `answer_app` or a member or bot id.
+EXCLUDE_AUTHORS_MAX = 100
+EXCLUDE_AUTHOR_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _NOT_A_CHANNEL = "not a channel link; link the channel (…/archives/C…)"
 
@@ -578,6 +586,41 @@ def readable(message: Mapping[str, Any]) -> bool:
         and message.get("user") != SLACKBOT
         and parse_ts(_ts(message)) is not None
     )
+
+
+def excluding_entries(message: Mapping[str, Any], entries: Collection[str]) -> frozenset[str]:
+    """The entries of a source's `exclude_authors` that leave the message out: `answer_app`
+    for a post marked `loom_answer` (its metadata's event type), and the member or bot id
+    of its author; none when the source keeps it."""
+    meta = message.get("metadata")
+    marked = isinstance(meta, Mapping) and meta.get("event_type") == ANSWER_APP_EVENT
+    named = (
+        ANSWER_APP_AUTHOR if marked else "",
+        str(message.get("user") or ""),
+        str(message.get("bot_id") or ""),
+    )
+    return frozenset(entry for entry in named if entry and entry in entries)
+
+
+def excluded_author(message: Mapping[str, Any], entries: Collection[str]) -> bool:
+    """Whether a source whose `exclude_authors` are `entries` leaves the message out
+    (`excluding_entries`)."""
+    return bool(excluding_entries(message, entries))
+
+
+def excluded_mark(entry: str) -> str:
+    """An `exclude_authors` entry as a removal records it: `answer_app` as it is, and a
+    member or bot id, which names a person, as its sha256 (`sha256_text`)."""
+    return entry if entry == ANSWER_APP_AUTHOR else sha256_text(entry)
+
+
+def excluded_by(messages: Sequence[Mapping[str, Any]], entries: Collection[str]) -> str:
+    """What left the written messages of `messages` out of a source's copy: the entries of
+    its `exclude_authors` that name their authors (`excluding_entries`), each as a removal
+    records it (`excluded_mark`), sorted and joined by commas, as the removal of a copy
+    they emptied records them (its `rule_id`)."""
+    named = set().union(*(excluding_entries(m, entries) for m in _written(messages)))
+    return ",".join(sorted(excluded_mark(e) for e in named))
 
 
 MEMBER_RE = re.compile(r"[UW][A-Z0-9]{6,20}")  # a workspace member's id
@@ -1519,8 +1562,12 @@ def stored_part_metas(
 __all__ = [
     "ACL_STATES",
     "ADDRESS_PREFIX",
+    "ANSWER_APP_AUTHOR",
+    "ANSWER_APP_EVENT",
     "CHANNEL_STATUSES",
     "ENTRY_DEFAULTS",
+    "EXCLUDE_AUTHORS_MAX",
+    "EXCLUDE_AUTHOR_RE",
     "MAX_MESSAGE_CHARS",
     "NOTICE_AUDIENCES",
     "QUIET_S",
@@ -1545,6 +1592,10 @@ __all__ = [
     "day_meta",
     "day_start",
     "day_title",
+    "excluded_author",
+    "excluded_by",
+    "excluded_mark",
+    "excluding_entries",
     "iso_second",
     "listing_sha256",
     "listed_ids",

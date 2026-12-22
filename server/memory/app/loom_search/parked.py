@@ -6,7 +6,8 @@ version 3 blob in `loom.context_blobs` under the request's org, namespace and id
 (`search_pages.store_page`), bound to the digest of who asked (`principal_of`). A
 knowledge, conversation or tracker ref holds the hit's address alone; a memory ref holds
 the row a `memory.search` page parks (`search_pages.parked_row`), since a chunk hit and a
-hit with no row identity have no key to read again.
+hit with no row identity have no key to read again. A catalogue hit a cut leaves out is
+counted with the others and parked as none: the next search names it again.
 
 A page runs no retrieval. Each ref is read again by its key through its own plane's app,
 under the caller's current access and the scope the fresh search would read with: a
@@ -58,6 +59,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypedDict
 from pydantic import BaseModel
 
 from server.auth.context import current_auth, principal_of
+from server.auth.fanout import named_scope
 from server.core.ch import get_client, query_step_tag
 from server.core.errors import AuthInsufficientError, error_code
 from server.core.read_envelope import (
@@ -85,7 +87,7 @@ from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import search_pages
 from server.memory.app.loom_search.fanout import conversation_words, memory_section
-from server.memory.app.loom_search.plan import knowledge_input
+from server.memory.app.loom_search.plan import Named, knowledge_input, named_set
 from server.memory.app.search.output import (
     REFILL_PER_MISSING_HIT,
     parked_rows_output,
@@ -110,6 +112,9 @@ PAGE_TAG: Final = "search.page"
 # The sections whose hits a cut parks, in the order a `search.query` reply serves them.
 # Live hits are never parked.
 PARKABLE: Final = ("memory", "knowledge", "conversations", "tracker")
+# The sections served after PARKABLE whose hits a cut counts and drops with the others but
+# never parks: a catalogue hit says where to look, and the next search names it again.
+UNPARKED: Final = ("catalog",)
 # The call arguments a parked list leaves out: the page itself, and the budget, which each
 # page call sends again.
 _NOT_CONTINUED: Final = frozenset({"page", "reply_chars"})
@@ -290,8 +295,9 @@ def chunk_ref(
 
 def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
     """The items of `result` as the reply serves them, each with its section: a memory hit
-    as its search model, any other as the handler answered it. No items of an answer that
-    is no output model, such as a stored answer replayed, which parks nothing."""
+    as its search model, any other as the handler answered it, a catalogue hit last, as
+    the reply shape's paths count it. No items of an answer that is no output model, such
+    as a stored answer replayed, which parks nothing."""
     if op == "knowledge.search":
         if not isinstance(result, KnowledgeSearchOutput):
             return []
@@ -303,15 +309,16 @@ def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
     out: list[tuple[str, Any]] = [
         ("memory", models[i] if i < len(models) else None) for i in range(len(rows))
     ]
-    for section in PARKABLE[1:]:
+    for section in (*PARKABLE[1:], *UNPARKED):
         value = getattr(result, section, None) or {}
         out += [(section, hit) for hit in value.get("results") or []]
     return out
 
 
 def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> ParkedRef | None:
-    """The ref a dropped hit parks as; None for one that cannot be read again by key."""
-    if hit is None:
+    """The ref a dropped hit parks as; None for one that cannot be read again by key, and
+    for a hit of a section no cut parks (UNPARKED)."""
+    if hit is None or section in UNPARKED:
         return None
     if section == "memory":
         return ParkedRef(section="memory", row=search_pages.parked_row(hit))
@@ -379,10 +386,15 @@ def _field(hit: Any, name: str) -> Any:
     return hit.get(name) if isinstance(hit, Mapping) else getattr(hit, name, None)
 
 
-def continued(input: BaseModel) -> dict[str, Any]:
-    """The arguments of the call a page continues, as sent: those its pages read with."""
+def continued(input: BaseModel, names: Sequence[str] | None = None) -> dict[str, Any]:
+    """The arguments of the call a page continues, as sent: those its pages read with. A
+    search over named namespaces keeps the readable ones alone (`names`), so no page
+    stores or checks again a name the caller cannot read or that does not exist."""
     sent = input.model_dump(mode="json", exclude_unset=True)
-    return {k: v for k, v in sent.items() if k not in _NOT_CONTINUED}
+    arguments = {k: v for k, v in sent.items() if k not in _NOT_CONTINUED}
+    if names is not None:
+        arguments["namespaces"] = list(names)
+    return arguments
 
 
 def _next(op: str, input: BaseModel, handle: str) -> NextCall:
@@ -423,7 +435,7 @@ async def park(
     blob = {
         "v": PAGE_VERSION_REFS,
         "op": op,
-        "args": continued(input),
+        "args": continued(input, getattr(result, "_named", None)),
         "repo": getattr(result, "_repo_namespace", ""),
         "kept": kept,
         "refs": refs,
@@ -620,7 +632,10 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
     answer = PageAnswer(blob_key, {}, 0, verdict)
     first = _first_window(blob, len(refs))
     start = offset
-    with query_step_tag(PAGE_TAG), _unnoted():
+    # The refs of a search over named namespaces are read again over those the caller
+    # still reads, as that search read them.
+    names = (await named_set(asked)).readable if isinstance(asked, SearchInput) else None
+    with query_step_tag(PAGE_TAG), _unnoted(), named_scope(asked.org, names):
         for refill in (False, True):
             missing = first - len(answer.at())
             if start >= len(refs) or missing <= 0:
@@ -912,9 +927,12 @@ async def search_query_recent_page(
         args,
         str(blob.get("repo") or ""),
     )
-    answer = await _served_refs(asked, blob_key, blob)
+    # The refs and the documents past the cursor are read over the names of a named set
+    # the caller still reads, checked once for both.
+    named = await named_set(asked)
+    answer = await _served_refs(asked, blob_key, blob, named.readable)
     sections = _page_sections(input, answer)
-    listed = await _listed_on(asked, answer, note)
+    listed = await _listed_on(asked, answer, note, named)
     if listed.section is not None:
         sections["knowledge"] = _joined(sections["knowledge"], listed.section)
     applied = [*answer.applied, *(a for a in listed.applied if a not in answer.applied)]
@@ -930,19 +948,25 @@ async def search_query_recent_page(
     return out
 
 
-async def _served_refs(asked: SearchInput, blob_key: str, blob: Mapping[str, Any]) -> PageAnswer:
+async def _served_refs(
+    asked: SearchInput,
+    blob_key: str,
+    blob: Mapping[str, Any],
+    names: tuple[str, ...] | None,
+) -> PageAnswer:
     """The refs of the listing's page `blob` read again as a version 3 page reads them,
-    all in one window, and kept in the book, so a cut of this page parks them again
-    beside the cursor. No window is needed: they are the hits a reply budget cut from one
-    page of the listing, at most the `top_k` of each section a search by date serves
-    (knowledge and conversations), and a cut of this page parks the ones it leaves out
-    instead of naming where its own list continues, as a version 3 page does."""
+    all in one window, over a named set's readable names `names`, and kept in the book,
+    so a cut of this page parks them again beside the cursor. No window is needed: they
+    are the hits a reply budget cut from one page of the listing, at most the `top_k` of
+    each section a search by date serves (knowledge and conversations), and a cut of this
+    page parks the ones it leaves out instead of naming where its own list continues, as
+    a version 3 page does."""
     refs: list[ParkedRef] = list(blob.get("refs") or [])
     for org, namespaces in _namespaces(asked, refs).items():
         await narrow_to(org, namespaces)
     answer = PageAnswer(blob_key, {}, 0)
     if refs:
-        with query_step_tag(PAGE_TAG):
+        with query_step_tag(PAGE_TAG), named_scope(asked.org, names):
             await _serve_window("search.query", asked, blob, list(enumerate(refs)), answer)
     return answer
 
@@ -960,11 +984,14 @@ class _ListedOn(NamedTuple):
     applied: tuple[Applied, ...] = ()
 
 
-async def _listed_on(asked: SearchInput, answer: PageAnswer, note: RecentNote) -> _ListedOn:
+async def _listed_on(
+    asked: SearchInput, answer: PageAnswer, note: RecentNote, named: Named
+) -> _ListedOn:
     """The documents after the cursor of the listing `note` continues, when it has one
     and the refs `answer` served left room in the knowledge section's `top_k`: the
     knowledge section runs from the cursor under the first call's arguments `asked`, over
-    the scope the caller reads now, and its cursor is the next page's. When it does not
+    the scope the caller reads now (a named set's readable names, `named`, checked once
+    for the page), and its cursor is the next page's. When it does not
     run the listing keeps its cursor. When it fails the listing ends there, its coverage
     naming the leg that failed: a next page from the same cursor would repeat the
     failure, and the caller searches again. A source the first call named that is gone
@@ -980,7 +1007,7 @@ async def _listed_on(asked: SearchInput, answer: PageAnswer, note: RecentNote) -
         return _ListedOn(note)
     room = asked.top_k - len(answer.served.get("knowledge", ()))
     leg = asked.model_copy(update={"top_k": max(room, 1), "sections": ["knowledge"], "live": False})
-    plan = await build_plan(leg, cursor=note.cursor, continued=True)
+    plan = await build_plan(leg, cursor=note.cursor, continued=True, named=named)
     section: dict[str, Any] | None = None
     coverage: Coverage | None = None
     applied: tuple[Applied, ...] = ()

@@ -15,7 +15,7 @@ from typing import Any
 
 from server.auth import machines
 from server.core import ch
-from server.knowledge.domain import kinds
+from server.knowledge.domain import kinds, recording_scope
 from server.knowledge.domain.sources import (
     BACKFILL_GATED_ABOVE,
     GDRIVE_FORMATS,
@@ -62,6 +62,9 @@ def gate_of(
         gates.append(ITEMS_MIGRATION)
     if kind == "gdrive" and _drive_formats(items, config):
         gates.append(GDRIVE_FORMATS_MIGRATION)
+    if kind == "recording" and not recording_scope.is_id_list(config):
+        # A build before the scope reads any other config as an id list.
+        gates.append(recording_scope.gate_of(config))
     if kind_options:
         gates.append(KIND_OPTIONS_MIGRATION)
         for key in kind_options:

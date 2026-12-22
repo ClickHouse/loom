@@ -12,15 +12,15 @@ summary sentence, the evidence fields every document hit carries, the reply budg
 
 ## Envelope fields
 
-| Field                     | Type                    | Meaning                                                                         |
-| ------------------------- | ----------------------- | ------------------------------------------------------------------------------- |
-| `coverage`                | object or null          | What the read covered and what it may leave out ([coverage](#coverage)).        |
-| `applied`                 | list of objects         | Request options served differently from how they were asked.                    |
-| `truncated`               | boolean                 | The answer was shortened.                                                       |
-| `cut`                     | object or null          | Where the reply was cut, what it left out and the call that reads the rest.     |
-| `ignored_args`            | list of strings or null | Request fields this server does not read.                                       |
-| `namespaces_unread_count` | integer or null         | How many namespaces the caller may read that the read did not. Never the names. |
-| `set_changed`             | boolean or null         | The set a continuation reads changed since its first page.                      |
+| Field                     | Type                    | Meaning                                                                                                                                                |
+| ------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `coverage`                | object or null          | What the read covered and what it may leave out ([coverage](#coverage)).                                                                               |
+| `applied`                 | list of objects         | Request options served differently from how they were asked.                                                                                           |
+| `truncated`               | boolean                 | The answer was shortened.                                                                                                                              |
+| `cut`                     | object or null          | Where the reply was cut, what it left out and the call that reads the rest.                                                                            |
+| `ignored_args`            | list of strings or null | Request fields this server does not read.                                                                                                              |
+| `namespaces_unread_count` | integer or null         | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike. Never the names. |
+| `set_changed`             | boolean or null         | The set a continuation reads changed since its first page.                                                                                             |
 
 An `applied` entry:
 
@@ -140,6 +140,7 @@ leads, and `dropped` when it failed; it is absent when neither applied
 | `breaker_open`            | Paused after repeated failures.                                     | no      |
 | `fanout_limit`            | Too many namespaces; `namespaces` names the readable ones left out. | no      |
 | `scope_ceiling`           | The scope is past its limit.                                        | no      |
+| `namespace_bound`         | A bound trimmed a `searched` leg; `namespaces` names those past it. | no      |
 | `not_configured`          | The leg is not configured.                                          | no      |
 | `sources_unread`          | Source states could not be read.                                    | no      |
 | `cards_unread`            | Source cards could not be read.                                     | no      |
@@ -170,14 +171,14 @@ floor and `answer_first` for the rest.
 
 These reads list one leg per corpus:
 
-| Read                  | Legs                                                                               | States and reasons                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `search.query`        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `live`, those it ran | `partial` with `fanout_limit` (or `scope_ceiling` on memory) and the names left unread, with `lexical_capped` or `sources_unread` on `knowledge`, or with `timeout` on `live` when its own bound left sources unasked; `cut_off` with `deadline` when the search's deadline stopped the leg, `timeout` when its own bound did; `unavailable` with the error code; `skipped` with `filtered_out`, `identity`, `no_query`, `order_recent`, `not_permitted` or `not_configured` |
-| `conversation.search` | `conversations`                                                                    | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `knowledge.search`    | `knowledge`                                                                        | `searched`, or `partial` with `fanout_limit` and the names left unread, with `lexical_capped`, or with `sources_unread` when the source states could not be read                                                                                                                                                                                                                                                                                                             |
-| `memory.search`       | `memory`                                                                           | `searched`, or `partial` with `fanout_limit` (or `scope_ceiling`) and the names left unread                                                                                                                                                                                                                                                                                                                                                                                  |
-| `context.pack`        | one per section the request asked for, in pack order                               | `searched`; `partial` with `sources_unread` on `knowledge`; `cut_off` with `deadline` for a section the pack's deadline cut; `unavailable` with the error code; `skipped` with `filtered_out` under `reviewed_only`, with `identity` on `conversations` and `runs` under a narrowed request, or with `no_query` for a section without the words it searches by                                                                                                               |
-| `skill.list`          | `skills`                                                                           | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Read                  | Legs                                                                                          | States and reasons                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `search.query`        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `live`, those it ran | `partial` with `fanout_limit` (or `scope_ceiling` on memory) and the names left unread, with `lexical_capped` or `sources_unread` on `knowledge`, or with `timeout` on `live` when its own bound left sources unasked; `searched` on `catalog` with `namespace_bound` and the namespaces of its scope (the knowledge section's) past its line bound, `partial` with `fanout_limit` when the knowledge section's fan-out left names unread, naming those, and those past it, or with the error code when the question could not be embedded, still naming them; `cut_off` with `deadline` when the search's deadline stopped the leg, `timeout` when its own bound did; `unavailable` with the error code; `skipped` with `filtered_out`, `identity`, `no_query`, `order_recent`, `not_at_record_time`, `not_permitted` or `not_configured` |
+| `conversation.search` | `conversations`                                                                               | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `knowledge.search`    | `knowledge`                                                                                   | `searched`, or `partial` with `fanout_limit` and the names left unread, with `lexical_capped`, or with `sources_unread` when the source states could not be read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `memory.search`       | `memory`                                                                                      | `searched`, or `partial` with `fanout_limit` (or `scope_ceiling`) and the names left unread                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `context.pack`        | one per section the request asked for, in pack order                                          | `searched`; `partial` with `sources_unread` on `knowledge`; `cut_off` with `deadline` for a section the pack's deadline cut; `unavailable` with the error code; `skipped` with `filtered_out` under `reviewed_only`, with `identity` on `conversations` and `runs` under a narrowed request, or with `no_query` for a section without the words it searches by                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `skill.list`          | `skills`                                                                                      | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 The sections of `context.pack` are `skills`, `other_namespaces`, `working_memory`,
 `profile`, `namespace_health`, `namespace_guide`, `mentor`, `memory_stack`, `memories`,
@@ -337,14 +338,16 @@ configured method and were not skipped. While the block is too long it then cuts
 order: `connect_to_read` and `source_withheld` to five entries each and then one, each
 leg's `namespaces` to one name, `sources` to five and then one, each source to `name`,
 `kind` and `state`, each `vector` list to its skipped entries, each leg to `leg`, `state`,
-`reason` and its names, and finally every remaining name, counting what it cut in
-`source_notes_more`, `namespaces_more` and `sources_more`. No cut touches
+`reason`, `rerank` and its names, every remaining name, counting what it cut in
+`source_notes_more`, `namespaces_more` and `sources_more`, and finally a skipped
+reranker's `words`, keeping its `reason`. No cut touches
 `recheck_unavailable`, so an agent can tell each served hit that was not rechecked. The
 full view lists everything.
 
 The bound holds for eight legs over 100 sources, three of them not current, where the
 memory, document and conversation legs each stop at the fan-out limit over 200
-namespaces and the other five legs were searched, and for a search whose 16 live sources
+namespaces, the document leg's reranker was skipped and the other five legs were
+searched, and for a search whose 16 live sources
 were all searched. No cut drops a leg or shortens the summary, which names every leg but
 the live sources searched and up to five sources per state that is not current, so more
 legs, legs that were not searched or long source names can keep a block above 1,000
@@ -378,6 +381,13 @@ A search about another time (`known_as_of`) serves what its hits' documents say 
 (`created_at`, `synced_from`, the item's author) and reads neither the hidden passages
 of the version it found nor its sources' grades: its hits' `text_range` is `null` and
 `authority` is `unrated`.
+
+`knowledge.get` answers `created_at`, `authority` and `synced_from` of a live document
+with the values a search hit of it carries, read by the same rules. A read at another
+time or of one revision, and a deleted document's, leaves `authority` at `unrated` and
+`synced_from` at `null`. Every read takes `created_at` from the metadata of the row it
+serves whole; an answer of an earlier ingestion's passages (`as_recorded: "identified"`)
+carries `null`.
 
 `authority` is read on every search, so a grade an admin changes through
 `knowledge.source.update` shows on the next search, and no stored chunk or vector is
@@ -498,9 +508,10 @@ document chunk's key at the version it was served at, a conversation turn's ref,
 record's number in its tracker namespace and org. A record of a duplicate check is parked
 with the check's reading of it (its relation, confidence, reasons, linked fixes by number
 and release), which a page cannot compute again. A memory hit is parked as a
-`memory.search` page parks it: the row with its identity, its version and its text. An
-answer at another time (`as_of` or `known_as_of`) parks nothing, since a page reads
-today's rows: its cut names no `next`. The list is kept for
+`memory.search` page parks it: the row with its identity, its version and its text. A
+catalogue hit the cut leaves out is counted in `dropped` and not parked: it says where to
+look, and the next search names it again. An answer at another time (`as_of` or
+`known_as_of`) parks nothing, since a page reads today's rows: its cut names no `next`. The list is kept for
 `search_page_ttl_s` (1,800 seconds by default), under the caller's org, namespace and
 identity, which the erasure of a namespace or a user covers as it covers a `memory.search`
 page, and only the caller who made it can read it.
@@ -580,12 +591,13 @@ renders each continuation its op's output declares (a document hit's `next`, a c
 string under `next`, such as a memory hit's or a refusal's next step, and JSON a caller
 wrote, such as a task's `brief`, are left as they are.
 
-Over MCP a document hit leaves out its evidence fields at their documented default
-([results](mcp.md#results)). It also leaves out its `next` when that is the read of its
-own whole document, `knowledge.get` with its `source_uri` and `namespace`, except on a
-compact-shaped profile. HTTP keeps both. On `?schema_profile=full` each tool's
-`outputSchema` declares a continuation as rendered, `{tool, arguments}`, and also accepts
-`{op, arguments}`, as a previous build serves it during a rolling upgrade.
+Over MCP a document hit, and a `knowledge.get` answer, leaves out its evidence fields at
+their documented default ([results](mcp.md#results)). A document hit also leaves out its
+`next` when that is the read of its own whole document, `knowledge.get` with its
+`source_uri` and `namespace`, except on a compact-shaped profile. HTTP keeps both. On
+`?schema_profile=full` each tool's `outputSchema` declares a continuation as rendered,
+`{tool, arguments}`, and also accepts `{op, arguments}`, as a previous build serves it
+during a rolling upgrade.
 
 ## Related
 

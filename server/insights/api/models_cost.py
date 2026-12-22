@@ -168,6 +168,11 @@ class CostSummaryRow(BaseModel):
     # on roll-up rows — read the totals instead.
     cache_hits: int = 0
     cache_saved_usd: float = 0.0
+    # Prompt tokens this row's model calls read from, and wrote to, a provider's prompt
+    # cache (both lifetimes); grouped by `model`, that model's own. Events-scan and turn,
+    # run and session rows only; 0 on roll-up rows, as `cache_hits` is.
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
     # Estimated tokens of what these ops handed back to the agent (UTF-8 bytes / 4 by
     # content class). Events-scan only; null on roll-up rows. Rows an older build wrote
     # count characters / 4 (`build_commit` tells them apart).

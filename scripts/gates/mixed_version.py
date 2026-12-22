@@ -54,6 +54,11 @@ Then it writes from each build and reads from the other, and checks:
   `rollout_incomplete` and a 30-second retry, and N-1 answers it as 404; once N-1 has
   stopped, N answers the empty dry run 422 `MODE_REQUIRED` with a positive `max_bytes`
   and `max_parts` (beside an N-1 with the table, at once);
+- while N-1 serves without the recording scope's marker migration, N answers a
+  `knowledge.source.add` of a recording source that reads people (`config.scope:
+  "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
+  has stopped, N takes the add past the gate to its probe, which refuses the placeholder
+  credential with a 422 `CREDENTIAL_REFUSED` (skipped where N-1 carries the migration);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -68,6 +73,10 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves, N refuses `knowledge_source_max_documents` above 200,000 with a 409
   `fleet_not_ready` and stores nothing, and stores it once N-1 stops (skipped where N-1
   carries the document bound's gate migration);
+- while N-1 serves, a document and a memory N writes with an evidence class store no
+  author kind and no class, N-1 reads both and writes over them, and N reads N-1's
+  text with neither; once N-1 stops, N stores its writer's kind and the class, and N-1,
+  started again, reads that text (skipped where N-1 carries the provenance migration);
 - N reports `bot_flags: pending`; N-1 registers a bot on N's schema (a refusal fails the
   gate), N lists it with every flag at its default and an empty label, the token each
   build issues it is served by the other, and N replaces it, as N refuses a replace only
@@ -128,6 +137,8 @@ Then it writes from each build and reads from the other, and checks:
 - a `knowledge.search` with `glossary` is answered with a `glossary` block by a
   build that knows the field and named in `ignored_args` by one that does not, and
   neither refuses the request;
+- a `search.query` with `rerank` is served by every build: N takes the field, and a
+  base build that does not know it names it in `ignored_args`;
 - a lexical `knowledge.search` with `order: "recent"` over one document is
   answered with that document as one unscored hit by a build that knows the
   field and named in `ignored_args` by one that does not, and neither refuses
@@ -200,11 +211,29 @@ Then it writes from each build and reads from the other, and checks:
   and N stores the contract the next done commit carries, after which its inspect shows
   the declared data sets (skipped where N-1 lists `contract_declared` or serves no
   worker turn);
+- a base build that stores reports serves a claim listing the worker's `features` and
+  a last commit carrying `canary_put`, names each in `ignored_args`, asks for no access
+  probe and stores the report, and N's next claim of the source asks for no
+  qualification (skipped where N-1 reads `features`, stores no report or serves no
+  worker turn);
 - a worker turn N claimed lists `put_dates`; a put carrying `created_at` and
   `source_author` that a base build serves is `stored` without them, with both in
   `ignored_args`, N then holds the copy at that revision and searchable, so the
   worker's next turn puts nothing for it, and N stores both with the next revision
   (skipped where N-1 lists `put_dates` or serves no worker turn);
+- a worker turn N claimed lists `link_patterns`; its last commit, carrying a report, the
+  spec's link pattern and the check of it, served by a base build, is answered `ok` with
+  both link fields in `ignored_args` and the report stored, after which N shows no link
+  pattern, and N stores both from the next qualifying turn and shows the pattern proven
+  (skipped where N-1 lists `link_patterns`, stores no report or serves no worker turn);
+- a revision of a spec waits on N: a base build's claim listing `qualify_revision` binds
+  the assigned spec; the last commit of the turn N bound to the revision, served by a
+  base build, is refused 422 `UNKNOWN_ARGUMENT` when it carries `revision_contract`, a
+  close match of `contract`, after which N shows the revision with no report, and sent
+  without it is served as a turn of the assigned spec, `other_digest`, after which N's
+  next claim binds the revision again and N records the report its last commit carries
+  (skipped where N-1 lists `link_patterns` or not `contract_declared`, or serves no
+  worker turn);
 - `cost.summary` grouped by `model` on N books the ledger row of an op each build
   served, which named no model, under `''`, and splits a row written with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op
@@ -223,6 +252,11 @@ Then it writes from each build and reads from the other, and checks:
   names them in `ignored_args`, so makes the Python SDK raise `NotAppliedError`, and
   still reads `phrase` where it declares it, naming it in `ignored_args` where it does
   not (a base build that knows them answers as N);
+- `search.query` over a named set of namespaces with the document filters is served by
+  N, which counts the name the caller cannot read in `namespaces_unread_count`; a base
+  build that does not know them searches its default scope without the filters, names
+  them in `ignored_args`, so makes the Python SDK raise `NotAppliedError`, and answers
+  no count (a base build that knows them answers as N);
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
@@ -283,6 +317,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file: this checkout's server, not an installed one
     sys.path.insert(0, str(ROOT))
 
+from server.auth.machines import FLEET_CACHE_S  # noqa: E402
 from server.core.sql_literal import sql_string  # noqa: E402
 from server.insights.domain import analysis as boundary  # noqa: E402
 from server.knowledge.domain import assigned_source  # noqa: E402
@@ -748,9 +783,11 @@ class Scenario:
         self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
         self.archive_import_waits_for_the_fleet()
+        self.recording_scope_waits_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
         self.egress_implicit_off_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
+        self.provenance_waits_for_the_fleet()
         self.access_lists_wait_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
@@ -767,11 +804,13 @@ class Scenario:
         self.unknown_column_survives(ids)
         self.live_selection_across()
         self.glossary_across()
+        self.search_rerank_across()
         self.search_by_date_across()
         self.search_cursor_across()
         self.parked_pages_across()
         self.catalog_cursor_across()
         self.fetch_tool_rename_across()
+        self.catalog_section_across()
         self.guarded_writes_across()
         self.publication_across()
         self.stored_length_across()
@@ -782,13 +821,17 @@ class Scenario:
         self.assignment_preview_unknown_to_base()
         self.qualification_across()
         self.declared_contract_across()
+        self.access_probe_across()
         self.put_dates_across()
+        self.link_pattern_across()
+        self.revision_turn_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
         self.cost_turns_across()
         self.cost_measures_across()
         self.literal_filters_across()
         self.search_filters_across()
+        self.named_namespaces_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -1669,6 +1712,55 @@ class Scenario:
         finally:
             base.start()
 
+    def recording_scope_waits_for_the_fleet(self) -> None:
+        """N stores no recording source that reads people while a replica of a base build
+        without the scope's marker migration serves: that build reads such a source as an
+        id list that names no meeting. N refuses the add 503 `OVERLOADED`
+        `rollout_incomplete` with a 30-second retry. The add states that the notice was
+        given and sends a placeholder credential, so the fleet gate is the one refusal
+        before the probe, and once the base build stops, the probe refuses the credential
+        422 `CREDENTIAL_REFUSED` before it asks any meeting store. Nothing is stored either
+        way. A base build that carries the migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_recording_scope_gate.sql")):
+            print("  skip  a recording source by scope: N-1 reads one")
+            return
+        op = "knowledge.source.add"
+        config = {
+            "provider": "zoom",
+            "scope": "users",
+            "users": ["ada@example.com"],
+            "participants_notified": True,
+        }
+        add = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "name": "gate-calls",
+            "kind": "recording",
+            "config": config,
+            "credential": "{}",
+        }
+        status, detail = self.answer("N", op, add)
+        refused = (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+        self.check(
+            refused == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            f"N refuses a recording source by scope while N-1 serves {refused}",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while self.answer("N", op, add)[0] == 503 and time.monotonic() < deadline:
+                time.sleep(2)
+            status, detail = self.answer("N", op, add)
+            self.check(
+                (status, detail.get("code")) == (422, "CREDENTIAL_REFUSED"),
+                "N takes a recording source by scope to its probe once N-1 has stopped "
+                f"({status} {detail.get('code')})",
+            )
+        finally:
+            base.start()
+
     def egress_enforce_waits_for_the_fleet(self) -> None:
         """N refuses `outbound_hosts_mode=enforce` at save (409 `fleet_not_ready`) while
         N-1, which runs no outbound host check, serves: it would keep sending to unlisted
@@ -1852,6 +1944,89 @@ class Scenario:
         finally:
             self.call("N", "admin/settings.set", {"name": name, "clear": True}, operator)
             base.start()
+
+    def provenance_waits_for_the_fleet(self) -> None:
+        """While N-1 serves, N stores a document's text and a memory with no author kind
+        and no evidence class, the class its writer declared included: N-1 rewrites a
+        Postgres head and a memory row without keys it does not know. N-1 reads both and
+        writes over them, and N reads N-1's text with neither. Once N-1 stops, N stores the
+        gate token's kind, `agent`, and the declared class; N-1, started again for the
+        cases after this one, reads that text. Skipped where N-1 carries the migration."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_provenance_columns.sql")):
+            print("  skip  provenance: N-1 stores author kinds and evidence classes")
+            return
+        scope = {"org": self.org, "namespace": "mixed-provenance"}
+        token = mint(self.org, scope["namespace"])
+        doc = {**scope, "source_uri": "handbook/ferry-times.md"}
+        key = {**scope, "agent": "gate", "memory_key": "facts/ferry"}
+
+        def write(build: str, text: str) -> None:
+            body = {**doc, "content": text, "evidence_class": "firsthand"}
+            self.call(build, "knowledge.upsert", body, token)
+            body = {**key, "value": text, "evidence_class": "firsthand"}
+            self.call(build, "memory.set", body, token)
+
+        def read(build: str) -> tuple[str, str, str, str, str]:
+            """The document's text, kind and class, and the memory's value and class."""
+            got = self.call(build, "knowledge.get", doc, token)
+            out = self.call(build, "memory.get", key, token)
+            memory = dict(out.get("memory") or out)
+            return (
+                str(got.get("content") or ""),
+                str(got.get("author_kind") or ""),
+                str(got.get("evidence_class") or ""),
+                str(memory.get("value") or ""),
+                str(memory.get("evidence_class") or ""),
+            )
+
+        n_text, base_text = "The ferry leaves at seven.", "The ferry leaves at eight."
+        try:
+            write("N", n_text)
+            self.check(
+                read("N") == (n_text, "", "", n_text, ""),
+                "N stores no author kind and no evidence class while N-1 serves",
+            )
+            self.check(
+                read("N-1")[::3] == (n_text, n_text), "N-1 reads what N wrote before the gate"
+            )
+            write("N-1", base_text)
+            self.check(
+                read("N") == (base_text, "", "", base_text, ""),
+                "N reads the text N-1 wrote over N's with no kind and no class",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build reads and writes text before the provenance gate")
+            return
+        base = self.builds["N-1"]
+        base.stop()
+        after, attempt = "", 0
+        try:
+            # N keeps its answer on the fleet for FLEET_CACHE_S after it reads it.
+            deadline = time.monotonic() + REOPEN_WAIT_S + FLEET_CACHE_S
+            while True:
+                # New text each time: a write that keeps the text keeps what the row holds.
+                attempt += 1
+                after = f"The ferry leaves at nine, write {attempt}."
+                write("N", after)
+                if read("N")[1] or time.monotonic() > deadline:
+                    break
+                time.sleep(2)  # until N reads a fleet without N-1
+            self.check(
+                read("N") == (after, "agent", "firsthand", after, "firsthand"),
+                "N stores its writer's kind and the class once N-1 has stopped",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N writes provenance once N-1 has stopped")
+        finally:
+            base.start()
+        try:
+            self.check(read("N-1")[::3] == (after, after), "N-1 reads what N wrote past the gate")
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N-1 reads what N wrote past the gate")
 
     def bot_rows_across(self) -> None:
         """A bot N-1 registers reads on N as an unflagged bot, the token each build issues
@@ -2604,6 +2779,31 @@ class Scenario:
                 f"{label} answers a glossary block or names both glossary fields in ignored_args",
             )
 
+    def search_rerank_across(self) -> None:
+        """A `search.query` with `rerank`: every build serves it, N names it in no
+        `ignored_args`, and a base build that does not know it names it there. A base
+        build that knows it answers as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_loom_search.py"
+        base_knows = "    rerank:" in models.read_text()
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "query": "mixed-version rerank",
+            "rerank": "none",
+        }
+        for label in self.builds:
+            try:
+                out: dict[str, Any] | None = self.call(label, "search.query", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                out = None
+            self.check(out is not None, f"{label} serves a search.query that names rerank")
+            ignored = "rerank" in ((out or {}).get("ignored_args") or [])
+            if label == "N" or base_knows:
+                self.check(not ignored, f"{label} takes search.query's rerank")
+            else:
+                self.check(ignored, "N-1 names search.query's rerank in ignored_args")
+
     def search_by_date_across(self) -> None:
         """A lexical `knowledge.search` with `order: "recent"` over one document N wrote:
         a build that knows the field answers the document as one unscored hit, a build
@@ -2935,6 +3135,35 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers tools/list and tools/call over MCP")
+
+    def catalog_section_across(self) -> None:
+        """`search.query` over the gate's namespace, and `knowledge.get` of the
+        `catalog://` address of a card the namespace does not hold. N answers a `catalog`
+        section, and the address as `found: false`. A base build without the section
+        answers the search without one and looks the address up as a document it does not
+        hold, `found: false`; a base build that has it answers as N does."""
+        tree = self.builds["N-1"].tree
+        base_knows = (tree / "server" / "knowledge" / "app" / "catalog_section.py").exists()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        search = {**self.ident, "query": "mixed-version catalogue", "namespace_scope": "this"}
+        address = f"catalog://{scope['namespace']}/absent-card"
+        for label in self.builds:
+            try:
+                out = self.call(label, "search.query", search)
+                fetched = self.call(label, "knowledge.get", {**scope, "source_uri": address})
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers search.query and knowledge.get")
+                continue
+            sectioned = isinstance(out.get("catalog"), dict)
+            if label == "N" or base_knows:
+                self.check(sectioned, f"{label} answers search.query with a catalog section")
+            else:
+                self.check(not sectioned, "N-1 answers search.query without a catalog section")
+            self.check(
+                fetched.get("found") is False,
+                f"{label} answers the catalog:// address of an absent card as found: false",
+            )
 
     def publication_across(self) -> None:
         """A publication the Python SDK writes on each build and reads on the other: the
@@ -3599,6 +3828,85 @@ class Scenario:
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-contract"}, admin
                 )
 
+    def access_probe_across(self) -> None:
+        """A worker of this build lists `features` on its claim and says on its last
+        commit whether it put the access probe (`canary_put`). A base build that stores
+        reports and knows neither serves both, names each in `ignored_args`, asks for no
+        probe and stores the report, so the worker keeps its turns on an older replica,
+        and N reads that report: its next claim asks for no qualification. A base build
+        that reads `features`, stores no report or serves no worker turn is not
+        checked."""
+        scope = {"org": self.org, "namespace": "mixed-probe"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-prober"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version access probe").hexdigest()
+        source = {**scope, "name": "gate-probe"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim, commit = "knowledge.source.worker.claim", "knowledge.source.worker.commit"
+        try:
+            features = self.base_worker_features(poll, worker)
+            if features is None or "contract_v2" not in features:
+                print("  skip  access probe: N-1 stores no report or serves no worker turn")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N-1", claim, {**poll, "features": ["qualify_canary"]}, worker)
+            if "features" not in (turn.get("ignored_args") or []):
+                print("  skip  access probe: N-1 reads the claim's features")
+                return
+            asked = (turn.get("source") or {}).get("qualify") or {}
+            self.check(
+                turn.get("status") == "claimed" and "canary" not in asked,
+                f"N-1 serves a claim listing features and asks for no access probe ({asked})",
+            )
+            report = {
+                "spec_digest": digest,
+                "stage": "live",
+                "results": [{"word": "listing", "outcome": "proven"}],
+                "ran_at": datetime.now(UTC).isoformat(),
+            }
+            last = {**source, "claim": turn["claim"], "seq": 1, "done": True}
+            # As a worker sends it whose claim N answered with a probe it put.
+            last |= {"listing": "complete", "qualification": report, "canary_put": True}
+            ended = self.call("N-1", commit, last, worker)
+            self.check(
+                ended.get("status") == "ok"
+                and "canary_put" in (ended.get("ignored_args") or [])
+                and ended.get("qualification") == "stored",
+                "N-1 stores the report of a last commit carrying canary_put and names it in "
+                "ignored_args",
+            )
+            self.call("N", "knowledge.source.sync_now", source, admin)
+            again = self.call("N", claim, {**poll, "features": ["qualify_canary"]}, worker)
+            self.check(
+                again.get("status") == "claimed" and "qualify" not in (again.get("source") or {}),
+                "N reads the report N-1 stored and asks the next turn for no qualification",
+            )
+            self.call(
+                "N",
+                commit,
+                {**source, "claim": again["claim"], "seq": 1, "done": True, "listing": "complete"},
+                worker,
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a claim listing features and its last commit")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-probe"}, admin
+                )
+
     def put_dates_across(self) -> None:
         """A worker turn N claimed lists `put_dates`, so the worker puts a document with
         its creation time and author. A base build that does not store them answers the
@@ -3706,6 +4014,218 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-dates"}, admin
+                )
+
+    def link_pattern_across(self) -> None:
+        """A worker turn N claimed lists `link_patterns`. Its last commit, carrying a report,
+        the link pattern the spec declares and the harness's check of it, served by a base
+        build that stores reports and knows neither link field, is answered `ok` with both
+        in `ignored_args` and the report stored, so N shows no link pattern: none is
+        stored for the assigned digest. The next qualifying turn's last commit, served by
+        N, stores both, and N shows the pattern proven. A base build that lists
+        `link_patterns`, stores no report or serves no worker turn is not checked."""
+        scope = {"org": self.org, "namespace": "mixed-links"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-linker"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version link pattern").hexdigest()
+        source = {**scope, "name": "gate-links"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim, commit = "knowledge.source.worker.claim", "knowledge.source.worker.commit"
+        pattern = "https://pages.example.com/p/{id}"
+
+        def shown() -> Any:
+            inspected = self.call("N", "knowledge.source.inspect", source, admin)
+            return (inspected.get("contract") or {}).get("link_pattern")
+
+        try:
+            features = self.base_worker_features(poll, worker)
+            if features is None or "contract_v2" not in features:
+                print("  skip  link pattern: N-1 stores no report or serves no worker turn")
+                return
+            if "link_patterns" in features:
+                print("  skip  link pattern: N-1 lists link_patterns and stores them")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N", claim, poll, worker)
+            self.check(
+                "link_patterns" in (turn.get("server_features") or []),
+                "N's claim lists link_patterns, so the worker sends the pattern and its check",
+            )
+            report = {
+                "spec_digest": digest,
+                "stage": "live",
+                "results": [{"word": "listing", "outcome": "proven"}],
+                "ran_at": datetime.now(UTC).isoformat(),
+            }
+            last = {**source, "seq": 1, "done": True, "listing": "complete"}
+            last |= {
+                "qualification": report,
+                "link_pattern": pattern,
+                "link_pattern_check": {"outcome": "passed"},
+            }
+            ended = self.call("N-1", commit, {**last, "claim": turn.get("claim", "")}, worker)
+            self.check(
+                ended.get("status") == "ok"
+                and {"link_pattern", "link_pattern_check"} <= set(ended.get("ignored_args") or [])
+                and ended.get("qualification") == "stored",
+                "N-1 stores the report of a last commit carrying a link pattern and its check "
+                "and names both in ignored_args",
+            )
+            self.check(
+                shown() is None, "N shows no link pattern for the digest after N-1 dropped it"
+            )
+            self.call("N", "knowledge.source.sync_now", {**source, "qualify": True}, admin)
+            again = self.call("N", claim, poll, worker)
+            stored = self.call("N", commit, {**last, "claim": again.get("claim", "")}, worker)
+            self.check(
+                stored.get("qualification") == "stored"
+                and not {"link_pattern", "link_pattern_check"}
+                & set(stored.get("ignored_args") or []),
+                "N stores the link pattern and its check the next last commit carries",
+            )
+            proven = shown() or {}
+            self.check(
+                (proven.get("pattern"), proven.get("proven")) == (pattern, True),
+                f"N shows the pattern proven once it stored its check ({proven})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a last commit carrying a link pattern")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-links"}, admin
+                )
+
+    def revision_turn_across(self) -> None:
+        """A namespace admin asks N to qualify a revision of a source's spec. A base build
+        ignores the claim's `qualify_revision` and binds the turn to the assigned spec.
+        The last commit of the turn N binds to the revision, served by a base build that
+        declares `contract` and knows no revision, is refused 422 `UNKNOWN_ARGUMENT` when
+        it carries `revision_contract`, a close match of `contract`, and writes nothing,
+        so N shows the revision with no report. Sent without that field, as a revision
+        that declares no contract sends it, that build serves it as a turn of the assigned
+        spec whose report is of another digest, so it records no report of the revision,
+        whose try N recorded at the claim; once the admin asks again, N's next claim binds
+        the revision again and N records the report that turn's last commit carries. A
+        base build that lists `link_patterns` knows revisions, and one that does not list
+        `contract_declared` or serves no worker turn is not checked."""
+        scope = {"org": self.org, "namespace": "mixed-revision"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-reviser"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version assigned spec").hexdigest()
+        revision = hashlib.sha256(b"mixed-version revision").hexdigest()
+        source = {**scope, "name": "gate-revision"}
+        poll = {
+            "org": self.org,
+            "readers": ["pages"],
+            "profile_digests": [digest, revision],
+            "features": ["qualify_revision"],
+        }
+        claim, commit = "knowledge.source.worker.claim", "knowledge.source.worker.commit"
+
+        def bound(turn: dict[str, Any]) -> tuple[Any, Any]:
+            source_of = turn.get("source") or {}
+            return source_of.get("profile_digest"), (source_of.get("qualify") or {}).get("revision")
+
+        try:
+            features = self.base_worker_features(poll, worker)
+            if features is None:
+                print("  skip  revision turn: N-1 serves no worker turn")
+                return
+            if "link_patterns" in features or "contract_declared" not in features:
+                print("  skip  revision turn: N-1 lists link_patterns, or no contract_declared")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            asked = {**source, "qualify": True, "profile_digest": revision}
+            self.call("N", "knowledge.source.sync_now", asked, admin)
+            base = self.call("N-1", claim, poll, worker)
+            self.check(
+                bound(base) == (digest, None),
+                f"N-1 binds a claim listing qualify_revision to the assigned spec ({bound(base)})",
+            )
+            ended = {**source, "seq": 1, "done": True, "listing": "complete"}
+            self.call("N-1", commit, {**ended, "claim": base.get("claim", "")}, worker)
+            self.call("N", "knowledge.source.sync_now", source, admin)
+            turn = self.call("N", claim, poll, worker)
+            self.check(
+                bound(turn) == (revision, True),
+                f"N binds the turn to the revision ({bound(turn)})",
+            )
+            report = {
+                "spec_digest": revision,
+                "stage": "live",
+                "results": [{"word": "listing", "outcome": "proven"}],
+                "ran_at": datetime.now(UTC).isoformat(),
+            }
+            last = {**source, "claim": turn.get("claim", ""), "seq": 1, "done": True}
+            last |= {"listing": "partial", "qualification": report}
+            declared = {"revision_contract": {"data_sets": [{"name": "pages"}]}}
+            try:
+                self.call("N-1", commit, last | declared, worker)
+                refused = False
+            except AssertionError as refusal:
+                first = str(refusal).partition("\n")[0]
+                refused = f"{commit}: 422 " in first and "UNKNOWN_ARGUMENT" in first
+            self.check(
+                refused,
+                "N-1 refuses a last commit carrying revision_contract as a close match of contract",
+            )
+            inspected = self.call("N", "knowledge.source.inspect", source, admin)
+            waiting = (inspected.get("contract") or {}).get("revision") or {}
+            self.check(
+                waiting.get("spec_digest") == revision and waiting.get("qualification") is None,
+                f"N shows the revision with no report after N-1 refused its last commit "
+                f"({waiting.get('qualification')})",
+            )
+            served = self.call("N-1", commit, last, worker)
+            self.check(
+                served.get("status") == "ok" and served.get("qualification") == "other_digest",
+                "N-1 serves the revision turn's last commit without revision_contract as a "
+                f"turn of the assigned spec ({served.get('qualification')})",
+            )
+            self.call("N", "knowledge.source.sync_now", asked, admin)
+            again = self.call("N", claim, poll, worker)
+            self.check(
+                bound(again) == (revision, True),
+                f"N binds the next turn to the revision again ({bound(again)})",
+            )
+            recorded = self.call(
+                "N", commit, last | declared | {"claim": again.get("claim", "")}, worker
+            )
+            self.check(
+                recorded.get("qualification") == "stored_revision",
+                f"N records the revision's report ({recorded.get('qualification')})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a revision turn's claim and last commit")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-revision"}, admin
                 )
 
     def links_by_fact_maintained(self) -> None:
@@ -4469,6 +4989,45 @@ class Scenario:
         """The detail of `build`'s 422 to `op` `body`; None for any other answer."""
         status, detail = self.answer(build, op, body)
         return detail if status == 422 else None
+
+    def named_namespaces_across(self) -> None:
+        """`search.query` over a named set of namespaces, one the caller reads and one
+        that does not exist, with the document filters. N reads the set, counts the other
+        name in `namespaces_unread_count` and names none of the fields in `ignored_args`.
+        A base build that does not know them searches its default scope without the
+        filters, answers no count and names them in `ignored_args`, which the Python SDK
+        raises as `NotAppliedError`. A base build that knows them answers as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_loom_search.py"
+        base_knows = " namespaces: " in models.read_text()
+        fields = {
+            "namespaces": [self.ident["namespace"], f"no-such-{uuid.uuid4().hex[:8]}"],
+            "session_ids": ["gate-session"],
+            "source_classes": ["asserted"],
+            "formats": ["markdown"],
+            "block_types": ["paragraph"],
+        }
+        search = {**self.ident, "query": "rollout notes"}
+        for label in self.builds:
+            out = self.call(label, "search.query", {**search, **fields})
+            ignored = set(out.get("ignored_args") or []) & set(fields)
+            unread = out.get("namespaces_unread_count")
+            if label == "N" or base_knows:
+                self.check(
+                    not ignored and unread == 1,
+                    f"{label} reads search.query's named set and counts the name it cannot read",
+                )
+            else:
+                self.check(
+                    ignored == set(fields) and unread is None,
+                    "N-1 serves search.query without the named set and the document filters "
+                    "and names them in ignored_args",
+                )
+        if not base_knows:
+            named = {"query": "rollout notes", "namespaces": [self.ident["namespace"]]}
+            self.check(
+                asyncio.run(self.not_applied(named, "namespaces")),
+                "the Python SDK raises NotAppliedError for the named set N-1 did not apply",
+            )
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

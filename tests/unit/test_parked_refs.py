@@ -18,7 +18,7 @@ import pytest
 
 from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.read_envelope import NextCall, ReplyBudget, bind_budget
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.knowledge.api.models_knowledge import (
@@ -27,13 +27,15 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.app import knowledge_search
-from server.memory.api.models_loom_search import SearchInput, SearchOutput
+from server.memory.api.models_loom_search import CatalogSearchHit, SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import search_pages
 from server.memory.app.loom_search import parked, sections, tracker_leg
 from server.memory.app.search.output import serve_parked_rows
 from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.app import parked_reads as tracker_reads
+from server.transport.reply_budget import HTTP_MEASURE, fit_answer
 
 ROOT = Path(__file__).resolve().parents[2]
 ORG, NS = "acme", "team"
@@ -262,6 +264,59 @@ async def test_a_parked_list_holds_addresses_and_no_text(
     assert (blob["kept"], blob["kept_chars"]) == (1, 900)
 
 
+async def test_a_cut_that_drops_catalogue_hits_parks_the_documents_it_dropped_with_them(
+    parked_blobs: list[dict[str, Any]],
+) -> None:
+    """A `search.query` cut counts its catalogue hits, served last, with the other hits
+    and drops them first. The page its `next` names reads the document, turn and record
+    it dropped with them; no catalogue hit is parked, since the next search names it."""
+    answer = _search_answer([])
+    answer.catalog = {
+        "results": [
+            CatalogSearchHit(
+                type="source",
+                name=f"notes-{i}",
+                namespace=NS,
+                kind="crawl",
+                state="current",
+                next=NextCall(
+                    op="knowledge.get",
+                    arguments={
+                        "org": ORG,
+                        "namespace": NS,
+                        "source_uri": f"catalog://{NS}/notes-{i}",
+                    },
+                ),
+            )
+            for i in (1, 2)
+        ]
+    }
+    input = SearchInput(org=ORG, namespace=NS, query="launch plan", reply_chars=750)
+    with parked.ref_book(), bind_budget(ReplyBudget(750, "call")):
+        _note_documents()
+        fitted = await fit_answer(
+            OPERATIONS_BY_NAME["search.query"],
+            answer,
+            answer.model_dump(mode="json"),
+            input_obj=input,
+            auth=_auth(),
+            measure=HTTP_MEASURE,
+        )
+    served = fitted.payload
+    assert [h["ref"] for h in served["knowledge"]["results"]] == ["doc-ref-1"]
+    assert not served["catalog"]["results"]
+    assert served["cut"]["dropped"] == 5
+    [row] = parked_blobs
+    blob_key = search_pages.page_blob_key(row["content"])
+    page = served["cut"]["next"]
+    assert page["op"] == "search.query"
+    assert search_pages.parse_handle(page["arguments"]["page"]) == (blob_key, 0)
+    refs = row["blob"]["refs"]
+    assert [r["section"] for r in refs] == ["knowledge", "conversations", "tracker"]
+    assert refs[0]["uri"] == "doc://b"
+    assert "catalog" not in json.dumps(refs)
+
+
 async def test_a_page_names_its_list_and_what_validates_the_call(
     parked_blobs: list[dict[str, Any]],
 ) -> None:
@@ -294,6 +349,32 @@ async def test_a_page_names_its_list_and_what_validates_the_call(
     args = parked_blobs[0]["blob"]["args"]
     assert "page" not in args and "reply_chars" not in args
     assert args["tags"] == ["plan"] and args["top_k"] == 7 and args["query"] == "launch plan"
+
+
+async def test_a_named_set_parks_its_readable_names_alone(
+    parked_blobs: list[dict[str, Any]],
+) -> None:
+    """Fails when a list parked from a search over named namespaces keeps the names the
+    caller cannot read or that do not exist, which every page would store and check
+    again."""
+    input = SearchInput(
+        org=ORG,
+        namespace=NS,
+        query="launch plan",
+        reply_chars=900,
+        namespaces=[NS, "restricted", "no-such-team"],
+    )
+    answer = _search_answer([_memory_hit("a"), _memory_hit("b")])
+    answer._named = (NS,)
+    with parked.ref_book():
+        _note_documents()
+        call = await parked.park(
+            op="search.query", auth=_auth(), input=input, result=answer, kept=1, dropped=5
+        )
+    assert call is not None
+    blob = parked_blobs[0]["blob"]
+    assert blob["args"]["namespaces"] == [NS]
+    assert "restricted" not in json.dumps(blob) and "no-such-team" not in json.dumps(blob)
 
 
 async def test_a_search_by_date_with_no_word_continues_with_its_empty_query(
@@ -441,7 +522,9 @@ async def test_sections_run_as_child_tasks_note_into_the_one_book(
         def left(self) -> float:
             return 30.0
 
-    plan: Any = type("Plan", (), {"sections": frozenset({"one", "two"})})()
+    plan: Any = type(
+        "Plan", (), {"org": ORG, "sections": frozenset({"one", "two"}), "named": None}
+    )()
     with parked.ref_book() as book:
         await sections.run_sections(plan, _NoDeadline())
         assert set(book.notes) == {("knowledge", "one"), ("knowledge", "two")}

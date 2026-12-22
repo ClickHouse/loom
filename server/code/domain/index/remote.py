@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import posixpath
 import re
 from dataclasses import dataclass
@@ -68,16 +69,67 @@ def _clean_path(path: str) -> str:
     return clean
 
 
+_NOT_A_REMOTE = "repository must be owner/name or an HTTPS/SSH Git URL"
+# The host position of a URL that holds a square bracket: one pair of brackets, then
+# nothing or a `:` and the digits of a port.
+_HOST_IN_BRACKETS = re.compile(r"\[[^\[\]]*\](?::[0-9]*)?")
+
+
+class AmbiguousHost(ValueError):
+    """`parse_remote`'s refusal of a remote whose scheme and host it takes, for brackets
+    the URL split takes that hold no IPv6 address or have text beside them, or for what
+    its login or its path holds: git may read another host or port from it than the one
+    read here. It carries
+    the provider and the host read here, which an operator's entry with such a remote
+    keeps (`RepoConfig.provider`, `forge_host`), so the entry is not read by its name."""
+
+    def __init__(self, provider: str, host: str) -> None:
+        super().__init__(_NOT_A_REMOTE)
+        self.provider = provider
+        self.host = host
+
+
+def _address_in_brackets(hostinfo: str, hostname: str) -> bool:
+    """Whether the host position of a URL is one IPv6 address in brackets, with nothing
+    before the brackets and a port alone after them."""
+    if not _HOST_IN_BRACKETS.fullmatch(hostinfo):
+        return False
+    try:
+        ipaddress.IPv6Address(hostname)
+    except ValueError:
+        return False
+    return True
+
+
+def _holds(text: str, marks: str) -> bool:
+    """Whether `text` holds one of the characters `marks`, written or percent-encoded:
+    the text is decoded once, as git decodes a URL before it reads its host."""
+    decoded = unquote(text)
+    return any(mark in decoded for mark in marks)
+
+
 def parse_remote(value: str) -> RemoteSpec:
     """Return a credential-free canonical identity and clone URL.
 
     A bare ``owner/name`` is a GitHub repository. HTTPS and
     SSH remotes may point at any host; local paths and URLs containing credentials
-    are refused because the registry is shared server state.
+    are refused because the registry is shared server state. A host that holds a
+    ``:`` is an IPv6 address, which a URL writes in brackets, and keeps them in the
+    name, the URL and the host: the port stands after them, and the name starts with
+    the part the reduction of the URL gives its host (``remote_parts``), so the entry
+    has the id a checkout of the repository names. Brackets around anything else are
+    refused, and so is a square bracket anywhere else in a remote, written or
+    percent-encoded, and a percent-encoded ``/`` or ``:`` in the login of an SSH URL:
+    git reads the host and the port of a remote by those characters, so the host and
+    the port it is handed are the ones the entry names. Where the URL split takes the
+    value, those refusals are an ``AmbiguousHost`` and stand after every other one, so
+    each is raised for a remote whose scheme and host are taken; brackets around a
+    plain name the split refuses itself. Each refusal is a fixed text, which holds no
+    part of the value.
     """
     raw = (value or "").strip().rstrip("/")
     if not raw or any(c in raw for c in ("\n", "\r", "\0")):
-        raise ValueError("repository must be owner/name or an HTTPS/SSH Git URL")
+        raise ValueError(_NOT_A_REMOTE)
     if (
         _SLUG_RE.fullmatch(raw)
         and ".." not in raw
@@ -90,10 +142,18 @@ def parse_remote(value: str) -> RemoteSpec:
         host = scp.group("host").lower()
         path = _clean_path(scp.group("path"))
         provider = _KNOWN_HOSTS.get(host, "git")
+        # git takes brackets that follow an `@` as the host, in the path too.
+        if _holds(path, "[]"):
+            raise AmbiguousHost(provider, host)
         repo = path if provider == "github" else f"{host}/{path}"
         return RemoteSpec(repo, raw if raw.endswith(".git") else f"{raw}.git", provider, host)
 
-    parsed = urlsplit(raw)
+    # The split refuses a host in brackets that is no address, with a text that quotes
+    # the value.
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        raise ValueError(_NOT_A_REMOTE) from None
     if parsed.scheme not in {"https", "ssh"} or not parsed.hostname:
         raise ValueError("repository must use HTTPS or SSH; local and file remotes are not allowed")
     if parsed.username and parsed.scheme == "https":
@@ -106,12 +166,34 @@ def parse_remote(value: str) -> RemoteSpec:
     host = parsed.hostname.lower()
     if not host.isascii() or "%" in host:
         raise ValueError("repository host must be an ASCII name (punycode for any other)")
+    if ":" in host:
+        host = f"[{host}]"
     path = _clean_path(parsed.path)
+    # The read of a port that is no number refuses it with a text that quotes the value.
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError(_NOT_A_REMOTE) from None
     provider = _KNOWN_HOSTS.get(host, "git")
+    # The split takes `v<hex>.<text>` in brackets too, the form of a later address
+    # version: brackets here hold an IPv6 address alone, and they are the whole host,
+    # with nothing before them and a port alone after them. git percent-decodes an SSH
+    # URL once and then reads its host: brackets that follow an `@` are the host wherever
+    # they stand, the first `/` ends the host and a `:` starts the port. A login that
+    # holds one of those characters once it is decoded, or a path that holds a bracket,
+    # is refused, so the host and the port git is handed are the ones read here. An
+    # HTTPS URL has no login, and its path keeps the same rule.
+    hostinfo = parsed.netloc.rpartition("@")[2]
+    if (
+        ("[" in hostinfo and not _address_in_brackets(hostinfo, parsed.hostname))
+        or _holds(parsed.username or "", "/:[]")
+        or _holds(path, "[]")
+    ):
+        raise AmbiguousHost(provider, host)
     repo = path if provider == "github" else f"{host}/{path}"
     netloc = host
-    if parsed.port:
-        netloc = f"{host}:{parsed.port}"
+    if port:
+        netloc = f"{host}:{port}"
     if parsed.scheme == "ssh" and parsed.username:
         netloc = f"{parsed.username}@{netloc}"
     url = urlunsplit((parsed.scheme, netloc, f"/{path}.git", "", ""))
@@ -189,9 +271,10 @@ def repo_key(repo: str, git_remote: str) -> str:
     `owner/name` is GitHub unless its first segment holds a dot, which makes it the
     host).
     The host is lower-cased and IDNA-folded, its trailing dot, default port (any port on
-    github.com, gitlab.com and bitbucket.org) and aliases dropped; the path is
-    percent-decoded, its dot segments and empty parts folded, its leading and trailing
-    `/` and `.git` dropped, and lower-cased."""
+    github.com, gitlab.com and bitbucket.org) and aliases dropped, and one that holds a
+    `:` is written in brackets, as `parse_remote` names it, so a port stands after
+    them; the path is percent-decoded, its dot segments and empty parts folded, its
+    leading and trailing `/` and `.git` dropped, and lower-cased."""
     raw = (repo or "").strip()
     parts = _remote_parts((git_remote or "").strip()) or _remote_parts(raw)
     if parts is None:
@@ -205,6 +288,8 @@ def repo_key(repo: str, git_remote: str) -> str:
             parts = ("github.com" if _SLUG_RE.fullmatch(raw) else "", None, raw)
     host, port, path = parts
     host = _host_key(host)
+    if ":" in host:
+        host = f"[{host}]"
     if port not in _DEFAULT_PORTS and host not in _ANY_PORT_HOSTS:
         host = f"{host}:{port}"
     path = posixpath.normpath("/" + unquote(path)).strip("/").lower()

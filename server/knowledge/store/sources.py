@@ -685,6 +685,42 @@ async def pending_delete_sources(*, ch: _CHClient | None = None) -> list[Knowled
     return [_source(r) for r in rows]
 
 
+async def retired_since(after: datetime, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
+    """The retired sources whose inactive row was written at or after `after`, in no set
+    order: the caller orders them by their removals. A name added again since has an
+    active row and is left out. A decision statement: it chooses which removed sources
+    the governance pass retracts."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.rows("NOT active AND updated_at >= $1", after)]
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE NOT active "
+            "AND updated_at >= {after:DateTime}",
+            params={"after": to_naive_utc(after)},
+        )
+    return [_source(r) for r in rows]
+
+
+async def removed_sources(
+    kinds: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The removed sources of a kind in `kinds`: each name whose latest row is inactive,
+    by its kind as `_source` merges it from the two kind columns, in (org, namespace, name)
+    order. One statement over the registry."""
+    if not kinds:
+        return []
+    if pg.enabled():
+        found = await pg_sources.removed_of_kinds(kinds)
+    else:
+        found = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+            f"WHERE NOT active AND {_KIND_SQL} IN {{kinds:Array(String)}} "
+            "ORDER BY org, namespace, name",
+            params={"kinds": list(kinds)},
+        )
+    return [src for r in found if (src := _source(r)).kind in kinds]
+
+
 async def inactive_namespaces(
     pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> set[tuple[str, str]]:
@@ -2801,16 +2837,18 @@ async def assigned_held(
 
 
 async def count_assigned_copies(
-    org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, source_id: str, *, besides: str = "", ch: _CHClient | None = None
 ) -> int:
-    """How many live copies the assigned source `source_id` owns (`assigned_copies`)."""
+    """How many live copies the assigned source `source_id` owns (`assigned_copies`), the
+    one at the address `besides` left out ('' leaves none out)."""
     row = await (ch or _default_client()).query_one(
-        f"SELECT count() AS n {_ASSIGNED_COPIES}",
+        f"SELECT count() AS n {_ASSIGNED_COPIES} AND source_uri != {{besides:String}}",
         params={
             "org": org,
             "ns": namespace,
             "prefix": assigned_prefix(source_id),
             "actor": SYNC_WORKER_ACTOR,
+            "besides": besides,
         },
     )
     return int((row or {}).get("n") or 0)

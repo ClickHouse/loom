@@ -108,11 +108,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
     },
+    # A server a release behind records a plain sync request in place of a qualification,
+    # and names `qualify` in `ignored_args`; one that qualifies no revision names
+    # `profile_digest` and qualifies the assigned spec.
+    "knowledge.source.sync_now": {"qualify": "", "profile_digest": ""},
     # As the add; a server whose card holds no examples answers `card` too, so
     # `ignored_args` alone tells whether `examples` was applied. A server that sets the
-    # contract answers it in `contract`.
+    # contract answers it in `contract`. A server a release behind keeps a recording
+    # source's config and names `config` in `ignored_args`.
     "knowledge.source.update": {
         "repo": "",
+        "config": "",
         "members_notified": "",
         "read_again": "",
         "backfill_days": "",
@@ -157,7 +163,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # passages answers alike with or without `include_hidden`, and a document that is no
     # meeting or chat answers no turns with or without `include_turns`. A server a
     # release behind serves the whole text for `chars`, and the first page again for a
-    # continuation's `reply_offset`.
+    # continuation's `reply_offset`; one before `machine_authored` serves the text bots and
+    # agents wrote, as `include` does.
     "knowledge.get": {
         "chars": "",
         "draft": "",
@@ -165,6 +172,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_hidden": "",
         "include_turns": "",
         "lines": "",
+        "machine_authored": "",
         "reply_offset": "",
         "turns_cursor": "",
     },
@@ -210,7 +218,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind answers every `page` with `page_expired`. One that does not fold
     # serves hits already seen and every passage of a document, and names `exclude` and
     # `collapse_documents`; `dedupe` is not checked, since serving the copies unfolded is
-    # the answer `dedupe: false` gives.
+    # the answer `dedupe: false` gives. One before `machine_authored` ranks the passages
+    # bots and agents wrote as `include` does. Neither ranking hint is checked: a server a
+    # release behind ranks as `prefer: []` does, an order that drops no hit, and serves
+    # no rewrite, the answer a deployment with the rewrite leg off gives.
     "knowledge.search": {
         "collapse_documents": "",
         "contains_whole": "",
@@ -221,6 +232,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
+        "machine_authored": "",
         "page": "",
         "reply_chars": "",
         "sources": "",
@@ -299,23 +311,32 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
-    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude` and
-    # `collapse_documents` as for knowledge.search.
+    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude`,
+    # `collapse_documents` and the unchecked `prefer` and `rewrite` as for knowledge.search.
+    # One a release behind searches its default scope for `namespaces`, and serves the
+    # documents without `session_ids`, `source_classes`, `formats` or `block_types`; it
+    # names each in `ignored_args`. The ranking options change the order, not what is
+    # read, so they are not checked.
     "search.query": {
+        "block_types": "",
         "collapse_documents": "",
         "contains": "",
         "contains_whole": "",
         "date": "",
         "exclude": "",
         "exclude_tags": "",
+        "formats": "",
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
         "live_deadline_ms": "",
         "match": "",
+        "namespaces": "",
         "order": "",
         "reply_chars": "",
+        "session_ids": "",
         "since": "",
+        "source_classes": "",
         "sources": "",
         "tags_every": "",
         "until": "",

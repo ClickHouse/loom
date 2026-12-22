@@ -52,6 +52,12 @@ def spec(kind: str) -> KindSpec | None:
     return SPECS.get(kind)
 
 
+def created_date_kinds() -> tuple[str, ...]:
+    """The kinds whose documents a search dates by their creation when the request names
+    no date (`KindSpec.default_date`)."""
+    return tuple(sorted(k for k, s in SPECS.items() if s.default_date == "created"))
+
+
 def takes_options(kind: str, credential_mode: str, *, worker: bool = False) -> bool:
     """Whether a source takes `kind_options`: it holds its own credential, is not a worker
     source and its kind has a spec."""
@@ -92,11 +98,9 @@ def parse_kind_options(
                 f"kind_options.{key}: {found.expects}", reason="kind_options"
             ) from None
     found_spec = SPECS.get(kind)
-    if found_spec is not None and found_spec.check is not None:
-        try:
-            found_spec.check(out)
-        except ValueError as e:
-            raise BadConfigError(f"kind_options.{e}", reason="kind_options") from None
+    refused = found_spec.check(out) if found_spec and found_spec.check else None
+    if refused is not None:
+        raise BadConfigError(f"kind_options.{refused}", reason="kind_options")
     return out
 
 
@@ -209,6 +213,7 @@ __all__ = [
     "author_tags",
     "author_tags_on",
     "author_types",
+    "created_date_kinds",
     "entry_options",
     "option",
     "option_spec",

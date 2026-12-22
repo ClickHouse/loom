@@ -521,7 +521,9 @@ def test_a_namespace_admin_reads_why_a_worker_sources_word_is_unproven(world: _W
             "ran_at": (NOW - timedelta(hours=1)).isoformat(),
         }
     )
-    detail, _ = conformance.recorded({}, report, profile_digest=digest, done=True, now=NOW)
+    detail, _ = conformance.recorded(
+        {}, report, profile_digest=digest, done=True, now=NOW, claimed_at=NOW
+    )
     world.sources[NS] = [SHARED, worker]
     world.states[(NS, "docs")] = detail
 

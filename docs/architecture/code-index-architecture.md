@@ -209,8 +209,10 @@ operator entry keeps the directories its configuration names.
   whatever `LOOM_GIT_HISTORY` says: a pass that cloned its mirror publishes the bound of
   what it indexed, and a host without the directory starts no git and leaves the row to
   a pass on a host that has it.
-- **An entry indexed by another Loom instance** (`indexer: "external"` on an entry of
-  `LOOM_CODE_REPOS_JSON`, `repos.externally_indexed`) has no mirror on any host. For it
+- **An entry indexed by another Loom instance** (an entry whose `indexer` is `external`,
+  configured in `LOOM_CODE_REPOS_JSON` or added with
+  [`code.repo.add`](../features/code-index/repositories.md#an-index-another-loom-instance-builds);
+  `repos.externally_indexed`) has no mirror on any host. For it
   the gate answers `no_git_mirror: <entry> is indexed by another Loom instance` before it
   reads `LOOM_GIT_HISTORY` or the disk, so a directory left at its `git_dir` serves no
   read, and `present_dir` and `dir_on_disk` answer that there is none. No loop names its
@@ -908,6 +910,90 @@ reconstructed remain unknown. This offline replay measures lesson order, not sol
 Python compiler conversion keeps callable and class descriptors distinct from
 parameters, type parameters and fields. Call edges require a containing function
 span; a reference at module or class scope does not belong to the preceding function.
+
+## An index shipped by another instance
+
+An entry whose `indexer` is `external` takes its index from another Loom instance, which
+holds the repository as an entry it indexes itself. This deployment stores what that
+instance ships (`code.paths_ingest`, `server/code/domain/index/path_snapshot.py`) and
+merges it into its own tables; it starts no git and parses no file for the entry. A
+shipment is a header (the commit, the commit a delta follows or `complete`, the indexer's
+extractor stamps and row-shaping settings, the entry's shape) and a body of JSON lines: a
+path snapshot holds one path's live rows, each with its own `indexed_commit`, and names no
+org, namespace, version, embedding label or vector.
+
+`code_paths_apply` (`server/code/workers/paths_apply.py`,
+`server/code/app/index/paths_apply.py`) merges each path snapshot through the key-diffs
+`ingest_file` writes through, in snapshot mode: the records stand in for a parse, and a row
+written from a record keeps that record's `indexed_commit`.
+
+| Table                                 | Key                                                     | A live row is kept when                    |
+| ------------------------------------- | ------------------------------------------------------- | ------------------------------------------ |
+| `code_chunks`, under the served label | `chunk_id`                                              | its span, kind, doc lines and commit agree |
+| `code_symbols`, tier `treesitter`     | `(qualified_name, symbol_id)`                           | every shipped column agrees                |
+| `code_edges`, tier `treesitter`       | `(edge_kind, from_symbol_id, to_symbol_id, path, line)` | every shipped column agrees                |
+| `code_call_sites_unresolved`          | `(callee_name, path, line, from_symbol_id)`             | every shipped column agrees                |
+| `code_caller_guards`                  | `(from_symbol_id, path)`                                | its arrays and its commit agree            |
+| `code_test_facets`                    | `(facet_kind, name, ordinal)`                           | its line, confidence and commit agree      |
+| `code_contract_facets`                | `(facet_kind, name, ordinal)`                           | its line, confidence and commit agree      |
+| `code_files`                          | `path`                                                  | every shipped column equals the live row's |
+
+A row the snapshot holds and the entry lacks is written, and a live row it lacks is
+tombstoned. A deleted path, and every live path a complete snapshot's list of live paths
+lacks, is retired in all eight tables. A chunk that only moved keeps this deployment's row
+and vector with the shipped span, kind, doc lines and commit; a chunk the entry lacks is
+embedded here. A batch applied twice writes nothing the second time.
+
+Every path that has a live row in any of the eight tables has a live file row: the file
+row is the first row of a path the apply writes and the last one it retires, each in an
+insert that lands apart from the round's other rows. A complete snapshot reads the paths it
+has still to retire from the live file rows, so whatever a round that fails has written,
+the next pass or the next complete snapshot finds.
+
+What a batch is checked against is its header and the entry's state, never the build or
+the extractor of the process that applies it, so two processes that derive one registry
+key for the entry decide a batch alike. The header must be in a format this build reads and fit the entry's shape. A
+delta applies only on the commit it follows, while no other shipment is half applied, and
+at the extractor stamps (combined, per stage and per language family) and the row-shaping
+settings the entry records, with no heal of this deployment's recorded over them. A
+complete snapshot applies at any head and any stamps and, at its end, records its
+header's stamps and settings as the entry's, whole: `index_shipment_stamps` holds the
+stage and language maps and `index_shipment_settings` the settings, each as canonical
+JSON, and a delta is compared with these rows. A stage or language family one build
+knows and another does not is thus recorded and compared alike by both. The entry's rows
+are therefore never of two extractors, and an external entry's stages count as converged
+on its recorded stamps whatever the running ones are. Stage convergence,
+`code.index_status` and `code.paths_status` take them from `index_shipment_stamps` while
+the combined stamp is the one the apply wrote (last, its detail marked `shipment`).
+Otherwise, before a complete snapshot has recorded that row, or after a pass of this
+deployment recorded its own stamps while the entry was local, the first two take the
+per-stage and per-family rows, and `code.paths_status` returns no maps: no delta applies
+then, so a sender ships a complete snapshot. Only constructor coverage, which needs the
+running parser's constructor edges, compares with the running stamps; `code.index_status`
+names the stages and families that differ.
+
+An apply leaves two marks. Before it reads any part, the batch takes a cursor, after
+which it takes no part, so every pass reads the same bytes. Right before its first write
+to the index, `index_shipment_unfinished` names the batch: the entry answers
+`shipment_unfinished` and takes no other delta until the batch, or a complete snapshot,
+reaches its end ([freshness](../features/code-index/freshness.md#an-index-another-loom-instance-ships)).
+At its end the apply writes, in order, the stamps and settings (a complete snapshot),
+`clone_head`, `index_shipment`, `index_shipment_chain`, `git_head`, an empty
+`index_shipment_unfinished`, the table counts and coverage, `history_until` and the
+`ingest` tier's record; the shipment row comes before the head, so a pass cut between the
+two finishes the batch instead of refusing it.
+
+ClickHouse-only, the leader runs the worker and applies a namespace's batches under the
+lease `code_paths_apply:<org>/<namespace>`. Under the Postgres authority a batch is a
+`code_paths` job ([storage layout](storage-layout.md#jobs)): every workers pod runs the
+worker and claims the due jobs of its shard group's namespaces (`shards.claim_scope`), the
+namespace as the serial key, and each ClickHouse write goes under the job's lease, renewed
+for it, so an erasure's fence waits for the last insert. The apply reads each part by the
+hash its job recorded. A run that stops without settling its batch, at the budget, at a
+wait or 30 seconds before the pass's deadline would cancel it, hands the job back at its
+cursor, and a hand-back does not count toward the three runs a batch may stop in. The
+operations, refusals and alert are in
+[the operations](../operations/code-index-operations.md#the-apply-of-a-shipped-index).
 
 ## The extractor stamp
 
@@ -2122,47 +2208,59 @@ TypeScript, JavaScript, Go, Java, Rust, C and C++):
 | `own_hash`       | a container's tokens, each member as one placeholder       | a member's body edit, a rename or retype of a member |
 | `member_prints`  | each member's name and fingerprint                         | an edit to another member                            |
 | `members_sig`    | each direct member's name and head, in source order        | a member's body edit                                 |
+| `head_hash`      | `sig_hash`, but a Go type's tokens before what it lists    | a body edit, a rename, a Go type's fields or methods |
 
 `member_lines` keeps the line each of those members is named on, for a reviewer. The
 members print also lists members the other prints leave out, as stored links and anchors
-hold those: a Go struct's fields and an interface's methods (its type has no body and no
-own print), a Rust tuple struct's fields (named by their index), a TypeScript interface's
-properties and its index, call and construct signatures, the members of a TypeScript,
-Java, Rust or C++ enum, and the declarations after a Java enum's constants. A member's
-head there ends before the body of the function a TypeScript field is bound to
-(`close = (r) => {`), and holds a Rust variant's fields. A member with no name token to
-single out (a tuple struct's field, a call signature, a bare TypeScript enum member) has
-every token as its head.
+hold those: a Go struct's fields and an interface's methods and type sets, embedded ones
+included (its type has no body and no own print), a Rust tuple struct's fields (named by
+their index), a TypeScript interface's properties and its index, call and construct
+signatures, the members of a TypeScript, Java, Rust or C++ enum, and the declarations
+after a Java enum's constants. A member's head there ends before the body of the function
+a TypeScript field is bound to (`close = (r) => {`), and holds a Rust variant's fields. A
+member with no name token to single out (a tuple struct's field, a call signature, a bare
+TypeScript enum member, a Go embedded field or type set) has every token as its head.
 
 Memory links and document anchors store and compare `body_hash`, `sig_hash`,
 `doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
-names. They do not read `members_sig` or `member_lines`, so those change no stored link or
-anchor. `members_sig` tells a container whose member was renamed, retyped or given other
-parameters from one whose member bodies changed, which the own print cannot: it writes
-every member as the same placeholder.
+names. They do not read `members_sig`, `member_lines` or `head_hash`, so those change no
+stored link or anchor. A Go struct or interface has no body, so its `sig_hash` covers the
+fields, methods and type sets its type lists; `head_hash` stops before them, so a follower
+that compares it with `members_sig` reads a field renamed as a change of the members, not
+of the head. `members_sig` tells a container whose member was renamed, retyped or given
+other parameters from one whose member bodies changed, which the own print cannot: it
+writes every member as the same placeholder.
 
-A language without a grammar has no parse to print from. Memory links and document
-anchors print a definition there by its whole text, so any edit to it, a comment
-included, changes its body, head and docstring-blind prints for them.
-`code.domain.symbol_prints` prints such a definition from its lines, under
-`PRINTS_VERSION`, for a follower that checks `has_grammar`; memory links and document
-anchors do not call it. One scan per language blanks its comments (`COMMENT_SYNTAX`: `--`
-and a dbt model's `{# #}` for SQL, `//` and `/* */` for C#, Kotlin, proto and Prisma, `#`
-for GraphQL and Ruby, …) and skips its strings. The prints come from what is left: the
-text, the text with its whitespace folded, the head with the name written `_`, the text
-with each direct child definition written as its name and head, and those children
-alone. A head runs from the definition's first line through the attribute and annotation
-lines before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a
-parameter list stays open over, and stops at the body: `{`, `=>`, or `=` after the
-parameter list (`fun total() = a + b`). Where it names, nests and ends is read outside
-strings, so `@GetMapping("/orders")` is an annotation over `fun orders(...)`, not the
-line naming it. A SQL function's or procedure's head runs through its parameters and
-what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a ClickHouse function's parameters
-follow its `AS` (`AS (x, k) -> k * x`), so its head runs to the `->`. Any other SQL head
-and a Markdown head is its first line, as a SQL table's `(` opens its columns. A proto or
-Prisma field, a C# auto-property and a GraphQL field other than a root operation type's
-are not definitions in the index, so they stay in the container's own text. A language
-with no comment syntax there (Markdown, plain text) only has its whitespace folded.
+A language without a grammar has no parse to print from. Memory links and document anchors
+print a definition there by its whole text, so any edit to it, a comment included, changes
+its body, head and docstring-blind prints for them. `code.domain.symbol_prints` prints
+such a definition from its lines, under `PRINTS_VERSION`, for a follower that checks
+`has_grammar`; memory links and document anchors do not call it. One scan per language
+blanks its comments (`COMMENT_SYNTAX`: `--` and a dbt model's `{# #}` for SQL, `//` and
+`/* */` for C#, Kotlin, proto and Prisma, `#` for GraphQL and Ruby, …) and skips its
+strings. The prints come from what is left: the text, the text with its whitespace folded,
+the head, the text with each direct child definition written as its name and head, and
+those children alone. Every print but the text writes the definition's own name `_`, so a
+definition renamed with no other edit keeps them. Where whitespace beside punctuation is
+layout (SQL, proto, Thrift, Prisma, FlatBuffers, GraphQL, C#, Kotlin, PHP, Jsonnet, HCL)
+every print but the text drops it outside strings, so `id : ID!` prints as `id:ID!`, and
+keeps a space between two operator characters (`i++ + j` is not `i + ++j`). A string ends
+at its line, so the text of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body
+and the lines of a multi-line string after its first lose the spaces too. Ruby, the
+shell, Swift, Scala, YAML and markup keep them, as a space there can separate arguments
+or tokens (`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head
+runs from the definition's first line through the attribute and annotation lines before
+the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list
+stays open over, and stops at the body: `{`, `=>`, or `=` after the parameter list
+(`fun total() = a + b`). Where it names, nests and ends is read outside strings, so
+`@GetMapping("/orders")` is an annotation over `fun orders(...)`, not the line naming it.
+A SQL function's or procedure's head runs through its parameters and what it returns, to
+`AS`, `IS`, `BEGIN` or `$$`; a ClickHouse function's parameters follow its `AS`
+(`AS (x, k) -> k * x`), so its head runs to the `->`. Any other SQL head and a Markdown
+head is its first line, as a SQL table's `(` opens its columns. A proto or Prisma field, a
+C# auto-property and a GraphQL field other than a root operation type's are not
+definitions in the index, so they stay in the container's own text. A language with no
+comment syntax there (Markdown, plain text) only has its whitespace folded.
 
 ## The code hook
 
@@ -2548,29 +2646,32 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 - With `LOOM_CODE_GIT_PROXY_URL` set, git reaches a network remote through that proxy
   or not at all, and the proxy's password is in the environment of that git process only.
 - Loom starts no git for an entry another Loom instance indexes (`indexer: "external"`).
+- A shipped index never says which org or namespace it is for: every row it becomes is the
+  entry's, and it is written through the same key-diffs as an ingested one.
 
 ## Source entry points
 
-| Path                                                                                                                               | What                                                                                          |
-| ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `server/code/app/index/ingest_pass.py`, `repo_documents.py`                                                                        | The fast-tier pass and its documents step.                                                    |
-| `server/code/app/index/ingest.py`                                                                                                  | `ingest_file`, the per-file stages.                                                           |
-| `server/code/app/index/ingest_parse.py`, `ingest_chunks.py`, `ingest_edges.py`, `ingest_resolve.py`, `ingest_reconcile.py`         | `parse_for_ingest` and `_PARSERS`, chunks, edges, edge-resolution reads, the key-diff writes. |
-| `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                         | Languages.                                                                                    |
-| `server/code/domain/extract/chunker.py`, `edges_treesitter.py`, `call_guards.py`; `server/code/app/index/dependents.py`            | Chunks and edges.                                                                             |
-| `server/code/domain/extract/extractor_stamp.py`                                                                                    | The stamp.                                                                                    |
-| `server/code/app/index/reconcile.py`, `commit_coverage.py`, `scip_delta.py`; `server/code/domain/index/compiler_tiers.py`          | Drift, coverage, tiers.                                                                       |
-| `server/code/workers/scip_*.py`, `scripts/scip_harness/`                                                                           | Compiler tier.                                                                                |
-| `server/code/workers/embed_recovery.py`, `summary.py`, `graph_stats.py`, `pr_history.py`, `backport_gaps.py`, `coverage_notify.py` | Background workers.                                                                           |
-| `server/code/domain/index/repos.py`; `server/code/app/index/repo_registry.py`, `registry.py`, `retire.py`, `gitrepo.py`            | Entries, mirrors, namespaces.                                                                 |
-| `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                    | Repository jobs and how they reach the network.                                               |
-| `server/code/app/search/`, `server/code/store/index/`                                                                              | Reads and writes.                                                                             |
-| `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
-| `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                    | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
-| `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                              | Scope bundles.                                                                                |
-| `server/code/domain/dir_scope.py`                                                                                                  | The `prefix` normalizer that scope bundles and module diagrams share.                         |
-| `server/code/app/rename/`, `server/code/domain/rename/`                                                                            | Rename plans.                                                                                 |
-| `server/code/domain/declaration.py`, `definitions.py`, `symbol_prints.py`                                                          | Definition prints.                                                                            |
+| Path                                                                                                                                         | What                                                                                          |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `server/code/app/index/ingest_pass.py`, `repo_documents.py`                                                                                  | The fast-tier pass and its documents step.                                                    |
+| `server/code/app/index/ingest.py`                                                                                                            | `ingest_file`, the per-file stages.                                                           |
+| `server/code/app/index/ingest_parse.py`, `ingest_chunks.py`, `ingest_edges.py`, `ingest_resolve.py`, `ingest_reconcile.py`                   | `parse_for_ingest` and `_PARSERS`, chunks, edges, edge-resolution reads, the key-diff writes. |
+| `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                                   | Languages.                                                                                    |
+| `server/code/domain/extract/chunker.py`, `edges_treesitter.py`, `call_guards.py`; `server/code/app/index/dependents.py`                      | Chunks and edges.                                                                             |
+| `server/code/domain/extract/extractor_stamp.py`                                                                                              | The stamp.                                                                                    |
+| `server/code/domain/index/path_snapshot.py`; `server/code/app/paths_ingest.py`, `index/paths_apply.py`; `server/code/workers/paths_apply.py` | An index shipped by another instance: the format, the two operations, the apply.              |
+| `server/code/app/index/reconcile.py`, `commit_coverage.py`, `scip_delta.py`; `server/code/domain/index/compiler_tiers.py`                    | Drift, coverage, tiers.                                                                       |
+| `server/code/workers/scip_*.py`, `scripts/scip_harness/`                                                                                     | Compiler tier.                                                                                |
+| `server/code/workers/embed_recovery.py`, `summary.py`, `graph_stats.py`, `pr_history.py`, `backport_gaps.py`, `coverage_notify.py`           | Background workers.                                                                           |
+| `server/code/domain/index/repos.py`; `server/code/app/index/repo_registry.py`, `registry.py`, `retire.py`, `gitrepo.py`                      | Entries, mirrors, namespaces.                                                                 |
+| `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                              | Repository jobs and how they reach the network.                                               |
+| `server/code/app/search/`, `server/code/store/index/`                                                                                        | Reads and writes.                                                                             |
+| `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                               | Per-commit caches, the head-stable build, the graph stamp.                                    |
+| `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                              | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
+| `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                                        | Scope bundles.                                                                                |
+| `server/code/domain/dir_scope.py`                                                                                                            | The `prefix` normalizer that scope bundles and module diagrams share.                         |
+| `server/code/app/rename/`, `server/code/domain/rename/`                                                                                      | Rename plans.                                                                                 |
+| `server/code/domain/declaration.py`, `definitions.py`, `symbol_prints.py`                                                                    | Definition prints.                                                                            |
 
 ## Related
 

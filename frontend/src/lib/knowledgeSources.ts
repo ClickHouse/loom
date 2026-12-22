@@ -115,6 +115,14 @@ export interface KnowledgeSourceSync {
   /** Drive only: the copies derived again before their window ended, since the source
    *  began rolling. Absent from an older server. */
   rederived_total?: number;
+  /** A shared Drive source in its namespace only: the age in seconds of the oldest copy
+   *  within its window, as the governance pass last read it; 0 with none and for every
+   *  other source. Absent from an older server. */
+  max_derived_age_s?: number;
+  /** A shared Drive source in its namespace only, 0 for every other: the copies removed
+   *  at their window's end, a day before it, with none derived again, since the source
+   *  began rolling. Absent from an older server. */
+  purged_unrederived?: number;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -491,6 +499,10 @@ export interface KnowledgeSource {
   secret_policy?: string;
   /** How many allow patterns the source keeps; the patterns are not answered. */
   secret_allow_pattern_count?: number;
+  /** A chat source, to a namespace admin: the authors left out of its copies, member and
+   *  bot ids and `answer_app` for posts whose metadata event type is `loom_answer`; null or
+   *  absent otherwise. */
+  exclude_authors?: string[] | null;
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -692,6 +704,35 @@ export function rollingLine(
   if (choice === null) return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
   if (!choice.rederive) return `${fmtInt(choice.days)}-day window; copies are not re-derived`;
   return `Copies re-derived before they are ${fmtInt(choice.days)} days old${count}`;
+}
+
+/** How long ago a copy `seconds` old was derived: whole days, hours under a day. */
+function derivedAgo(seconds: number): string {
+  const days = Math.floor(seconds / 86_400);
+  if (days > 0) return `${fmtInt(days)} ${days === 1 ? "day" : "days"} ago`;
+  const hours = Math.floor(seconds / 3_600);
+  if (hours > 0) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
+  return "under an hour ago";
+}
+
+/** A rolling source's copies as the governance pass last read them: how old the oldest
+ *  is, and how many were removed at their window's end with none derived again; "" before
+ *  it read any. A strict source derives none again, so its removed copies are only said
+ *  to have reached their window's end. */
+export function rollingAgeLine(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options"> & {
+    sync?: Pick<KnowledgeSourceSync, "max_derived_age_s" | "purged_unrederived"> | null;
+  },
+): string {
+  const age = s.sync?.max_derived_age_s ?? 0;
+  const purged = s.sync?.purged_unrederived ?? 0;
+  const strict = rollingChoice(s)?.rederive === false;
+  const parts: string[] = [];
+  if (age > 0) parts.push(`Oldest copy derived ${derivedAgo(age)}`);
+  if (purged > 0) {
+    parts.push(`${fmtInt(purged)} removed ${strict ? "at their window's end" : "before they were re-derived"}`);
+  }
+  return parts.join("; ");
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */
@@ -905,6 +946,9 @@ export interface KnowledgeSourceProbe {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** A recording source read by scope: the people whose meetings it reads; `documents`
+   *  then counts the newest month of the first of them. Null otherwise. */
+  users?: number | null;
 }
 
 export interface KnowledgeSourceAddResult {
@@ -1530,7 +1574,15 @@ export const STORE_WORDS = {
   required: "Loom needs a finished Zoom check first.",
   stale: "The Zoom check is older than 7 days.",
   notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
+  scoped: "A source that reads people's meetings does not follow Zoom's deletions.",
 } as const;
+
+/** Whether a recording source's config reads people's meetings rather than the meeting
+ *  ids it lists: the Zoom check asks about meetings by id, so the server refuses such a
+ *  source the check and following Zoom's deletions. */
+export function readsPeople(config: Record<string, unknown> | null | undefined): boolean {
+  return (config?.scope ?? "ids") !== "ids";
+}
 
 /** The words of the follow-the-store fields, for a write an older server did not apply. */
 export const STORE_FIELD_LABELS: Readonly<Record<string, string>> = {
@@ -3255,7 +3307,19 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   kind_options: "the source's options",
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
+  exclude_authors: "the authors to leave out",
 };
+
+/** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
+ *  out of a chat source. */
+export const ANSWER_APP_AUTHOR = "answer_app";
+
+/** The `exclude_authors` a chat source's form sends: the `loom_answer` entry when `app` is
+ *  on, then each member or bot id typed one per line, blank lines and repeats dropped. */
+export function excludedAuthors(app: boolean, ids: string): string[] {
+  const typed = nonBlankLines(ids).filter((id) => id !== ANSWER_APP_AUTHOR);
+  return [...new Set([...(app ? [ANSWER_APP_AUTHOR] : []), ...typed])];
+}
 
 /** The secret policies a namespace admin picks from, in the order the dialog lists them. */
 export const SECRET_POLICY_OPTIONS = [
@@ -3269,8 +3333,8 @@ export const SECRET_POLICY_OPTIONS = [
   { value: "refuse", label: "Refuse the document", hint: "A document that holds one is not stored." },
 ] as const;
 
-/** The allow patterns a textarea holds: one per line, blank lines dropped. */
-export function allowPatterns(text: string): string[] {
+/** A textarea's lines, each trimmed, blank lines dropped. */
+export function nonBlankLines(text: string): string[] {
   return text
     .split("\n")
     .map((line) => line.trim())
@@ -3397,6 +3461,15 @@ export function retiredMessage(
 /** "40 documents" / "1000+ documents". */
 export function probeCount(p: KnowledgeSourceProbe): string {
   return `${p.documents}${p.more ? "+" : ""} ${p.documents === 1 && !p.more ? "document" : "documents"}`;
+}
+
+/** What a probe reaches, after `subject` ("Reachable: it"): what it lists, or for a source
+ *  read by scope the people it reads, then what the newest month of the first of them
+ *  lists, so one person's month never reads as the whole source. */
+export function probeReach(p: KnowledgeSourceProbe, subject: string): string[] {
+  if (p.users == null) return [`${subject} lists ${probeCount(p)}.`];
+  const people = p.users === 1 ? "1 person" : `${p.users} people`;
+  return [`${subject} reads the meetings of ${people}.`, `In the newest month of the first of them: ${probeCount(p)}.`];
 }
 
 /** The signed-in caller as one comparable string: a source view or dialog keyed by it
@@ -3904,8 +3977,16 @@ export function ruleLabel(rule: { kind: string; value: Record<string, string>; n
   return UNREADABLE_RULE;
 }
 
+/** The days a recording source lists back when its config names none. */
+export const BACKFILL_DAYS = 30;
+
+/** The days a source lists back: its config's `backfill_days`, else `BACKFILL_DAYS`. */
+export function backfillDaysOf(config: Record<string, unknown> | null | undefined): number {
+  const days = config?.backfill_days;
+  return typeof days === "number" && Number.isInteger(days) ? days : BACKFILL_DAYS;
+}
+
 const STORE_STILL: Record<string, { it: string; that: string }> = {
-  recording: { it: "Zoom still lists it (last 30 days)", that: "that Zoom still lists (last 30 days)" },
   gdrive: { it: "Drive still has it", that: "that Drive still has" },
   notion: { it: "Notion still has it", that: "that Notion still has" },
   linear: { it: "Linear still has it", that: "that Linear still has" },
@@ -3913,18 +3994,23 @@ const STORE_STILL: Record<string, { it: string; that: string }> = {
 };
 
 /** The store in a let-back-in or rule-removal sentence, as the SDK's CLI words it
- *  (`cli_source_rules.STORE_STILL`): "if Zoom still lists it (last 30 days)", "2 that Drive
- *  still has". */
-export function storeStill(kind: string): { it: string; that: string } {
+ *  (`cli_source_rules.STORE_STILL`): "if Zoom still lists it (last 30 days)", with the days
+ *  a recording source lists back, "2 that Drive still has". */
+export function storeStill(kind: string, backfillDays = BACKFILL_DAYS): { it: string; that: string } {
+  if (kind === "recording")
+    return {
+      it: `Zoom still lists it (last ${backfillDays} days)`,
+      that: `that Zoom still lists (last ${backfillDays} days)`,
+    };
   return STORE_STILL[kind] ?? { it: "the store still has it", that: "that the store still has" };
 }
 
 /** The confirm before a document rule is removed: the document it deleted for good is read
  *  again if the store still has it. */
-export function letBackInRuleConfirm(title: string, source: string, kind: string) {
+export function letBackInRuleConfirm(title: string, source: string, kind: string, backfillDays = BACKFILL_DAYS) {
   return {
     title: `Let '${title}' back in?`,
-    message: `It was deleted for good. ${source} reads it again at its next sync if ${storeStill(kind).it}, and mines its decisions again if mining is on.`,
+    message: `It was deleted for good. ${source} reads it again at its next sync if ${storeStill(kind, backfillDays).it}, and mines its decisions again if mining is on.`,
     confirmLabel: LET_BACK_IN,
   };
 }

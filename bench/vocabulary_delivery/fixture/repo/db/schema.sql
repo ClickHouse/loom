@@ -37,3 +37,8 @@ CREATE TABLE store_credits (
     account_id BIGINT PRIMARY KEY,
     balance_cents BIGINT NOT NULL DEFAULT 0
 );
+
+CREATE TABLE tax_rates (
+    region TEXT PRIMARY KEY,
+    percent INT NOT NULL
+);

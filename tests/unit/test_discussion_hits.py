@@ -137,6 +137,12 @@ def _attach(hits: list[Any], *, include_turns: bool = False, narrow: bool = Fals
     )
 
 
+async def _document_discussion(row: Any) -> Any:
+    """`knowledge.get`'s discussion fields of `row`, without its turns."""
+    tm = await discussion_hits.turn_map_of("acme", row, with_turns=False)
+    return await discussion_hits.document_discussion("acme", row, tm, include_turns=False)
+
+
 # ------------------------------------------------------------------ which turns a hit names
 
 
@@ -603,6 +609,7 @@ def _controls_row(*, on: bool, source_id: str = "id-weekly") -> dict[str, Any]:
         "optout_reaction": "",
         "secret_policy": "",
         "secret_allow_patterns": [],
+        "exclude_authors": ["answer_app"],
         "version": 1,
     }
 
@@ -761,11 +768,10 @@ def test_a_document_read_serves_its_map_s_link_only_while_the_switch_is_on(
         title="Weekly",
         metadata=json.dumps(meta),
     )
-    read = discussion_hits.document_discussion("acme", row, include_turns=False)
-    got = asyncio.run(read)
+    got = asyncio.run(_document_discussion(row))
     assert got is not None and got.recording_link == REC
     switch["rows"]["weekly"] = _controls_row(on=False)
-    got = asyncio.run(discussion_hits.document_discussion("acme", row, include_turns=False))
+    got = asyncio.run(_document_discussion(row))
     assert got is not None and got.recording_link is None
 
 
@@ -810,7 +816,7 @@ def test_only_an_audio_or_video_document_names_its_transcriber(
         metadata=json.dumps(TRANSCRIBED_META),
         format=fmt,
     )
-    doc = asyncio.run(discussion_hits.document_discussion("acme", row, include_turns=False))
+    doc = asyncio.run(_document_discussion(row))
     answer = CitationAnswer(verdict="found")
     answer._quote_doc_span = (0, 10)
     cited = citations._cited_span(answer, row, "meeting")

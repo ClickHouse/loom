@@ -101,8 +101,12 @@ class KindSpec:
     # and answers each such source as `no_author_ids`.
     authors_unkeyed: bool = False
     # A rule over a source's options as stored after a change, for one that bounds an
-    # option by another; ValueError naming what it refuses. None for a kind without one.
-    check: Callable[[Mapping[str, Any]], None] | None = None
+    # option by another: what it refuses, else None. None for a kind without one.
+    check: Callable[[Mapping[str, Any]], str | None] | None = None
+    # The date a search's `since` and `until` compare for the kind's documents when the
+    # request names none: `modified`, the last change, or `created`, when the item began
+    # at its source (a meeting's start).
+    default_date: Literal["modified", "created"] = "modified"
 
 
 @dataclass(frozen=True, slots=True)
