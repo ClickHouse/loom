@@ -13434,12 +13434,12 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_source_gdrive_gate.py` checks the gate; the mixed-version
      gate does not check this rule.
 
-610. **Catalogue hits** (`328_knowledge_catalog_index.sql`, a new table;
+611. **Catalogue hits** (`329_knowledge_catalog_index.sql`, a new table;
      `catalog.INDEX_MIGRATION`): N keeps one line per catalogue card in
      `loom.knowledge_catalog_index`, with its embedding, and answers `search.query`
      with a `catalog` section ranked from it
      ([catalogue hits](../features/knowledge.md#catalogue-hits)). N writes no line until
-     `machines.fleet_at` says every live process runs migration 328, since N-1's
+     `machines.fleet_at` says every live process runs migration 329, since N-1's
      namespace erasure does not delete the table; until then N's `catalog` section
      answers no hit. N-1 answers `search.query` without a `catalog` section, and a
      client reads its absence as no catalogue hit; N-1 refuses a `sections` list that
@@ -13456,7 +13456,7 @@ in ClickHouse as before.
      `catalog://` finds them, and `knowledge.delete` removes them). A rollback leaves
      the table, which N-1 neither reads nor erases: a namespace N-1 erases keeps its
      lines, which no reader is shown since their cards are gone, until every live
-     process runs migration 328 again. N's governance pass then also visits each
+     process runs migration 329 again. N's governance pass then also visits each
      inactive namespace that holds index rows, turns each of its lines into a tombstone
      with nothing embedded, and purges the tombstones 30 days later.
      `tests/unit/test_catalog_index.py` checks the gate and the tombstones of an
@@ -13494,7 +13494,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   unknown tool unless it lists it (`fetch_tool_rename_across`, rule 457);
 - this build answers `search.query` with a `catalog` section and a base build without
   the section answers it without one, and each answers the `catalog://` address of a
-  card the namespace does not hold as `found: false` (`catalog_section_across`, rule 610);
+  card the namespace does not hold as `found: false` (`catalog_section_across`, rule 611);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert
