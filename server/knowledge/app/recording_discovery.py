@@ -12,10 +12,10 @@ takes; it lists INCREMENTAL_BATCH users before it writes them, so it reads the s
 copies at what it listed once a batch, and a pass bound reached while it lists costs at
 most one batch's listing. A full listing starts when one is due a full interval after the
 last full walk ended, when the source was paused past a window, and when its config
-changed. A full sync request is served by the first full walk that begins after it: one
-made while a walk runs starts another from the newest window at the next turn, wherever
-that walk stands, also while the request that walk took is still recorded
-(`recording_scope.full_request_waits`).
+changed. A full sync request is served by the first full walk that begins after it
+(`sources.full_request_waits`): one made while a walk runs lets that walk finish, and the
+turn that finishes it starts the next walk from the newest window, so requests made
+closer together than a walk lasts never keep it from its oldest windows.
 
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
@@ -66,7 +66,7 @@ from server.knowledge.domain.recording_scope import (
     walk_order,
     window_days,
 )
-from server.knowledge.domain.sources import KnowledgeSource, source_key
+from server.knowledge.domain.sources import KnowledgeSource, full_request_waits, source_key
 from server.knowledge.domain.transcripts import parse_time
 from server.workers import pass_context
 
@@ -112,6 +112,9 @@ class _Walk:
     ) -> None:
         self.src, self.result, self.now, self.token = src, result, now, token
         cursor = recording_scope.decoded(detail.get("window_cursor"))
+        # A full sync request no walk has taken: an incremental listing gives way to a walk
+        # that serves it, and a running walk hands over to one when it ends.
+        self.asked = full_request_waits(detail, cursor)
         gone = detail.get("users_gone")
         self.gone = {k for k in gone if isinstance(k, str)} if isinstance(gone, list) else set()
         # The meetings handed to the pass this turn, each once.
@@ -129,15 +132,18 @@ class _Walk:
         if (
             cursor is None
             or changed
-            or recording_scope.full_request_waits(detail)
-            or (cursor.phase == "incremental" and (window is None or sync.full_due(detail)))
+            or (
+                cursor.phase == "incremental"
+                and (window is None or self.asked or sync.full_due(detail))
+            )
         ):
             # A changed config lists as a first listing does, so the people it adds read
             # as a backfill; every full listing asks once more the users the store did not
-            # know.
+            # know. Beginning now, it serves every request made so far.
             kept = None if cursor is None or changed else cursor.listed_to
             cursor, window = WindowCursor("full", now, 0, "", kept), None
             self.gone = set()
+            self.asked = False
         self.cursor = cursor
         self.windows = [window] if window else plan_windows(cursor.started_at, rs.backfill_days)
         self.order = walk_order(src.source_id, rs.users, rs.exclude_users)
@@ -188,9 +194,10 @@ class _Walk:
     def walked(self) -> None:
         """The whole listing is walked. A full one records when it ended, from which the
         next full listing is due, and when it began, so a full request made before then is
-        served. It hands over to incremental listings from its start, and an incremental
-        one's start is where the next one reaches back from: the next listing's days, as
-        of now, are the ones the state counts."""
+        served. It hands over to incremental listings from its start, or, when a full sync
+        was asked for after it began, to the next full walk, which begins at this turn's
+        start, after that request. An incremental one's start is where the next one reaches
+        back from: the next listing's days, as of now, are the ones the state counts."""
         start = self.cursor.started_at
         if self.cursor.phase == "full":
             # The walk's own record: its last turn may end short of complete (a meeting
@@ -201,11 +208,18 @@ class _Walk:
                 "full_listed_at": _iso(_now()),
                 "full_walked_from": start.isoformat(),
             }
-            self.cursor = WindowCursor("incremental", self.now, 0, "", start)
             oldest = self.windows[-1][0]
             self.result.waits = {
                 k: v for k, v in self.result.waits.items() if not _older(v, oldest)
             }
+            if self.asked:
+                # As many days from a newer start, so `days_total` stays; the users the store
+                # did not know are asked once more.
+                self.cursor = WindowCursor("full", self.now, 0, "", start)
+                self.result.kind_state |= {"users_gone": [], "users_not_found": 0}
+                self.advance(window=True)
+                return
+            self.cursor = WindowCursor("incremental", self.now, 0, "", start)
         else:
             self.cursor = replace(self.cursor, listed_to=start, window=0, user_key="")
         upcoming = incremental_window(start, self.now)

@@ -72,8 +72,6 @@ MAX_PROJECTS = 20  # not a setting: the add op's wire contract (1 to 20 projects
 # A page store's page and database ids, together, at most.
 MAX_PAGE_STORE_IDS = 20  # not a setting: the add op's wire contract, few enough to probe each
 
-# Zoom recording registrations use numeric meeting ids.
-RECORDING_ID_RE = recording_scope.ID_RE
 # The title a recording turn gives a transcript from its listing (source_sync_recording),
 # which names the meeting: "Meeting <id> <YYYY-MM-DD HH:MM> UTC".
 LISTING_TITLE_RE = re.compile(
@@ -1124,6 +1122,15 @@ def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
     return config_from_items(src.kind, src.items, include_in(src.config))
 
 
+def stale_walk_keys(src: KnowledgeSource) -> tuple[str, ...]:
+    """The sync-state keys `src` keeps none of: a recording source that lists meeting ids
+    walks no windows, so the keys of a walk by scope it ran before go
+    (`recording_scope.WALK_KEYS`); () for every other source."""
+    if src.kind == "recording" and recording_scope.is_id_list(src.config):
+        return recording_scope.WALK_KEYS
+    return ()
+
+
 def answered_config(src: KnowledgeSource) -> dict[str, Any]:
     """The `config` an op answers of `src`: a recording source's whole config, every other
     source's id-list config, else {}."""
@@ -1290,10 +1297,10 @@ SYNC_FIELDS: dict[str, type] = {
 
 def meeting_id_of(metadata: Mapping[str, Any], title: str) -> str:
     """A stored recording transcript's meeting id: `metadata["source_meeting_id"]` when it
-    is a string `RECORDING_ID_RE["zoom"]` accepts, else the id in a listing title
+    is a string `recording_scope.ID_RE["zoom"]` accepts, else the id in a listing title
     (`LISTING_TITLE_RE`), else ''. A title a speaker erasure rewrote names none."""
     stated = metadata.get("source_meeting_id")
-    if isinstance(stated, str) and RECORDING_ID_RE["zoom"].fullmatch(stated):
+    if isinstance(stated, str) and recording_scope.ID_RE["zoom"].fullmatch(stated):
         return stated
     found = LISTING_TITLE_RE.match(title or "")
     return found.group(1) if found else ""
@@ -1390,6 +1397,27 @@ def _aware(stored: Any) -> datetime | None:
     except ValueError:
         return None
     return at if at.tzinfo is not None else None
+
+
+def full_request_waits(
+    detail: Mapping[str, Any], cursor: recording_scope.WindowCursor | None
+) -> bool:
+    """Whether the sync state `detail` of a source of any kind holds a full sync request
+    that no full listing has taken; `cursor` is its `window_cursor` decoded. A recording
+    walk by scope takes every request made before it began, also when its last turn ends
+    short and leaves that request recorded, so a request waits only when it was made after
+    the running walk began, or after the last one began when none runs. A source that
+    walks no windows holds a waiting request until a turn serves it."""
+    asked = detail.get("requested_at")
+    if not (detail.get("full") and asked):
+        return False
+    began = (
+        cursor.started_at
+        if cursor is not None and cursor.phase == "full"
+        else _aware(detail.get("full_walked_from"))
+    )
+    at = _aware(asked)
+    return began is None or (at is not None and at > began)
 
 
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
@@ -1489,7 +1517,6 @@ __all__ = [
     "REASON_MIRRORED_SOURCES_OFF",
     "REASON_WORKER_COPIES_OFF",
     "REASON_WORKER_PAUSED",
-    "RECORDING_ID_RE",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
     "SAMPLE_ITEMS",
@@ -1513,6 +1540,7 @@ __all__ = [
     "config_from_items",
     "discovers_org_wide",
     "fits_id_list",
+    "full_request_waits",
     "governed",
     "has_home",
     "home",
@@ -1550,6 +1578,7 @@ __all__ = [
     "source_metadata",
     "source_tag",
     "source_tags",
+    "stale_walk_keys",
     "state_key",
     "stored_config",
     "stored_uri",

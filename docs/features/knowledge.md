@@ -3810,13 +3810,14 @@ last one that finished to the day it starts, and lists 50 people before it write
 meetings, so a pass that runs out of time keeps what the batches before it wrote. A full
 listing walks every window again once `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`
 has passed since the last one ended, however many turns that one took. A full sync request
-starts one at the next turn; made while a full listing runs, it starts that listing again
-from the newest window, also while an earlier request that listing serves still waits. A
-person the store answers as unknown is counted in `users_not_found`; their stored copies
-stay, and they are asked about again at the next full listing. A page token the store
-answers as expired starts that person's window again, up to three times, after which the
-turn ends `page_token_expired`. Every recording source on the same store account and app
-shares one [upstream budget](../architecture/upstream-budgets.md).
+starts one at the next turn. One made while a full listing runs lets that listing finish,
+and the next full listing starts from the newest window when it ends; more requests made
+meanwhile wait for that same listing, so requests never keep a listing from its oldest
+windows. A person the store answers as unknown is counted in `users_not_found`; their
+stored copies stay, and they are asked about again at the next full listing. A page token
+the store answers as expired starts that person's window again, up to three times, after
+which the turn ends `page_token_expired`. Every recording source on the same store account
+and app shares one [upstream budget](../architecture/upstream-budgets.md).
 
 `knowledge.source.list` and `inspect` answer the progress in the sync block:
 `window_phase` (`backfill` until the first full listing is done, then `full` or
@@ -3989,6 +3990,14 @@ answers `BAD_CONFIG`. Until then the source's row shows the check while it runs,
 is done (with **Review and turn on…**), and when it failed or went stale (with **Check
 again**). The design is
 [follow-the-store](../architecture/source-governance.md#follow-the-store).
+
+A store check asks Zoom about the meetings a source names by id, so a source that reads
+people's meetings (`config.scope: "users"`) does not follow the store:
+`follow_store: true`, on an add or on `set_retention`, and `start_store_check` answer
+`BAD_CONFIG` reason `store_check_scope`. A source that follows the store keeps its
+meeting ids: an update to a config that reads people answers `BAD_CONFIG` reason
+`follow_store_on` until following is turned off, and `change_pending` while a confirmed
+check's change waits to turn it on.
 
 ### A Slack source
 
@@ -4523,7 +4532,7 @@ inside the range. Each is an ISO 8601 time with an offset (`2024-03-01T00:00:00Z
 inclusive, either may be sent alone, and a range that holds no document answers an empty
 page. `until` earlier than `since` is refused with 422 `DATE_RANGE_EMPTY`: swap them.
 
-The date compared is the document's
+`knowledge.list` compares the document's
 [`dated_at`](../architecture/clickhouse.md#the-final-write-rule): its
 [`source_modified_at`](#source-link-and-source-date) when the writer gave one, else the
 time Loom wrote the document. A namespace that mixes dated and undated documents is
@@ -4531,13 +4540,15 @@ therefore filtered whole: an undated document is inside the range when it was wr
 inside it. `since_seconds` on `knowledge.search` reads only the write time, and a search
 that sends it with `since` or `until` applies both.
 
-`date: "created"` on `knowledge.search` and `search.query` makes `since` and `until`
-compare when the item was created at its source instead: its
-[`source_created_at`](#creation-date-and-author). A document that records none is left
-out of that search and counted in the answer's `coverage.trimmed.no_created_at`, so a
-page can hold fewer than `top_k` hits while more documents follow. `date: "modified"`,
-the default, compares `dated_at` as above. A search ordered by date still lists in
-`dated_at` order, and `date` changes nothing without a bound.
+`date` on `knowledge.search` and `search.query` picks the date `since` and `until`
+compare. Unset, each document's own kind of date: a recording copy's meeting start, its
+[`source_created_at`](#creation-date-and-author) (its `dated_at` when it records none),
+and `dated_at` for every other document. `date: "modified"` compares `dated_at` for every
+document. `date: "created"` compares when the item was created at its source, its
+`source_created_at`: a document that records none is left out of that search and counted
+in the answer's `coverage.trimmed.no_created_at`, so a page can hold fewer than `top_k`
+hits while more documents follow. A search ordered by date still lists in `dated_at`
+order, and `date` changes nothing without a bound.
 
 The date compared is not always the `source_modified_at` a read answers. A write that
 names `source_modified_at` only inside `metadata` is not checked, and `dated_at` also

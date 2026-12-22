@@ -227,20 +227,16 @@ def test_a_reader_sees_the_phase_and_the_window_end() -> None:
 def test_a_full_request_waits_until_a_walk_that_began_after_it_takes_it() -> None:
     began = datetime(2026, 12, 15, 9, tzinfo=UTC)
     before, after = (began + timedelta(seconds=s) for s in (-1, 1))
-    running = {"window_cursor": rs.WindowCursor("full", began, 1, "", None).encoded()}
-    ended = {
-        "window_cursor": rs.WindowCursor("incremental", after, 0, "", began).encoded(),
-        "full_walked_from": began.isoformat(),
-    }
-    for walked in (running, ended):
-        assert rs.full_request_waits(walked | {"full": True, "requested_at": after.isoformat()})
-        assert not rs.full_request_waits(
-            walked | {"full": True, "requested_at": before.isoformat()}
-        )
-        assert not rs.full_request_waits(walked | {"requested_at": after.isoformat()})
+    running = rs.WindowCursor("full", began, 1, "", None)
+    ended = rs.WindowCursor("incremental", after, 0, "", began)
+    for cursor, walked in ((running, {}), (ended, {"full_walked_from": began.isoformat()})):
+        asked = walked | {"full": True, "requested_at": after.isoformat()}
+        assert domain.full_request_waits(asked, cursor)
+        assert not domain.full_request_waits(asked | {"requested_at": before.isoformat()}, cursor)
+        assert not domain.full_request_waits(asked | {"full": False}, cursor)
     # A state no walk wrote, as every source of another kind keeps.
-    assert rs.full_request_waits({"full": True, "requested_at": before.isoformat()})
-    assert not rs.full_request_waits({"full": True})
+    assert domain.full_request_waits({"full": True, "requested_at": before.isoformat()}, None)
+    assert not domain.full_request_waits({"full": True}, None)
 
 
 def test_a_walk_reads_each_kept_user_once_by_key() -> None:

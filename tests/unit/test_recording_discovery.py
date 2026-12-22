@@ -406,6 +406,21 @@ def test_a_config_changed_during_a_full_walk_starts_it_again_once(
     assert (_cursor(world).window, _cursor(world).user_key) == (1, "")
 
 
+def test_a_source_moved_to_meeting_ids_keeps_no_walk_once_its_turn_ends(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """A source moved to meeting ids while a turn of its scope ran, which writes its walk
+    back when it ends, holds none of the walk once a turn of its ids ends."""
+    world.sources = [_scoped()]
+    asyncio.run(source_sync.run_sync())
+    assert set(recording_scope.WALK_KEYS) <= set(_detail(world, NAME))
+    ids = {"provider": "zoom", "ids": ["84512345678"]}
+    world.sources = [dataclasses.replace(world.sources[0], config=ids)]
+    asyncio.run(source_sync.run_sync())
+    assert not set(recording_scope.WALK_KEYS) & set(_detail(world, NAME))
+
+
 def test_a_source_paused_past_a_window_lists_in_full(
     world: _World,  # noqa: F811
     store: RecordingStore,
@@ -472,19 +487,20 @@ def test_a_full_sync_asked_for_after_a_walk_ended_short_starts_another(
 
 
 @pytest.mark.parametrize("short", [False, True], ids=["complete", "short"])
-def test_a_full_sync_asked_for_during_a_walk_starts_another_however_the_walk_ends(
+def test_a_full_sync_asked_for_during_a_walk_is_served_by_the_next_however_the_walk_ends(
     world: _World,  # noqa: F811
     store: RecordingStore,
     monkeypatch: pytest.MonkeyPatch,
     short: bool,
 ) -> None:
-    """A full sync asked for after a walk began is served by a walk that begins after it:
-    the next turn walks from the newest window again, and once that walk ends, complete or
-    short of complete, the turn after it lists incrementally."""
+    """A full sync asked for after a walk began lets that walk finish where it stood, and
+    the turn that finishes it, complete or short of complete, starts the next walk, which
+    lists every window from the newest; the turn after that walk lists incrementally."""
     world.sources = [_scoped()]
     uncut = source_sync.Pass.cut_by
     _cut_after(monkeypatch, 4, store)  # the first window, then the first user of the second
     asyncio.run(source_sync.run_sync())
+    began = _cursor(world).started_at
     _with_detail(world, full=True, requested_at=datetime.now(UTC).isoformat())
     monkeypatch.setattr(source_sync.Pass, "cut_by", uncut)
     if short:
@@ -492,47 +508,61 @@ def test_a_full_sync_asked_for_during_a_walk_starts_another_however_the_walk_end
         store.broken.add("m-broken")
     store.requests.clear()
     asyncio.run(source_sync.run_sync())
+    second = (datetime.now(UTC).date() - timedelta(days=30)).isoformat()
+    assert [(user, to) for user, _, to, _ in store.listings()[:2]] == [
+        (ORDER[1], second),
+        (ORDER[2], second),
+    ]
+    assert len(store.listings()) == 2 + len(USERS)  # the rest of the second, then the third
+    cursor = _cursor(world)
+    assert (cursor.phase, cursor.window, cursor.user_key) == ("full", 0, "")
+    assert cursor.started_at > began
+    assert _detail(world, NAME)["status"] == ("failed" if short else "ok")
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
     today = datetime.now(UTC).date().isoformat()
     assert store.listings()[0][2] == today and len(store.listings()) == 3 * len(USERS)
-    detail = _detail(world, NAME)
-    assert (detail["status"], _cursor(world).phase) == (
-        ("failed" if short else "ok"),
-        "incremental",
-    )
+    assert _cursor(world).phase == "incremental"
     store.requests.clear()
     asyncio.run(source_sync.run_sync())
     assert len(store.listings()) == len(USERS)  # one incremental window, not a third walk
 
 
-def test_a_full_sync_asked_for_during_a_walk_an_earlier_request_started_starts_another(
+def test_full_syncs_asked_for_again_and_again_during_a_walk_let_it_reach_its_oldest_window(
     world: _World,  # noqa: F811
     store: RecordingStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A full sync asked for while the walk an earlier request started runs, that request
-    still recorded, is recorded in its place and walks from the newest window at the next
-    turn; the turn that completes that walk settles it, and the turn after it lists
-    incrementally."""
+    """Full syncs asked for while a walk runs never start it again: the first is recorded
+    and the next ones wait with it, the walk lists on to its oldest window, and the turn
+    that ends it starts one more walk for them all, after which listings are incremental."""
     world.sources = [_scoped()]
     uncut = source_sync.Pass.cut_by
     _cut_after(monkeypatch, 4, store)  # the first window, then the first user of the second
     asyncio.run(source_sync.run_sync())
-    today = datetime.now(UTC).date().isoformat()
-    began, asked = _cursor(world).started_at, ""
-    for _ in range(2):
+    began = _cursor(world).started_at
+    second = (datetime.now(UTC).date() - timedelta(days=30)).isoformat()
+    asked = ""
+    for user in ORDER[1:]:
         store.requests.clear()
-        _cut_after(monkeypatch, 1, store)  # the new walk's first user
+        _cut_after(monkeypatch, 1, store)
         asyncio.run(source_sync.run_sync(full=True))
-        assert [(user, to) for user, _, to, _ in store.listings()] == [(ORDER[0], today)]
-        cursor, detail = _cursor(world), _detail(world, NAME)
-        assert (cursor.phase, cursor.window, cursor.user_key) == ("full", 0, KEYS[0])
-        assert cursor.started_at > began and detail["requested_at"] != asked
-        began, asked = cursor.started_at, detail["requested_at"]
+        assert [(u, to) for u, _, to, _ in store.listings()] == [(user, second)]
+        assert _cursor(world).started_at == began
+        asked = asked or _detail(world, NAME)["requested_at"]
+        assert _detail(world, NAME)["requested_at"] == asked
     monkeypatch.setattr(source_sync.Pass, "cut_by", uncut)
+    store.requests.clear()
     asyncio.run(source_sync.run_sync())
-    detail = _detail(world, NAME)
-    assert (detail["status"], _cursor(world).phase) == ("ok", "incremental")
-    assert "requested_at" not in detail
+    oldest = (datetime.now(UTC).date() - timedelta(days=89)).isoformat()
+    assert [(u, start) for u, start, _, _ in store.listings()] == [(u, oldest) for u in ORDER]
+    cursor, detail = _cursor(world), _detail(world, NAME)
+    assert (cursor.phase, cursor.window, cursor.user_key) == ("full", 0, "")
+    assert cursor.started_at > began and "requested_at" not in detail
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(store.listings()) == 3 * len(USERS)
+    assert _cursor(world).phase == "incremental"
     store.requests.clear()
     asyncio.run(source_sync.run_sync())
     assert len(store.listings()) == len(USERS)  # one incremental window, not another walk

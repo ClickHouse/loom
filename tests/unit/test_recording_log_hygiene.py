@@ -1,6 +1,8 @@
-"""The logs of a recording source read by scope hold ids and counts: no topic, transcript
-line, person's name or email, and no page token, through a full turn, a page token the
-store refuses and a rate limit."""
+"""What a recording source read by scope tells logs, traces and metrics holds ids and
+counts: no topic, transcript line, person's name or email, and no page token, through a
+full turn, a page token the store refuses, a rate limit and a probe. A span of a request
+whose path names a person, or whose query carries a page token, records its URL with
+both left out."""
 
 from __future__ import annotations
 
@@ -9,16 +11,21 @@ import json
 import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
+from urllib.parse import quote
 
 import pytest
 
-from server.knowledge.app import source_sync
+from server.clients import recording
+from server.knowledge.app import source_probes, source_sync
+from server.observability import metrics, otel, pg_pipeline
 from tests.fixtures.recording_store import VTT, RecordingStore
 from tests.unit.test_knowledge_source_sync import _World, world  # noqa: F401
 from tests.unit.test_recording_discovery import (  # noqa: F401
     NAME,
     ORDER,
     USERS,
+    ZOOM_KEY,
     _days_ago,
     _detail,
     _scoped,
@@ -27,13 +34,17 @@ from tests.unit.test_recording_discovery import (  # noqa: F401
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 TOPICS = ["Quarterly roadmap review", "Hiring panel debrief", "Vendor contract talks"]
+USER_SPAN = "https://api.zoom.us/v2/users/{user}"
+RECORDINGS_SPAN = f"{USER_SPAN}/recordings"
 
 
 def _secrets(meetings: RecordingStore) -> list[str]:
-    """Every text of the store's that no log may hold, case-folded."""
+    """Every text of the store's that nothing a turn tells may hold, case-folded, as
+    written and as a URL path or query encodes it."""
     lines = [line.split(": ", 1)[-1] for line in VTT.splitlines() if ": " in line]
     names = [line.split(": ", 1)[0] for line in VTT.splitlines() if ": " in line]
-    return [t.casefold() for t in (*TOPICS, *lines, *names, *USERS, *meetings.tokens) if t]
+    texts = (*TOPICS, *lines, *names, *USERS, *meetings.tokens)
+    return sorted({form.casefold() for t in texts if t for form in (t, quote(t, safe=""))})
 
 
 def _logged(caplog: pytest.LogCaptureFixture) -> str:
@@ -55,11 +66,48 @@ def quiet_http_client() -> Iterator[None]:
     log.setLevel(before)
 
 
+@pytest.fixture
+def telemetry(store: RecordingStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:  # noqa: F811
+    """Every span and metric a turn and a probe make, in memory: a private tracer and
+    meter provider (the global ones are write-once per process) for every tracer, for the
+    store's client, instrumented with the request hook the server instruments its clients
+    with, and for the domain instruments, whose module globals are restored after."""
+    from opentelemetry import trace
+    from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    spans, readings = InMemorySpanExporter(), InMemoryMetricReader()
+    tracers = TracerProvider()
+    tracers.add_span_processor(SimpleSpanProcessor(spans))
+    meters = MeterProvider(metric_readers=[readings])
+    monkeypatch.setattr(trace, "get_tracer", lambda name, *_, **__: tracers.get_tracer(name))
+    HTTPXClientInstrumentor.instrument_client(
+        recording.get_client(),
+        tracer_provider=tracers,
+        meter_provider=meters,
+        request_hook=otel._async_span_url,
+    )
+    saved = [(m, dict(vars(m))) for m in (metrics, pg_pipeline)]
+    metrics._initialized = False
+    metrics.init_domain_metrics(meters.get_meter("loom.handlers"))
+    try:
+        yield spans, readings
+    finally:
+        for module, before in saved:
+            vars(module).update(before)
+
+
 @pytest.mark.usefixtures("quiet_http_client")
-def test_no_log_of_a_scoped_turn_holds_meeting_text_a_person_or_a_page_token(
+def test_nothing_a_scoped_turn_tells_holds_meeting_text_a_person_or_a_page_token(
     world: _World,  # noqa: F811
     store: RecordingStore,  # noqa: F811
     upstream_budgets: FakeBudgets,
+    telemetry: Any,
+    draw_scope: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.DEBUG)
@@ -79,10 +127,34 @@ def test_no_log_of_a_scoped_turn_holds_meeting_text_a_person_or_a_page_token(
     upstream_budgets.now += store.retry_after_s + 1
     asyncio.run(source_sync.run_sync())
     assert _detail(world, NAME)["status"] == "ok"
+    found = asyncio.run(source_probes.probe("recording", _scoped().config, ZOOM_KEY, items=[]))
+    assert found.users == len(USERS)
     assert len(world.upserts) == 6 and store.tokens
+    secrets = _secrets(store)
     logged = _logged(caplog)
     # The turn's own debug lines were read, one for each user of each window listed.
     assert sum("recording discovery" in r.getMessage() for r in caplog.records) >= 9
-    assert [s for s in _secrets(store) if s in logged] == []
+    assert [s for s in secrets if s in logged] == []
+    spans, readings = telemetry
+    finished = spans.get_finished_spans()
+    urls = {s.attributes.get("http.url") or s.attributes.get("url.full") for s in finished}
+    # The store's requests were traced: the listings and the probe's user lookups.
+    assert {USER_SPAN, RECORDINGS_SPAN} <= urls
+    traced = "\n".join(s.to_json() for s in finished).casefold()
+    assert [s for s in secrets if s in traced] == []
+    measured = readings.get_metrics_data()
+    assert measured is not None
+    assert [s for s in secrets if s in measured.to_json().casefold()] == []
     held = json.dumps(world.states).casefold()
     assert [s for s in (*USERS, *store.tokens) if s.casefold() in held] == []
+
+
+def test_the_server_traces_its_http_clients_with_the_span_url_hook(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+
+    hooks: dict[str, Any] = {}
+    monkeypatch.setattr(HTTPXClientInstrumentor, "instrument", lambda _, **kw: hooks.update(kw))
+    otel._instrument_http(None, "otlp", "")
+    assert hooks == {"request_hook": otel._span_url, "async_request_hook": otel._async_span_url}

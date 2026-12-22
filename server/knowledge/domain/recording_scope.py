@@ -64,6 +64,21 @@ KEYS = frozenset({"provider", "ids", *GATES})
 # The config keys that name people: an audit row keeps each as a count and a digest, and
 # list and inspect answer them only to an administrator of the source's namespace.
 PEOPLE_KEYS = frozenset({"users", "exclude_users"})
+# The sync-state keys a walk by scope keeps (`recording_discovery`), which a source that
+# lists meeting ids holds none of.
+WALK_KEYS = (
+    "window_cursor",
+    "days_listed",
+    "days_total",
+    "users_walked",
+    "users_total",
+    "window_advanced_at",
+    "page_token_expired",
+    "users_gone",
+    "users_not_found",
+    "config_sha256",
+    "full_walked_from",
+)
 # A meeting id per provider, as an `ids` scope names one.
 ID_RE: Mapping[str, re.Pattern[str]] = {"zoom": re.compile(r"[0-9]{9,12}")}
 MAX_IDS = 20  # not a setting: the add op's wire contract (1 to 20 ids)
@@ -144,25 +159,6 @@ def _time(raw: object) -> datetime | None:
     except ValueError:
         return None
     return at if at.tzinfo is not None else None
-
-
-def full_request_waits(detail: Mapping[str, Any]) -> bool:
-    """Whether sync state `detail` holds a full sync request that no full walk has taken:
-    one made after the running full walk began, or after the last one began when none
-    runs. A walk takes every request made before it began and serves it, also when its
-    last turn ends short and leaves that request recorded; one made after it began waits
-    for the next walk. A state no walk wrote holds every full request it records."""
-    asked = detail.get("requested_at")
-    if not (detail.get("full") and asked):
-        return False
-    cursor = decoded(detail.get("window_cursor"))
-    began = (
-        cursor.started_at
-        if cursor is not None and cursor.phase == "full"
-        else _time(detail.get("full_walked_from"))
-    )
-    at = _time(asked)
-    return began is None or (at is not None and at > began)
 
 
 def parse(config: Mapping[str, Any]) -> tuple[RecordingScope, bool]:
@@ -439,6 +435,7 @@ __all__ = [
     "RECORDING_SCOPE_MIGRATION",
     "SCOPES",
     "SETTLE_S",
+    "WALK_KEYS",
     "WINDOW_DAYS",
     "RecordingScope",
     "Scope",
@@ -447,7 +444,6 @@ __all__ = [
     "config_sha256",
     "decoded",
     "first_named",
-    "full_request_waits",
     "gate_of",
     "incremental_window",
     "is_id_list",

@@ -243,6 +243,19 @@ def store_kind_refused(kind: str, field: str) -> BadConfigError:
     )
 
 
+def store_scope_refused(config: Mapping[str, Any], field: str) -> BadConfigError | None:
+    """`follow_store` or `start_store_check` on a recording source whose config, as sent or
+    as stored, reads people's meetings: the store check lists the meetings a source names
+    by id, so it would find none of them. None for a source that lists meeting ids."""
+    if config.get("scope", "ids") == "ids":
+        return None
+    return BadConfigError(
+        f"{field} applies to a recording source that lists meeting ids, not to one that "
+        "reads people's meetings.",
+        reason="store_check_scope",
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class RetentionRequest:
     retention_days: int | None = None

@@ -39,6 +39,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Container,
+    Iterable,
     Iterator,
     Mapping,
     Sequence,
@@ -2211,10 +2212,10 @@ def _add_controls(
     input: KnowledgeSourceAddInput, name: str, kind: str
 ) -> tuple[controls_domain.Controls, str] | None:
     """The controls an add sets, its `retention` (follow-the-store included: a new source
-    stores nothing to check, so it is on at once) and `recording_links`, validated before
-    any probe (a dry run validates and writes nothing), with the scope it sent; None when
-    it sets nothing. A crawl or connected source keeps its copies elsewhere and takes
-    none."""
+    stores nothing to check, so it is on at once, unless it reads people's meetings) and
+    `recording_links`, validated before any probe (a dry run validates and writes
+    nothing), with the scope it sent; None when it sets nothing. A crawl or connected
+    source keeps its copies elsewhere and takes none."""
     if input.recording_links and kind != "recording":
         raise BadConfigError("recording_links applies to a recording source")
     asked = input.retention
@@ -2233,6 +2234,10 @@ def _add_controls(
         )
         controls = controls_domain.merge(kind, blank, request)
         raw_scope = asked.retention_scope or ""
+        if controls.follow_store and (
+            refused := controls_domain.store_scope_refused(input.config or {}, "follow_store")
+        ):
+            raise refused
     if controls.retention_days and kind not in controls_domain.RETENTION_KINDS:
         raise controls_domain.kind_not_ready(kind)
     return dataclasses.replace(controls, recording_links=input.recording_links), raw_scope
@@ -2518,7 +2523,7 @@ async def _rotate(
             src.kind, config, input.credential, items=checked, private=domain.private_slack(src)
         )
     # A person of the stored config whom the store no longer knows refuses nothing here:
-    # the walk counts them (`source_probes.unknown_user`).
+    # the walk counts them (`source_probes.unknown_user_refusal`).
     probe = _probe_answer(found, len(checked), _probed_of(src))
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
@@ -2687,6 +2692,10 @@ async def _config_change(src: KnowledgeSource, sent: dict[str, Any]) -> _ConfigC
     if config == src.config:
         return None
     after, notified = recording_scope.parse(sent)
+    if after.scope != "ids":
+        from server.knowledge.app import source_controls  # it imports this module
+
+        await source_controls.require_unfollowed(src)
     await source_gates.require_fleet(source_gates.gate_of(src.kind, [], {}, config))
     notice = ""
     if after.scope != "ids" and recording_scope.widens(
@@ -3006,9 +3015,12 @@ async def _commit_update(
             await retire(fresh)
             # Sealed again: the change may move the credential to the other column.
             await store.insert_source(_with_credential(updated, _stored_credential(fresh)))
-            # A fresh full request, so the next turn lists the added items' older files.
+            # A fresh full request, so the next turn lists the added items' older files. A
+            # recording source moved to meeting ids keeps no progress of its walk by scope.
             state = await _read_state(updated)
-            await _update_state(updated, state, _asked(full=True))
+            await _update_state(
+                updated, state, _asked(full=True), dropped=domain.stale_walk_keys(updated)
+            )
             await start_soon(updated, state)
         elif _switches(updated) != _switches(fresh):
             # Only a switch changes: every other column is carried forward, and nothing is
@@ -3934,7 +3946,8 @@ async def ask_turn(src: KnowledgeSource, *, full: bool = False) -> str:
     earliest time its turn starts, ISO UTC, or '' (`start_soon`). The caller holds
     `sources_lease`, under which the sync state is read with its maps. A full request
     waiting (an update's) already asks for more: a plain request leaves it as it is,
-    neither narrowed nor started over."""
+    neither narrowed nor started over. One a running recording walk took is served by that
+    walk, which a plain request recorded over it does not narrow."""
     state = await _read_state(src)
     if full or not _full_request_waiting(state):
         await _update_state(src, state, _asked(full=full))
@@ -4130,7 +4143,9 @@ async def current_native_source(src: KnowledgeSource) -> KnowledgeSource | None:
 async def request_full_sync(src: KnowledgeSource) -> None:
     """Record a full sync request for `src`, as `sync_now(full=true)` does, unless
     one is already waiting: `loom knowledge sync --full` run again while a turn
-    has not finished the request goes on with it rather than starting over. It
+    has not finished the request goes on with it rather than starting over. A recording
+    walk by scope takes the requests made before it began: one made while it runs is
+    recorded and waits for the next walk, which starts where the running one ends. It
     records nothing when the source is gone, replaced or a worker source. Like every
     person's request it clears the hold an empty turn left: a plain `sync_now` over a
     waiting full request writes no state, so it could not clear the hold itself."""
@@ -4200,10 +4215,10 @@ async def request_full_turn(src: KnowledgeSource) -> None:
 
 
 def _full_request_waiting(state: dict[str, str]) -> bool:
-    """Whether a full sync request waits in `state` that no turn has finished yet. A
-    recording walk takes every request made before it began, so a request made while it
-    runs is recorded and starts another (`recording_scope.full_request_waits`)."""
-    return recording_scope.full_request_waits(domain.json_object(state.get("detail", "")))
+    """Whether a full sync request waits in `state` that no turn has finished yet, nor a
+    recording walk by scope taken (`domain.full_request_waits`)."""
+    detail = domain.json_object(state.get("detail", ""))
+    return domain.full_request_waits(detail, recording_scope.decoded(detail.get("window_cursor")))
 
 
 async def _read_state(src: KnowledgeSource) -> dict[str, str]:
@@ -4221,7 +4236,7 @@ async def _update_state(
     state: dict[str, str],
     changes: dict[str, Any],
     *,
-    dropped: Sequence[str] = (),
+    dropped: Iterable[str] = (),
 ) -> None:
     """Merge `changes` into the sync state `state` read under the lease, without the keys
     `dropped`, keeping its stamp."""
@@ -4229,6 +4244,8 @@ async def _update_state(
     for key in dropped:
         detail.pop(key, None)
     detail.update(changes)
+    for key in dropped:
+        detail.pop(key, None)
     await store.write_state(
         src.org,
         src.namespace,

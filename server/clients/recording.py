@@ -10,8 +10,9 @@ scope. Every source on one store account and app shares one upstream budget
 
 Tokens must report read-only scopes. API hosts are fixed, and transcript downloads
 go only to the store's HTTPS hosts. A recording's share link is kept as its path on a
-store host, never its query or fragment, where the passcode travels. Errors are shared
-with server.clients._vendor.
+store host, never its query or fragment, where the passcode travels. A trace span of a
+user's request or of a participants page records its URL with the person and the page
+token left out. Errors are shared with server.clients._vendor.
 """
 
 from __future__ import annotations
@@ -41,6 +42,12 @@ from server.clients._vendor import (
 
 _ZOOM_TOKEN_URL = "https://zoom.us/oauth/token"
 _ZOOM_URL = "https://api.zoom.us/v2"
+# The URLs the trace spans of a user's and a meeting's paged requests record
+# (`bearer_get`'s `span_url`): a user's path names a person as configured, and a next
+# page's query carries its page token.
+_USER_SPAN = f"{_ZOOM_URL}/users/{{user}}"
+_RECORDINGS_SPAN = f"{_USER_SPAN}/recordings"
+_PARTICIPANTS_SPAN = f"{_ZOOM_URL}/past_meetings/{{uuid}}/participants"
 # A meeting instance's uuid (base64 with `+`, `/` and `=`).
 _UUID_RE = re.compile(r"[A-Za-z0-9+/=_-]{1,128}")
 # Scopes that read past-meeting participants, granular and classic.
@@ -157,7 +164,11 @@ async def get_user(token: str, user: str) -> RecordingUser | None:
     """A store user by id or email; None when the store does not know it."""
     try:
         data = await bearer_get(
-            get_client(), f"{_ZOOM_URL}/users/{quote(user, safe='')}", token, "user"
+            get_client(),
+            f"{_ZOOM_URL}/users/{quote(user, safe='')}",
+            token,
+            "user",
+            span_url=_USER_SPAN,
         )
     except NotFound:
         return None
@@ -185,7 +196,9 @@ async def user_recordings(
     for _ in range(max_pages):
         paged = "next_page_token" in params
         try:
-            data = await bearer_get(get_client(), url, token, "recordings", params=params)
+            data = await bearer_get(
+                get_client(), url, token, "recordings", params=params, span_url=_RECORDINGS_SPAN
+            )
         except NotFound:
             if paged:
                 raise
@@ -265,7 +278,9 @@ async def zoom_participants(token: str, uuid: str) -> list[dict[str, Any]]:
     params: dict[str, Any] = {"page_size": _PARTICIPANTS_PAGE}
     # The full pages MAX_PARTICIPANTS takes, and one more for a page the store cut short.
     for _ in range(-(-MAX_PARTICIPANTS // _PARTICIPANTS_PAGE) + 1):
-        data = await bearer_get(get_client(), url, token, "participants", params=params)
+        data = await bearer_get(
+            get_client(), url, token, "participants", params=params, span_url=_PARTICIPANTS_SPAN
+        )
         rows = [p for p in data.get("participants") or [] if isinstance(p, dict)]
         found += rows
         page = str(data.get("next_page_token") or "")

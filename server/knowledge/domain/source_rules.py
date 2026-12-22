@@ -118,7 +118,7 @@ _FIELD = {
 # preview's `source_rules._judge_parts`).
 PART_KINDS = frozenset({"participant", "title_contains", "author", "thread"})
 _IDENTIFIERS = {"email": "email", "slack_user_id": "slack_id", "speaker_name": "name"}
-_MEETING_ID_RE = re.compile(r"\d{9,12}")  # the recording config's own rule (RECORDING_ID_RE)
+_MEETING_ID_RE = re.compile(r"\d{9,12}")  # the recording config's own rule (recording_scope.ID_RE)
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _TS_RE = re.compile(r"\d{10}\.\d{6}")  # a Slack ts, the typed {channel_id, thread_ts} form
 _CHANNEL_RE = re.compile(r"C[A-Z0-9]{6,20}")  # public channels only, as parse_link refuses D…, G…

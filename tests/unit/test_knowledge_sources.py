@@ -4854,12 +4854,13 @@ BY_SCOPE = {"provider": "zoom", "scope": "users", "users": PEOPLE, "backfill_day
 
 @pytest.fixture
 def scoped(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The namespace title a notice names, and the fleet's gate: whether every process
-    reads a scope, and each migration it was asked about."""
+    """The namespace title a notice names, the fleet's gate (whether every process reads a
+    scope, and each migration it was asked about), and the sources' controls rows."""
     from server.auth import machines
     from server.knowledge.app import source_notices
+    from server.knowledge.store import source_controls as controls_store
 
-    state: dict[str, Any] = {"ready": True, "asked": []}
+    state: dict[str, Any] = {"ready": True, "asked": [], "controls": {}}
 
     async def _title(org: str, namespace: str) -> str:
         return "Engineering"
@@ -4868,8 +4869,16 @@ def scoped(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["asked"].append(migration)
         return bool(state["ready"])
 
+    async def _read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        return {n: state["controls"][n] for n in names if n in state["controls"]}
+
+    async def _read_changes(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
     monkeypatch.setattr(source_notices, "namespace_title", _title)
     monkeypatch.setattr(machines, "fleet_at", _fleet_at)
+    monkeypatch.setattr(controls_store, "read_controls", _read_controls)
+    monkeypatch.setattr(controls_store, "read_changes", _read_changes)
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
     return state
 
@@ -5037,6 +5046,69 @@ def test_an_update_from_meeting_ids_to_people_reseals_the_credential_a_turn_read
     assert domain.id_list_config(after) is None and after.config == BY_SCOPE
     assert after.secret_enc and not after.credential_enc and app.credential_of(after) == SECRET
     assert recording_scope.stored_or_none(after.config) is not None
+
+
+def test_a_source_moved_from_people_to_meeting_ids_shows_no_walk(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    from server.knowledge.domain import recording_scope
+
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+    walk = recording_scope.WindowCursor("full", datetime.now(UTC), 1, "k", None)
+    fake.states["calls"] = {
+        "state_value": "",
+        "detail": json.dumps(
+            dict.fromkeys(recording_scope.WALK_KEYS, 1)
+            | {"window_cursor": walk.encoded(), "window_advanced_at": "t", "status": "ok"}
+        ),
+    }
+    ids = {"provider": "zoom", "ids": ["84512345678"]}
+    asyncio.run(app.handle_knowledge_source_update(_update_calls(config=ids)))
+    detail = json.loads(fake.states["calls"]["detail"])
+    assert detail["status"] == "ok" and detail["full"] is True
+    assert not set(recording_scope.WALK_KEYS) & set(detail)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    sync = listed.sources[0].sync.model_dump()
+    walked = {"window_phase", "window_end", "days_listed", "days_total", "users_walked"}
+    walked |= {"users_total", "window_advanced_at", "page_token_expired", "users_not_found"}
+    assert {k: sync[k] for k in walked} == dict.fromkeys(walked)
+
+
+def test_a_source_that_reads_people_does_not_follow_the_store(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    """The store check lists the meetings a source names by id: an add that reads people
+    refuses following the store, and a source that follows it is not moved to people."""
+    from server.knowledge.domain import source_controls as controls_domain
+    from server.knowledge.store import source_controls as controls_store
+
+    attested = BY_SCOPE | {"participants_notified": True}
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(
+            app.handle_knowledge_source_add(_add_calls(attested, retention={"follow_store": True}))
+        )
+    assert refused.value.to_detail()["reason"] == "store_check_scope"
+    assert fake.probes == [] and (ORG, NS, "calls") not in fake.rows
+    ids = {"provider": "zoom", "ids": ["84512345678"]}
+    asyncio.run(app.handle_knowledge_source_add(_add_calls(ids)))
+    src = fake.rows[(ORG, NS, "calls")]
+    following = dataclasses.replace(
+        controls_domain.defaults("recording", src.source_id), follow_store=True
+    )
+    row = controls_store.controls_row(src, following, "", actor="x", version=1)
+    scoped["controls"]["calls"] = row
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
+    assert refused.value.to_detail()["reason"] == "follow_store_on"
+    assert fake.rows[(ORG, NS, "calls")].config == ids
+    # Moved to people once following is off.
+    scoped["controls"]["calls"] = row | {"follow_store": 0, "version": 2}
+    asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
+    assert fake.rows[(ORG, NS, "calls")].config == BY_SCOPE
 
 
 def test_an_update_replaces_only_a_recording_source_s_config(fake: _Store) -> None:
