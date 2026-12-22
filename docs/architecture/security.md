@@ -2093,9 +2093,9 @@ device approval and refresh grants. `verified_email` is optional session metadat
 Keeper record and `loom.oauth_state` (`String DEFAULT ''`). A build without the field can
 read the record and drop it on rewrite; the receiving build treats omission as empty and
 checks the actual subject and accounts, never a guessed email or a verification exemption.
-With single sign-on off, a refresh of a grant that carries a verified email is refused, as
-one that holds an identity provider token is: the session signed in through single sign-on,
-and nothing vouches for it.
+With single sign-on off, a refresh of a grant that came through no org connection and
+carries a verified email is refused, as one that holds an identity provider token is: the
+session signed in through single sign-on, and nothing vouches for it.
 The held compare-and-set value remains the exact raw value read. A local provisioning
 outage uses the existing refresh put-back path, preserving the same token, family and
 current sealed upstream credential. Account activity and roles are still rechecked, so
